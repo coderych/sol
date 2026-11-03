@@ -1,4 +1,4 @@
-import type { JsonObject, JsonValue, PluginBridgeResponse } from "@sol/core/contracts";
+import type { JsonObject, JsonValue, PluginBridgeResponse } from "@sol/core";
 import {
   SolError,
   cancelledError,

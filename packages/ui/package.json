@@ -8,9 +8,6 @@
       "types": "./src/index.ts",
       "import": "./src/index.ts"
     },
-    "./components/*": "./src/components/ui/*/index.ts",
-    "./lib/*": "./src/lib/*.ts",
-    "./composables/*": "./src/composables/*.ts",
     "./styles.css": "./src/styles/index.css"
   },
   "scripts": {

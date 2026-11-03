@@ -1,9 +1,4 @@
-import type {
-  JsonObject,
-  PluginBridgeError,
-  PluginBridgeResponse,
-  SolErrorCode,
-} from "@sol/core/contracts";
+import type { JsonObject, PluginBridgeError, PluginBridgeResponse, SolErrorCode } from "@sol/core";
 
 /** 插件侧统一错误；宿主返回的脱敏错误由此重建。 */
 export class SolError extends Error {
@@ -40,7 +35,7 @@ export interface ScriptBridgeRequest {
   requestId: string;
   invocationId?: string;
   method: string;
-  params: Record<string, import("@sol/core/contracts").JsonValue>;
+  params: Record<string, import("@sol/core").JsonValue>;
 }
 
 export interface ScriptBridge {

@@ -11,7 +11,7 @@ import {
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { PluginSessionInfo } from "@sol/core";
-import { DEFAULT_SETTINGS } from "@sol/core/schemas";
+import { DEFAULT_SETTINGS } from "@sol/core";
 const SearchPanel = defineAsyncComponent(() =>
   import("@/components/SearchPanel.vue").then((module) => module.default),
 );

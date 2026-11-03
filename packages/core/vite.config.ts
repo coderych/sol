@@ -2,12 +2,7 @@ import { defineConfig } from "vite-plus";
 
 export default defineConfig({
   pack: {
-    entry: {
-      index: "src/index.ts",
-      contracts: "src/contracts/index.ts",
-      schemas: "src/schemas/index.ts",
-      search: "src/search/index.ts",
-    },
+    entry: "src/index.ts",
     dts: true,
     format: ["esm"],
     sourcemap: true,

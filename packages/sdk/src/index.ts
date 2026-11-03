@@ -55,14 +55,14 @@ import type {
   ThemeSnapshot,
   ToastOptions,
   Unsubscribe,
-} from "@sol/core/contracts";
+} from "@sol/core";
 import { bridge } from "./bridge.ts";
 import { runtime } from "./runtime.ts";
 
 export * from "./errors.ts";
 export { bridge } from "./bridge.ts";
 export { runtime, SDK_VERSION, API_VERSION } from "./runtime.ts";
-export type * from "@sol/core/contracts";
+export type * from "@sol/core";
 
 function params(value: Record<string, unknown>): JsonObject {
   return value as unknown as JsonObject;
@@ -166,10 +166,7 @@ export interface SolAPI {
     write(content: ClipboardContent, options?: CallOptions): Promise<void>;
     writeText(text: string, options?: CallOptions): Promise<void>;
     writeImage(assetId: string, options?: CallOptions): Promise<void>;
-    writePaths(
-      items: import("@sol/core/contracts").PathItem[],
-      options?: CallOptions,
-    ): Promise<void>;
+    writePaths(items: import("@sol/core").PathItem[], options?: CallOptions): Promise<void>;
     onChange(callback: () => void): Unsubscribe;
     paste(itemId: string, options?: CallOptions): Promise<PasteResult>;
     history: {

@@ -10,7 +10,7 @@ import type {
   SubInputEvent,
   ThemeSnapshot,
   Unsubscribe,
-} from "@sol/core/contracts";
+} from "@sol/core";
 import { bridge } from "./bridge.ts";
 import { SolError } from "./errors.ts";
 import sdkPackage from "../package.json" with { type: "json" };
