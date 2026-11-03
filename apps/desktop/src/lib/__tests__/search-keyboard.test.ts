@@ -14,6 +14,16 @@ function key(partial: Partial<SearchKeyEventLike>): SearchKeyEventLike {
 }
 
 describe("resolveSearchKey", () => {
+  it("数字、版本与 IPv6 查询禁用 Alt 快选，IME 229 不执行", () => {
+    for (const query of ["123", "1.2.3", "192.168.1.1", "2001:db8::1"]) {
+      expect(
+        resolveSearchKey(key({ key: "1", code: "Digit1", altKey: true }), false, query),
+      ).toEqual({ type: "none" });
+    }
+    expect(resolveSearchKey(key({ key: "Enter", keyCode: 229 }), false)).toEqual({
+      type: "ignore",
+    });
+  });
   it("IME 组合期间忽略 Enter 与方向键", () => {
     expect(resolveSearchKey(key({ key: "Enter", isComposing: true }), false)).toEqual({
       type: "ignore",

@@ -1,0 +1,199 @@
+import { pinyin } from "pinyin-pro";
+import type { AppEntry, AppMatchKind, CommandDescriptor, FileSearchHit } from "../contracts";
+import { compactQuery, isLiteralQuery, normalizeQuery } from "./normalize";
+
+interface Field {
+  text: string;
+  chars: string[];
+  compact: string;
+  words: string[];
+}
+
+export interface PreparedEntry {
+  titles: Field[];
+  keywords: Field[];
+  aliases: string[];
+  path: string;
+}
+
+export interface PreparedQuery {
+  text: string;
+  chars: string[];
+  compact: string;
+  fuzzy: boolean;
+}
+
+const appCache = new WeakMap<AppEntry, PreparedEntry>();
+const fileCache = new WeakMap<FileSearchHit, PreparedEntry>();
+const commandCache = new WeakMap<CommandDescriptor, PreparedEntry>();
+
+function field(raw: string): Field {
+  const text = normalizeQuery(raw);
+  return { text, chars: Array.from(text), compact: compactQuery(text), words: text.split(" ") };
+}
+
+function aliases(raw: string): string[] {
+  if (!/\p{Script=Han}/u.test(raw)) return [];
+  return ["pinyin", "first"].map((pattern) =>
+    compactQuery(
+      normalizeQuery(
+        pinyin(raw, {
+          pattern: pattern as "pinyin" | "first",
+          toneType: "none",
+          type: "array",
+          nonZh: "consecutive",
+        }).join(""),
+      ),
+    ),
+  );
+}
+
+export function prepareQuery(raw: string): PreparedQuery {
+  const text = normalizeQuery(raw);
+  const chars = Array.from(text);
+  return {
+    text,
+    chars,
+    compact: compactQuery(text),
+    fuzzy: chars.length >= 2 && !isLiteralQuery(text),
+  };
+}
+
+export function prepareApp(app: AppEntry): PreparedEntry {
+  let entry = appCache.get(app);
+  if (!entry) {
+    entry = {
+      titles: [field(app.name)],
+      keywords: [],
+      aliases: aliases(app.name),
+      path: normalizeQuery(app.target),
+    };
+    appCache.set(app, entry);
+  }
+  return entry;
+}
+
+export function prepareFile(file: FileSearchHit): PreparedEntry {
+  let entry = fileCache.get(file);
+  if (!entry) {
+    const stem = file.isDirectory ? file.name : file.name.replace(/\.[^.]+$/, "");
+    entry = {
+      titles: [field(stem), field(file.name)],
+      keywords: [],
+      aliases: aliases(stem),
+      path: normalizeQuery(file.path),
+    };
+    fileCache.set(file, entry);
+  }
+  return entry;
+}
+
+export function prepareCommand(command: CommandDescriptor): PreparedEntry {
+  let entry = commandCache.get(command);
+  if (!entry) {
+    entry = {
+      titles: [field(command.name)],
+      keywords: command.keywords.map(field),
+      aliases: [...aliases(command.name), ...command.keywords.flatMap(aliases)],
+      path: "",
+    };
+    commandCache.set(command, entry);
+  }
+  return entry;
+}
+
+/** 在快照加载时预计算；查询期只访问内存。 */
+export function prepareSearchIndex(
+  apps: readonly AppEntry[],
+  files: readonly FileSearchHit[],
+  commands: readonly CommandDescriptor[],
+): void {
+  apps.forEach(prepareApp);
+  files.forEach(prepareFile);
+  commands.forEach(prepareCommand);
+}
+
+function fuzzyScore(chars: string[], query: string[]): number | null {
+  let cursor = 0;
+  let first = -1;
+  let last = -1;
+  let consecutive = 0;
+  for (let index = 0; index < chars.length && cursor < query.length; index++) {
+    if (chars[index] !== query[cursor]) continue;
+    if (first < 0) first = index;
+    if (cursor > 0 && last === index - 1) consecutive++;
+    last = index;
+    cursor++;
+  }
+  if (cursor !== query.length) return null;
+  const gaps = last - first + 1 - query.length;
+  return Math.max(
+    450,
+    Math.min(
+      600,
+      600 - gaps * 12 - (chars.length - query.length) * 2 + Math.min(40, consecutive * 8),
+    ),
+  );
+}
+
+function matchField(
+  value: Field,
+  query: PreparedQuery,
+  keyword = false,
+): { kind: AppMatchKind; score: number } | null {
+  if (value.text === query.text) return { kind: "exact", score: keyword ? 880 : 1000 };
+  if (value.text.startsWith(query.text))
+    return { kind: "prefix", score: (keyword ? 860 : 900) - Math.min(60, value.chars.length) };
+  // 空白分词的完整词命中；连字符文件名按子串规则计分，与文档示例一致。
+  if (!keyword && value.words.includes(query.text))
+    return { kind: "word", score: 820 - Math.min(60, query.chars.length) };
+  const index = value.text.indexOf(query.text);
+  if (index >= 0) {
+    const position = Array.from(value.text.slice(0, index)).length;
+    const boundary = index === 0 || /[\s\-_.·/\\]/.test(value.text[index - 1]!);
+    return {
+      kind: "substring",
+      score: keyword ? 700 : 720 + (boundary ? 20 : 0) - Math.min(60, position * 6),
+    };
+  }
+  const compactIndex = query.compact ? value.compact.indexOf(query.compact) : -1;
+  if (!keyword && compactIndex >= 0)
+    return {
+      kind: "compact",
+      score: 700 - Math.min(40, Array.from(value.compact.slice(0, compactIndex)).length * 5),
+    };
+  if (query.fuzzy) {
+    const score = fuzzyScore(value.chars, query.chars);
+    if (score !== null)
+      return { kind: "fuzzy", score: keyword ? Math.max(450, score - 60) : score };
+  }
+  return null;
+}
+
+/** 每条结果取最高字段分，路径只在所有名称字段未命中时兜底。 */
+export function matchPrepared(
+  entry: PreparedEntry,
+  query: PreparedQuery,
+): { kind: AppMatchKind; score: number } | null {
+  if (!query.text) return null;
+  let best: { kind: AppMatchKind; score: number } | null = null;
+  for (const title of entry.titles) {
+    const match = matchField(title, query);
+    if (match && (!best || match.score > best.score)) best = match;
+    if (best?.score === 1000) return best;
+  }
+  for (const keyword of entry.keywords) {
+    const match = matchField(keyword, query, true);
+    if (match && (!best || match.score > best.score)) best = match;
+  }
+  for (const alias of entry.aliases) {
+    const score =
+      alias === query.text
+        ? 830
+        : alias.startsWith(query.text)
+          ? 790 - Math.min(60, Array.from(alias).length)
+          : 0;
+    if (score > (best?.score ?? 0)) best = { kind: "pinyin", score };
+  }
+  return best ?? (entry.path.includes(query.text) ? { kind: "target", score: 300 } : null);
+}

@@ -9,9 +9,15 @@ import type {
   SearchResult,
   UsageRecord,
 } from "../contracts";
-import { normalizeQuery } from "./normalize";
+import {
+  matchPrepared,
+  prepareApp,
+  prepareFile,
+  prepareQuery,
+  type PreparedQuery,
+} from "./matching";
+import { isLiteralQuery, normalizeQuery } from "./normalize";
 import { matchCommands } from "./commands";
-import { searchApps } from "./apps";
 
 export interface ColumnarSearchInput {
   query: string;
@@ -23,6 +29,8 @@ export interface ColumnarSearchInput {
   /** 内容规则等宿主已判定的候选；不重复执行匹配。 */
   extraCommands?: readonly CommandCandidate[];
   limit: number;
+  showRecent?: boolean;
+  showHostCommands?: boolean;
   now?: number;
   requestId?: number;
 }
@@ -44,19 +52,15 @@ const SECTION_ORDER: readonly ResultSection[] = ["recent", "apps", "files", "com
 const USAGE_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 
 export function appResultKey(target: string, args = ""): string {
-  return `app:${target.toLocaleLowerCase()}\u0000${args}`;
+  return `app:${target.toLowerCase()}\u0000${args}`;
 }
 
 export function fileResultKey(path: string, isDirectory = false): string {
-  return `${isDirectory ? "dir" : "file"}:${path.toLocaleLowerCase()}`;
+  return `${isDirectory ? "dir" : "file"}:${path.toLowerCase()}`;
 }
 
 export function commandResultKey(id: string): string {
   return `command:${id}`;
-}
-
-function usageFor(usage: readonly UsageRecord[], key: string): UsageRecord | undefined {
-  return usage.find((record) => record.key === key);
 }
 
 /** 使用次数与最近使用只做温和加权，不覆盖文本相关度。 */
@@ -64,39 +68,46 @@ export function usageBoost(record: UsageRecord | undefined, now: number): number
   if (!record) {
     return 0;
   }
-  const countBoost = Math.min(120, Math.log2(1 + record.useCount) * 30);
+  const countBoost = Math.round(Math.min(120, Math.log2(1 + record.useCount) * 30));
   const age = Math.max(0, now - record.lastUsedAt);
   const recency = age >= USAGE_WINDOW_MS ? 0 : 80 * (1 - age / USAGE_WINDOW_MS);
-  return countBoost + recency;
+  return Math.min(200, countBoost + Math.round(recency));
 }
 
-function appToResult(hit: AppSearchHit, usage: readonly UsageRecord[], now: number): SearchResult {
-  const record = usageFor(usage, appResultKey(hit.app.target, hit.app.args));
+function appToResult(
+  hit: AppSearchHit,
+  usage: ReadonlyMap<string, UsageRecord>,
+  now: number,
+): SearchResult {
+  const key = appResultKey(hit.app.target, hit.app.args);
+  const record = usage.get(key);
   return {
-    id: appResultKey(hit.app.target, hit.app.args),
+    id: key,
     kind: "app",
     title: hit.app.name,
     subtitle: hit.app.source === "host" ? null : hit.app.target,
     target: hit.app.target,
     section: "apps",
+    baseScore: hit.score,
     score: hit.score + usageBoost(record, now),
     useCount: record?.useCount ?? 0,
     lastUsedAt: record?.lastUsedAt ?? null,
     appId: hit.app.id,
     commandId: null,
-    pluginId: null,
   };
 }
 
 function fileToResult(
   hit: FileSearchHit,
-  usage: readonly UsageRecord[],
+  usage: ReadonlyMap<string, UsageRecord>,
   now: number,
-  query: string,
-): SearchResult {
+  query: PreparedQuery,
+): SearchResult | null {
+  const match = matchPrepared(prepareFile(hit), query);
+  if (!match) return null;
   const kind = hit.isDirectory ? "directory" : "file";
   const key = fileResultKey(hit.path, hit.isDirectory);
-  const record = usageFor(usage, key);
+  const record = usage.get(key);
   return {
     id: key,
     kind,
@@ -104,39 +115,29 @@ function fileToResult(
     subtitle: hit.parent,
     target: hit.path,
     section: "files",
-    score: fileMatchScore(hit.name, query) + usageBoost(record, now),
+    baseScore: match.score,
+    score: match.score + usageBoost(record, now),
     useCount: record?.useCount ?? 0,
     lastUsedAt: record?.lastUsedAt ?? null,
     appId: null,
     commandId: null,
-    pluginId: null,
   };
-}
-
-function fileMatchScore(name: string, query: string): number {
-  const title = normalizeQuery(name);
-  const stem = title.replace(/\.[^.]+$/, "");
-  if (title === query || stem === query) return 1000;
-  if (title.startsWith(query)) return 900 - Math.min(120, title.length);
-  if (title.split(/[\s._-]+/).includes(query)) return 820;
-  if (title.includes(query)) return 720;
-  return 300;
 }
 
 /** 最佳匹配保留所有高相关度且接近首项的结果，不从来源分组移除。 */
 export function bestMatches(results: readonly SearchResult[]): SearchResult[] {
   const ranked = rankResults(results);
-  const threshold = Math.max(700, (ranked[0]?.score ?? 0) - 160);
-  return ranked.filter((result) => result.score >= threshold);
+  const threshold = Math.max(700, Math.max(0, ...ranked.map((result) => result.baseScore)) - 160);
+  return ranked.filter((result) => result.baseScore >= threshold);
 }
 
 function commandToResult(
   candidate: CommandCandidate,
-  usage: readonly UsageRecord[],
+  usage: ReadonlyMap<string, UsageRecord>,
   now: number,
 ): SearchResult {
   const key = commandResultKey(candidate.command.id);
-  const record = usageFor(usage, key);
+  const record = usage.get(key);
   return {
     id: key,
     kind: "command",
@@ -144,23 +145,14 @@ function commandToResult(
     subtitle: null,
     target: candidate.command.id,
     section: "commands",
+    baseScore: candidate.score,
     score: candidate.score + usageBoost(record, now),
     useCount: record?.useCount ?? 0,
     lastUsedAt: record?.lastUsedAt ?? null,
     appId: null,
     commandId: candidate.command.id,
-    pluginId: candidate.command.pluginId ?? null,
     iconUrl: candidate.command.iconUrl ?? null,
   };
-}
-
-/** 插件命令 ID 形如 `<pluginId>:<code>`，宿主命令使用 `sol:` 前缀。 */
-export function pluginIdFromCommandId(commandId: string | null): string | null {
-  if (!commandId || commandId.startsWith("sol:")) {
-    return null;
-  }
-  const separator = commandId.indexOf(":");
-  return separator > 0 ? commandId.slice(0, separator) : null;
 }
 
 /**
@@ -173,9 +165,8 @@ function recentResult(record: UsageRecord, apps: readonly AppEntry[]): SearchRes
   const app = isApp
     ? apps.find(
         (entry) =>
-          appResultKey(entry.target, entry.args).toLocaleLowerCase() ===
-            record.key.toLocaleLowerCase() ||
-          entry.target.toLocaleLowerCase() === record.target.toLocaleLowerCase(),
+          appResultKey(entry.target, entry.args).toLowerCase() === record.key.toLowerCase() ||
+          entry.target.toLowerCase() === record.target.toLowerCase(),
       )
     : undefined;
   return {
@@ -185,31 +176,46 @@ function recentResult(record: UsageRecord, apps: readonly AppEntry[]): SearchRes
     subtitle: isCommand ? null : (app?.target ?? record.target),
     target: app?.target ?? record.target,
     section: "recent",
-    score: record.useCount * 10 + record.lastUsedAt / 1e10,
+    baseScore: 0,
+    score: 0,
     useCount: record.useCount,
     lastUsedAt: record.lastUsedAt,
     appId: app?.id ?? null,
     commandId: isCommand ? record.target : null,
-    pluginId: isCommand ? pluginIdFromCommandId(record.target) : null,
   };
 }
 
+export function matchTier(score: number): number {
+  return score >= 950
+    ? 5
+    : score >= 850
+      ? 4
+      : score >= 750
+        ? 3
+        : score >= 650
+          ? 2
+          : score >= 450
+            ? 1
+            : 0;
+}
+
+const sourceRank = { app: 0, file: 1, directory: 2, command: 3 };
+const titleCollator = new Intl.Collator("zh-CN");
 function compareResults(left: SearchResult, right: SearchResult): number {
-  if (right.score !== left.score) {
-    return right.score - left.score;
-  }
-  const section = SECTION_ORDER.indexOf(left.section) - SECTION_ORDER.indexOf(right.section);
-  if (section !== 0) {
-    return section;
-  }
-  return left.title.localeCompare(right.title, "zh-Hans-CN");
+  return (
+    matchTier(right.baseScore) - matchTier(left.baseScore) ||
+    right.score - left.score ||
+    sourceRank[left.kind] - sourceRank[right.kind] ||
+    titleCollator.compare(left.title, right.title) ||
+    left.id.localeCompare(right.id)
+  );
 }
 
 function dedupe(results: readonly SearchResult[]): SearchResult[] {
   const best = new Map<string, SearchResult>();
   for (const result of results) {
     const existing = best.get(result.id);
-    if (!existing || result.score > existing.score) {
+    if (!existing || compareResults(result, existing) < 0) {
       best.set(result.id, result);
     }
   }
@@ -217,8 +223,24 @@ function dedupe(results: readonly SearchResult[]): SearchResult[] {
 }
 
 /** 相关度、使用次数和最近使用共同排序；同一目标只保留最高分。 */
-export function rankResults(results: readonly SearchResult[]): SearchResult[] {
-  return dedupe(results).sort(compareResults);
+export function rankResults(results: readonly SearchResult[], limit = Infinity): SearchResult[] {
+  const unique = dedupe(results);
+  if (unique.length <= limit) return unique.sort(compareResults);
+  // 全量评分、去重后只维护前 N 项，避免 5 万项的全排序阻塞输入。
+  const ranked: SearchResult[] = [];
+  for (const result of unique) {
+    if (ranked.length === limit && compareResults(result, ranked[limit - 1]!) >= 0) continue;
+    let low = 0;
+    let high = ranked.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (compareResults(result, ranked[middle]!) < 0) high = middle;
+      else low = middle + 1;
+    }
+    ranked.splice(low, 0, result);
+    if (ranked.length > limit) ranked.pop();
+  }
+  return ranked;
 }
 
 /** 聚合模式按固定顺序分组，空组不出现。 */
@@ -239,7 +261,12 @@ function recentResults(
   apps: readonly AppEntry[],
 ): SearchResult[] {
   return [...usage]
-    .sort((left, right) => right.lastUsedAt - left.lastUsedAt)
+    .sort(
+      (left, right) =>
+        right.lastUsedAt - left.lastUsedAt ||
+        right.useCount - left.useCount ||
+        left.key.localeCompare(right.key),
+    )
     .slice(0, limit)
     .map((record) => recentResult(record, apps));
 }
@@ -251,42 +278,71 @@ function recentResults(
 export function searchColumnar(input: ColumnarSearchInput): ColumnarSearchOutcome {
   const requestId = input.requestId ?? 0;
   const query = normalizeQuery(input.query);
+  const preparedQuery = prepareQuery(input.query);
   const now = input.now ?? Date.now();
+  const usage = new Map(input.usage.map((record) => [record.key, record]));
+  const recentUsage =
+    input.showRecent === false
+      ? []
+      : input.usage.filter(
+          (record) => input.showHostCommands !== false || record.kind !== "command",
+        );
 
   if (query.length === 0 && !input.capsule?.items.length) {
-    const results = recentResults(input.usage, input.limit, input.apps);
+    const results = recentResults(recentUsage, input.limit, input.apps);
     return {
       requestId,
       results,
       groups: groupResults(results),
       recentOnly: true,
-      truncated: input.usage.length > input.limit,
+      truncated: recentUsage.length > input.limit,
     };
   }
 
-  const appHits =
-    query.length === 0
-      ? { hits: [], truncated: false }
-      : searchApps(input.apps, input.query, {
-          requestId,
-          limit: input.limit * 2,
-        });
+  const appHits: AppSearchHit[] = [];
+  if (query.length > 0) {
+    for (const app of input.apps) {
+      const match = matchPrepared(prepareApp(app), preparedQuery);
+      if (match) appHits.push({ app, ...match });
+    }
+  }
   const commandCandidates = [
-    ...(query.length > 0 ? matchCommands(input.commands, input.query, input.capsule) : []),
-    ...(input.extraCommands ?? []),
+    ...(query.length > 0
+      ? matchCommands(
+          input.showHostCommands === false ? [] : input.commands,
+          input.query,
+          input.capsule,
+        )
+      : []),
+    ...(input.showHostCommands === false ? [] : (input.extraCommands ?? [])),
   ];
-  const results = rankResults([
-    ...appHits.hits.map((hit) => appToResult(hit, input.usage, now)),
-    ...input.files.map((hit) => fileToResult(hit, input.usage, now, query)),
-    ...commandCandidates.map((candidate) => commandToResult(candidate, input.usage, now)),
-  ]).slice(0, input.limit);
+  const ranked = rankResults(
+    [
+      ...appHits.map((hit) => appToResult(hit, usage, now)),
+      ...input.files
+        .map((hit) => fileToResult(hit, usage, now, preparedQuery))
+        .filter((result): result is SearchResult => result !== null),
+      ...commandCandidates.map((candidate) => commandToResult(candidate, usage, now)),
+    ],
+    input.limit + 1,
+  );
+  const combined =
+    query.length === 0
+      ? [
+          ...ranked,
+          ...recentResults(recentUsage, input.limit, input.apps).filter(
+            (result) => !ranked.some((candidate) => candidate.id === result.id),
+          ),
+        ]
+      : ranked;
+  const results = combined.slice(0, input.limit);
 
   return {
     requestId,
     results,
     groups: groupResults(results),
     recentOnly: false,
-    truncated: appHits.truncated || results.length === input.limit,
+    truncated: combined.length > input.limit,
   };
 }
 
@@ -299,7 +355,7 @@ export function resolveTabCompletion(
   if (query.length === 0) {
     return null;
   }
-  if (/^\d+(\.\d+)*$/.test(query) || /^[\d.:/\\]+$/.test(query)) {
+  if (isLiteralQuery(query) || /^[\d.:/\\]+$/.test(query)) {
     return null;
   }
   const normalized = normalizeQuery(query);

@@ -1,4 +1,6 @@
 /** 搜索态按键策略；IME 组合期间不执行、不移动、不触发快捷键。 */
+import { isLiteralQuery } from "@sol/core";
+
 export interface SearchKeyEventLike {
   key: string;
   code: string;
@@ -7,6 +9,7 @@ export interface SearchKeyEventLike {
   metaKey: boolean;
   shiftKey: boolean;
   isComposing?: boolean;
+  keyCode?: number;
 }
 
 export type SearchKeyAction =
@@ -20,8 +23,12 @@ export type SearchKeyAction =
   | { type: "quick"; index: number }
   | { type: "none" };
 
-export function resolveSearchKey(event: SearchKeyEventLike, composing: boolean): SearchKeyAction {
-  if (event.isComposing === true || composing) {
+export function resolveSearchKey(
+  event: SearchKeyEventLike,
+  composing: boolean,
+  query = "",
+): SearchKeyAction {
+  if (event.isComposing === true || composing || event.keyCode === 229) {
     return { type: "ignore" };
   }
   if (event.key === "Escape") {
@@ -45,7 +52,7 @@ export function resolveSearchKey(event: SearchKeyEventLike, composing: boolean):
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "v") {
     return { type: "paste" };
   }
-  if (event.altKey && /^Digit[1-9]$/.test(event.code)) {
+  if (event.altKey && /^Digit[1-9]$/.test(event.code) && !isLiteralQuery(query)) {
     return { type: "quick", index: Number(event.code.slice(5)) - 1 };
   }
   if (event.key === "Enter") {

@@ -50,6 +50,7 @@ export type AppMatchKind =
   | "word"
   | "substring"
   | "fuzzy"
+  | "compact"
   | "target";
 
 /** 应用检索命中项；score 仅供排序，不进入执行参数。 */
@@ -213,7 +214,6 @@ export interface CommandDescriptor {
   name: string;
   keywords: string[];
   accepts: InputKind[];
-  pluginId?: string | null;
   iconUrl?: string | null;
 }
 
@@ -300,9 +300,8 @@ export interface SearchResult {
   lastUsedAt: number | null;
   appId: string | null;
   commandId: string | null;
-  /** 插件命令所属插件；宿主命令为 null。 */
-  pluginId: string | null;
-  /** 插件命令或最近使用的插件图标；其他结果由系统图标服务解析。 */
+  /** 胜出字段的基础相关度，个性化不改变它。 */
+  baseScore: number;
   iconUrl?: string | null;
 }
 

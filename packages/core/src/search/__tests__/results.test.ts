@@ -91,15 +91,25 @@ describe("searchColumnar", () => {
 
   it("best matches exclude weak hits and results far behind the leader without a count cap", () => {
     const result = searchColumnar(baseInput()).results[0]!;
-    expect(bestMatches([{ ...result, score: 699 }])).toEqual([]);
+    expect(bestMatches([{ ...result, score: 899, baseScore: 699 }])).toEqual([]);
     expect(
       bestMatches(
-        [1000, 840, 839].map((score, index) => ({ ...result, id: String(index), score })),
+        [1000, 840, 839].map((score, index) => ({
+          ...result,
+          id: String(index),
+          score,
+          baseScore: score,
+        })),
       ),
     ).toHaveLength(2);
     expect(
       bestMatches(
-        Array.from({ length: 8 }, (_, index) => ({ ...result, id: String(index), score: 900 })),
+        Array.from({ length: 8 }, (_, index) => ({
+          ...result,
+          id: String(index),
+          score: 900,
+          baseScore: 900,
+        })),
       ),
     ).toHaveLength(8);
   });
@@ -161,24 +171,24 @@ describe("searchColumnar", () => {
 describe("resolveTabCompletion", () => {
   it("keeps host content matches for an empty query with pasted input", () => {
     const matched = {
-      id: "dev.test:ip",
+      id: "sol:ip",
       name: "识别 IP 地址",
       keywords: [],
       accepts: ["text" as const],
-      pluginId: "dev.test",
     };
-    const rejected = { ...matched, id: "dev.test:order", name: "识别订单号" };
+    const rejected = { ...matched, id: "sol:order", name: "识别订单号" };
     const result = searchColumnar(
       baseInput({
         query: "",
         files: [],
         commands: [matched, rejected],
         capsule: { revision: 1, items: [{ id: "t", kind: "text", text: "192.168.1.1" }] },
-        extraCommands: [{ command: matched, score: 500 }],
+        extraCommands: [{ command: matched, score: 720 }],
+        showRecent: false,
       }),
     );
     expect(result.recentOnly).toBe(false);
-    expect(result.results.map((item) => item.commandId)).toEqual(["dev.test:ip"]);
+    expect(result.results.map((item) => item.commandId)).toEqual(["sol:ip"]);
   });
   it("唯一前缀补全生效", () => {
     expect(resolveTabCompletion("set", ["settings", "search"])).toBe("settings");

@@ -426,6 +426,8 @@ async function runSearch(text: string, requestId: number): Promise<void> {
     extraCommands,
     usage: usage.value,
     capsule: capsule.value,
+    showHostCommands: settings.value.showHostCommands,
+    showRecent: settings.value.showRecent,
     limit: settings.value.maxResults,
     requestId,
   });
@@ -1086,7 +1088,7 @@ function onKeydown(event: KeyboardEvent): void {
     closeContextMenu();
     return;
   }
-  const action = resolveSearchKey(event, composing.value);
+  const action = resolveSearchKey(event, composing.value, query.value);
   if (
     action.type !== "ignore" &&
     event.key === "Backspace" &&

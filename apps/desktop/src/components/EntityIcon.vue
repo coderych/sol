@@ -5,7 +5,7 @@ import { assetUrl, host } from "@/lib/host";
 
 const props = withDefaults(
   defineProps<{
-    kind: "app" | "file" | "image" | "image-file" | "host" | "plugin";
+    kind: "app" | "file" | "image" | "image-file" | "host" | "asset";
     appId?: string;
     path?: string;
     token?: string;
@@ -39,7 +39,7 @@ async function resolve(): Promise<void> {
       resolved.value = "/app-icon.png";
       return;
     }
-    if (props.kind === "plugin") {
+    if (props.kind === "asset") {
       resolved.value = props.src ?? null;
       failed.value = !props.src;
       return;

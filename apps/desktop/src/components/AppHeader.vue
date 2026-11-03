@@ -185,7 +185,7 @@ defineExpose({ focusSearch });
   >
     <div v-if="detached" class="flex min-w-0 items-center gap-2 px-1">
       <EntityIcon
-        :kind="iconUrl ? 'plugin' : 'host'"
+        :kind="iconUrl ? 'asset' : 'host'"
         :src="iconUrl ?? undefined"
         :size="20"
         :alt="name"
@@ -207,7 +207,7 @@ defineExpose({ focusSearch });
     >
       <div ref="leftSegment" class="sol-header-name flex min-w-0 items-center gap-2 pl-3 pr-5">
         <EntityIcon
-          :kind="iconUrl ? 'plugin' : 'host'"
+          :kind="iconUrl ? 'asset' : 'host'"
           :src="iconUrl ?? undefined"
           :size="20"
           :alt="name"
