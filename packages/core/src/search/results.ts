@@ -94,6 +94,7 @@ function appToResult(
     lastUsedAt: record?.lastUsedAt ?? null,
     appId: hit.app.id,
     commandId: null,
+    highlight: hit.highlight,
   };
 }
 
@@ -121,6 +122,7 @@ function fileToResult(
     lastUsedAt: record?.lastUsedAt ?? null,
     appId: null,
     commandId: null,
+    highlight: match.highlight,
   };
 }
 
@@ -152,6 +154,7 @@ function commandToResult(
     appId: null,
     commandId: candidate.command.id,
     iconUrl: candidate.command.iconUrl ?? null,
+    highlight: candidate.highlight,
   };
 }
 
@@ -159,20 +162,27 @@ function commandToResult(
  * 使用记录只保存目标路径；重新索引后必须用当前 app id 执行，
  * 否则最近使用会拿路径当 id 调用 apps_launch。
  */
-function recentResult(record: UsageRecord, apps: readonly AppEntry[]): SearchResult {
+function recentResult(
+  record: UsageRecord,
+  apps: readonly AppEntry[],
+  commands: readonly CommandDescriptor[],
+): SearchResult {
   const isApp = record.key.startsWith("app:");
   const isCommand = record.key.startsWith("command:");
   const app = isApp
-    ? apps.find(
+    ? (apps.find(
         (entry) =>
-          appResultKey(entry.target, entry.args).toLowerCase() === record.key.toLowerCase() ||
-          entry.target.toLowerCase() === record.target.toLowerCase(),
-      )
+          appResultKey(entry.target, entry.args).toLowerCase() === record.key.toLowerCase(),
+      ) ??
+      (!record.key.includes("\u0000")
+        ? apps.find((entry) => entry.target.toLowerCase() === record.target.toLowerCase())
+        : undefined))
     : undefined;
+  const command = isCommand ? commands.find((entry) => entry.id === record.target) : undefined;
   return {
     id: record.key,
     kind: record.kind,
-    title: app?.name ?? record.title,
+    title: app?.name ?? command?.name ?? record.title,
     subtitle: isCommand ? null : (app?.target ?? record.target),
     target: app?.target ?? record.target,
     section: "recent",
@@ -259,6 +269,7 @@ function recentResults(
   usage: readonly UsageRecord[],
   limit: number,
   apps: readonly AppEntry[],
+  commands: readonly CommandDescriptor[],
 ): SearchResult[] {
   return [...usage]
     .sort(
@@ -268,7 +279,7 @@ function recentResults(
         left.key.localeCompare(right.key),
     )
     .slice(0, limit)
-    .map((record) => recentResult(record, apps));
+    .map((record) => recentResult(record, apps, commands));
 }
 
 /**
@@ -289,7 +300,7 @@ export function searchColumnar(input: ColumnarSearchInput): ColumnarSearchOutcom
         );
 
   if (query.length === 0 && !input.capsule?.items.length) {
-    const results = recentResults(recentUsage, input.limit, input.apps);
+    const results = recentResults(recentUsage, input.limit, input.apps, input.commands);
     return {
       requestId,
       results,
@@ -330,7 +341,7 @@ export function searchColumnar(input: ColumnarSearchInput): ColumnarSearchOutcom
     query.length === 0
       ? [
           ...ranked,
-          ...recentResults(recentUsage, input.limit, input.apps).filter(
+          ...recentResults(recentUsage, input.limit, input.apps, input.commands).filter(
             (result) => !ranked.some((candidate) => candidate.id === result.id),
           ),
         ]

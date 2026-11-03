@@ -173,7 +173,7 @@ export function contentCandidates(
   const ids = new Set(matches.flatMap((match) => match.commandIds));
   return commands
     .filter((command) => ids.has(command.id))
-    .map((command) => ({ command, score: 1200 }));
+    .map((command) => ({ command, score: 720 }));
 }
 
 /** 默认宿主规则：网址、路径与邮箱产生明确命令候选。 */

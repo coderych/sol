@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import type { SearchResult } from "@sol/core";
 import EntityIcon from "@/components/EntityIcon.vue";
+import { highlightParts } from "@/lib/highlight";
 
 const props = defineProps<{
   result: SearchResult;
   selected: boolean;
   index: number;
+  query?: string;
 }>();
 
 defineEmits<{ execute: []; hover: []; contextmenu: [event: MouseEvent] }>();
@@ -17,11 +19,11 @@ defineEmits<{ execute: []; hover: []; contextmenu: [event: MouseEvent] }>();
     type="button"
     role="option"
     :aria-selected="props.selected"
-    class="flex aspect-square w-full min-w-0 cursor-default flex-col items-center justify-center gap-2 rounded-xl border-[1px] px-1.5 py-1 text-center transition-colors duration-100"
+    class="flex aspect-square w-full min-w-0 cursor-default flex-col items-center justify-center gap-2 rounded-xl px-1.5 py-1 text-center transition-colors duration-100"
     :class="
       props.selected
         ? 'sol-result-selected font-medium text-foreground'
-        : 'border-border bg-card hover:bg-hover-background'
+        : 'hover:bg-hover-background'
     "
     :title="`${props.result.title}\n${props.result.subtitle ?? props.result.target}`"
     @mousemove="$emit('hover')"
@@ -42,8 +44,17 @@ defineEmits<{ execute: []; hover: []; contextmenu: [event: MouseEvent] }>();
       :size="32"
       :alt="props.result.title"
     />
-    <span class="w-full shrink-0 truncate text-xs leading-4">
-      {{ props.result.title }}
+    <span class="line-clamp-2 h-8 w-full shrink-0 break-all text-xs leading-4">
+      <span
+        v-for="(part, partIndex) in highlightParts(
+          props.result.title,
+          props.result.highlight?.field === 'title' ? (props.query ?? '') : '',
+          props.result.highlight?.kind,
+        )"
+        :key="partIndex"
+        :class="part.match ? 'font-semibold text-foreground' : ''"
+        >{{ part.text }}</span
+      >
     </span>
   </button>
 </template>

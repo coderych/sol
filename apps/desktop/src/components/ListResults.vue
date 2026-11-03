@@ -55,7 +55,11 @@ function groupLabel(id: string): string {
       <span class="min-w-0 flex-1">
         <span class="block truncate">
           <span
-            v-for="(part, partIndex) in highlightParts(result.title, props.query)"
+            v-for="(part, partIndex) in highlightParts(
+              result.title,
+              result.highlight?.field === 'title' ? props.query : '',
+              result.highlight?.kind,
+            )"
             :key="partIndex"
             :class="part.match ? 'font-semibold text-foreground' : ''"
             >{{ part.text }}</span
@@ -66,6 +70,21 @@ function groupLabel(id: string): string {
           class="block truncate text-xs text-muted-foreground"
         >
           {{ result.subtitle }}
+        </span>
+        <span
+          v-if="result.highlight?.field === 'keyword'"
+          class="block truncate text-xs text-muted-foreground"
+        >
+          <span
+            v-for="(part, partIndex) in highlightParts(
+              result.highlight.text,
+              props.query,
+              result.highlight.kind,
+            )"
+            :key="partIndex"
+            :class="part.match ? 'font-semibold text-foreground' : ''"
+            >{{ part.text }}</span
+          >
         </span>
       </span>
       <span class="shrink-0 text-[10px] text-muted-foreground">

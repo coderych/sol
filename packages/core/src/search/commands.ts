@@ -43,8 +43,9 @@ export function matchCommands(
     if (!acceptsInput(command, kinds)) {
       continue;
     }
+    const match = query.text ? matchPrepared(prepareCommand(command), query) : null;
     const score = query.text
-      ? (matchPrepared(prepareCommand(command), query)?.score ?? null)
+      ? (match?.score ?? null)
       : command.accepts.length > 0 && kinds.size > 0
         ? 840
         : null;
@@ -54,7 +55,7 @@ export function matchCommands(
     if (query.text.length === 0 && kinds.size === 0) {
       continue;
     }
-    const candidate = { command, score };
+    const candidate = { command, score, highlight: match?.highlight };
     const existing = bestById.get(command.id);
     if (existing === undefined || existing.score < candidate.score) {
       bestById.set(command.id, candidate);

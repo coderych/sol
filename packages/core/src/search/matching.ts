@@ -1,8 +1,15 @@
 import { pinyin } from "pinyin-pro";
-import type { AppEntry, AppMatchKind, CommandDescriptor, FileSearchHit } from "../contracts";
+import type {
+  AppEntry,
+  AppMatchKind,
+  CommandDescriptor,
+  FileSearchHit,
+  SearchHighlight,
+} from "../contracts";
 import { compactQuery, isLiteralQuery, normalizeQuery } from "./normalize";
 
 interface Field {
+  raw: string;
   text: string;
   chars: string[];
   compact: string;
@@ -29,7 +36,13 @@ const commandCache = new WeakMap<CommandDescriptor, PreparedEntry>();
 
 function field(raw: string): Field {
   const text = normalizeQuery(raw);
-  return { text, chars: Array.from(text), compact: compactQuery(text), words: text.split(" ") };
+  return {
+    raw,
+    text,
+    chars: Array.from(text),
+    compact: compactQuery(text),
+    words: text.split(" "),
+  };
 }
 
 function aliases(raw: string): string[] {
@@ -174,17 +187,19 @@ function matchField(
 export function matchPrepared(
   entry: PreparedEntry,
   query: PreparedQuery,
-): { kind: AppMatchKind; score: number } | null {
+): { kind: AppMatchKind; score: number; highlight?: SearchHighlight } | null {
   if (!query.text) return null;
-  let best: { kind: AppMatchKind; score: number } | null = null;
+  let best: { kind: AppMatchKind; score: number; highlight?: SearchHighlight } | null = null;
   for (const title of entry.titles) {
     const match = matchField(title, query);
-    if (match && (!best || match.score > best.score)) best = match;
+    if (match && (!best || match.score > best.score))
+      best = { ...match, highlight: { field: "title", text: title.raw, kind: match.kind } };
     if (best?.score === 1000) return best;
   }
   for (const keyword of entry.keywords) {
     const match = matchField(keyword, query, true);
-    if (match && (!best || match.score > best.score)) best = match;
+    if (match && (!best || match.score > best.score))
+      best = { ...match, highlight: { field: "keyword", text: keyword.raw, kind: match.kind } };
   }
   for (const alias of entry.aliases) {
     const score =

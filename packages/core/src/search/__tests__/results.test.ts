@@ -200,3 +200,55 @@ describe("resolveTabCompletion", () => {
     expect(resolveTabCompletion("123", ["1234"])).toBeNull();
   });
 });
+
+it("高亮保留胜出关键词原文，拼音和路径不伪造名称命中", () => {
+  const base = {
+    apps: [],
+    files: [],
+    commands: [{ id: "sol:config", name: "配置目录", keywords: ["Ｃｈｒｏｍｅ"], accepts: [] }],
+    usage: [],
+    capsule: null,
+    limit: 20,
+  };
+  const result = searchColumnar({ ...base, query: "chrome" }).results[0]!;
+  expect(result.baseScore).toBe(880);
+  expect(result.highlight).toEqual({ field: "keyword", text: "Ｃｈｒｏｍｅ", kind: "exact" });
+  const pinyin = searchColumnar({ ...base, query: "pzml" }).results[0]!;
+  expect(pinyin.highlight).toBeUndefined();
+});
+
+it("最近使用解析完整启动参数，并采用当前宿主命令名称", () => {
+  const apps = [
+    { ...APPS[0]!, id: "first", args: "--first" },
+    { ...APPS[0]!, id: "second", args: "--second" },
+  ];
+  const usage = [
+    {
+      key: "app:" + apps[1]!.target.toLowerCase() + "\u0000--second",
+      kind: "app" as const,
+      target: apps[1]!.target,
+      title: "旧名称",
+      useCount: 1,
+      lastUsedAt: 2,
+    },
+    {
+      key: "command:sol:about",
+      kind: "command" as const,
+      target: "sol:about",
+      title: "sol:about",
+      useCount: 1,
+      lastUsedAt: 1,
+    },
+  ];
+  const outcome = searchColumnar({
+    query: "",
+    apps,
+    files: [],
+    commands: [{ id: "sol:about", name: "关于 Sol", keywords: [], accepts: [] }],
+    usage,
+    capsule: null,
+    limit: 20,
+  });
+  expect(outcome.results[0]!.appId).toBe("second");
+  expect(outcome.results[1]!.title).toBe("关于 Sol");
+});

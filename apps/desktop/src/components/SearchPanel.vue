@@ -1458,6 +1458,7 @@ onBeforeUnmount(() => {
                 :selected-index="selectedIndex"
                 :expanded-groups="expandedGroups"
                 :columns="columns"
+                :query="query"
                 @hover="select($event, true)"
                 @execute="execute"
                 @toggle-group="toggleGroup"

@@ -53,11 +53,19 @@ export type AppMatchKind =
   | "compact"
   | "target";
 
+/** 胜出字段的原始文本；拼音和路径命中不强行高亮名称。 */
+export interface SearchHighlight {
+  field: "title" | "keyword";
+  text: string;
+  kind: AppMatchKind;
+}
+
 /** 应用检索命中项；score 仅供排序，不进入执行参数。 */
 export interface AppSearchHit {
   app: AppEntry;
   kind: AppMatchKind;
   score: number;
+  highlight?: SearchHighlight;
 }
 
 export type ThemeMode = "system" | "light" | "dark";
@@ -230,6 +238,7 @@ export interface CommandDescriptor {
 export interface CommandCandidate {
   command: CommandDescriptor;
   score: number;
+  highlight?: SearchHighlight;
 }
 
 /** 确认执行时传递给命令的完整调用参数，query 保留原文。 */
@@ -322,6 +331,7 @@ export interface SearchResult {
   /** 胜出字段的基础相关度，个性化不改变它。 */
   baseScore: number;
   iconUrl?: string | null;
+  highlight?: SearchHighlight;
 }
 
 export type MaintenanceAction = "rebuild-apps" | "rebuild-files" | "clear-cache";
