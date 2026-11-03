@@ -292,12 +292,35 @@ function observePanel(): void {
   syncWindowSize();
 }
 
-function focusInput(selectAll = true): void {
+let inputSelection: {
+  text: string;
+  start: number;
+  end: number;
+  direction: "forward" | "backward" | "none";
+} | null = null;
+
+function rememberInputSelection(): void {
+  const input = inputElement.value;
+  if (!input) return;
+  inputSelection = {
+    text: input.value,
+    start: input.selectionStart ?? input.value.length,
+    end: input.selectionEnd ?? input.value.length,
+    direction: input.selectionDirection ?? "none",
+  };
+}
+
+function focusInput(): void {
   void nextTick(() => {
-    inputElement.value?.focus();
-    if (selectAll) {
-      inputElement.value?.select();
-    }
+    const input = inputElement.value;
+    if (!input) return;
+    const saved = inputSelection?.text === input.value ? inputSelection : null;
+    input.focus();
+    input.setSelectionRange(
+      saved?.start ?? input.value.length,
+      saved?.end ?? input.value.length,
+      saved?.direction ?? "none",
+    );
   });
 }
 
@@ -532,7 +555,7 @@ function toggleGroup(id: string): void {
       select(first);
     }
     syncWindowSize();
-    focusInput(false);
+    focusInput();
   });
 }
 
@@ -734,7 +757,7 @@ function removeCapsuleItem(index: number): void {
   if (capsuleItems.value.length === 0) {
     capsuleAuto.value = false;
   }
-  focusInput(false);
+  focusInput();
 }
 
 function activateCapsule(index: number): void {
@@ -750,7 +773,7 @@ function activateCapsule(index: number): void {
     }
     query.value = item.text;
   }
-  focusInput(false);
+  focusInput();
 }
 
 function withinAutoPasteWindow(target: ClipboardSnapshot): boolean {
@@ -813,18 +836,19 @@ function armClearTimer(): void {
   const remaining = delay - (Date.now() - lastQueryAt);
   if (remaining <= 0) {
     resetQuery();
-    focusInput(false);
+    focusInput();
     return;
   }
   clearTimer = setTimeout(() => {
     if (props.active && query.value.trim().length > 0) {
       resetQuery();
-      focusInput(false);
+      focusInput();
     }
   }, remaining);
 }
 
 function handleHidden(): void {
+  rememberInputSelection();
   clearClearTimer();
   if (settings.value.clearSearchIdle === "immediate" && query.value.trim().length > 0) {
     resetQuery();
@@ -874,7 +898,7 @@ async function manualPaste(): Promise<void> {
     actionError.value = asHostError(cause).message;
   } finally {
     pasteBusy.value = false;
-    focusInput(false);
+    focusInput();
   }
 }
 
@@ -937,7 +961,7 @@ async function execute(index: number): Promise<void> {
       result.commandId !== "sol:settings" &&
       result.commandId !== "sol:quit"
     ) {
-      focusInput(false);
+      focusInput();
     }
   } catch (cause) {
     const issue = asHostError(cause);
@@ -947,7 +971,7 @@ async function execute(index: number): Promise<void> {
       await loadUsage();
       scheduleSearch();
     }
-    focusInput(false);
+    focusInput();
   } finally {
     executingId.value = null;
   }
@@ -1001,7 +1025,7 @@ function completeQuery(): void {
   const completion = resolveTabCompletion(query.value, completionCandidates.value);
   if (completion) {
     query.value = completion;
-    focusInput(false);
+    focusInput();
   }
 }
 
@@ -1169,7 +1193,7 @@ async function handleDragDrop(event: Event<DragDropEvent>): Promise<void> {
         },
       ];
       capsuleAuto.value = false;
-      focusInput(false);
+      focusInput();
     }
   } catch (cause) {
     actionError.value = asHostError(cause).message;
@@ -1329,6 +1353,11 @@ onBeforeUnmount(() => {
           autocorrect="off"
           autocapitalize="off"
           spellcheck="false"
+          @input="rememberInputSelection"
+          @select="rememberInputSelection"
+          @keyup="rememberInputSelection"
+          @click="rememberInputSelection"
+          @blur="rememberInputSelection"
           @compositionstart="composing = true"
           @compositionend="composing = false"
         />

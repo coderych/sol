@@ -159,6 +159,30 @@ afterEach(() => {
 });
 
 describe("search panel debounce", () => {
+  it("restores text and a backward selection when the window is shown again", async () => {
+    await input("Chrome Canary");
+    const field = root.querySelector("input")!;
+    field.setSelectionRange(2, 8, "backward");
+    field.dispatchEvent(new Event("select", { bubbles: true }));
+    mocks.listeners.get("window:hidden")!(undefined);
+    field.blur();
+    mocks.listeners.get("window:shown")!(undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(field.value).toBe("Chrome Canary");
+    expect([field.selectionStart, field.selectionEnd, field.selectionDirection]).toEqual([
+      2,
+      8,
+      "backward",
+    ]);
+  });
+
+  it("places the caret at the end for new programmatic input without a saved selection", async () => {
+    mocks.listeners.get("quick:search")!("Chrome");
+    await vi.advanceTimersByTimeAsync(0);
+    const field = root.querySelector("input")!;
+    expect([field.selectionStart, field.selectionEnd]).toEqual([6, 6]);
+  });
+
   it("keeps system notifications out of the search panel", async () => {
     expect(mocks.listeners.has("plugin:toast")).toBe(false);
     expect(root.querySelector('[role="status"]')).toBeNull();
