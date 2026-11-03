@@ -293,7 +293,7 @@ onBeforeUnmount(() => {
       @mousedown.prevent
     >
       <ScrollArea type="auto" :style="{ height: `${optionsHeight}px` }">
-        <div :id="optionsId" class="py-2 pl-2 pr-1" role="listbox" data-slot="quick-action-options">
+        <div :id="optionsId" class="p-2" role="listbox" data-slot="quick-action-options">
           <button
             v-for="(option, index) in options"
             :key="`${option.kind}:${option.target ?? ''}`"
@@ -301,7 +301,11 @@ onBeforeUnmount(() => {
             role="option"
             :id="`${optionsId}-${index}`"
             :aria-selected="index === selectedIndex"
-            :class="index === selectedIndex ? 'bg-accent' : ''"
+            :class="
+              index === selectedIndex
+                ? 'bg-[var(--result-selected-background)] text-foreground'
+                : ''
+            "
             class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-hover-background focus-visible:bg-muted"
             @click="choose(option)"
           >

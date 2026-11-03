@@ -185,7 +185,7 @@ defineExpose({ focusSearch });
         :size="20"
         :alt="name"
       />
-      <span class="max-w-40 truncate text-[15px] font-semibold" :title="name">{{ name }}</span>
+      <span class="max-w-40 truncate text-sm font-medium" :title="name">{{ name }}</span>
       <span
         v-if="contextLabel"
         class="max-w-32 truncate text-xs text-muted-foreground"
@@ -242,7 +242,7 @@ defineExpose({ focusSearch });
         "
         @keydown.enter="changeSubInput($event, true)"
         type="text"
-        class="sol-header-search h-9 w-full rounded-md px-1 text-xs outline-none placeholder:text-muted-foreground"
+        class="sol-header-search h-9 w-full rounded-md px-1 text-sm outline-none placeholder:text-muted-foreground"
         :placeholder="context.subInput.placeholder"
         :aria-label="context.subInput.placeholder"
         spellcheck="false"

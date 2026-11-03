@@ -233,11 +233,11 @@
   clip-path: polygon(0 0, 100% 0, calc(100% - 9px) 100%, 0 100%);
 }
 
-/* 胶囊软填充；当前页面未使用该 class。 */
+/* 输入胶囊按专用令牌软填充，不影响实色面板。 */
 .sol-chip {
   background-color: var(--chip);
-  border: var(--border-width) solid var(--chip-edge);
-  border-radius: 7px;
+  border: var(--border-width) dashed var(--chip-edge);
+  border-radius: 12px;
   transition: background-color 100ms ease;
 }
 

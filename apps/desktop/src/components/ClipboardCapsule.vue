@@ -3,7 +3,6 @@ import { FileText, X } from "@lucide/vue";
 import type { CapsuleItem } from "@sol/core";
 import EntityIcon from "@/components/EntityIcon.vue";
 import { useI18n } from "@/composables/use-i18n";
-import { isImagePath } from "@/lib/file-kind";
 
 const props = defineProps<{ items: CapsuleItem[] }>();
 const emit = defineEmits<{ remove: [index: number]; activate: [index: number] }>();
@@ -32,15 +31,6 @@ function detail(item: CapsuleItem): string {
   }
   return item.paths.join("\n");
 }
-
-function imageFile(item: CapsuleItem): boolean {
-  return (
-    item.kind === "files" &&
-    item.paths.length > 0 &&
-    Boolean(item.tokens[0]) &&
-    isImagePath(item.paths[0] ?? "")
-  );
-}
 </script>
 
 <template>
@@ -48,7 +38,7 @@ function imageFile(item: CapsuleItem): boolean {
     <div
       v-for="(item, index) in props.items"
       :key="item.kind + item.id"
-      class="flex h-9 max-w-[180px] shrink-0 items-center overflow-hidden rounded-xl border-[1px] border-dashed border-border bg-background text-xs"
+      class="sol-chip flex h-9 max-w-[180px] shrink-0 items-center gap-1 overflow-hidden text-xs"
       :title="detail(item)"
     >
       <button
@@ -67,11 +57,10 @@ function imageFile(item: CapsuleItem): boolean {
         />
         <EntityIcon
           v-else-if="item.kind === 'files'"
-          :kind="imageFile(item) ? 'image-file' : 'file'"
-          :class="imageFile(item) ? 'rounded-lg' : ''"
+          kind="file"
           :path="item.paths[0]"
           :token="item.tokens[0]"
-          :size="imageFile(item) ? 28 : 16"
+          :size="16"
         />
         <FileText
           v-else
@@ -88,7 +77,7 @@ function imageFile(item: CapsuleItem): boolean {
       </button>
       <button
         type="button"
-        class="sol-icon-button ml-1 mr-0.5 size-5 shrink-0 rounded-full"
+        class="sol-icon-button mr-0.5 size-5 shrink-0 rounded-full"
         :aria-label="t('search.removeItem')"
         @click="emit('remove', index)"
       >
