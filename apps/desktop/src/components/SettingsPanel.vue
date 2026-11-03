@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { DEFAULT_SETTINGS, type HostSettingsSnapshot, type SolSettings } from "@sol/core";
 import { Button, ScrollArea } from "@sol/ui";
 import type { UnlistenFn } from "@tauri-apps/api/event";
+import { registerHeaderContext, type HeaderContext } from "@/lib/header-context";
 import AppHeader from "@/components/AppHeader.vue";
 import GeneralSettings from "@/components/settings/GeneralSettings.vue";
 import ShortcutSettings from "@/components/settings/ShortcutSettings.vue";
@@ -46,6 +47,44 @@ watch(
   { immediate: true },
 );
 const navSearch = ref("");
+const headerContext = computed<HeaderContext>(() => ({
+  name: t("nav.settingsTitle"),
+  iconUrl: "/app-icon.png",
+  presentation: props.detached ? "detached" : "embedded",
+  subInput: { value: navSearch.value, placeholder: t("settings.search") },
+  actions: [
+    ...(props.detached
+      ? [
+          { id: "reload", label: t("more.reload"), group: "context" as const, icon: "reload" },
+          { id: "attach", label: t("more.close"), group: "window" as const, icon: "close" },
+        ]
+      : [
+          { id: "separate", label: t("more.separate"), group: "window" as const, icon: "separate" },
+        ]),
+    { id: "hide", label: t("more.hide"), group: "window", icon: "hide" },
+    { id: "about", label: t("more.about"), group: "app", icon: "about" },
+    { id: "quit", label: t("more.quit"), group: "app", icon: "quit" },
+  ],
+}));
+registerHeaderContext({
+  context: headerContext,
+  action: handleHeaderAction,
+  subInput: (value) => {
+    navSearch.value = value;
+  },
+});
+function handleHeaderAction(id: string): void {
+  if (id === "back") handleBack();
+  else if (id === "separate") openSeparate();
+  else if (id === "attach") void attachToMain();
+  else if (id === "reload") void reload();
+  else if (id === "about") openAbout();
+  else if (id === "quit") void host.appQuit();
+  else if (id === "hide")
+    void (props.detached ? host.windowControl("settings", "close") : host.windowHide());
+  else if (id.startsWith("window:"))
+    handleWindowAction(id.slice(7) as "close" | "minimize" | "maximize");
+}
 const baseRevision = ref(0);
 const saving = ref(false);
 const conflict = ref(false);
@@ -433,22 +472,7 @@ onBeforeUnmount(() => {
     <section
       class="sol-surface settings-panel flex min-h-0 w-full flex-col overflow-hidden rounded-xl"
     >
-      <AppHeader
-        ref="header"
-        v-model:search="navSearch"
-        :detached="detached"
-        :name="t('nav.settingsTitle')"
-        :search-placeholder="t('settings.search')"
-        :tabs="[{ id: 'settings', label: t('nav.settingsTitle') }]"
-        active-tab="settings"
-        @back="handleBack"
-        @about="openAbout"
-        @separate="openSeparate"
-        @attach="attachToMain"
-        @hide="host.windowHide()"
-        @reload="reload"
-        @window-action="handleWindowAction"
-      />
+      <AppHeader ref="header" />
 
       <div class="flex min-h-0 flex-1">
         <aside class="w-44 shrink-0 border-r border-border">

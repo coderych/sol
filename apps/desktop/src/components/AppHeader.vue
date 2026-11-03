@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import {
@@ -21,59 +21,65 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@sol/ui";
+import { useHeaderContext, type HeaderContext } from "@/lib/header-context";
 import EntityIcon from "@/components/EntityIcon.vue";
 import { useI18n } from "@/composables/use-i18n";
 import { host } from "@/lib/host";
 import windowControls from "@/assets/window-controls.svg?no-inline";
 
-const props = withDefaults(
-  defineProps<{
-    detached?: boolean;
-    name: string;
-    nameTitle?: string;
-    contextLabel?: string;
-    nativeMenu?: boolean;
-    searchPlaceholder?: string;
-    showSearch?: boolean;
-    tabs?: Array<{ id: string; label: string }>;
-    activeTab?: string;
-    appActions?: boolean;
-    canSeparate?: boolean;
-    detachedCloseMode?: "attach" | "close";
-    detachedCloseLabel?: string;
-    iconUrl?: string | null;
-    surface?: "card" | "background";
-  }>(),
-  {
-    detached: false,
-    searchPlaceholder: "",
-    showSearch: true,
-    tabs: () => [],
-    activeTab: "",
-    appActions: true,
-    canSeparate: true,
-    detachedCloseMode: "attach",
-    detachedCloseLabel: "",
-    iconUrl: null,
-    surface: "card",
+const props = defineProps<{ context?: HeaderContext }>();
+const emit = defineEmits<{ action: [id: string]; subInput: [value: string, submit: boolean] }>();
+const controller = useHeaderContext();
+const context = computed(() => props.context ?? controller!.context.value);
+const detached = computed(() => context.value.presentation === "detached");
+const name = computed(() => context.value.name);
+const iconUrl = computed(() => context.value.iconUrl);
+const contextLabel = computed(() => context.value.contextLabel);
+const menuGroups = computed(() =>
+  ["window", "context", "app"]
+    .map((group) => ({
+      group,
+      actions: context.value.actions.filter((action) => action.group === group),
+    }))
+    .filter((group) => group.actions.length > 0),
+);
+const icons: Record<string, unknown> = {
+  hide: EyeOff,
+  about: Info,
+  quit: LogOut,
+  separate: PanelRightOpen,
+  reload: RotateCcw,
+  close: X,
+};
+const composing = ref(false);
+let lastSubInputValue = context.value.subInput?.value ?? "";
+watch(
+  () => context.value.subInput?.value,
+  (value) => {
+    lastSubInputValue = value ?? "";
   },
 );
+function action(id: string): void {
+  controller?.action(id);
+  emit("action", id);
+}
+function changeSubInput(event: Event, submit = false): void {
+  if (
+    composing.value ||
+    (event as KeyboardEvent).isComposing ||
+    (event as KeyboardEvent).keyCode === 229
+  )
+    return;
+  const value = (event.target as HTMLInputElement).value;
+  if (submit) {
+    event.preventDefault();
+    if ((event as KeyboardEvent).repeat) return;
+  } else if (lastSubInputValue === value) return;
+  lastSubInputValue = value;
+  controller?.subInput(value, submit);
+  emit("subInput", value, submit);
+}
 
-const emit = defineEmits<{
-  back: [];
-  separate: [];
-  attach: [];
-  close: [];
-  hide: [];
-  reload: [];
-  tab: [id: string];
-  about: [];
-  "window-action": [action: "close" | "minimize" | "maximize"];
-  "menu-open": [open: boolean];
-  menu: [anchor: { x: number; y: number }];
-}>();
-
-const search = defineModel<string>("search", { default: "" });
 const { t } = useI18n();
 const moreOpen = ref(false);
 const searchInput = ref<HTMLInputElement | null>(null);
@@ -95,7 +101,7 @@ function syncCapsuleWidths(): void {
   }
 }
 
-watch([() => props.name, () => props.tabs], () => void nextTick(syncCapsuleWidths), { deep: true });
+watch([name, contextLabel], () => void nextTick(syncCapsuleWidths), { deep: true });
 
 onMounted(async () => {
   leftObserver = new ResizeObserver(syncCapsuleWidths);
@@ -107,7 +113,7 @@ onMounted(async () => {
     capsuleObserver.observe(capsule.value);
   }
   syncCapsuleWidths();
-  if (props.detached) {
+  if (detached.value) {
     const window = getCurrentWindow();
     const syncMaximized = async (): Promise<void> => {
       maximized.value = await window.isMaximized().catch(() => false);
@@ -127,13 +133,7 @@ function setMoreOpen(open: boolean): void {
   moreOpen.value = open;
 }
 
-function showNativeMenu(event: MouseEvent): void {
-  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
-  emit("menu", { x: rect.left, y: rect.bottom });
-}
-
 watch(moreOpen, (open) => {
-  emit("menu-open", open);
   void host.windowSetBlurSuppressed(open).catch(() => undefined);
 });
 
@@ -148,13 +148,9 @@ onBeforeUnmount(() => {
 });
 
 function focusSearch(): void {
-  if (props.showSearch) {
+  if (context.value.subInput) {
     searchInput.value?.focus();
   }
-}
-
-function quit(): void {
-  void host.appQuit().catch(() => undefined);
 }
 
 function togglePinned(): void {
@@ -179,9 +175,8 @@ defineExpose({ focusSearch });
 
 <template>
   <header
-    class="flex h-[var(--header-height)] min-w-0 shrink-0 items-center gap-2 overflow-hidden border-b-[1px] border-border px-3"
-    :class="surface === 'background' ? 'bg-background' : 'bg-card'"
-    data-tauri-drag-region="deep"
+    class="bg-card flex h-[var(--header-height)] min-w-0 shrink-0 items-center gap-2 overflow-hidden border-b-[1px] border-border px-3"
+    data-tauri-drag-region
   >
     <div v-if="detached" class="flex min-w-0 items-center gap-2 px-1">
       <EntityIcon
@@ -190,9 +185,7 @@ defineExpose({ focusSearch });
         :size="20"
         :alt="name"
       />
-      <span class="max-w-40 truncate text-sm font-medium" :title="nameTitle ?? name">{{
-        name
-      }}</span>
+      <span class="max-w-40 truncate text-sm font-medium" :title="name">{{ name }}</span>
       <span
         v-if="contextLabel"
         class="max-w-32 truncate text-xs text-muted-foreground"
@@ -212,15 +205,13 @@ defineExpose({ focusSearch });
           :size="20"
           :alt="name"
         />
-        <span
-          class="max-w-40 truncate text-[15px] font-semibold tracking-tight"
-          :title="nameTitle ?? name"
-          >{{ name }}</span
-        >
+        <span class="max-w-40 truncate text-[15px] font-semibold tracking-tight" :title="name">{{
+          name
+        }}</span>
       </div>
       <div
         class="flex min-w-0 shrink-0 items-stretch pr-1"
-        :style="tabs.length ? { minWidth: `${rightMinWidth}px` } : undefined"
+        :style="contextLabel && rightMinWidth > 0 ? { minWidth: `${rightMinWidth}px` } : undefined"
       >
         <span
           v-if="contextLabel"
@@ -229,39 +220,31 @@ defineExpose({ focusSearch });
           >{{ contextLabel }}</span
         >
         <button
-          v-for="tab in tabs"
-          :key="tab.id"
-          type="button"
-          class="flex flex-1 items-center justify-center gap-1 px-2.5 text-sm transition-colors"
-          :class="
-            tab.id === activeTab
-              ? 'font-medium text-foreground'
-              : 'text-muted-foreground hover:bg-hover-background hover:text-foreground'
-          "
-          :aria-current="tab.id === activeTab ? 'page' : undefined"
-          @click="tab.id !== activeTab && emit('tab', tab.id)"
-        >
-          {{ tab.label }}
-        </button>
-        <button
           type="button"
           class="sol-icon-button size-6 shrink-0 self-center rounded-full"
           :aria-label="t('header.closeContext')"
-          @click="emit('back')"
+          @click="action('back')"
         >
           <X class="size-3.5" />
         </button>
       </div>
     </div>
 
-    <div v-if="showSearch" class="min-w-0 flex-1">
+    <div v-if="context.subInput" class="min-w-0 flex-1">
       <input
         ref="searchInput"
-        v-model="search"
+        :value="context.subInput.value"
+        @input="changeSubInput"
+        @compositionstart="composing = true"
+        @compositionend="
+          composing = false;
+          changeSubInput($event);
+        "
+        @keydown.enter="changeSubInput($event, true)"
         type="text"
         class="sol-header-search h-9 w-full rounded-md px-1 text-sm outline-none placeholder:text-muted-foreground"
-        :placeholder="searchPlaceholder"
-        :aria-label="searchPlaceholder"
+        :placeholder="context.subInput.placeholder"
+        :aria-label="context.subInput.placeholder"
         spellcheck="false"
         autocomplete="off"
       />
@@ -281,16 +264,7 @@ defineExpose({ focusSearch });
       <component :is="pinned ? PinOff : Pin" class="size-4" aria-hidden="true" />
     </button>
 
-    <button
-      v-if="nativeMenu"
-      type="button"
-      class="sol-icon-button size-7 shrink-0 rounded-md"
-      :aria-label="t('more.menu')"
-      @click="showNativeMenu"
-    >
-      <MoreHorizontal class="size-4" />
-    </button>
-    <DropdownMenu v-else v-model:open="moreOpen" @update:open="setMoreOpen">
+    <DropdownMenu v-model:open="moreOpen" @update:open="setMoreOpen">
       <DropdownMenuTrigger as-child>
         <button
           type="button"
@@ -301,44 +275,26 @@ defineExpose({ focusSearch });
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" class="w-48 p-1">
-        <DropdownMenuLabel class="px-2 py-1 text-[11px] text-muted-foreground">
-          {{ t("more.groupWindow") }}
-        </DropdownMenuLabel>
-        <template v-if="detached">
-          <DropdownMenuItem class="gap-2 text-sm" @select="emit('reload')">
-            <RotateCcw class="size-3.5 text-muted-foreground" aria-hidden="true" />
-            {{ t("more.reload") }}
-          </DropdownMenuItem>
+        <template v-for="(group, index) in menuGroups" :key="group.group">
+          <DropdownMenuSeparator v-if="index > 0" />
+          <DropdownMenuLabel class="px-2 py-1 text-[11px] text-muted-foreground">{{
+            t("more.group" + group.group.charAt(0).toUpperCase() + group.group.slice(1))
+          }}</DropdownMenuLabel>
           <DropdownMenuItem
+            v-for="item in group.actions"
+            :key="item.id"
             class="gap-2 text-sm"
-            @select="detachedCloseMode === 'close' ? emit('close') : emit('attach')"
+            @select="action(item.id)"
           >
-            <X class="size-3.5 text-muted-foreground" aria-hidden="true" />
-            {{ detachedCloseLabel || t("more.close") }}
+            <component
+              :is="icons[item.icon ?? '']"
+              v-if="item.icon && icons[item.icon]"
+              class="size-3.5 text-muted-foreground"
+              aria-hidden="true"
+            />
+            {{ item.label }}
           </DropdownMenuItem>
         </template>
-        <template v-else>
-          <DropdownMenuItem v-if="canSeparate" class="gap-2 text-sm" @select="emit('separate')">
-            <PanelRightOpen class="size-3.5 text-muted-foreground" aria-hidden="true" />
-            {{ t("more.separate") }}
-          </DropdownMenuItem>
-          <DropdownMenuItem class="gap-2 text-sm" @select="emit('hide')">
-            <EyeOff class="size-3.5 text-muted-foreground" aria-hidden="true" />
-            {{ t("more.hide") }}
-          </DropdownMenuItem>
-        </template>
-        <DropdownMenuSeparator v-if="appActions" />
-        <DropdownMenuLabel v-if="appActions" class="px-2 py-1 text-[11px] text-muted-foreground">
-          {{ t("more.groupApp") }}
-        </DropdownMenuLabel>
-        <DropdownMenuItem v-if="appActions" class="gap-2 text-sm" @select="emit('about')">
-          <Info class="size-3.5 text-muted-foreground" aria-hidden="true" />
-          {{ t("more.about") }}
-        </DropdownMenuItem>
-        <DropdownMenuItem v-if="appActions" class="gap-2 text-sm" @select="quit">
-          <LogOut class="size-3.5 text-muted-foreground" aria-hidden="true" />
-          {{ t("more.quit") }}
-        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
 
@@ -347,7 +303,7 @@ defineExpose({ focusSearch });
         type="button"
         class="sol-traffic-light bg-[#28c840]"
         :aria-label="t(maximized ? 'window.restore' : 'window.maximize')"
-        @click="emit('window-action', 'maximize')"
+        @click="action('window:maximize')"
       >
         <svg class="size-3" viewBox="0 0 85.4 85.4" aria-hidden="true">
           <use :href="`${windowControls}#${maximized ? 'restore' : 'maximize'}`" />
@@ -357,7 +313,7 @@ defineExpose({ focusSearch });
         type="button"
         class="sol-traffic-light bg-[#febc2e]"
         :aria-label="t('window.minimize')"
-        @click="emit('window-action', 'minimize')"
+        @click="action('window:minimize')"
       >
         <svg class="size-3" viewBox="0 0 85.4 85.4" aria-hidden="true">
           <use :href="`${windowControls}#minimize`" />
@@ -367,7 +323,7 @@ defineExpose({ focusSearch });
         type="button"
         class="sol-traffic-light bg-[#ff5f57]"
         :aria-label="t('window.close')"
-        @click="emit('window-action', 'close')"
+        @click="action('window:close')"
       >
         <svg class="size-3" viewBox="0 0 85.4 85.4" aria-hidden="true">
           <use :href="`${windowControls}#close`" />

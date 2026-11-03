@@ -44,12 +44,16 @@ vi.mock("@/composables/use-settings", async () => {
     }),
   };
 });
-vi.mock("@/components/AppHeader.vue", () => ({
-  default: {
-    methods: { focusSearch() {} },
-    template: `<div><button data-separate @click="$emit('separate')"/><button data-attach @click="$emit('attach')"/><button data-close @click="$emit('window-action', 'close')"/></div>`,
-  },
-}));
+vi.mock("@/components/AppHeader.vue", async () => {
+  const { useHeaderContext } = await import("../header-context.js");
+  return {
+    default: {
+      setup: () => ({ controller: useHeaderContext() }),
+      methods: { focusSearch() {} },
+      template: `<div><input data-header-search :value="controller.context.value.subInput.value" @input="controller.subInput($event.target.value, false)"/><button data-separate @click="controller.action('separate')"/><button data-attach @click="controller.action('attach')"/><button data-close @click="controller.action('window:close')"/></div>`,
+    },
+  };
+});
 vi.mock("@/components/settings/GeneralSettings.vue", () => ({ default: { render: () => null } }));
 vi.mock("@/components/settings/ShortcutSettings.vue", () => ({
   default: {
