@@ -269,10 +269,10 @@ function syncWindowSize(): void {
   }
   const rect = element.getBoundingClientRect();
   if (rect.width > 0) {
-    panelWidth.value = Math.ceil(rect.width);
+    panelWidth.value = element.clientWidth;
   }
   const measured = Math.ceil(rect.height);
-  const expected = 57 + (expanded.value ? resultsHeight.value : 0);
+  const expected = 58 + (expanded.value ? resultsHeight.value + 1 : 0);
   const height = Math.max(measured, expected);
   if (height <= 0 || Math.abs(height - appliedHeight) < 1) {
     return;
@@ -1332,14 +1332,21 @@ onBeforeUnmount(() => {
   <div class="flex h-full w-full items-start justify-center" data-tauri-drag-region>
     <section
       ref="panel"
-      class="sol-surface w-full overflow-hidden"
-      :class="[
-        expanded || capsuleItems.length > 0 ? 'rounded-[14px]' : 'rounded-[28px]',
-        settings.animationsEnabled ? 'transition-[border-radius] duration-150' : 'transition-none',
-      ]"
+      class="sol-surface sol-search-surface w-full overflow-hidden"
+      :data-expanded="expanded"
+      :class="
+        settings.animationsEnabled
+          ? 'transition-[border-radius] duration-150 ease-out'
+          : 'transition-none'
+      "
     >
-      <div class="flex h-14 items-center gap-3 pl-5 pr-4" data-tauri-drag-region="deep">
-        <Search class="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+      <div
+        class="flex h-[var(--search-height)] items-center gap-3 pl-5 pr-4"
+        data-tauri-drag-region="deep"
+      >
+        <span class="sol-search-icon shrink-0" :data-expanded="expanded" aria-hidden="true">
+          <Search class="size-5 shrink-0 text-muted-foreground" />
+        </span>
         <div
           v-if="capsuleItems.length"
           class="flex max-w-[38%] shrink-0 items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
@@ -1401,6 +1408,11 @@ onBeforeUnmount(() => {
           role="listbox"
           :aria-label="t('search.results')"
           class="overflow-hidden"
+          :class="
+            settings.animationsEnabled
+              ? 'transition-[height] duration-150 ease-out'
+              : 'transition-none'
+          "
           :style="{ height: `${resultsHeight}px` }"
         >
           <ScrollArea class="sol-results-scroll h-full" type="auto">

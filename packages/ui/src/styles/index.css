@@ -185,6 +185,43 @@
   border: var(--surface-border-width, 1px) solid var(--border);
 }
 
+.sol-search-surface {
+  border-radius: var(--search-radius-full);
+}
+
+.sol-search-surface[data-expanded="true"] {
+  border-radius: var(--search-radius-expand);
+}
+
+.sol-search-surface::after {
+  content: "";
+  position: absolute;
+  inset: var(--inner-stroke-offset);
+  border: 1px solid var(--inner-stroke);
+  border-radius: calc(var(--search-radius-full) - var(--inner-stroke-offset));
+  pointer-events: none;
+}
+
+.sol-search-surface[data-expanded="true"]::after {
+  border-radius: calc(var(--search-radius-expand) - var(--inner-stroke-offset));
+}
+
+.sol-search-icon {
+  display: inline-flex;
+  width: 20px;
+  overflow: hidden;
+  transition:
+    width 150ms ease-out,
+    opacity 150ms ease-out,
+    margin-right 150ms ease-out;
+}
+
+.sol-search-icon[data-expanded="true"] {
+  width: 0;
+  opacity: 0;
+  margin-right: -12px;
+}
+
 .settings-panel {
   --surface-border-width: 1px;
 }

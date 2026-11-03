@@ -46,7 +46,7 @@ function flatIndex(id: string, groupId: string): number {
       :aria-label="groupLabel(group.id)"
     >
       <div
-        class="flex items-center justify-between px-2 py-1"
+        class="flex h-7 items-center justify-between"
         @contextmenu.prevent="$emit('groupContextmenu', group.id, $event)"
       >
         <p
@@ -71,7 +71,7 @@ function flatIndex(id: string, groupId: string): number {
         </button>
       </div>
       <div
-        class="grid w-full min-w-0 gap-2 px-2 pb-1"
+        class="grid w-full min-w-0 gap-2"
         :style="{ gridTemplateColumns: `repeat(${props.columns}, minmax(0, 1fr))` }"
         role="group"
         :aria-label="groupLabel(group.id)"
