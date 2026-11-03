@@ -24,7 +24,7 @@ type SectionId = "general" | "shortcuts" | "about";
 const props = defineProps<{
   active: boolean;
   detached: boolean;
-  initialSection?: "general" | "shortcuts" | "about";
+  sectionRequest?: { section: SectionId };
 }>();
 const emit = defineEmits<{ back: [] }>();
 const { t, setLanguage } = useI18n();
@@ -36,16 +36,17 @@ function copySettings(value: SolSettings): SolSettings {
 
 const draft = reactive<SolSettings>(copySettings(DEFAULT_SETTINGS));
 const section = ref<SectionId>("general");
+const navSearch = ref("");
 watch(
-  () => props.initialSection,
+  () => props.sectionRequest,
   (next) => {
     if (next) {
-      section.value = next;
+      navSearch.value = "";
+      section.value = next.section;
     }
   },
   { immediate: true },
 );
-const navSearch = ref("");
 const headerContext = computed<HeaderContext>(() => ({
   name: t("nav.settingsTitle"),
   iconUrl: "/app-icon.png",

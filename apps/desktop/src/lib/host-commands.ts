@@ -5,6 +5,20 @@ export type Translate = (key: string, params?: Record<string, string | number>) 
 /** 宿主内置命令的稳定元数据；搜索与快捷中心共用同一份定义。 */
 export function hostCommandDescriptors(t: Translate): CommandDescriptor[] {
   return [
+    ...[
+      ["sol:show", "command.show", "显示 Sol", "show Sol"],
+      ["sol:quick-center", "shortcuts.quickCenter", "快捷中心", "quick center"],
+      ["sol:toggle-top", "general.alwaysOnTop", "置顶", "always on top"],
+      ["sol:toggle-autostart", "general.autostart", "自启", "autostart"],
+      ["sol:config", "command.config", "配置目录", "configuration folder"],
+      ["sol:logs", "command.logs", "日志", "logs"],
+      ["sol:about", "more.about", "关于", "about"],
+    ].map(([id, label, zh, en]) => ({
+      id: id!,
+      name: t(label!),
+      keywords: [zh!, en!],
+      accepts: [],
+    })),
     {
       id: "sol:settings",
       name: t("search.settings"),

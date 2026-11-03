@@ -440,6 +440,7 @@ pub fn handle_window_event<R: tauri::Runtime>(window: &Window<R>, event: &Window
             app.state::<AppState>()
                 .settings_detached
                 .store(false, Ordering::SeqCst);
+            let _ = app.emit("settings:window-state", ());
             crate::hotkey::resume(&app);
         }
         WindowEvent::Focused(false) if matches!(window.label(), MAIN_LABEL | SETTINGS_LABEL) => {
@@ -495,6 +496,7 @@ fn open_settings<R: tauri::Runtime>(app: &AppHandle<R>) -> HostResult<()> {
         created?
     };
     let was_detached = state.settings_detached.swap(true, Ordering::SeqCst);
+    let _ = app.emit("settings:window-state", ());
     state.blur_suppressed.store(false, Ordering::SeqCst);
     let _ = window.unminimize();
     ensure_transparent(&window);
@@ -521,6 +523,43 @@ pub fn show_settings<R: tauri::Runtime>(app: &AppHandle<R>) -> HostResult<()> {
                 HostError::with_detail(WINDOW_FAILED, "无法打开设置", error.to_string())
             })
     }
+}
+
+pub fn show_settings_section(app: &AppHandle, section: &str) -> HostResult<()> {
+    let target = if app
+        .state::<AppState>()
+        .settings_detached
+        .load(Ordering::SeqCst)
+    {
+        SETTINGS_LABEL
+    } else {
+        MAIN_LABEL
+    };
+    *app.state::<AppState>()
+        .settings_section
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = Some((target.into(), section.into()));
+    show_settings(app)?;
+    app.emit_to(target, "nav:settings-section", section)
+        .map_err(|error| HostError::with_detail(WINDOW_FAILED, "无法打开设置栏目", error))
+}
+
+#[tauri::command]
+pub fn settings_section_get(
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+) -> Option<String> {
+    let mut section = state
+        .settings_section
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if section
+        .as_ref()
+        .is_some_and(|(target, _)| target == window.label())
+    {
+        return section.take().map(|(_, section)| section);
+    }
+    None
 }
 
 pub fn toggle_detached_settings<R: tauri::Runtime>(app: &AppHandle<R>) -> HostResult<()> {
@@ -645,6 +684,7 @@ fn control_window<R: tauri::Runtime>(
                 .settings_detached
                 .store(false, Ordering::SeqCst);
             crate::hotkey::resume(app);
+            let _ = app.emit("settings:window-state", ());
             show_main(app);
             let _ = app.emit_to(MAIN_LABEL, "nav:settings", ());
         }

@@ -12,6 +12,7 @@ fn main() {
             "settings_get",
             "settings_transfer",
             "settings_transfer_get",
+            "settings_section_get",
             "settings_save",
             "settings_reset",
             "hotkey_status",

@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   showSettings: vi.fn().mockResolvedValue(undefined),
   hide: vi.fn().mockResolvedValue(undefined),
   visible: true,
+  section: null as "shortcuts" | "about" | null,
   listeners: new Map<string, (payload?: any) => void>(),
 }));
 
@@ -18,6 +19,7 @@ vi.mock("@tauri-apps/api/window", () => ({
 
 vi.mock("@/lib/host", () => ({
   host: {
+    settingsSectionGet: async () => mocks.section,
     windowShowSettings: mocks.showSettings,
     windowHide: mocks.hide,
   },
@@ -40,8 +42,9 @@ vi.mock("@/components/SearchPanel.vue", () => ({
 }));
 vi.mock("@/components/SettingsPanel.vue", () => ({
   default: {
-    props: ["detached"],
-    template: '<div data-settings-panel :data-detached="detached" />',
+    props: ["detached", "sectionRequest"],
+    template:
+      '<div data-settings-panel :data-detached="detached" :data-section="sectionRequest?.section" />',
   },
 }));
 let app: App | undefined;
@@ -55,6 +58,37 @@ afterEach(() => {
   delete (window as any).__SOL_WINDOW__;
   window.location.hash = "";
   mocks.visible = true;
+  mocks.section = null;
+});
+
+it("opens the requested tray section and allows repeating the same request", async () => {
+  root = document.createElement("div");
+  document.body.append(root);
+  app = createApp(SolApp);
+  app.mount(root);
+  await vi.waitFor(() => expect(mocks.listeners.has("nav:settings-section")).toBe(true));
+  for (const section of ["shortcuts", "about", "shortcuts"]) {
+    mocks.listeners.get("nav:settings-section")!(section);
+    await vi.waitFor(() =>
+      expect(root!.querySelector("[data-settings-panel]")?.getAttribute("data-section")).toBe(
+        section,
+      ),
+    );
+  }
+});
+
+it("consumes the pending section when a detached window has not registered listeners yet", async () => {
+  window.location.hash = "#view=settings&detached=1";
+  mocks.section = "about";
+  root = document.createElement("div");
+  document.body.append(root);
+  app = createApp(SolApp);
+  app.mount(root);
+  await vi.waitFor(() =>
+    expect(root!.querySelector("[data-settings-panel]")?.getAttribute("data-section")).toBe(
+      "about",
+    ),
+  );
 });
 
 it("renders detached settings without mounting a launcher", async () => {

@@ -5,12 +5,15 @@ type Dictionary = Record<string, string>;
 
 const zh: Dictionary = {
   "app.name": "Sol",
+  "command.show": "显示 Sol",
+  "command.config": "配置目录",
+  "command.logs": "日志",
   "search.placeholder": "搜索应用、设置或命令",
   "search.aria": "搜索应用",
   "search.indexing": "正在索引应用…",
   "search.loading": "搜索中…",
   "search.empty.title": "未找到匹配结果",
-  "search.empty.hint": "尝试其他关键词，或检查插件是否启用",
+  "search.empty.hint": "尝试其他关键词，或在设置中检查索引与扫描目录",
   "search.error": "搜索失败",
   "search.retry": "重试",
   "search.reindex": "重建索引",
@@ -306,12 +309,15 @@ const zh: Dictionary = {
 
 const en: Dictionary = {
   "app.name": "Sol",
+  "command.show": "Show Sol",
+  "command.config": "Configuration Folder",
+  "command.logs": "Logs",
   "search.placeholder": "Search apps, settings or commands",
   "search.aria": "Search apps",
   "search.indexing": "Indexing applications…",
   "search.loading": "Searching…",
   "search.empty.title": "No matching results",
-  "search.empty.hint": "Try another keyword, or check whether plugins are enabled",
+  "search.empty.hint": "Try another keyword, or check indexes and scan folders in Settings",
   "search.error": "Search failed",
   "search.retry": "Retry",
   "search.reindex": "Rebuild index",

@@ -59,6 +59,8 @@ export const host = {
   pickDirectory: (title?: string) => invoke<string | null>("pick_directory", { title }),
   performanceMetrics: () => invoke<PerformanceMetrics>("performance_metrics"),
 
+  settingsSectionGet: () =>
+    invoke<"general" | "shortcuts" | "about" | null>("settings_section_get"),
   settingsGet: () => invoke<HostSettingsSnapshot>("settings_get"),
   settingsTransfer: (target: "main" | "settings", view: SettingsViewState) =>
     invoke<void>("settings_transfer", { target, view }),

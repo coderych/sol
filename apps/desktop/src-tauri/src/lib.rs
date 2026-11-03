@@ -1,3 +1,4 @@
+mod actions;
 mod apps;
 mod clipboard;
 mod commands;
@@ -11,6 +12,7 @@ mod paths;
 mod platform;
 mod quick_actions;
 mod settings;
+mod settings_service;
 mod state;
 mod tray;
 mod usage;
@@ -98,14 +100,14 @@ pub fn run() {
                     .unwrap_or_else(|error| error.into_inner());
                 settings.value.log_level.clone()
             };
-            commands::apply_log_level(&log_level);
+            settings_service::apply_log_level(&log_level);
             hotkey::setup(&handle);
             quick_actions::setup(&handle);
             tray::setup(&handle)?;
             apps::start_monitor(&handle);
             files::start_monitor(&handle);
             clipboard::start_monitor(handle.clone(), sequence);
-            commands::reconcile_autostart(&handle);
+            settings_service::reconcile_autostart(&handle);
             let cold_start = started.elapsed().as_millis() as u64;
             app.state::<AppState>()
                 .metrics
@@ -128,6 +130,7 @@ pub fn run() {
             commands::settings_get,
             window::settings_transfer,
             window::settings_transfer_get,
+            window::settings_section_get,
             commands::settings_save,
             commands::settings_reset,
             commands::hotkey_status,

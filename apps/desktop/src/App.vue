@@ -17,6 +17,7 @@ const params = new URLSearchParams(window.location.hash.replace(/^#/, ""));
 const detached = params.get("detached") === "1";
 const view = ref<"search" | "settings">(detached ? "settings" : "search");
 const settingsMounted = ref(false);
+const sectionRequest = ref<{ section: "general" | "shortcuts" | "about" }>();
 const { snapshot, ensureLoaded } = useSettings();
 const settings = computed(() => snapshot.value?.value ?? DEFAULT_SETTINGS);
 const unlisteners: UnlistenFn[] = [];
@@ -48,6 +49,14 @@ function handleHidden(): void {
 
 onMounted(async () => {
   await ensureLoaded();
+  unlisteners.push(
+    await listenHost<"general" | "shortcuts" | "about">("nav:settings-section", (section) => {
+      sectionRequest.value = { section };
+      openSettings();
+    }),
+  );
+  const section = await host.settingsSectionGet();
+  if (section) sectionRequest.value = { section };
   if (detached) {
     unlisteners.push(
       await listenHost("window:shown", () => {
@@ -88,6 +97,7 @@ onBeforeUnmount(() => {
       v-show="view === 'settings'"
       :active="view === 'settings'"
       :detached="detached"
+      :section-request="sectionRequest"
       @back="backToSearch"
     />
   </div>
