@@ -204,6 +204,7 @@ describe("resolveTabCompletion", () => {
 
 it("高亮保留胜出关键词原文，拼音和路径不伪造名称命中", () => {
   const base = {
+    now: 1000,
     apps: [],
     files: [],
     commands: [{ id: "sol:config", name: "配置目录", keywords: ["Ｃｈｒｏｍｅ"], accepts: [] }],
@@ -243,6 +244,7 @@ it("最近使用解析完整启动参数，并采用当前宿主命令名称", (
   ];
   const outcome = searchColumnar({
     query: "",
+    now: 1000,
     apps,
     files: [],
     commands: [{ id: "sol:about", name: "关于 Sol", keywords: [], accepts: [] }],

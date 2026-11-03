@@ -1,38 +1,21 @@
 import type {
-  AppEntry,
-  AppSearchHit,
-  CommandCandidate,
-  CommandDescriptor,
-  FileSearchHit,
   InputCapsule,
   ResultSection,
+  SearchProvider,
+  SearchRequest,
   SearchResult,
-  UsageRecord,
 } from "../contracts";
-import {
-  matchPrepared,
-  prepareApp,
-  prepareFile,
-  prepareQuery,
-  type PreparedQuery,
-} from "./matching";
 import { isLiteralQuery, normalizeQuery } from "./normalize";
-import { matchCommands } from "./commands";
+import { createLocalSearchProviders, type LocalSearchSnapshot } from "./providers";
+export { appResultKey, fileResultKey, commandResultKey, usageBoost } from "./projection";
 
-export interface ColumnarSearchInput {
+/** 本地同步查询；时间与索引均由调用方提供。 */
+export interface ColumnarSearchInput extends LocalSearchSnapshot {
   query: string;
-  apps: readonly AppEntry[];
-  files: readonly FileSearchHit[];
-  commands: readonly CommandDescriptor[];
-  usage: readonly UsageRecord[];
   capsule: InputCapsule | null;
-  /** 内容规则等宿主已判定的候选；不重复执行匹配。 */
-  extraCommands?: readonly CommandCandidate[];
   limit: number;
-  showRecent?: boolean;
-  showHostCommands?: boolean;
-  now?: number;
   requestId?: number;
+  signal?: AbortSignal;
 }
 
 export interface SearchGroup {
@@ -46,153 +29,16 @@ export interface ColumnarSearchOutcome {
   groups: SearchGroup[];
   recentOnly: boolean;
   truncated: boolean;
+  cancelled: boolean;
 }
 
 const SECTION_ORDER: readonly ResultSection[] = ["recent", "apps", "files", "commands"];
-const USAGE_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
-
-export function appResultKey(target: string, args = ""): string {
-  return `app:${target.toLowerCase()}\u0000${args}`;
-}
-
-export function fileResultKey(path: string, isDirectory = false): string {
-  return `${isDirectory ? "dir" : "file"}:${path.toLowerCase()}`;
-}
-
-export function commandResultKey(id: string): string {
-  return `command:${id}`;
-}
-
-/** 使用次数与最近使用只做温和加权，不覆盖文本相关度。 */
-export function usageBoost(record: UsageRecord | undefined, now: number): number {
-  if (!record) {
-    return 0;
-  }
-  const countBoost = Math.round(Math.min(120, Math.log2(1 + record.useCount) * 30));
-  const age = Math.max(0, now - record.lastUsedAt);
-  const recency = age >= USAGE_WINDOW_MS ? 0 : 80 * (1 - age / USAGE_WINDOW_MS);
-  return Math.min(200, countBoost + Math.round(recency));
-}
-
-function appToResult(
-  hit: AppSearchHit,
-  usage: ReadonlyMap<string, UsageRecord>,
-  now: number,
-): SearchResult {
-  const key = appResultKey(hit.app.target, hit.app.args);
-  const record = usage.get(key);
-  return {
-    id: key,
-    kind: "app",
-    title: hit.app.name,
-    subtitle: hit.app.source === "host" ? null : hit.app.target,
-    target: hit.app.target,
-    section: "apps",
-    baseScore: hit.score,
-    score: hit.score + usageBoost(record, now),
-    useCount: record?.useCount ?? 0,
-    lastUsedAt: record?.lastUsedAt ?? null,
-    appId: hit.app.id,
-    commandId: null,
-    highlight: hit.highlight,
-  };
-}
-
-function fileToResult(
-  hit: FileSearchHit,
-  usage: ReadonlyMap<string, UsageRecord>,
-  now: number,
-  query: PreparedQuery,
-): SearchResult | null {
-  const match = matchPrepared(prepareFile(hit), query);
-  if (!match) return null;
-  const kind = hit.isDirectory ? "directory" : "file";
-  const key = fileResultKey(hit.path, hit.isDirectory);
-  const record = usage.get(key);
-  return {
-    id: key,
-    kind,
-    title: hit.name,
-    subtitle: hit.parent,
-    target: hit.path,
-    section: "files",
-    baseScore: match.score,
-    score: match.score + usageBoost(record, now),
-    useCount: record?.useCount ?? 0,
-    lastUsedAt: record?.lastUsedAt ?? null,
-    appId: null,
-    commandId: null,
-    highlight: match.highlight,
-  };
-}
 
 /** 最佳匹配保留所有高相关度且接近首项的结果，不从来源分组移除。 */
 export function bestMatches(results: readonly SearchResult[]): SearchResult[] {
   const ranked = rankResults(results);
   const threshold = Math.max(700, Math.max(0, ...ranked.map((result) => result.baseScore)) - 160);
   return ranked.filter((result) => result.baseScore >= threshold);
-}
-
-function commandToResult(
-  candidate: CommandCandidate,
-  usage: ReadonlyMap<string, UsageRecord>,
-  now: number,
-): SearchResult {
-  const key = commandResultKey(candidate.command.id);
-  const record = usage.get(key);
-  return {
-    id: key,
-    kind: "command",
-    title: candidate.command.name,
-    subtitle: null,
-    target: candidate.command.id,
-    section: "commands",
-    baseScore: candidate.score,
-    score: candidate.score + usageBoost(record, now),
-    useCount: record?.useCount ?? 0,
-    lastUsedAt: record?.lastUsedAt ?? null,
-    appId: null,
-    commandId: candidate.command.id,
-    iconUrl: candidate.command.iconUrl ?? null,
-    highlight: candidate.highlight,
-  };
-}
-
-/**
- * 使用记录只保存目标路径；重新索引后必须用当前 app id 执行，
- * 否则最近使用会拿路径当 id 调用 apps_launch。
- */
-function recentResult(
-  record: UsageRecord,
-  apps: readonly AppEntry[],
-  commands: readonly CommandDescriptor[],
-): SearchResult {
-  const isApp = record.key.startsWith("app:");
-  const isCommand = record.key.startsWith("command:");
-  const app = isApp
-    ? (apps.find(
-        (entry) =>
-          appResultKey(entry.target, entry.args).toLowerCase() === record.key.toLowerCase(),
-      ) ??
-      (!record.key.includes("\u0000")
-        ? apps.find((entry) => entry.target.toLowerCase() === record.target.toLowerCase())
-        : undefined))
-    : undefined;
-  const command = isCommand ? commands.find((entry) => entry.id === record.target) : undefined;
-  return {
-    id: record.key,
-    kind: record.kind,
-    title: app?.name ?? command?.name ?? record.title,
-    subtitle: isCommand ? null : (app?.target ?? record.target),
-    target: app?.target ?? record.target,
-    section: "recent",
-    baseScore: 0,
-    score: 0,
-    useCount: record.useCount,
-    lastUsedAt: record.lastUsedAt,
-    appId: app?.id ?? null,
-    commandId: isCommand ? record.target : null,
-  };
 }
 
 export function matchTier(score: number): number {
@@ -272,93 +118,68 @@ export function groupResults(results: readonly SearchResult[]): SearchGroup[] {
   return groups;
 }
 
-function recentResults(
-  usage: readonly UsageRecord[],
+/** 各来源只产出候选，统一去重、加权排序并隔离取消结果。 */
+export function searchProviders(
+  request: SearchRequest,
+  providers: readonly SearchProvider[],
   limit: number,
-  apps: readonly AppEntry[],
-  commands: readonly CommandDescriptor[],
-): SearchResult[] {
-  return [...usage]
-    .sort(
-      (left, right) =>
-        right.lastUsedAt - left.lastUsedAt ||
-        right.useCount - left.useCount ||
-        left.key.localeCompare(right.key),
-    )
-    .slice(0, limit)
-    .map((record) => recentResult(record, apps, commands));
-}
-
-/**
- * 空查询只返回使用记录；有关键词时聚合应用、文件与命令，
- * 并允许使用记录提升同目标排序。搜索阶段不调用任何副作用。
- */
-export function searchColumnar(input: ColumnarSearchInput): ColumnarSearchOutcome {
-  const requestId = input.requestId ?? 0;
-  const query = normalizeQuery(input.query);
-  const preparedQuery = prepareQuery(input.query);
-  const now = input.now ?? Date.now();
-  const usage = new Map(input.usage.map((record) => [record.key, record]));
-  const recentUsage =
-    input.showRecent === false
-      ? []
-      : input.usage.filter(
-          (record) => input.showHostCommands !== false || record.kind !== "command",
-        );
-
-  if (query.length === 0 && !input.capsule?.items.length) {
-    const results = recentResults(recentUsage, input.limit, input.apps, input.commands);
-    return {
-      requestId,
-      results,
-      groups: groupResults(results),
-      recentOnly: true,
-      truncated: recentUsage.length > input.limit,
-    };
-  }
-
-  const commandCandidates = [
-    ...(query.length > 0
-      ? matchCommands(
-          input.showHostCommands === false ? [] : input.commands,
-          input.query,
-          input.capsule,
-        )
-      : []),
-    ...(input.showHostCommands === false ? [] : (input.extraCommands ?? [])),
-  ];
-  function* scoredResults(): Generator<SearchResult> {
-    if (query.length > 0) {
-      for (const app of input.apps) {
-        const match = matchPrepared(prepareApp(app), preparedQuery);
-        if (match) yield appToResult({ app, ...match }, usage, now);
+): ColumnarSearchOutcome {
+  const empty = normalizeQuery(request.query).length === 0;
+  const recentOnly = empty && !request.input?.items.length;
+  const cancelled = (): ColumnarSearchOutcome => ({
+    requestId: request.requestId,
+    results: [],
+    groups: [],
+    recentOnly,
+    truncated: false,
+    cancelled: true,
+  });
+  if (request.signal.aborted) return cancelled();
+  function* candidates(): Generator<SearchResult> {
+    for (const provider of providers) {
+      if (request.signal.aborted) return;
+      if (provider.id === "recent") continue;
+      for (const result of provider.search(request)) {
+        if (request.signal.aborted) return;
+        yield result;
       }
     }
-    for (const file of input.files) {
-      const result = fileToResult(file, usage, now, preparedQuery);
-      if (result) yield result;
-    }
-    for (const candidate of commandCandidates) yield commandToResult(candidate, usage, now);
   }
-  const ranked = rankResults(scoredResults(), input.limit + 1);
-  const combined =
-    query.length === 0
-      ? [
-          ...ranked,
-          ...recentResults(recentUsage, input.limit, input.apps, input.commands).filter(
-            (result) => !ranked.some((candidate) => candidate.id === result.id),
-          ),
-        ]
-      : ranked;
-  const results = combined.slice(0, input.limit);
-
+  const ranked = rankResults(candidates(), limit + 1);
+  if (request.signal.aborted) return cancelled();
+  const recent = empty
+    ? providers
+        .filter((provider) => provider.id === "recent")
+        .flatMap((provider) => [...provider.search(request)])
+    : [];
+  if (request.signal.aborted) return cancelled();
+  const combined = [
+    ...ranked,
+    ...recent.filter((result) => !ranked.some((candidate) => candidate.id === result.id)),
+  ];
+  const results = combined.slice(0, limit);
   return {
-    requestId,
+    requestId: request.requestId,
     results,
     groups: groupResults(results),
-    recentOnly: false,
-    truncated: combined.length > input.limit,
+    recentOnly,
+    truncated: combined.length > limit,
+    cancelled: false,
   };
+}
+
+/** 快照查询使用同一 Provider 管线，不访问磁盘、IPC 或系统时钟。 */
+export function searchColumnar(input: ColumnarSearchInput): ColumnarSearchOutcome {
+  return searchProviders(
+    {
+      query: input.query,
+      input: input.capsule,
+      requestId: input.requestId ?? 0,
+      signal: input.signal ?? new AbortController().signal,
+    },
+    createLocalSearchProviders(input),
+    input.limit,
+  );
 }
 
 /** 裸数字、IP 和纯路径片段保持原输入；只有声明过的补全才被 Tab 采用。 */

@@ -142,6 +142,7 @@ const capsuleAuto = ref(false);
 const expandedGroups = ref<string[]>([]);
 
 let requestSequence = 0;
+let searchController: AbortController | null = null;
 let lastKeyboardNavAt = 0;
 let clearTimer: ReturnType<typeof setTimeout> | undefined;
 let lastQueryAt = 0;
@@ -196,7 +197,7 @@ const capsuleText = computed(() =>
     .map((item) => item.text)
     .join("\n"),
 );
-const contentText = computed(() => query.value.trim() || capsuleText.value);
+const contentText = computed(() => (query.value.trim() ? query.value : capsuleText.value));
 
 const hotkeyWarning = computed(() => {
   const hotkey = snapshot.value?.hotkey;
@@ -452,6 +453,8 @@ function runSearch(text: string, requestId: number): void {
     showRecent: settings.value.showRecent,
     limit: settings.value.maxResults,
     requestId,
+    signal: searchController?.signal,
+    now: Date.now(),
   });
   if (requestId !== requestSequence) {
     return;
@@ -465,10 +468,12 @@ function retrySearch(): void {
 }
 
 function scheduleSearch(): void {
-  const text = query.value.trim();
+  searchController?.abort();
+  searchController = new AbortController();
+  const text = query.value;
   const requestId = ++requestSequence;
 
-  if (text.length === 0 && capsuleItems.value.length === 0) {
+  if (text.trim().length === 0 && capsuleItems.value.length === 0) {
     searchPending.value = false;
 
     if (!settings.value.showRecent && (!aggregate.value || pinnedResults.value.length === 0)) {
@@ -491,6 +496,8 @@ function scheduleSearch(): void {
       capsule: capsule.value,
       limit: settings.value.maxResults,
       requestId,
+      signal: searchController.signal,
+      now: Date.now(),
     });
     applyOutcome(outcome, "");
     return;
@@ -950,7 +957,7 @@ function commandQuery(result: SearchResult): string | undefined {
     return contentText.value;
   }
   if (result.commandId === "sol:reveal-path") {
-    return query.value.trim() || contentText.value;
+    return query.value.trim() ? query.value : contentText.value;
   }
   return undefined;
 }
@@ -1336,6 +1343,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  searchController?.abort();
   geometrySequence++;
   requestSequence++;
   fileLoadSequence++;

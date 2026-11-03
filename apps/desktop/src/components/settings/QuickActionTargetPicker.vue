@@ -40,6 +40,8 @@ const unlisteners: (() => void)[] = [];
 const selectedIndex = ref(0);
 const optionsId = useId();
 let disposed = false;
+let searchController: AbortController | null = null;
+let requestSequence = 0;
 let appSequence = 0;
 let fileRevision = -1;
 let fileSequence = 0;
@@ -57,6 +59,8 @@ const selectedLabel = computed(() => {
   );
 });
 const options = computed<ActionOption[]>(() => {
+  searchController?.abort();
+  searchController = new AbortController();
   const text = query.value.trim();
   const commandDescriptors = hostCommandDescriptors(t);
   const builtins: ActionOption[] = text
@@ -68,13 +72,16 @@ const options = computed<ActionOption[]>(() => {
         subtitle: null,
       }));
   const outcome = searchColumnar({
-    query: text,
+    query: query.value,
     apps: apps.value,
     files: text ? files.value : [],
     commands: commandDescriptors,
     usage: usage.value,
     capsule: null,
     limit: 20,
+    now: Date.now(),
+    requestId: ++requestSequence,
+    signal: searchController.signal,
   });
   const results: ActionOption[] = [];
   for (const result of outcome.results) {
@@ -248,6 +255,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  searchController?.abort();
   fileSequence++;
   appSequence++;
   disposed = true;

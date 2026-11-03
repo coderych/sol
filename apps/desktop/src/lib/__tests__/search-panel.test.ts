@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   removeUsage: vi.fn(),
   notify: vi.fn().mockResolvedValue(undefined),
   geometry: vi.fn().mockResolvedValue(420),
+  command: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock("@sol/core", async (importOriginal) => {
@@ -57,7 +58,7 @@ vi.mock("@/lib/host", () => ({
     notifyError: mocks.notify,
     filesState: mocks.files,
     filesRescan: mocks.files,
-    commandsRun: async () => {},
+    commandsRun: mocks.command,
     windowSetSize: async () => {},
     windowSearchGeometry: mocks.geometry,
     appsLaunch: mocks.launch,
@@ -151,6 +152,7 @@ beforeEach(async () => {
   mocks.launch.mockClear();
   mocks.hide.mockClear();
   mocks.notify.mockClear();
+  mocks.command.mockReset().mockResolvedValue(undefined);
   mocks.geometry.mockReset().mockResolvedValue(420);
   mocks.pins = [];
   mocks.pinSet.mockReset().mockImplementation(async (entry: any, pinned: boolean) => {
@@ -204,6 +206,15 @@ afterEach(() => {
 });
 
 describe("搜索快照与输入", () => {
+  it("Provider 和宿主执行保留查询原文的前后空白", async () => {
+    const raw = "  user@example.com  ";
+    await input(raw);
+    expect(callsFor(raw)).toHaveLength(1);
+    expect(firstRow()?.textContent).toContain("复制文本");
+    firstRow()!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.command).toHaveBeenCalledWith("sol:copy-text", raw, expect.any(String));
+  });
   it("固定项写入失败保留原状态，成功才出现在空查询聚合中", async () => {
     mocks.settings.value.value.displayMode = "aggregate";
     await input("chrome");

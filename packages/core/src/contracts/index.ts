@@ -334,6 +334,20 @@ export interface SearchResult {
   highlight?: SearchHighlight;
 }
 
+/** Provider 接收完整输入；规范化副本不替换 query 或 input。 */
+export interface SearchRequest {
+  query: string;
+  input: InputCapsule | null;
+  requestId: number;
+  signal: AbortSignal;
+}
+
+/** 本地数据源同步产出候选，不执行命令或访问系统 I/O。 */
+export interface SearchProvider {
+  id: ResultSection;
+  search(request: SearchRequest): Iterable<SearchResult>;
+}
+
 export type MaintenanceAction = "rebuild-apps" | "rebuild-files" | "clear-cache";
 
 export interface MaintenanceResult {
