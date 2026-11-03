@@ -21,16 +21,17 @@ pub fn cache_dir() -> PathBuf {
     root().join("cache")
 }
 
-/// 缓存目录固定；运行时放行 asset 协议，确保预览与剪贴板资产可加载。
+/// 只放行可再生缓存与宿主持有的剪贴板资产，不暴露用户任意路径。
 pub fn allow_asset_scope<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
-    let dir = cache_dir();
-    if let Err(error) = app.asset_protocol_scope().allow_directory(&dir, true) {
-        log::warn!("无法放行缓存目录 {}：{error}", dir.display());
+    for dir in [cache_dir(), clipboard_dir()] {
+        if let Err(error) = app.asset_protocol_scope().allow_directory(&dir, true) {
+            log::warn!("无法放行资产目录 {}：{error}", dir.display());
+        }
     }
 }
 
 pub fn clipboard_dir() -> PathBuf {
-    cache_dir().join("clipboard")
+    root().join("assets").join("clipboard")
 }
 
 pub fn ensure(dir: &Path) -> std::io::Result<()> {

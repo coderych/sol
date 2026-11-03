@@ -367,7 +367,7 @@ pub async fn clipboard_read(app: AppHandle) -> HostResult<ClipboardSnapshot> {
         .map_err(|error| HostError::with_detail("clipboard_failed", "无法读取剪贴板", error))
 }
 
-/// 释放页面不再持有的临时图片；只允许删除剪贴板缓存目录内的文件。
+/// 释放页面不再持有的临时图片；只允许删除剪贴板资产目录内的文件。
 #[tauri::command]
 pub fn release_cached_asset(state: State<'_, AppState>, path: String) -> HostResult<()> {
     let current = state
@@ -391,7 +391,7 @@ pub fn release_cached_asset(state: State<'_, AppState>, path: String) -> HostRes
     if !canonical.starts_with(&base) {
         return Err(HostError::new(
             "asset_scope",
-            "拒绝释放剪贴板缓存目录之外的资产",
+            "拒绝释放剪贴板资产目录之外的文件",
         ));
     }
     let _ = std::fs::remove_file(canonical);
