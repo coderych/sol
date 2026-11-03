@@ -150,14 +150,17 @@ export function matchContentRules(
   rawText: string,
   capsule: InputCapsule | null,
 ): ContentMatch[] {
-  const text = rawText.length > MAX_INPUT_LENGTH ? rawText.slice(0, MAX_INPUT_LENGTH) : rawText;
-  if (text.trim().length === 0) {
+  // 超出匹配预算时跳过候选判定，不把原文前缀当作完整内容。
+  if (rawText.length > MAX_INPUT_LENGTH) {
+    return [];
+  }
+  const text = rawText.trim();
+  if (text.length === 0) {
     return [];
   }
   const matches: ContentMatch[] = [];
-  const hasText = text.trim().length > 0;
   for (const rule of rules) {
-    if (!inputAccepted(rule, capsule, hasText) || !matchesRule(rule, text.trim())) {
+    if (!inputAccepted(rule, capsule, true) || !matchesRule(rule, text)) {
       continue;
     }
     matches.push({ ruleId: rule.id, commandIds: [...rule.commandIds] });

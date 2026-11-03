@@ -62,6 +62,14 @@ describe("content rules", () => {
     expect(original).toBe("  https://example.com/A  ");
   });
 
+  it("超出预算时不将截断前缀误判为完整网址", () => {
+    const prefix = `https://example.com/${"a".repeat(2048 - 20)}`;
+    expect(matchContentRules(DEFAULT_CONTENT_RULES, prefix, null)).toEqual([
+      { ruleId: "host:url", commandIds: ["sol:open-url", "sol:copy-text"] },
+    ]);
+    expect(matchContentRules(DEFAULT_CONTENT_RULES, `${prefix} invalid tail`, null)).toEqual([]);
+  });
+
   it("只产生宿主已声明命令的候选", () => {
     const matches = matchContentRules(DEFAULT_CONTENT_RULES, "https://example.com", null);
     const candidates = contentCandidates(matches, COMMANDS);
