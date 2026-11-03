@@ -67,6 +67,7 @@ pub struct Settings {
     pub placeholder: String,
     pub window_position: String,
     pub autostart: bool,
+    pub always_on_top: bool,
 }
 
 impl Default for Settings {
@@ -106,6 +107,7 @@ impl Default for Settings {
             placeholder: String::new(),
             window_position: "cursor".into(),
             autostart: true,
+            always_on_top: false,
         }
     }
 }
@@ -636,6 +638,12 @@ fn normalize(value: &Value) -> (Settings, Vec<SettingsIssue>) {
             &["cursor", "primary", "lastActive", "remember"],
             "windowPosition",
             &defaults.window_position,
+            &mut issues,
+        ),
+        always_on_top: read_bool(
+            object.get("alwaysOnTop"),
+            "alwaysOnTop",
+            defaults.always_on_top,
             &mut issues,
         ),
         autostart: read_bool(

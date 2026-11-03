@@ -12,6 +12,13 @@ use crate::state::AppState;
 pub const MAIN_LABEL: &str = "main";
 pub const SETTINGS_LABEL: &str = "settings";
 
+/// 唤起只改变可见与焦点，持续置顶仅由设置变更控制。
+pub fn set_main_layer<R: tauri::Runtime>(app: &AppHandle<R>, pinned: bool) -> HostResult<()> {
+    main_window(app)?
+        .set_always_on_top(pinned)
+        .map_err(|error| HostError::with_detail(WINDOW_FAILED, "无法调整窗口层级", error))
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -438,6 +445,14 @@ fn hide_detached_settings<R: tauri::Runtime>(app: &AppHandle<R>, window: &tauri:
 pub fn setup<R: tauri::Runtime>(app: &AppHandle<R>) -> HostResult<()> {
     let window = main_window(app)?;
     ensure_transparent(&window);
+    let state = app.state::<AppState>();
+    let pinned = state
+        .settings
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .value
+        .always_on_top;
+    set_main_layer(app, pinned)?;
     log::info!(
         "主窗口 scale={} inner={:?} outer={:?}",
         window.scale_factor().unwrap_or(1.0),

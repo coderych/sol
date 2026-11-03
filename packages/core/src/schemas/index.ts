@@ -51,6 +51,7 @@ export const DEFAULT_SETTINGS: SolSettings = {
   placeholder: "",
   windowPosition: "cursor",
   autostart: true,
+  alwaysOnTop: false,
 };
 
 const DISPLAY_MODES: readonly DisplayMode[] = ["list", "aggregate"];
@@ -133,6 +134,7 @@ export const SETTINGS_SCHEMA = {
     "placeholder",
     "windowPosition",
     "autostart",
+    "alwaysOnTop",
   ],
   properties: {
     theme: { type: "string", enum: THEMES, default: DEFAULT_SETTINGS.theme },
@@ -216,6 +218,7 @@ export const SETTINGS_SCHEMA = {
       enum: WINDOW_POSITIONS,
       default: DEFAULT_SETTINGS.windowPosition,
     },
+    alwaysOnTop: { type: "boolean", default: DEFAULT_SETTINGS.alwaysOnTop },
     autostart: { type: "boolean", default: DEFAULT_SETTINGS.autostart },
   },
 } as const;
@@ -588,6 +591,12 @@ export function validateSettings(value: unknown): SettingsValidation {
       issues,
     ),
     autostart: readBoolean(value.autostart, "autostart", DEFAULT_SETTINGS.autostart, issues),
+    alwaysOnTop: readBoolean(
+      value.alwaysOnTop,
+      "alwaysOnTop",
+      DEFAULT_SETTINGS.alwaysOnTop,
+      issues,
+    ),
   };
 
   if (!isValidHotkey(settings.hotkey)) {

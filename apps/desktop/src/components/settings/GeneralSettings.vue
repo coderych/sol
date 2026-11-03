@@ -412,6 +412,10 @@ onBeforeUnmount(() => {
       <h2 class="text-sm font-semibold">{{ t("general.window") }}</h2>
       <div class="mt-3 divide-y divide-border rounded-lg border border-border">
         <div class="flex items-center justify-between gap-4 px-3 py-2.5">
+          <p class="text-sm">{{ t("general.alwaysOnTop") }}</p>
+          <Switch v-model="draft.alwaysOnTop" :aria-label="t('general.alwaysOnTop')" />
+        </div>
+        <div class="flex items-center justify-between gap-4 px-3 py-2.5">
           <p class="text-sm">{{ t("general.blur") }}</p>
           <Select v-model="draft.blurPolicy">
             <SelectTrigger class="h-8 w-36">

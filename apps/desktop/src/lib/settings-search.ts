@@ -19,7 +19,7 @@ const generalGroups = {
     "returnToSearch",
     "placeholder",
   ],
-  window: ["window", "position", "blur", "logLevel"],
+  window: ["window", "position", "blur", "alwaysOnTop", "logLevel"],
   index: ["index", "reindex", "fileSearch", "maintenance", "clearCache"],
 };
 

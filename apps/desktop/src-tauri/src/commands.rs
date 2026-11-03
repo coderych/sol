@@ -104,6 +104,7 @@ fn apply(
     let previous = current.value.clone();
     let hotkey_changed = previous.hotkey != next.hotkey;
     let autostart_changed = previous.autostart != next.autostart;
+    let layer_changed = previous.always_on_top != next.always_on_top;
     let quick_changed = previous.quick_actions != next.quick_actions;
 
     if hotkey_changed && let Err(error) = hotkey::replace(app, &previous.hotkey, &next.hotkey) {
@@ -131,7 +132,24 @@ fn apply(
         return Err(HostError::new(AUTOSTART_FAILED, error));
     }
 
+    if layer_changed && let Err(error) = window::set_main_layer(app, next.always_on_top) {
+        if autostart_changed {
+            let _ = set_autostart(app, previous.autostart);
+        }
+        if quick_changed {
+            let _ = quick_actions::replace(app, &next.quick_actions, &previous.quick_actions);
+        }
+        if hotkey_changed {
+            let _ = hotkey::replace(app, &next.hotkey, &previous.hotkey);
+        }
+        return Err(error);
+    }
+
     if let Err(error) = settings::persist(&mut current, &value, expected_revision) {
+        if layer_changed && let Err(rollback) = window::set_main_layer(app, previous.always_on_top)
+        {
+            log::warn!("恢复窗口层级失败：{rollback}");
+        }
         if autostart_changed {
             let _ = set_autostart(app, previous.autostart);
         }

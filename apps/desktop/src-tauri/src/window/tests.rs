@@ -14,6 +14,22 @@ fn test_app() -> tauri::App<MockRuntime> {
     test_app_with_settings(true)
 }
 
+#[test]
+fn launcher_layer_is_opt_in_and_blur_hiding_is_independent() {
+    let config: serde_json::Value =
+        serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
+    assert_eq!(config["app"]["windows"][0]["alwaysOnTop"], false);
+    let mut values = serde_json::to_value(crate::settings::Settings::default()).unwrap();
+    assert_eq!(values["alwaysOnTop"], false);
+    values["alwaysOnTop"] = serde_json::json!(true);
+    assert!(crate::settings::validated(&values).unwrap().always_on_top);
+    assert_eq!(
+        blur_action(MAIN_LABEL, true, false, true, false),
+        Some(BlurAction::Hide)
+    );
+    assert_eq!(blur_delay("never", 200), None);
+}
+
 fn test_app_with_settings(precreate: bool) -> tauri::App<MockRuntime> {
     let settings = crate::settings::SettingsState {
         value: Default::default(),

@@ -121,6 +121,8 @@ export interface SolSettings {
   placeholder: string;
   windowPosition: WindowPosition;
   autostart: boolean;
+  /** 仅显式配置时让主窗口持续置顶。 */
+  alwaysOnTop: boolean;
 }
 
 export interface SettingsDiagnostic {
