@@ -15,6 +15,7 @@ import type {
   PerformanceMetrics,
   HostSettingsSnapshot,
   SettingsSaveRequest,
+  SettingsViewState,
   SolSettings,
   UsageRecord,
   UsageRecordRequest,
@@ -55,6 +56,9 @@ export const host = {
   performanceMetrics: () => invoke<PerformanceMetrics>("performance_metrics"),
 
   settingsGet: () => invoke<HostSettingsSnapshot>("settings_get"),
+  settingsTransfer: (target: "main" | "settings", view: SettingsViewState) =>
+    invoke<void>("settings_transfer", { target, view }),
+  settingsTransferGet: () => invoke<SettingsViewState | null>("settings_transfer_get"),
   settingsSave: (request: SettingsSaveRequest) =>
     invoke<HostSettingsSnapshot>("settings_save", { request }),
   settingsReset: (scope: string, expectedRevision: number) =>

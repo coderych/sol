@@ -158,6 +158,16 @@ export interface SettingsResetRequest {
   expectedRevision: number;
 }
 
+/** 设置跨窗口传递的界面状态；由宿主内存保管，不进入用户配置。 */
+export interface SettingsViewState {
+  value: SolSettings;
+  revision: number;
+  section: "general" | "shortcuts" | "about";
+  search: string;
+  scrolls: Record<string, number>;
+  navigationScroll: number;
+}
+
 /** 剪贴板最新快照；imagePath 是受控缓存中的 PNG 绝对路径。 */
 export interface ClipboardSnapshot {
   revision: number;

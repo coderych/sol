@@ -1,6 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
-import { DEFAULT_SETTINGS, type HostSettingsSnapshot, type SolSettings } from "@sol/core";
+import {
+  DEFAULT_SETTINGS,
+  type HostSettingsSnapshot,
+  type SolSettings,
+  type SettingsViewState,
+} from "@sol/core";
 import { Button, ScrollArea } from "@sol/ui";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { registerHeaderContext, type HeaderContext } from "@/lib/header-context";
@@ -15,12 +20,6 @@ import { asHostError, host, listenHost } from "@/lib/host";
 import { matchesSettingsSection } from "@/lib/settings-search";
 
 type SectionId = "general" | "shortcuts" | "about";
-interface Transfer {
-  value: SolSettings;
-  revision: number;
-  section: SectionId;
-  scrollTop: number;
-}
 
 const props = defineProps<{
   active: boolean;
@@ -87,6 +86,10 @@ function handleHeaderAction(id: string): void {
 }
 const baseRevision = ref(0);
 const saving = ref(false);
+const migrating = ref(false);
+const scrolls: Record<string, number> = {};
+let restoring = false;
+let transferSequence = 0;
 const conflict = ref(false);
 const localEdited = ref(false);
 const saveError = ref<string | null>(null);
@@ -160,12 +163,19 @@ watch(visibleNav, (items) => {
   }
 });
 
-watch([navSearch, section], () => {
+watch(section, (next, previous) => {
+  if (restoring) return;
+  scrolls[previous] = scrollViewport()?.scrollTop ?? 0;
   void nextTick(() => {
     const viewport = scrollViewport();
-    if (viewport) {
-      viewport.scrollTop = 0;
-    }
+    if (viewport) viewport.scrollTop = scrolls[next] ?? 0;
+  });
+});
+watch(navSearch, () => {
+  if (restoring) return;
+  void nextTick(() => {
+    const viewport = scrollViewport();
+    if (viewport) viewport.scrollTop = 0;
   });
 });
 
@@ -175,61 +185,79 @@ function scrollViewport(): HTMLElement | null {
   );
 }
 
-function storeTransfer(): void {
-  if (!snapshot.value) {
-    return;
-  }
-  const transfer: Transfer = {
-    value: { ...draft },
+function captureView(): SettingsViewState {
+  scrolls[section.value] = scrollViewport()?.scrollTop ?? 0;
+  return {
+    value: copySettings(draft),
     revision: baseRevision.value,
     section: section.value,
-    scrollTop: scrollViewport()?.scrollTop ?? 0,
+    search: navSearch.value,
+    scrolls: { ...scrolls },
+    navigationScroll:
+      contentRoot.value
+        ?.closest("section")
+        ?.querySelector<HTMLElement>("aside [data-slot='scroll-area-viewport']")?.scrollTop ?? 0,
   };
-  localStorage.setItem("sol.settings.transfer", JSON.stringify(transfer));
 }
 
-function applyTransfer(): void {
-  const raw = localStorage.getItem("sol.settings.transfer");
-  if (!raw) {
-    return;
-  }
-  localStorage.removeItem("sol.settings.transfer");
+let transferLoad: Promise<void> | null = null;
+function applyTransfer(): Promise<void> {
+  if (transferLoad) return transferLoad;
+  transferLoad = restoreTransfer().finally(() => {
+    transferLoad = null;
+  });
+  return transferLoad;
+}
+
+async function restoreTransfer(): Promise<void> {
+  const sequence = ++transferSequence;
   try {
-    const transfer = JSON.parse(raw) as Transfer;
-    if (snapshot.value && transfer.revision === snapshot.value.revision) {
-      Object.assign(draft, transfer.value);
-    }
-    // 保存响应可能先更新 revision，页面位置仍应恢复。
+    const transfer = await host.settingsTransferGet();
+    if (!transfer || sequence !== transferSequence) return;
+    restoring = true;
+    Object.assign(draft, copySettings(transfer.value));
+    baseRevision.value = transfer.revision;
+    localEdited.value = true;
+    conflict.value = snapshot.value !== null && snapshot.value.revision !== transfer.revision;
+    if (conflict.value) saveError.value = t("settings.conflict");
+    Object.assign(scrolls, transfer.scrolls);
     section.value = transfer.section;
-    void nextTick(() => {
-      const viewport = scrollViewport();
-      if (viewport) {
-        viewport.scrollTop = transfer.scrollTop;
-      }
-    });
-  } catch {
-    // 无效的跨窗口草稿直接忽略。
+    navSearch.value = transfer.search;
+    await nextTick();
+    const viewport = scrollViewport();
+    if (viewport) viewport.scrollTop = scrolls[transfer.section] ?? 0;
+    const navigation = contentRoot.value
+      ?.closest("section")
+      ?.querySelector<HTMLElement>("aside [data-slot='scroll-area-viewport']");
+    if (navigation) navigation.scrollTop = transfer.navigationScroll;
+  } catch (cause) {
+    saveError.value = asHostError(cause).message;
+  } finally {
+    restoring = false;
+  }
+}
+
+async function migrate(target: "main" | "settings"): Promise<void> {
+  if (migrating.value || !snapshot.value) return;
+  migrating.value = true;
+  clearTimeout(autoSaveTimer);
+  saveError.value = null;
+  try {
+    while (saving.value) await new Promise((resolve) => setTimeout(resolve, 10));
+    await host.settingsTransfer(target, captureView());
+    if (target === "settings") emit("back");
+  } catch (cause) {
+    saveError.value = asHostError(cause).message;
+  } finally {
+    migrating.value = false;
   }
 }
 
 function openSeparate(): void {
-  storeTransfer();
-  saveError.value = null;
-  void host
-    .windowOpenSettings()
-    .then(() => emit("back"))
-    .catch((cause) => {
-      saveError.value = asHostError(cause).message;
-    });
+  void migrate("settings");
 }
-
 async function attachToMain(): Promise<void> {
-  storeTransfer();
-  try {
-    await host.windowControl("settings", "attach");
-  } catch (cause) {
-    saveError.value = asHostError(cause).message;
-  }
+  await migrate("main");
 }
 
 function handleBack(): void {
@@ -297,6 +325,7 @@ async function handleSave(): Promise<void> {
 }
 
 function scheduleAutoSave(): void {
+  if (migrating.value || restoring) return;
   clearTimeout(autoSaveTimer);
   autoSaveTimer = setTimeout(() => {
     void handleSave();
@@ -323,7 +352,7 @@ watch(
 watch(
   draft,
   () => {
-    if (!draftReady) {
+    if (!draftReady || migrating.value || restoring) {
       return;
     }
     if (!dirty.value) {
@@ -406,7 +435,7 @@ async function activate(): Promise<void> {
   if (!props.active) {
     return;
   }
-  applyTransfer();
+  await applyTransfer();
   await nextTick();
   if (!props.detached) {
     await host.windowSetSize(900, 620).catch(() => undefined);
@@ -430,19 +459,19 @@ onMounted(async () => {
   if (snapshot.value) {
     syncFrom(snapshot.value);
   }
-  applyTransfer();
+  await applyTransfer();
   unlisteners.push(
     await listenHost("settings:attach-request", () => {
       if (props.detached) void attachToMain();
     }),
     await listenHost("nav:settings", () => {
-      if (!props.detached) applyTransfer();
+      if (!props.detached) void applyTransfer();
     }),
   );
   unlisteners.push(
     await listenHost("window:shown", () => {
       if (props.detached) {
-        applyTransfer();
+        void applyTransfer();
       }
       if (props.active) {
         focusSearch();
@@ -458,6 +487,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  transferSequence++;
   document.removeEventListener("keydown", onKeydown, true);
   clearTimeout(autoSaveTimer);
   for (const unlisten of unlisteners) {
@@ -471,6 +501,7 @@ onBeforeUnmount(() => {
   <div class="flex h-full w-full p-px">
     <section
       class="sol-surface settings-panel flex min-h-0 w-full flex-col overflow-hidden rounded-xl"
+      :inert="migrating"
     >
       <AppHeader ref="header" />
 

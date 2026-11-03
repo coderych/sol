@@ -9,12 +9,22 @@ const mocks = vi.hoisted(() => ({
   control: vi.fn(),
   back: vi.fn(),
   save: vi.fn(),
+  transferState: null as any,
   snapshot: null as any,
   listeners: new Map<string, () => void>(),
 }));
 vi.mock("@/lib/host", () => ({
   host: {
-    windowOpenSettings: mocks.open,
+    settingsTransfer: async (target: string, view: unknown) => {
+      mocks.transferState = structuredClone(view);
+      if (target === "settings") await mocks.open();
+      else await mocks.control("settings", "attach");
+    },
+    settingsTransferGet: async () => {
+      const view = mocks.transferState;
+      mocks.transferState = null;
+      return view;
+    },
     windowControl: mocks.control,
     windowSetSize: async () => {},
     hotkeySetRecording: async () => false,
@@ -67,7 +77,7 @@ vi.mock("@/components/settings/ShortcutSettings.vue", () => ({
 }));
 vi.mock("@/components/settings/AboutSettings.vue", () => ({ default: { render: () => null } }));
 vi.mock("@sol/ui", () => ({
-  ScrollArea: { template: "<div><slot /></div>" },
+  ScrollArea: { template: '<div data-slot="scroll-area-viewport"><slot /></div>' },
   Button: { template: "<button><slot /></button>" },
 }));
 
@@ -76,6 +86,7 @@ let root: HTMLDivElement;
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.listeners.clear();
+  mocks.transferState = null;
   mocks.open.mockResolvedValue(undefined);
   mocks.control.mockResolvedValue(undefined);
   mocks.snapshot.value = {
@@ -117,6 +128,31 @@ function mount(detached = false, active = false): void {
 }
 
 describe("settings window separation", () => {
+  it("跨窗口恢复搜索词、各栏目滚动位置及未保存草稿", async () => {
+    mount(false, true);
+    await vi.waitFor(() => expect(mocks.listeners.has("settings:attach-request")).toBe(true));
+    const search = root.querySelector<HTMLInputElement>("[data-header-search]")!;
+    search.value = "热键";
+    search.dispatchEvent(new Event("input"));
+    await nextTick();
+    const content =
+      root.querySelector<HTMLElement>(".sol-settings-content [data-slot='scroll-area-viewport']") ??
+      [...root.querySelectorAll<HTMLElement>("[data-slot='scroll-area-viewport']")].at(-1)!;
+    content.scrollTop = 180;
+    root.querySelector<HTMLButtonElement>("[data-separate]")!.click();
+    await vi.waitFor(() => expect(mocks.back).toHaveBeenCalledOnce());
+    expect(mocks.transferState.search).toBe("热键");
+    expect(mocks.transferState.scrolls.general).toBe(180);
+    mocks.transferState.value.placeholder = "尚未保存的草稿";
+    app.unmount();
+    mount(true, true);
+    await vi.waitFor(() =>
+      expect(root.querySelector<HTMLInputElement>("[data-header-search]")?.value).toBe("热键"),
+    );
+    expect(localStorage.getItem("sol.settings.transfer")).toBeNull();
+    root.querySelector<HTMLButtonElement>("[data-attach]")!.click();
+    await vi.waitFor(() => expect(mocks.transferState?.value.placeholder).toBe("尚未保存的草稿"));
+  });
   it.each([false, true])(
     "consumes Escape without hiding the window (detached=%s)",
     async (detached) => {
@@ -154,13 +190,13 @@ describe("settings window separation", () => {
         mocks.listeners.get("settings:attach-request")!();
       }
       expect(mocks.control).toHaveBeenCalledWith("settings", "attach");
-      expect(JSON.parse(localStorage.getItem("sol.settings.transfer")!).section).toBe("shortcuts");
+      expect(mocks.transferState.section).toBe("shortcuts");
       app.unmount();
       mount(false, true);
-      await nextTick();
+      await vi.waitFor(() => expect(mocks.transferState).toBeNull());
       await nextTick();
       expect(root.querySelector('[aria-current="page"]')!.textContent).toContain("nav.shortcuts");
-      expect(localStorage.getItem("sol.settings.transfer")).toBeNull();
+      expect(mocks.transferState).toBeNull();
     },
   );
 
@@ -228,7 +264,7 @@ describe("settings window separation", () => {
     mount();
     root.querySelector<HTMLButtonElement>("[data-separate]")!.click();
     expect(mocks.open).toHaveBeenCalledOnce();
-    expect(JSON.parse(localStorage.getItem("sol.settings.transfer")!).revision).toBe(3);
+    expect(mocks.transferState.revision).toBe(3);
     expect(mocks.back).not.toHaveBeenCalled();
     finish();
     await vi.waitFor(() => expect(mocks.back).toHaveBeenCalledOnce());

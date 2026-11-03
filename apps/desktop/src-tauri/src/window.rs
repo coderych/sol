@@ -13,6 +13,82 @@ use geometry::WorkArea;
 pub const MAIN_LABEL: &str = "main";
 pub const SETTINGS_LABEL: &str = "settings";
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsViewState {
+    pub value: crate::settings::Settings,
+    pub revision: u64,
+    pub section: String,
+    pub search: String,
+    pub scrolls: std::collections::BTreeMap<String, f64>,
+    pub navigation_scroll: f64,
+}
+
+#[derive(Clone)]
+pub struct SettingsTransfer {
+    pub target: String,
+    pub view: SettingsViewState,
+}
+
+fn transfer_settings<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    target: &str,
+    view: SettingsViewState,
+) -> HostResult<()> {
+    if !matches!(target, MAIN_LABEL | SETTINGS_LABEL)
+        || !matches!(view.section.as_str(), "general" | "shortcuts" | "about")
+    {
+        return Err(HostError::new(WINDOW_FAILED, "设置迁移目标无效"));
+    }
+    let state = app.state::<AppState>();
+    *state
+        .settings_transfer
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = Some(SettingsTransfer {
+        target: target.into(),
+        view,
+    });
+    let result = if target == SETTINGS_LABEL {
+        open_settings(app)
+    } else {
+        control_window(app, SETTINGS_LABEL, "attach")
+    };
+    if result.is_err() {
+        *state
+            .settings_transfer
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
+    }
+    result
+}
+
+#[tauri::command]
+pub async fn settings_transfer(
+    app: AppHandle,
+    target: String,
+    view: SettingsViewState,
+) -> HostResult<()> {
+    transfer_settings(&app, &target, view)
+}
+
+#[tauri::command]
+pub fn settings_transfer_get(
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+) -> Option<SettingsViewState> {
+    let mut transfer = state
+        .settings_transfer
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if transfer
+        .as_ref()
+        .is_some_and(|transfer| transfer.target == window.label())
+    {
+        return transfer.take().map(|transfer| transfer.view);
+    }
+    None
+}
+
 /// 唤起只改变可见与焦点，持续置顶仅由设置变更控制。
 pub fn set_main_layer<R: tauri::Runtime>(app: &AppHandle<R>, pinned: bool) -> HostResult<()> {
     main_window(app)?

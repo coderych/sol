@@ -10,6 +10,8 @@ fn main() {
             "file_icon",
             "image_preview",
             "settings_get",
+            "settings_transfer",
+            "settings_transfer_get",
             "settings_save",
             "settings_reset",
             "hotkey_status",

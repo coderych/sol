@@ -19,6 +19,8 @@
     "allow-file-icon",
     "allow-image-preview",
     "allow-settings-get",
+    "allow-settings-transfer",
+    "allow-settings-transfer-get",
     "allow-settings-save",
     "allow-settings-reset",
     "allow-hotkey-status",

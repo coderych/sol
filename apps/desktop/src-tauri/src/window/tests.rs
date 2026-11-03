@@ -67,6 +67,35 @@ fn inline_settings_does_not_allocate_a_detached_webview() {
 }
 
 #[test]
+fn settings_transfer_is_owned_by_the_host_and_failure_keeps_the_source_window() {
+    let app = test_app_with_settings(false);
+    let view = SettingsViewState {
+        value: Default::default(),
+        revision: 3,
+        section: "shortcuts".into(),
+        search: "草稿".into(),
+        scrolls: [("shortcuts".into(), 180.0)].into(),
+        navigation_scroll: 12.0,
+    };
+    assert!(transfer_settings(app.handle(), MAIN_LABEL, view.clone()).is_err());
+    assert!(app.get_window(MAIN_LABEL).is_some());
+    assert!(
+        app.state::<AppState>()
+            .settings_transfer
+            .lock()
+            .unwrap()
+            .is_none()
+    );
+    transfer_settings(app.handle(), SETTINGS_LABEL, view).unwrap();
+    let state = app.state::<AppState>();
+    let transfer = state.settings_transfer.lock().unwrap();
+    let transfer = transfer.as_ref().unwrap();
+    assert_eq!(transfer.target, SETTINGS_LABEL);
+    assert_eq!(transfer.view.search, "草稿");
+    assert_eq!(transfer.view.scrolls["shortcuts"], 180.0);
+}
+
+#[test]
 fn detached_settings_is_created_on_first_use_and_reused_after_hiding() {
     let app = test_app_with_settings(false);
     open_settings(app.handle()).unwrap();

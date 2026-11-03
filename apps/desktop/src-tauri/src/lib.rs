@@ -126,6 +126,8 @@ pub fn run() {
             apps::file_icon,
             apps::image_preview,
             commands::settings_get,
+            window::settings_transfer,
+            window::settings_transfer_get,
             commands::settings_save,
             commands::settings_reset,
             commands::hotkey_status,
