@@ -36,7 +36,7 @@ function groupLabel(id: string): string {
       class="sol-result-row sol-result-text flex min-h-12 cursor-default items-center gap-3 rounded-lg px-3 py-1.5 transition-colors duration-100"
       :class="
         index === props.selectedIndex
-          ? 'bg-accent text-accent-foreground'
+          ? 'bg-[var(--result-selected-background)] text-foreground'
           : 'hover:bg-hover-background'
       "
       :title="result.target"
