@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-apps-launch"
+description = "Enables the apps_launch command without any pre-configured scope."
+commands.allow = ["apps_launch"]
+
+[[permission]]
+identifier = "deny-apps-launch"
+description = "Denies the apps_launch command without any pre-configured scope."
+commands.deny = ["apps_launch"]

@@ -1,0 +1,304 @@
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::Ordering;
+
+use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
+
+use crate::error::{HostError, HostResult};
+use crate::settings::QuickAction;
+use crate::state::AppState;
+use crate::window;
+
+fn parse(accelerator: &str) -> Result<Shortcut, String> {
+    accelerator
+        .parse::<Shortcut>()
+        .map_err(|error| format!("无法解析快捷键 {accelerator}：{error}"))
+}
+
+fn binding_key(accelerator: &str) -> Result<String, String> {
+    Ok(parse(accelerator)?.to_string().to_ascii_lowercase())
+}
+
+fn enabled(actions: &[QuickAction]) -> Vec<&QuickAction> {
+    actions.iter().filter(|action| action.enabled).collect()
+}
+
+fn register(app: &AppHandle, actions: &[&QuickAction]) -> Result<Vec<String>, String> {
+    let mut registered: Vec<String> = Vec::new();
+    for action in actions {
+        let shortcut = parse(&action.accelerator)?;
+        if let Err(error) = app.global_shortcut().register(shortcut) {
+            for key in &registered {
+                if let Ok(shortcut) = key.parse::<Shortcut>() {
+                    let _ = app.global_shortcut().unregister(shortcut);
+                }
+            }
+            return Err(format!(
+                "快捷动作 {} 注册失败，可能与其他应用冲突：{error}",
+                action.accelerator
+            ));
+        }
+        registered.push(binding_key(&action.accelerator)?);
+    }
+    Ok(registered)
+}
+
+fn bindings<'a>(
+    actions: impl IntoIterator<Item = &'a QuickAction>,
+) -> Result<HashMap<String, QuickAction>, String> {
+    let mut map = HashMap::new();
+    for action in actions {
+        map.insert(binding_key(&action.accelerator)?, action.clone());
+    }
+    Ok(map)
+}
+
+/// 启动时注册已启用的快捷动作；失败只影响对应绑定，不阻止启动器。
+pub fn setup(app: &AppHandle) {
+    let (actions, hotkey) = {
+        let state = app.state::<AppState>();
+        let settings = state
+            .settings
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        (
+            settings.value.quick_actions.clone(),
+            settings.value.hotkey.clone(),
+        )
+    };
+    let actions: Vec<&QuickAction> = enabled(&actions)
+        .into_iter()
+        .filter(|action| {
+            crate::settings::canonical_accelerator(&action.accelerator)
+                != crate::settings::canonical_accelerator(&hotkey)
+        })
+        .collect();
+    match register(app, &actions) {
+        Ok(_) => {
+            let map = bindings(actions.iter().copied()).unwrap_or_default();
+            *app.state::<AppState>()
+                .quick_bindings
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) = map;
+            log::info!("已注册 {} 个快捷动作", actions.len());
+        }
+        Err(error) => {
+            log::warn!("{error}");
+            let _ = app.emit("quick:failed", error);
+        }
+    }
+}
+
+/// 快捷动作变更时整体重建绑定：先注销旧键，再注册新键；失败时尝试恢复旧键。
+/// 整体重建避免增量 additions 在交换/复用快捷键时漏注册或残留。
+pub fn replace(
+    app: &AppHandle,
+    previous: &[QuickAction],
+    next: &[QuickAction],
+) -> Result<(), String> {
+    let previous_actions: Vec<&QuickAction> =
+        previous.iter().filter(|action| action.enabled).collect();
+    let previous_map = bindings(previous_actions.iter().copied())?;
+    let next_actions: Vec<&QuickAction> = next.iter().filter(|action| action.enabled).collect();
+    let next_map = bindings(next_actions.iter().copied())?;
+
+    for key in previous_map.keys() {
+        if let Ok(shortcut) = key.parse::<Shortcut>() {
+            let _ = app.global_shortcut().unregister(shortcut);
+        }
+    }
+
+    let mut registered: Vec<String> = Vec::new();
+    for action in &next_actions {
+        let shortcut = parse(&action.accelerator)?;
+        if let Err(error) = app.global_shortcut().register(shortcut) {
+            for key in &registered {
+                if let Ok(shortcut) = key.parse::<Shortcut>() {
+                    let _ = app.global_shortcut().unregister(shortcut);
+                }
+            }
+            for key in previous_map.keys() {
+                if let Ok(shortcut) = key.parse::<Shortcut>() {
+                    let _ = app.global_shortcut().register(shortcut);
+                }
+            }
+            return Err(format!(
+                "快捷动作 {} 注册失败，可能与其他应用冲突：{error}",
+                action.accelerator
+            ));
+        }
+        registered.push(binding_key(&action.accelerator)?);
+    }
+
+    *app.state::<AppState>()
+        .quick_bindings
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = next_map;
+    log::info!("快捷动作已重建：{} 个启用项", next_actions.len());
+    Ok(())
+}
+
+/// 录制快捷键期间临时注销所有快捷动作，避免按键直接触发已有动作。
+pub fn set_suspended<R: tauri::Runtime>(app: &AppHandle<R>, suspended: bool) {
+    let keys: Vec<String> = app
+        .state::<AppState>()
+        .quick_bindings
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .keys()
+        .cloned()
+        .collect();
+    for key in keys {
+        let Ok(shortcut) = key.parse::<Shortcut>() else {
+            continue;
+        };
+        if suspended {
+            let _ = app.global_shortcut().unregister(shortcut);
+        } else if let Err(error) = app.global_shortcut().register(shortcut) {
+            log::warn!("恢复快捷动作 {key} 失败：{error}");
+        }
+    }
+}
+
+/// 全局快捷键按下时分派快捷动作；返回 false 表示不是快捷动作。
+pub fn handle(app: &AppHandle, accelerator: &str) -> bool {
+    let key = accelerator.to_ascii_lowercase();
+    let action = app
+        .state::<AppState>()
+        .quick_bindings
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .get(&key)
+        .cloned();
+    let Some(action) = action else {
+        return false;
+    };
+    if action.kind == "settings" {
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || execute(&app, &action));
+    } else {
+        execute(app, &action);
+    }
+    true
+}
+
+fn execute(app: &AppHandle, action: &QuickAction) {
+    let result = match action.kind.as_str() {
+        "app" => match action.target.as_deref() {
+            Some(id) => crate::apps::launch_id(app, &app.state::<AppState>(), id),
+            None => Err(HostError::new(
+                "quick_action_invalid",
+                "快捷动作缺少应用目标",
+            )),
+        },
+        "file" | "directory" => open_target(app, action),
+        "settings"
+            if app
+                .state::<AppState>()
+                .settings_detached
+                .load(Ordering::SeqCst) =>
+        {
+            window::toggle_detached_settings(app)
+        }
+        "settings" => {
+            let visible = app
+                .get_window(window::MAIN_LABEL)
+                .and_then(|window| window.is_visible().ok())
+                .unwrap_or(false);
+            if visible {
+                let _ = app.emit("quick:toggle-settings", ());
+            } else {
+                window::show_main(app);
+                let _ = app.emit("quick:open-settings", ());
+            }
+            Ok(())
+        }
+        "command" => {
+            window::show_main(app);
+            let _ = app.emit("quick:run-command", action.command_id.clone());
+            Ok(())
+        }
+        "search" => {
+            window::show_main(app);
+            let _ = app.emit("quick:search", action.query.clone().unwrap_or_default());
+            Ok(())
+        }
+        "toggle-display" => {
+            window::show_main(app);
+            let _ = app.emit("quick:toggle-display", ());
+            Ok(())
+        }
+        "show" => {
+            window::toggle_main(app);
+            Ok(())
+        }
+        _ => {
+            window::show_main(app);
+            Ok(())
+        }
+    };
+    if let Err(error) = result {
+        window::show_main(app);
+        let _ = app.emit(
+            "quick:failed",
+            error
+                .detail
+                .clone()
+                .unwrap_or_else(|| error.message.clone()),
+        );
+        log::warn!("快捷动作执行失败：{error}");
+    }
+    let _ = app.emit("quick:triggered", action.id.clone());
+}
+
+fn open_target(app: &AppHandle, action: &QuickAction) -> HostResult<()> {
+    let target = action
+        .target
+        .as_deref()
+        .ok_or_else(|| HostError::new("quick_action_invalid", "快捷动作缺少路径目标"))?;
+    let path = Path::new(target);
+    if !path.exists() {
+        return Err(HostError::new(
+            crate::files::FILE_NOT_FOUND,
+            "快捷动作目标已不存在",
+        ));
+    }
+    crate::platform::open_path(path).map_err(|error| {
+        HostError::with_detail(crate::files::FILE_UNAVAILABLE, "无法打开目标", error)
+    })?;
+    let title = action
+        .title
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| target.to_string())
+        });
+    let kind = if path.is_dir() { "directory" } else { "file" };
+    let state = app.state::<AppState>();
+    let request = crate::usage::UsageRecordRequest {
+        key: format!("{kind}:{}", target.to_lowercase()),
+        kind: kind.into(),
+        title,
+        target: target.to_string(),
+    };
+    if let Err(error) = state.record_usage(&request) {
+        log::warn!("快捷动作使用记录写入失败：{error}");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn binding_keys_are_case_insensitive() {
+        assert_eq!(
+            binding_key("Alt+Shift+K").unwrap(),
+            binding_key("alt+shift+k").unwrap()
+        );
+    }
+}

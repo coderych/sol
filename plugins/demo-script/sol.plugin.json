@@ -1,0 +1,125 @@
+{
+  "schemaVersion": 2,
+  "apiVersion": 2,
+  "minHostVersion": "0.0.0",
+  "type": "script",
+  "id": "dev.sol.demo-script",
+  "name": "Sol Demo · 无 UI 指令",
+  "version": "0.1.0",
+  "description": "script 进程、输入匹配、动作完成策略、配置、存储、剪贴板与错误反馈。",
+  "icon": "assets/icon.png",
+  "runtime": "dist/index.js",
+  "settingsVersion": 1,
+  "settingsSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "greeting": {
+        "type": "string",
+        "title": "问候语",
+        "default": "你好"
+      },
+      "apiKey": {
+        "type": "string",
+        "title": "权限测试密钥",
+        "writeOnly": true,
+        "x-sol-secret": true
+      }
+    }
+  },
+  "settingsDefaults": {
+    "greeting": "你好"
+  },
+  "permissions": ["clipboard:write"],
+  "commands": [
+    {
+      "code": "echo",
+      "name": "回显输入（完成后隐藏）",
+      "handler": "echo",
+      "keywords": [{ "name": "回显输入", "type": "fuzzy" }],
+      "matches": [{ "type": "text", "minLength": 1 }],
+      "argsSchema": {
+        "type": "object",
+        "properties": { "text": { "type": "string" } },
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "text": { "type": "string" },
+          "length": { "type": "integer" }
+        },
+        "required": ["text", "length"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "code": "summary",
+      "name": "统计字数（完成后隐藏）",
+      "handler": "summary",
+      "keywords": [{ "name": "统计字数", "type": "fuzzy" }],
+      "matches": [{ "type": "text", "minLength": 1 }],
+      "argsSchema": {
+        "type": "object",
+        "properties": { "text": { "type": "string" } },
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "text": { "type": "string" },
+          "length": { "type": "integer" }
+        },
+        "required": ["text", "length"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "code": "keep",
+      "name": "回显输入（保留搜索）",
+      "handler": "keep",
+      "keywords": [{ "name": "保留搜索", "type": "fuzzy" }],
+      "matches": [{ "type": "text", "minLength": 1 }],
+      "afterSuccess": "keep",
+      "argsSchema": {
+        "type": "object",
+        "properties": { "text": { "type": "string" } },
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": {
+          "text": { "type": "string" },
+          "length": { "type": "integer" }
+        },
+        "required": ["text", "length"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "code": "copy",
+      "name": "复制输入到剪贴板",
+      "handler": "copy",
+      "keywords": [{ "name": "复制输入", "type": "fuzzy" }],
+      "matches": [{ "type": "text", "minLength": 1 }],
+      "argsSchema": {
+        "type": "object",
+        "properties": { "text": { "type": "string" } },
+        "additionalProperties": false
+      },
+      "resultSchema": {
+        "type": "object",
+        "properties": { "text": { "type": "string" } },
+        "required": ["text"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "code": "fail",
+      "name": "触发可恢复错误",
+      "handler": "fail",
+      "keywords": [{ "name": "触发错误", "type": "fuzzy" }],
+      "matches": [{ "type": "text", "minLength": 1 }]
+    }
+  ]
+}

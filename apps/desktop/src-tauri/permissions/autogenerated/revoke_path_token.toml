@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-revoke-path-token"
+description = "Enables the revoke_path_token command without any pre-configured scope."
+commands.allow = ["revoke_path_token"]
+
+[[permission]]
+identifier = "deny-revoke-path-token"
+description = "Denies the revoke_path_token command without any pre-configured scope."
+commands.deny = ["revoke_path_token"]

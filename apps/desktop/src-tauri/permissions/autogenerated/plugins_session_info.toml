@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-plugins-session-info"
+description = "Enables the plugins_session_info command without any pre-configured scope."
+commands.allow = ["plugins_session_info"]
+
+[[permission]]
+identifier = "deny-plugins-session-info"
+description = "Denies the plugins_session_info command without any pre-configured scope."
+commands.deny = ["plugins_session_info"]

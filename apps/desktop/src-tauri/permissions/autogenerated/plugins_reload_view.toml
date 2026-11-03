@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-plugins-reload-view"
+description = "Enables the plugins_reload_view command without any pre-configured scope."
+commands.allow = ["plugins_reload_view"]
+
+[[permission]]
+identifier = "deny-plugins-reload-view"
+description = "Denies the plugins_reload_view command without any pre-configured scope."
+commands.deny = ["plugins_reload_view"]

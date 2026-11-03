@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-files-state"
+description = "Enables the files_state command without any pre-configured scope."
+commands.allow = ["files_state"]
+
+[[permission]]
+identifier = "deny-files-state"
+description = "Denies the files_state command without any pre-configured scope."
+commands.deny = ["files_state"]

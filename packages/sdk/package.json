@@ -1,0 +1,30 @@
+{
+  "name": "@sol/sdk",
+  "version": "0.1.0",
+  "description": "Sol 插件 SDK：框架无关的宿主桥、命令、生命周期与能力代理。",
+  "license": "MIT",
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "exports": {
+    ".": "./dist/index.mjs",
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "build": "vp pack",
+    "dev": "vp pack --watch",
+    "test": "vp test",
+    "typecheck": "tsc --noEmit",
+    "check": "vp check"
+  },
+  "dependencies": {
+    "@sol/core": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.5",
+    "typescript": "^7.0.2",
+    "vite-plus": "catalog:",
+    "vitest": "catalog:"
+  }
+}

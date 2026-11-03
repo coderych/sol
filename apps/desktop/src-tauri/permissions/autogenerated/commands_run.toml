@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-commands-run"
+description = "Enables the commands_run command without any pre-configured scope."
+commands.allow = ["commands_run"]
+
+[[permission]]
+identifier = "deny-commands-run"
+description = "Denies the commands_run command without any pre-configured scope."
+commands.deny = ["commands_run"]

@@ -1,0 +1,311 @@
+@import url("https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&display=swap");
+
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn-vue/tailwind.css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --font-sans: "Geist Variable", sans-serif;
+  --font-heading: var(--font-sans);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+:root {
+  /* 浅色主题：页面 #FBFCFC，内容 #FAFAFA。 */
+  --background: #fbfcfc;
+  --foreground: #1f1f1f;
+  --card: #fafafa;
+  --card-foreground: #1f1f1f;
+  --popover: #fafafa;
+  --popover-foreground: #1f1f1f;
+  --primary: #2f3033;
+  --primary-foreground: #fafafa;
+  --secondary: #ececec;
+  --secondary-foreground: #2f3033;
+  --muted: #ececec;
+  --muted-foreground: #6b6b6b;
+  --accent: #e8e8e8;
+  --accent-foreground: #1f1f1f;
+  --destructive: oklch(0.577 0.245 27.325);
+  --border: #e3e3e3;
+  --input: #e3e3e3;
+  --ring: #a3a3a3;
+  --chart-1: #d4d4d4;
+  --chart-2: #8a8a8a;
+  --chart-3: #6b6b6b;
+  --chart-4: #525252;
+  --chart-5: #3d3d3d;
+  --radius: 0.625rem;
+  --sidebar: #f0f0f0;
+  --sidebar-foreground: #1f1f1f;
+  --sidebar-primary: #2f3033;
+  --sidebar-primary-foreground: #fafafa;
+  --sidebar-accent: #e8e8e8;
+  --sidebar-accent-foreground: #1f1f1f;
+  --sidebar-border: #e3e3e3;
+  --sidebar-ring: #a3a3a3;
+}
+
+.dark {
+  /* 深色主题：页面 #434444，内容 #3A3B3D。 */
+  --background: #434444;
+  --foreground: #e6e6e6;
+  --card: #3a3b3d;
+  --card-foreground: #e6e6e6;
+  --popover: #3a3b3d;
+  --popover-foreground: #e6e6e6;
+  --primary: #e6e6e6;
+  --primary-foreground: #303133;
+  --secondary: #3a3b3d;
+  --secondary-foreground: #e6e6e6;
+  --muted: #3a3b3d;
+  --muted-foreground: #b0b0b0;
+  --accent: #3e3f41;
+  --accent-foreground: #e6e6e6;
+  --destructive: oklch(0.704 0.191 22.216);
+  --border: rgb(255 255 255 / 12%);
+  --input: rgb(255 255 255 / 15%);
+  --ring: #8a8a8a;
+  --chart-1: #d4d4d4;
+  --chart-2: #8a8a8a;
+  --chart-3: #6b6b6b;
+  --chart-4: #525252;
+  --chart-5: #3d3d3d;
+  --sidebar: #2b2c2e;
+  --sidebar-foreground: #e6e6e6;
+  --sidebar-primary: #6b8afd;
+  --sidebar-primary-foreground: #1f1f1f;
+  --sidebar-accent: #3e3f41;
+  --sidebar-accent-foreground: #e6e6e6;
+  --sidebar-border: rgb(255 255 255 / 12%);
+  --sidebar-ring: #8a8a8a;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+    @apply font-sans;
+  }
+}
+/* Sol 设计令牌：0.5px 边界、实色面板、键盘焦点使用边框与底色。 */
+@theme inline {
+  --font-sans:
+    "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --color-focus-border: var(--focus-border);
+  --color-focus-background: var(--focus-background);
+}
+
+:root {
+  --border-width: 0.5px;
+  --search-height: 56px;
+  --search-radius-full: 28px;
+  --search-radius-expand: 14px;
+  --header-height: 56px;
+  --card-radius: 12px;
+  --result-selected-background: #dddddd;
+  --focus-border: oklch(0.55 0.14 255);
+  --focus-background: oklch(0.965 0.003 255 / 0.9);
+  --chip: oklch(0.3 0.02 265 / 6%);
+  --chip-edge: oklch(0.3 0.02 265 / 12%);
+  --chip-hover: oklch(0.3 0.02 265 / 11%);
+  --chip-strong: oklch(0.3 0.02 265 / 9%);
+}
+
+.dark {
+  --focus-border: oklch(0.78 0.1 255);
+  --result-selected-background: #505153;
+  --focus-background: oklch(0.27 0.004 255 / 0.9);
+  --chip: oklch(1 0 0 / 7%);
+  --chip-edge: oklch(1 0 0 / 12%);
+  --chip-hover: oklch(1 0 0 / 12%);
+  --chip-strong: oklch(1 0 0 / 10%);
+}
+
+*,
+*::before,
+*::after {
+  box-shadow: none !important;
+}
+
+:focus {
+  outline: none;
+}
+
+:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+/* 宿主外边框使用真实 1px 边框，原生子 WebView 留在内容矩形内。 */
+.sol-surface {
+  position: relative;
+  background-color: var(--background);
+  border: var(--surface-border-width, 1px) solid var(--border);
+}
+
+.settings-panel {
+  --surface-border-width: 1px;
+}
+
+/* 左侧名称段的约 15° 斜切右缘；胶囊内高 34px，水平偏移约 9px。 */
+.sol-header-name {
+  background-color: var(--accent);
+  color: var(--accent-foreground);
+  clip-path: polygon(0 0, 100% 0, calc(100% - 9px) 100%, 0 100%);
+}
+
+/* 胶囊软填充；当前页面未使用该 class。 */
+.sol-chip {
+  background-color: var(--chip);
+  border: var(--border-width) solid var(--chip-edge);
+  border-radius: 7px;
+  transition: background-color 100ms ease;
+}
+
+.sol-chip:hover {
+  background-color: var(--chip-hover);
+}
+
+/* 关闭动画只保留状态切换，不暂停加载指示器之外的过渡。 */
+html[data-animations="off"] *,
+html[data-animations="off"] *::before,
+html[data-animations="off"] *::after {
+  transition-duration: 0.01ms !important;
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+}
+
+button:focus-visible,
+input:focus-visible,
+[role="combobox"]:focus-visible,
+[data-slot="select-trigger"]:focus-visible,
+[data-slot="switch"]:focus-visible {
+  border-color: var(--focus-border);
+  background-color: var(--focus-background);
+}
+
+/* 启动器与 Header 的搜索输入是嵌入式表面，焦点不增加边框或底色。 */
+[data-sol-search-input]:focus-visible,
+.sol-header-search:focus-visible {
+  border-color: transparent;
+  background-color: transparent;
+}
+
+[data-slot="dropdown-menu-content"],
+[data-slot="select-content"],
+[data-slot="dialog-content"],
+[data-slot="alert-dialog-content"],
+[data-slot="tooltip-content"] {
+  border: 1px solid var(--border) !important;
+}
+
+[role="option"]:focus-visible,
+[role="menuitem"]:focus-visible {
+  border-color: var(--focus-border);
+}
+
+[data-slot="input"],
+[data-slot="select-trigger"],
+[data-slot="button"],
+[data-slot="switch"] {
+  border-width: var(--border-width);
+}
+
+.sol-icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0.5px solid transparent;
+  color: var(--muted-foreground);
+  transition:
+    background-color 100ms ease,
+    color 100ms ease,
+    border-color 100ms ease;
+}
+
+.sol-icon-button:hover {
+  background-color: color-mix(in oklab, var(--muted) 70%, transparent);
+  color: var(--foreground);
+}
+
+.sol-icon-button:focus-visible {
+  border-color: var(--focus-border);
+  background-color: var(--focus-background);
+  color: var(--foreground);
+}
+
+/* Header 内嵌搜索：无边框、无底色，仅保留提示文字。 */
+.sol-header-search {
+  border: 0;
+  background: transparent;
+}
+
+.sol-header-search:focus-visible {
+  border: 0;
+  background: transparent;
+}
+
+.sol-traffic-light {
+  display: inline-flex;
+  width: 12px;
+  height: 12px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  border: 0.5px solid rgb(0 0 0 / 0.12);
+  color: rgb(0 0 0 / 0.55);
+}
+
+.sol-traffic-light > svg {
+  opacity: 0;
+  transition: opacity 90ms ease;
+}
+
+.sol-window-controls:hover .sol-traffic-light > svg,
+.sol-traffic-light:focus-visible > svg {
+  opacity: 1;
+}
+
+.sol-result-row,
+.sol-chip {
+  user-select: none;
+}

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-paths-inspect"
+description = "Enables the paths_inspect command without any pre-configured scope."
+commands.allow = ["paths_inspect"]
+
+[[permission]]
+identifier = "deny-paths-inspect"
+description = "Denies the paths_inspect command without any pre-configured scope."
+commands.deny = ["paths_inspect"]

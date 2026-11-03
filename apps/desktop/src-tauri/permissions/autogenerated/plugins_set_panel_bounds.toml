@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-plugins-set-panel-bounds"
+description = "Enables the plugins_set_panel_bounds command without any pre-configured scope."
+commands.allow = ["plugins_set_panel_bounds"]
+
+[[permission]]
+identifier = "deny-plugins-set-panel-bounds"
+description = "Denies the plugins_set_panel_bounds command without any pre-configured scope."
+commands.deny = ["plugins_set_panel_bounds"]

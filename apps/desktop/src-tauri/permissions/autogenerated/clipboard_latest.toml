@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-clipboard-latest"
+description = "Enables the clipboard_latest command without any pre-configured scope."
+commands.allow = ["clipboard_latest"]
+
+[[permission]]
+identifier = "deny-clipboard-latest"
+description = "Denies the clipboard_latest command without any pre-configured scope."
+commands.deny = ["clipboard_latest"]

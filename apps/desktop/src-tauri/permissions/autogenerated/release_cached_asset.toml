@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-release-cached-asset"
+description = "Enables the release_cached_asset command without any pre-configured scope."
+commands.allow = ["release_cached_asset"]
+
+[[permission]]
+identifier = "deny-release-cached-asset"
+description = "Denies the release_cached_asset command without any pre-configured scope."
+commands.deny = ["release_cached_asset"]

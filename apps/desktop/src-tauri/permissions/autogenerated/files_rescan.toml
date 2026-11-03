@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-files-rescan"
+description = "Enables the files_rescan command without any pre-configured scope."
+commands.allow = ["files_rescan"]
+
+[[permission]]
+identifier = "deny-files-rescan"
+description = "Denies the files_rescan command without any pre-configured scope."
+commands.deny = ["files_rescan"]

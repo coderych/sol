@@ -1,0 +1,87 @@
+<script setup lang="ts">
+import type { SearchResult } from "@sol/core";
+import { LoaderCircle } from "@lucide/vue";
+import EntityIcon from "@/components/EntityIcon.vue";
+import { useI18n } from "@/composables/use-i18n";
+import { highlightParts } from "@/lib/highlight";
+
+const props = defineProps<{
+  results: SearchResult[];
+  selectedIndex: number;
+  showPath: boolean;
+  executingId: string | null;
+  query: string;
+}>();
+
+defineEmits<{
+  execute: [index: number];
+  hover: [index: number];
+  resultContextmenu: [result: SearchResult, event: MouseEvent];
+}>();
+const { t } = useI18n();
+
+function groupLabel(id: string): string {
+  return t(`group.${id}`);
+}
+</script>
+
+<template>
+  <div>
+    <div
+      v-for="(result, index) in props.results"
+      :key="result.id"
+      :id="`sol-result-${index}`"
+      role="option"
+      :aria-selected="index === props.selectedIndex"
+      class="sol-result-row sol-result-text flex min-h-12 cursor-default items-center gap-3 rounded-lg px-3 py-1.5 transition-colors duration-100"
+      :class="
+        index === props.selectedIndex ? 'bg-accent text-accent-foreground' : 'hover:bg-muted/50'
+      "
+      :title="result.target"
+      @mousemove="$emit('hover', index)"
+      @click="$emit('execute', index)"
+      @contextmenu.prevent="$emit('resultContextmenu', result, $event)"
+    >
+      <EntityIcon
+        :kind="
+          result.pluginId
+            ? 'plugin'
+            : result.kind === 'app'
+              ? 'app'
+              : result.kind === 'command'
+                ? 'host'
+                : 'file'
+        "
+        :app-id="result.appId ?? undefined"
+        :src="result.iconUrl ?? undefined"
+        :path="result.kind === 'file' || result.kind === 'directory' ? result.target : undefined"
+        :size="24"
+        :alt="result.title"
+      />
+      <span class="min-w-0 flex-1">
+        <span class="block truncate">
+          <span
+            v-for="(part, partIndex) in highlightParts(result.title, props.query)"
+            :key="partIndex"
+            :class="part.match ? 'font-semibold text-foreground' : ''"
+            >{{ part.text }}</span
+          >
+        </span>
+        <span
+          v-if="props.showPath && result.subtitle"
+          class="block truncate text-xs text-muted-foreground"
+        >
+          {{ result.subtitle }}
+        </span>
+      </span>
+      <span class="shrink-0 text-[10px] text-muted-foreground">
+        {{ groupLabel(result.section) }}
+      </span>
+      <LoaderCircle
+        v-if="props.executingId === result.id"
+        class="size-4 animate-spin text-muted-foreground"
+        aria-hidden="true"
+      />
+    </div>
+  </div>
+</template>

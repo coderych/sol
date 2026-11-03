@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-apps-rescan"
+description = "Enables the apps_rescan command without any pre-configured scope."
+commands.allow = ["apps_rescan"]
+
+[[permission]]
+identifier = "deny-apps-rescan"
+description = "Denies the apps_rescan command without any pre-configured scope."
+commands.deny = ["apps_rescan"]

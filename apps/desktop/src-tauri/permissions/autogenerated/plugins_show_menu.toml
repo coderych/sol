@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-plugins-show-menu"
+description = "Enables the plugins_show_menu command without any pre-configured scope."
+commands.allow = ["plugins_show_menu"]
+
+[[permission]]
+identifier = "deny-plugins-show-menu"
+description = "Denies the plugins_show_menu command without any pre-configured scope."
+commands.deny = ["plugins_show_menu"]

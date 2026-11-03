@@ -1,0 +1,149 @@
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::sync::{Mutex, RwLock};
+
+use crate::apps::AppIndex;
+use crate::clipboard::ClipboardSnapshot;
+use crate::files::FileIndex;
+use crate::grants::PathGrants;
+use crate::plugins::PluginRegistry;
+use crate::settings::{HotkeyStatus, QuickAction, SettingsState};
+use crate::usage::{UsageRecord, UsageRecordRequest, UsageStore};
+
+#[derive(Debug, Default, Clone)]
+pub struct Metrics {
+    pub cold_start_ms: Option<u64>,
+    pub last_show_ms: Option<u64>,
+    pub app_index_ms: Option<u64>,
+    pub file_index_ms: Option<u64>,
+    pub usage_db_ms: Option<u64>,
+}
+
+/// 宿主共享状态；Rust 是配置、索引、历史与剪贴板快照的事实源。
+pub struct AppState {
+    pub apps: RwLock<AppIndex>,
+    pub files: RwLock<FileIndex>,
+    pub settings: Mutex<SettingsState>,
+    pub hotkey: Mutex<HotkeyStatus>,
+    pub clipboard: Mutex<ClipboardSnapshot>,
+    pub clipboard_capture: Mutex<()>,
+    pub last_monitor: Mutex<Option<String>>,
+    pub blur_suppressed: AtomicBool,
+    pub active_dialogs: AtomicUsize,
+    pub native_menu_open: AtomicBool,
+    pub settings_detached: AtomicBool,
+    pub settings_window_creating: AtomicBool,
+    pub hotkey_suspended: AtomicBool,
+    pub grants: PathGrants,
+    pub usage: Mutex<Option<UsageStore>>,
+    pub usage_diagnostics: Mutex<Vec<String>>,
+    pub metrics: Mutex<Metrics>,
+    pub quick_bindings: Mutex<HashMap<String, QuickAction>>,
+    pub plugins: PluginRegistry,
+}
+
+impl AppState {
+    pub fn new(settings: SettingsState, clipboard: ClipboardSnapshot) -> Self {
+        let hotkey = HotkeyStatus {
+            accelerator: settings.value.hotkey.clone(),
+            registered: false,
+            error: None,
+        };
+        Self {
+            apps: RwLock::new(AppIndex::default()),
+            files: RwLock::new(FileIndex::default()),
+            settings: Mutex::new(settings),
+            hotkey: Mutex::new(hotkey),
+            clipboard: Mutex::new(clipboard),
+            clipboard_capture: Mutex::new(()),
+            last_monitor: Mutex::new(None),
+            blur_suppressed: AtomicBool::new(false),
+            active_dialogs: AtomicUsize::new(0),
+            native_menu_open: AtomicBool::new(false),
+            settings_detached: AtomicBool::new(false),
+            settings_window_creating: AtomicBool::new(false),
+            hotkey_suspended: AtomicBool::new(false),
+            grants: PathGrants::default(),
+            usage: Mutex::new(None),
+            usage_diagnostics: Mutex::new(Vec::new()),
+            metrics: Mutex::new(Metrics::default()),
+            quick_bindings: Mutex::new(HashMap::new()),
+            plugins: PluginRegistry::default(),
+        }
+    }
+
+    pub fn attach_usage(&self, open: crate::usage::UsageOpen) {
+        {
+            let mut metrics = self
+                .metrics
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            metrics.usage_db_ms = Some(open.elapsed_ms);
+        }
+        {
+            let mut diagnostics = self
+                .usage_diagnostics
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            diagnostics.extend(open.diagnostics);
+        }
+        *self.usage.lock().unwrap_or_else(|error| error.into_inner()) = Some(open.store);
+    }
+
+    pub fn usage_records(&self, limit: usize) -> Result<Vec<UsageRecord>, crate::error::HostError> {
+        let file_roots = {
+            let settings = self
+                .settings
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if settings.value.file_search_enabled {
+                settings.value.file_search_roots.clone()
+            } else {
+                Vec::new()
+            }
+        };
+        let apps = {
+            let index = self.apps.read().unwrap_or_else(|error| error.into_inner());
+            (index.scanned_at.is_some() && !index.indexing && index.error.is_none())
+                .then(|| index.apps.clone())
+        };
+        let guard = self.usage.lock().unwrap_or_else(|error| error.into_inner());
+        match guard.as_ref() {
+            Some(store) => {
+                store.prune_invalid(apps.as_deref(), &file_roots)?;
+                store.list(limit)
+            }
+            None => Ok(Vec::new()),
+        }
+    }
+
+    pub fn remove_usage(&self, key: &str) -> Result<(), crate::error::HostError> {
+        let guard = self.usage.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(store) = guard.as_ref() {
+            store.remove(key)?;
+        }
+        Ok(())
+    }
+
+    pub fn record_usage(
+        &self,
+        request: &UsageRecordRequest,
+    ) -> Result<UsageRecord, crate::error::HostError> {
+        let guard = self.usage.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(store) = guard.as_ref() else {
+            return Err(crate::error::HostError::new(
+                crate::usage::USAGE_IO,
+                "使用记录库不可用",
+            ));
+        };
+        store.record(request)
+    }
+
+    pub fn usage_count(&self) -> u64 {
+        let guard = self.usage.lock().unwrap_or_else(|error| error.into_inner());
+        guard
+            .as_ref()
+            .and_then(|store| store.count().ok())
+            .unwrap_or(0)
+    }
+}

@@ -1,0 +1,192 @@
+import { describe, expect, it } from "vite-plus/test";
+import type { AppEntry, FileSearchHit, UsageRecord } from "../../contracts";
+import {
+  bestMatches,
+  groupResults,
+  resolveTabCompletion,
+  searchColumnar,
+  usageBoost,
+} from "../results";
+import type { ColumnarSearchInput } from "../results";
+
+const APPS: AppEntry[] = [
+  {
+    id: "app-1",
+    name: "Visual Studio Code",
+    target: "C:\\Apps\\Code.exe",
+    args: "",
+    workingDir: null,
+    iconTarget: null,
+    source: "start-menu",
+  },
+  {
+    id: "app-2",
+    name: "Settings",
+    target: "C:\\Apps\\Settings.exe",
+    args: "",
+    workingDir: null,
+    iconTarget: null,
+    source: "start-menu",
+  },
+];
+
+const FILES: FileSearchHit[] = [
+  {
+    path: "C:\\Users\\YCH\\Desktop\\code-notes.md",
+    name: "code-notes.md",
+    isDirectory: false,
+    parent: "C:\\Users\\YCH\\Desktop",
+  },
+];
+
+const USAGE: UsageRecord[] = [
+  {
+    key: "app:c:\\apps\\settings.exe\u0000",
+    kind: "app",
+    title: "Settings",
+    target: "C:\\Apps\\Settings.exe",
+    useCount: 12,
+    lastUsedAt: Date.now(),
+  },
+];
+
+function baseInput(partial: Partial<ColumnarSearchInput> = {}): ColumnarSearchInput {
+  return {
+    query: "code",
+    apps: APPS,
+    files: FILES,
+    commands: [],
+    usage: USAGE,
+    capsule: null,
+    limit: 20,
+    now: Date.now(),
+    ...partial,
+  };
+}
+
+describe("searchColumnar", () => {
+  it("空查询只返回最近使用并解析当前应用 id", () => {
+    const outcome = searchColumnar(baseInput({ query: "", files: [] }));
+    expect(outcome.recentOnly).toBe(true);
+    expect(outcome.results).toHaveLength(1);
+    expect(outcome.results[0]?.title).toBe("Settings");
+    expect(outcome.results[0]?.appId).toBe("app-2");
+    expect(outcome.groups[0]?.id).toBe("recent");
+  });
+
+  it("使用记录影响同分排序但不会压过更强的文本命中", () => {
+    const outcome = searchColumnar(baseInput());
+    expect(outcome.results.map((item) => item.title)).toEqual([
+      "code-notes.md",
+      "Visual Studio Code",
+    ]);
+  });
+
+  it("best matches include multiple strong candidates without removing source results", () => {
+    const outcome = searchColumnar(baseInput());
+    const best = bestMatches(outcome.results);
+    expect(best.map((result) => result.title)).toEqual(["code-notes.md", "Visual Studio Code"]);
+    expect(outcome.groups.flatMap((group) => group.results)).toEqual(expect.arrayContaining(best));
+  });
+
+  it("best matches exclude weak hits and results far behind the leader without a count cap", () => {
+    const result = searchColumnar(baseInput()).results[0]!;
+    expect(bestMatches([{ ...result, score: 699 }])).toEqual([]);
+    expect(
+      bestMatches(
+        [1000, 840, 839].map((score, index) => ({ ...result, id: String(index), score })),
+      ),
+    ).toHaveLength(2);
+    expect(
+      bestMatches(
+        Array.from({ length: 8 }, (_, index) => ({ ...result, id: String(index), score: 900 })),
+      ),
+    ).toHaveLength(8);
+  });
+
+  it("file name relevance outranks path-only matches even with usage history", () => {
+    const strong = { ...FILES[0]!, name: "code.md", path: "C:\\code.md" };
+    const weak = { ...FILES[0]!, name: "notes.md" };
+    const outcome = searchColumnar(
+      baseInput({
+        apps: [],
+        files: [weak, strong],
+        usage: [
+          {
+            key: "file:" + weak.path.toLowerCase(),
+            kind: "file",
+            title: weak.name,
+            target: weak.path,
+            useCount: 10000,
+            lastUsedAt: Date.now(),
+          },
+        ],
+      }),
+    );
+    expect(outcome.results[0]!.title).toBe("code.md");
+    expect(bestMatches(outcome.results).map((result) => result.title)).toEqual(["code.md"]);
+  });
+
+  it("同一目标去重且分组顺序稳定", () => {
+    const duplicate: AppEntry = { ...APPS[0]!, id: "app-1-dup" };
+    const outcome = searchColumnar(baseInput({ apps: [APPS[0]!, duplicate] }));
+    expect(outcome.results.filter((item) => item.kind === "app")).toHaveLength(1);
+    expect(outcome.groups.map((group) => group.id)).toEqual(["apps", "files"]);
+    expect(groupResults(outcome.results).flatMap((group) => group.results)).toHaveLength(
+      outcome.results.length,
+    );
+  });
+
+  it("最近使用加权随次数增长并随时间衰减", () => {
+    const now = Date.now();
+    const frequent = usageBoost(
+      { key: "x", kind: "app", title: "x", target: "x", useCount: 64, lastUsedAt: now },
+      now,
+    );
+    const stale = usageBoost(
+      {
+        key: "y",
+        kind: "app",
+        title: "y",
+        target: "y",
+        useCount: 64,
+        lastUsedAt: now - 60 * 24 * 60 * 60 * 1000,
+      },
+      now,
+    );
+    expect(frequent).toBeGreaterThan(stale);
+  });
+});
+
+describe("resolveTabCompletion", () => {
+  it("keeps host content matches for an empty query with pasted input", () => {
+    const matched = {
+      id: "dev.test:ip",
+      name: "识别 IP 地址",
+      keywords: [],
+      accepts: ["text" as const],
+      pluginId: "dev.test",
+    };
+    const rejected = { ...matched, id: "dev.test:order", name: "识别订单号" };
+    const result = searchColumnar(
+      baseInput({
+        query: "",
+        files: [],
+        commands: [matched, rejected],
+        capsule: { revision: 1, items: [{ id: "t", kind: "text", text: "192.168.1.1" }] },
+        extraCommands: [{ command: matched, score: 500 }],
+      }),
+    );
+    expect(result.recentOnly).toBe(false);
+    expect(result.results.map((item) => item.commandId)).toEqual(["dev.test:ip"]);
+  });
+  it("唯一前缀补全生效", () => {
+    expect(resolveTabCompletion("set", ["settings", "search"])).toBe("settings");
+  });
+
+  it("多候选与裸数字/IP 不补全", () => {
+    expect(resolveTabCompletion("s", ["settings", "search"])).toBeNull();
+    expect(resolveTabCompletion("192.168", ["192.168.1.1"])).toBeNull();
+    expect(resolveTabCompletion("123", ["1234"])).toBeNull();
+  });
+});
