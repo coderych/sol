@@ -1,0 +1,78 @@
+[
+  {
+    "name": "缺失字段保留文档默认",
+    "input": { "theme": "dark" },
+    "expected": {
+      "theme": "dark",
+      "clearSearchIdle": "3m",
+      "returnToSearch": "3m",
+      "maxResults": 20,
+      "fileSearchDirectories": [],
+      "alwaysOnTop": false
+    },
+    "issues": []
+  },
+  {
+    "name": "迁移明确旧值",
+    "input": { "clearQueryOnShow": false, "fileSearchRoots": ["C:\\work"] },
+    "expected": { "clearSearchIdle": "never", "fileSearchDirectories": ["C:\\work"] },
+    "issues": []
+  },
+  {
+    "name": "新字段优先",
+    "input": {
+      "clearQueryOnShow": true,
+      "clearSearchIdle": "5m",
+      "fileSearchRoots": ["C:\\old"],
+      "fileSearchDirectories": ["C:\\new"]
+    },
+    "expected": { "clearSearchIdle": "5m", "fileSearchDirectories": ["C:\\new"] },
+    "issues": []
+  },
+  {
+    "name": "结果数最小值",
+    "input": { "maxResults": 1 },
+    "expected": { "maxResults": 1 },
+    "issues": []
+  },
+  {
+    "name": "结果数最大值",
+    "input": { "maxResults": 100 },
+    "expected": { "maxResults": 100 },
+    "issues": []
+  },
+  {
+    "name": "结果数越界回退",
+    "input": { "maxResults": 101 },
+    "expected": { "maxResults": 20 },
+    "issues": ["maxResults"]
+  },
+  {
+    "name": "小数结果数无效",
+    "input": { "maxResults": 2.5 },
+    "expected": { "maxResults": 20 },
+    "issues": ["maxResults"]
+  },
+  {
+    "name": "无效枚举回退",
+    "input": { "theme": "neon", "clearSearchIdle": "4m" },
+    "expected": { "theme": "system", "clearSearchIdle": "3m" },
+    "issues": ["theme", "clearSearchIdle"]
+  },
+  {
+    "name": "保留已有显式偏好",
+    "input": {
+      "autostart": false,
+      "alwaysOnTop": true,
+      "quickActions": [],
+      "showHostCommands": false
+    },
+    "expected": {
+      "autostart": false,
+      "alwaysOnTop": true,
+      "quickActions": [],
+      "showHostCommands": false
+    },
+    "issues": []
+  }
+]

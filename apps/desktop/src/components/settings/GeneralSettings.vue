@@ -57,7 +57,6 @@ let indexRevision = -1;
 const delayDisabled = computed(() => props.draft.blurPolicy !== "delay");
 
 const AUTO_PASTE_OPTIONS: readonly AutoPasteSeconds[] = [0, 1, 3, 5, 10];
-const MAX_RESULT_OPTIONS: readonly number[] = [10, 20, 30, 50];
 const CLEAR_IDLE_OPTIONS: readonly ClearSearchIdle[] = [
   "onShow",
   "immediate",
@@ -147,7 +146,7 @@ async function runMaintenance(action: MaintenanceAction): Promise<void> {
 }
 
 async function addFileRoot(): Promise<void> {
-  if (props.draft.fileSearchRoots.length >= 8) {
+  if (props.draft.fileSearchDirectories.length >= 8) {
     fileRootError.value = t("general.fileSearchRootLimit");
     return;
   }
@@ -155,8 +154,8 @@ async function addFileRoot(): Promise<void> {
   fileRootError.value = null;
   try {
     const path = await host.pickDirectory(t("general.fileSearchAddDir"));
-    if (path && !props.draft.fileSearchRoots.includes(path)) {
-      props.draft.fileSearchRoots = [...props.draft.fileSearchRoots, path];
+    if (path && !props.draft.fileSearchDirectories.includes(path)) {
+      props.draft.fileSearchDirectories = [...props.draft.fileSearchDirectories, path];
     }
   } catch (cause) {
     fileRootError.value = asHostError(cause).message;
@@ -167,7 +166,9 @@ async function addFileRoot(): Promise<void> {
 
 function removeFileRoot(path: string): void {
   fileRootError.value = null;
-  props.draft.fileSearchRoots = props.draft.fileSearchRoots.filter((root) => root !== path);
+  props.draft.fileSearchDirectories = props.draft.fileSearchDirectories.filter(
+    (root) => root !== path,
+  );
 }
 
 function updateNumber(field: "blurDelayMs", value: string | number): void {
@@ -186,7 +187,7 @@ function setAutoPaste(value: unknown): void {
 
 function setMaxResults(value: unknown): void {
   const parsed = Number(value);
-  if (MAX_RESULT_OPTIONS.includes(parsed)) {
+  if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 100) {
     props.draft.maxResults = parsed;
   }
 }
@@ -319,16 +320,14 @@ onBeforeUnmount(() => {
             <p class="text-sm">{{ t("general.maxResults") }}</p>
             <p class="mt-0.5 text-xs text-muted-foreground">{{ t("general.maxResultsHint") }}</p>
           </div>
-          <Select :model-value="draft.maxResults" @update:model-value="setMaxResults">
-            <SelectTrigger class="h-8 w-36">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent position="popper" align="start">
-              <SelectItem v-for="count in MAX_RESULT_OPTIONS" :key="count" :value="count">
-                {{ count }}
-              </SelectItem>
-            </SelectContent>
-          </Select>
+          <Input
+            type="number"
+            min="1"
+            max="100"
+            class="h-8 w-36"
+            :model-value="draft.maxResults"
+            @update:model-value="setMaxResults"
+          />
         </div>
       </div>
     </div>
@@ -518,16 +517,16 @@ onBeforeUnmount(() => {
               <Button
                 variant="outline"
                 size="sm"
-                :disabled="fileRootBusy || draft.fileSearchRoots.length >= 8"
+                :disabled="fileRootBusy || draft.fileSearchDirectories.length >= 8"
                 @click="addFileRoot"
               >
                 <FolderOpen class="size-3.5" />
                 {{ t("general.fileSearchAddDir") }}
               </Button>
             </div>
-            <div v-if="draft.fileSearchRoots.length" class="mt-2 space-y-1">
+            <div v-if="draft.fileSearchDirectories.length" class="mt-2 space-y-1">
               <div
-                v-for="root in draft.fileSearchRoots"
+                v-for="root in draft.fileSearchDirectories"
                 :key="root"
                 class="flex items-center gap-2 rounded-md border border-border px-2 py-1"
               >
@@ -546,7 +545,11 @@ onBeforeUnmount(() => {
               {{ t("general.fileSearchNoRoots") }}
             </p>
             <p class="mt-1 text-xs text-muted-foreground">
-              {{ t("general.fileSearchRootsHint", { count: draft.fileSearchRoots.length }) }}
+              {{
+                t("general.fileSearchDirectoriesHint", {
+                  count: draft.fileSearchDirectories.length,
+                })
+              }}
             </p>
             <p v-if="fileRootError" class="mt-1 text-xs text-destructive">{{ fileRootError }}</p>
             <p v-if="fileError" class="mt-1 text-xs text-muted-foreground">{{ fileError }}</p>

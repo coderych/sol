@@ -12,7 +12,7 @@ import type {
   WindowPosition,
 } from "../contracts";
 
-export const SETTINGS_VERSION = 3;
+export const SETTINGS_VERSION = 4;
 
 export const DEFAULT_SETTINGS: SolSettings = {
   theme: "system",
@@ -31,7 +31,7 @@ export const DEFAULT_SETTINGS: SolSettings = {
   displayMode: "aggregate",
   logLevel: "info",
   fileSearchEnabled: true,
-  fileSearchRoots: [],
+  fileSearchDirectories: [],
   quickActions: [
     {
       id: "open-settings",
@@ -44,8 +44,6 @@ export const DEFAULT_SETTINGS: SolSettings = {
       enabled: true,
     },
   ],
-  commandPreferences: {},
-  preferredTextSearchCommandId: null,
   maxResults: 20,
   animationsEnabled: true,
   placeholder: "",
@@ -125,10 +123,8 @@ export const SETTINGS_SCHEMA = {
     "displayMode",
     "logLevel",
     "fileSearchEnabled",
-    "fileSearchRoots",
+    "fileSearchDirectories",
     "quickActions",
-    "commandPreferences",
-    "preferredTextSearchCommandId",
     "maxResults",
     "animationsEnabled",
     "placeholder",
@@ -184,31 +180,21 @@ export const SETTINGS_SCHEMA = {
       type: "boolean",
       default: DEFAULT_SETTINGS.fileSearchEnabled,
     },
-    fileSearchRoots: {
+    fileSearchDirectories: {
       type: "array",
       items: { type: "string", minLength: 1, maxLength: 512 },
       maxItems: 8,
-      default: DEFAULT_SETTINGS.fileSearchRoots,
+      default: DEFAULT_SETTINGS.fileSearchDirectories,
     },
     quickActions: {
       type: "array",
       maxItems: 12,
       default: DEFAULT_SETTINGS.quickActions,
     },
-    commandPreferences: {
-      type: "object",
-      additionalProperties: { type: "boolean" },
-      default: DEFAULT_SETTINGS.commandPreferences,
-    },
-    preferredTextSearchCommandId: {
-      type: ["string", "null"],
-      maxLength: 160,
-      default: DEFAULT_SETTINGS.preferredTextSearchCommandId,
-    },
     maxResults: {
       type: "integer",
-      minimum: 10,
-      maximum: 50,
+      minimum: 1,
+      maximum: 100,
       default: DEFAULT_SETTINGS.maxResults,
     },
     animationsEnabled: { type: "boolean", default: DEFAULT_SETTINGS.animationsEnabled },
@@ -380,39 +366,6 @@ function readQuickActions(value: unknown, issues: SettingsIssue[]): QuickAction[
   return actions;
 }
 
-function readCommandPreferences(value: unknown, issues: SettingsIssue[]): Record<string, boolean> {
-  if (!isRecord(value)) {
-    issues.push({ field: "commandPreferences", message: "必须是命令开关对象" });
-    return {};
-  }
-  const preferences: Record<string, boolean> = {};
-  for (const [key, enabled] of Object.entries(value)) {
-    if (typeof enabled !== "boolean" || key.length === 0 || key.length > 160) {
-      issues.push({
-        field: `commandPreferences.${key}`,
-        message: "命令开关必须是布尔值，命令 ID 长度不超过 160",
-      });
-      continue;
-    }
-    preferences[key] = enabled;
-  }
-  return preferences;
-}
-
-function readPreferredCommand(value: unknown, issues: SettingsIssue[]): string | null {
-  if (value === null || value === undefined) {
-    return null;
-  }
-  if (typeof value === "string" && value.length <= 160) {
-    return value;
-  }
-  issues.push({
-    field: "preferredTextSearchCommandId",
-    message: "默认文本搜索命令必须是字符串或 null",
-  });
-  return null;
-}
-
 /** 统一修饰键别名，避免 Ctrl/Control 等写法绕过冲突检查。 */
 export function canonicalAccelerator(value: string): string {
   return value
@@ -558,15 +511,18 @@ export function validateSettings(value: unknown): SettingsValidation {
       DEFAULT_SETTINGS.fileSearchEnabled,
       issues,
     ),
-    fileSearchRoots: readStringList(value.fileSearchRoots, "fileSearchRoots", 8, issues),
+    fileSearchDirectories: readStringList(
+      value.fileSearchDirectories,
+      "fileSearchDirectories",
+      8,
+      issues,
+    ),
     quickActions: readQuickActions(value.quickActions, issues),
-    commandPreferences: readCommandPreferences(value.commandPreferences, issues),
-    preferredTextSearchCommandId: readPreferredCommand(value.preferredTextSearchCommandId, issues),
     maxResults: readInteger(
       value.maxResults,
       "maxResults",
-      10,
-      50,
+      1,
+      100,
       DEFAULT_SETTINGS.maxResults,
       issues,
     ),
@@ -614,6 +570,17 @@ export function normalizeSettings(value: unknown): {
   value: SolSettings;
   issues: SettingsIssue[];
 } {
-  const result = validateSettings(value);
+  if (!isRecord(value)) {
+    const result = validateSettings(value);
+    return { value: result.value, issues: result.issues };
+  }
+  const merged: Record<string, unknown> = { ...DEFAULT_SETTINGS, ...value };
+  if (!("fileSearchDirectories" in value) && "fileSearchRoots" in value) {
+    merged.fileSearchDirectories = value.fileSearchRoots;
+  }
+  if (!("clearSearchIdle" in value) && typeof value.clearQueryOnShow === "boolean") {
+    merged.clearSearchIdle = value.clearQueryOnShow ? "onShow" : "never";
+  }
+  const result = validateSettings(merged);
   return { value: result.value, issues: result.issues };
 }

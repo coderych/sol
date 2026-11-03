@@ -178,7 +178,7 @@ fn apply(
 
     apply_log_level(&next.log_level);
     if previous.file_search_enabled != next.file_search_enabled
-        || previous.file_search_roots != next.file_search_roots
+        || previous.file_search_directories != next.file_search_directories
     {
         files::scan_requested_roots(app);
     }

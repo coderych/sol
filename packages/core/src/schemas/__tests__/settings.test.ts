@@ -1,7 +1,17 @@
 import { describe, expect, it } from "vite-plus/test";
+import fixtures from "../../../../../tests/fixtures/settings.json";
 import { DEFAULT_SETTINGS, isValidHotkey, normalizeSettings, validateSettings } from "../index";
 
 describe("validateSettings", () => {
+  for (const fixture of fixtures) {
+    it(`共享契约：${fixture.name}`, () => {
+      const normalized = normalizeSettings(fixture.input);
+      expect(normalized.value).toMatchObject(fixture.expected);
+      expect(normalized.issues.map((issue) => issue.field).sort()).toEqual(
+        [...fixture.issues].sort(),
+      );
+    });
+  }
   it("默认值采用当前偏好并预置打开设置快捷动作", () => {
     expect(DEFAULT_SETTINGS).toMatchObject({
       hotkey: "Shift+Space",
@@ -10,7 +20,7 @@ describe("validateSettings", () => {
       showHotkeyHint: false,
       clearSearchIdle: "3m",
       returnToSearch: "3m",
-      fileSearchRoots: [],
+      fileSearchDirectories: [],
       quickActions: [
         {
           id: "open-settings",
@@ -88,10 +98,10 @@ describe("validateSettings", () => {
   it("拒绝超出上限或含非字符串的数据源", () => {
     const result = validateSettings({
       ...DEFAULT_SETTINGS,
-      fileSearchRoots: ["C:\\a", 3, ...Array.from({ length: 9 }, () => "C:\\b")],
+      fileSearchDirectories: ["C:\\a", 3, ...Array.from({ length: 9 }, () => "C:\\b")],
     });
     expect(result.ok).toBe(false);
-    expect(result.issues.some((issue) => issue.field === "fileSearchRoots")).toBe(true);
+    expect(result.issues.some((issue) => issue.field === "fileSearchDirectories")).toBe(true);
   });
 
   it("快捷动作不可与主快捷键或彼此冲突", () => {

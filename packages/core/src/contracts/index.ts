@@ -110,12 +110,8 @@ export interface SolSettings {
   displayMode: DisplayMode;
   logLevel: LogLevel;
   fileSearchEnabled: boolean;
-  fileSearchRoots: string[];
+  fileSearchDirectories: string[];
   quickActions: QuickAction[];
-  /** 插件命令开关；未列出的命令默认启用。 */
-  commandPreferences: Record<string, boolean>;
-  /** 声明 role=text-search 的默认命令 ID，仅影响排序。 */
-  preferredTextSearchCommandId: string | null;
   maxResults: number;
   animationsEnabled: boolean;
   placeholder: string;
@@ -123,6 +119,12 @@ export interface SolSettings {
   autostart: boolean;
   /** 仅显式配置时让主窗口持续置顶。 */
   alwaysOnTop: boolean;
+}
+
+export interface SettingsDocument {
+  schemaVersion: number;
+  revision: number;
+  values: SolSettings;
 }
 
 export interface SettingsDiagnostic {

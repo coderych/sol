@@ -241,7 +241,7 @@ pub fn start_monitor(app: &AppHandle) {
             .unwrap_or_else(|error| error.into_inner());
         (
             settings.value.file_search_enabled,
-            resolve_roots(&settings.value.file_search_roots),
+            resolve_roots(&settings.value.file_search_directories),
         )
     };
     if enabled {
@@ -268,7 +268,7 @@ pub fn scan_requested_roots(app: &AppHandle) {
             .unwrap_or_else(|error| error.into_inner());
         (
             settings.value.file_search_enabled,
-            resolve_roots(&settings.value.file_search_roots),
+            resolve_roots(&settings.value.file_search_directories),
         )
     };
     if !enabled {
@@ -338,7 +338,7 @@ pub(crate) fn require_known(state: &AppState, path: &str) -> HostResult<()> {
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     if !settings.value.file_search_enabled
-        || !within_roots(&settings.value.file_search_roots, Path::new(path))
+        || !within_roots(&settings.value.file_search_directories, Path::new(path))
     {
         return Err(HostError::new(
             FILE_UNAVAILABLE,

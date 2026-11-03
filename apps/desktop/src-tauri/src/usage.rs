@@ -488,7 +488,7 @@ mod tests {
             diagnostics: Vec::new(),
             file: Default::default(),
         };
-        settings.value.file_search_roots = vec![source.to_string_lossy().into_owned()];
+        settings.value.file_search_directories = vec![source.to_string_lossy().into_owned()];
         let state = crate::state::AppState::new(settings, Default::default());
         state.attach_usage(UsageOpen {
             store: store_at(&path),
@@ -515,7 +515,7 @@ mod tests {
             .lock()
             .unwrap()
             .value
-            .file_search_roots
+            .file_search_directories
             .clear();
         assert!(crate::files::require_known(&state, inside.to_str().unwrap()).is_err());
         assert!(state.usage_records(20).unwrap().is_empty());

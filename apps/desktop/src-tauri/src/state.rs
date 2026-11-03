@@ -94,7 +94,7 @@ impl AppState {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
             if settings.value.file_search_enabled {
-                settings.value.file_search_roots.clone()
+                settings.value.file_search_directories.clone()
             } else {
                 Vec::new()
             }

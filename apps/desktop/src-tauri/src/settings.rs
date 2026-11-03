@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -9,6 +8,8 @@ use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::error::{HostError, HostResult, SETTINGS_CONFLICT, SETTINGS_INVALID, SETTINGS_IO};
+
+pub const SETTINGS_VERSION: u64 = 4;
 
 pub const DEFAULT_HOTKEY: &str = "Shift+Space";
 
@@ -58,10 +59,8 @@ pub struct Settings {
     pub display_mode: String,
     pub log_level: String,
     pub file_search_enabled: bool,
-    pub file_search_roots: Vec<String>,
+    pub file_search_directories: Vec<String>,
     pub quick_actions: Vec<QuickAction>,
-    pub command_preferences: BTreeMap<String, bool>,
-    pub preferred_text_search_command_id: Option<String>,
     pub max_results: i64,
     pub animations_enabled: bool,
     pub placeholder: String,
@@ -89,7 +88,7 @@ impl Default for Settings {
             display_mode: "aggregate".into(),
             log_level: "info".into(),
             file_search_enabled: true,
-            file_search_roots: Vec::new(),
+            file_search_directories: Vec::new(),
             quick_actions: vec![QuickAction {
                 id: "open-settings".into(),
                 accelerator: "Ctrl+Shift+S".into(),
@@ -100,8 +99,6 @@ impl Default for Settings {
                 title: None,
                 enabled: true,
             }],
-            command_preferences: BTreeMap::new(),
-            preferred_text_search_command_id: None,
             max_results: 20,
             animations_enabled: true,
             placeholder: String::new(),
@@ -275,47 +272,6 @@ fn read_string_list(
         }
     }
     unique
-}
-
-fn read_command_preferences(
-    value: Option<&Value>,
-    issues: &mut Vec<SettingsIssue>,
-) -> BTreeMap<String, bool> {
-    let Some(object) = value.and_then(Value::as_object) else {
-        issues.push(issue("commandPreferences", "必须是命令开关对象"));
-        return BTreeMap::new();
-    };
-    let mut preferences = BTreeMap::new();
-    for (key, enabled) in object {
-        if key.is_empty() || key.chars().count() > 160 || !enabled.is_boolean() {
-            issues.push(issue(
-                "commandPreferences",
-                "命令开关必须是布尔值，命令 ID 长度不超过 160",
-            ));
-            continue;
-        }
-        preferences.insert(key.clone(), enabled.as_bool().unwrap_or(true));
-    }
-    preferences
-}
-
-fn read_optional_text(
-    value: Option<&Value>,
-    field: &'static str,
-    max_length: usize,
-    issues: &mut Vec<SettingsIssue>,
-) -> Option<String> {
-    match value {
-        None | Some(Value::Null) => None,
-        Some(Value::String(text)) if text.chars().count() <= max_length => Some(text.clone()),
-        _ => {
-            issues.push(issue(
-                field,
-                format!("必须是长度不超过 {max_length} 的字符串或 null"),
-            ));
-            None
-        }
-    }
 }
 
 /// 统一修饰键别名，避免 "Ctrl+Space" 与 "Control+Space" 绕过冲突检查。
@@ -595,28 +551,18 @@ fn normalize(value: &Value) -> (Settings, Vec<SettingsIssue>) {
             defaults.file_search_enabled,
             &mut issues,
         ),
-        file_search_roots: read_string_list(
-            object.get("fileSearchRoots"),
-            "fileSearchRoots",
+        file_search_directories: read_string_list(
+            object.get("fileSearchDirectories"),
+            "fileSearchDirectories",
             8,
             &mut issues,
         ),
         quick_actions,
-        command_preferences: read_command_preferences(
-            object.get("commandPreferences"),
-            &mut issues,
-        ),
-        preferred_text_search_command_id: read_optional_text(
-            object.get("preferredTextSearchCommandId"),
-            "preferredTextSearchCommandId",
-            160,
-            &mut issues,
-        ),
         max_results: read_integer(
             object.get("maxResults"),
             "maxResults",
-            10,
-            50,
+            1,
+            100,
             defaults.max_results,
             &mut issues,
         ),
@@ -664,12 +610,18 @@ fn normalize(value: &Value) -> (Settings, Vec<SettingsIssue>) {
 fn merge_defaults(value: &Value) -> Value {
     let mut merged = serde_json::to_value(Settings::default()).unwrap_or_else(|_| json!({}));
     if let (Some(target), Some(source)) = (merged.as_object_mut(), value.as_object()) {
-        if !source.contains_key("clearSearchIdle") {
-            let keep_query = source.get("clearQueryOnShow").and_then(Value::as_bool) == Some(false);
+        if !source.contains_key("clearSearchIdle")
+            && let Some(clear) = source.get("clearQueryOnShow").and_then(Value::as_bool)
+        {
             target.insert(
                 "clearSearchIdle".into(),
-                json!(if keep_query { "never" } else { "onShow" }),
+                json!(if clear { "onShow" } else { "never" }),
             );
+        }
+        if !source.contains_key("fileSearchDirectories")
+            && let Some(directories) = source.get("fileSearchRoots")
+        {
+            target.insert("fileSearchDirectories".into(), directories.clone());
         }
         for (key, item) in source {
             target.insert(key.clone(), item.clone());
@@ -723,7 +675,7 @@ fn read_value(path: &Path) -> HostResult<Option<(Value, u64, Option<SettingsDiag
         }
     };
 
-    let (revision, value) = match parsed.get("value") {
+    let (revision, value) = match parsed.get("values").or_else(|| parsed.get("value")) {
         Some(value) => (
             parsed.get("revision").and_then(Value::as_u64).unwrap_or(0),
             value.clone(),
@@ -774,7 +726,8 @@ pub fn load(app: &AppHandle) -> HostResult<SettingsState> {
 }
 
 fn write_atomic(file: &Path, revision: u64, value: &Settings) -> HostResult<()> {
-    let envelope = json!({ "revision": revision, "value": value });
+    let envelope =
+        json!({ "schemaVersion": SETTINGS_VERSION, "revision": revision, "values": value });
     let bytes = serde_json::to_vec_pretty(&envelope)
         .map_err(|error| HostError::io(SETTINGS_IO, "无法序列化设置", error))?;
     let temp = file.with_extension("json.tmp");
@@ -928,6 +881,29 @@ mod tests {
         assert!(fields.contains(&"blurPolicy"));
         assert!(fields.contains(&"blurDelayMs"));
         assert!(fields.contains(&"autoPasteSeconds"));
+    }
+
+    #[test]
+    fn shared_settings_contract() {
+        let fixtures: Vec<Value> =
+            serde_json::from_str(include_str!("../../../../tests/fixtures/settings.json")).unwrap();
+        for fixture in fixtures {
+            let (settings, issues) = normalize(&merge_defaults(&fixture["input"]));
+            let actual = serde_json::to_value(settings).unwrap();
+            for (field, expected) in fixture["expected"].as_object().unwrap() {
+                assert_eq!(&actual[field], expected, "{}: {field}", fixture["name"]);
+            }
+            let mut actual_fields: Vec<&str> = issues.iter().map(|issue| issue.field).collect();
+            let mut expected_fields: Vec<&str> = fixture["issues"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|field| field.as_str().unwrap())
+                .collect();
+            actual_fields.sort_unstable();
+            expected_fields.sort_unstable();
+            assert_eq!(actual_fields, expected_fields, "{}", fixture["name"]);
+        }
     }
 
     #[test]
@@ -1131,6 +1107,13 @@ mod tests {
         let stored: Value =
             serde_json::from_str(&fs::read_to_string(&state.file).unwrap()).unwrap();
         assert_eq!(stored["revision"], 1);
+        assert_eq!(stored["schemaVersion"], SETTINGS_VERSION);
+        assert_eq!(stored["values"], value);
+        assert!(stored.get("value").is_none());
+        let (loaded, revision, diagnostic) = read_value(&state.file).unwrap().unwrap();
+        assert_eq!(loaded, value);
+        assert_eq!(revision, 1);
+        assert!(diagnostic.is_none());
 
         let error = persist(&mut state, &value, 0).unwrap_err();
         assert_eq!(error.code, SETTINGS_CONFLICT);
