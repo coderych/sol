@@ -19,7 +19,7 @@ defineEmits<{ execute: []; hover: []; contextmenu: [event: MouseEvent] }>();
     type="button"
     role="option"
     :aria-selected="props.selected"
-    class="flex aspect-square w-full min-w-0 cursor-default flex-col items-center justify-center gap-2 rounded-[var(--card-radius)] px-1.5 py-1 text-center transition-colors duration-100"
+    class="flex aspect-square w-full min-h-0 min-w-0 cursor-default flex-col items-center justify-center gap-2 rounded-[var(--card-radius)] px-1.5 pb-1 pt-2 text-center transition-colors duration-100"
     :class="
       props.selected
         ? 'sol-result-selected font-medium text-foreground'

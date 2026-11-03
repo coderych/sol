@@ -6,18 +6,6 @@ use std::process::Command;
 use crate::apps::{AppEntry, stable_id};
 use crate::error::{APP_NOT_FOUND, HostError, HostResult};
 
-fn icon_target(icon_location: Option<&str>, target: &Path) -> Option<String> {
-    if let Some(location) = icon_location {
-        let path = location.split(',').next().unwrap_or(location).trim();
-        if !path.is_empty() && Path::new(path).is_file() {
-            return Some(path.to_string());
-        }
-    }
-    target
-        .is_file()
-        .then(|| target.to_string_lossy().into_owned())
-}
-
 pub fn application_dirs() -> Vec<PathBuf> {
     // 某些启动方式（自动化、计划任务）不提供 APPDATA/ProgramData；使用 Known Folder 回退。
     let roaming = std::env::var_os("APPDATA")
@@ -75,9 +63,8 @@ fn is_utility_shortcut(name: &str) -> bool {
     .any(|keyword| lowered.contains(keyword))
 }
 
-fn scan_start_menu() -> Vec<AppEntry> {
+fn scan_start_menu(roots: Vec<PathBuf>) -> Vec<AppEntry> {
     let mut by_id: BTreeMap<String, AppEntry> = BTreeMap::new();
-    let roots = application_dirs();
     log::info!("开始菜单索引目录：{roots:?}");
 
     for root in roots {
@@ -142,10 +129,8 @@ fn scan_start_menu() -> Vec<AppEntry> {
                     .working_dir()
                     .clone()
                     .filter(|dir| Path::new(dir).is_dir()),
-                icon_target: icon_target(
-                    shortcut.string_data().icon_location().as_deref(),
-                    Path::new(&target),
-                ),
+                // Shell 从快捷方式解析自定义图标及资源索引，不能取 .ico 的关联图标。
+                icon_target: Some(path.to_string_lossy().into_owned()),
                 source: "start-menu".into(),
             };
 
@@ -162,7 +147,7 @@ fn scan_start_menu() -> Vec<AppEntry> {
 }
 
 pub fn scan_apps() -> Result<Vec<AppEntry>, String> {
-    let mut apps = scan_start_menu();
+    let mut apps = scan_start_menu(application_dirs());
     match store_apps() {
         Ok(store) => apps.extend(store),
         Err(error) => log::warn!("无法枚举商店应用：{error}"),
@@ -577,6 +562,56 @@ pub fn reveal_path(path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shortcut_icons_preserve_custom_resources_and_launch_targets() {
+        use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile};
+        use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+        use windows::core::{HSTRING, Interface};
+
+        let temp = std::env::temp_dir();
+        let root = temp.join(format!(
+            "sol-shortcut-icons-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let target = std::env::current_exe().unwrap();
+        for (name, color) in [("Red", [220, 40, 20, 255]), ("Green", [20, 200, 40, 255])] {
+            let icon = root.join(format!("自定义-{name}.ico"));
+            image::RgbaImage::from_pixel(256, 256, image::Rgba(color))
+                .save(&icon)
+                .unwrap();
+            let shortcut = root.join(format!("{name}.lnk"));
+            with_com(|| unsafe {
+                let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+                link.SetPath(&HSTRING::from(target.as_path()))?;
+                link.SetArguments(&HSTRING::from(format!("--{name}")))?;
+                link.SetIconLocation(&HSTRING::from(icon.as_path()), 0)?;
+                let file: IPersistFile = link.cast()?;
+                file.Save(&HSTRING::from(shortcut.as_path()), true)
+            })
+            .unwrap();
+        }
+
+        let apps = scan_start_menu(vec![root.clone()]);
+        assert_eq!(apps.len(), 2);
+        for (name, color) in [("Red", [220, 40, 20, 255]), ("Green", [20, 200, 40, 255])] {
+            let entry = apps.iter().find(|entry| entry.name == name).unwrap();
+            let shortcut = root.join(format!("{name}.lnk"));
+            assert_eq!(entry.target, target.to_string_lossy());
+            assert_eq!(entry.args, format!("--{name}"));
+            assert_eq!(entry.icon_target.as_deref(), shortcut.to_str());
+            let icon = file_icon_provider::get_file_icon(&shortcut, 96).unwrap();
+            let center = ((icon.height / 2 * icon.width + icon.width / 2) * 4) as usize;
+            assert_eq!(&icon.pixels[center..center + 4], &color);
+        }
+        assert!(root.is_absolute() && root.parent() == Some(temp.as_path()));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn manifest_selects_the_requested_application_and_theme_specific_unplated_asset() {

@@ -60,7 +60,7 @@ vi.mock("@/components/AppHeader.vue", async () => {
     default: {
       setup: () => ({ controller: useHeaderContext() }),
       methods: { focusSearch() {} },
-      template: `<div><input data-header-search :value="controller.context.value.subInput.value" @input="controller.subInput($event.target.value, false)"/><button data-separate @click="controller.action('separate')"/><button data-attach @click="controller.action('attach')"/><button data-close @click="controller.action('window:close')"/></div>`,
+      template: `<div><span data-header-context>{{ controller.context.value.contextLabel }}</span><input data-header-search :value="controller.context.value.subInput.value" @input="controller.subInput($event.target.value, false)"/><button data-separate @click="controller.action('separate')"/><button data-attach @click="controller.action('attach')"/><button data-close @click="controller.action('window:close')"/></div>`,
     },
   };
 });
@@ -128,6 +128,19 @@ function mount(detached = false, active = false): void {
 }
 
 describe("settings window separation", () => {
+  it.each([false, true])("当前栏目同步到 Header 上下文 (detached=%s)", async (detached) => {
+    mount(detached, true);
+    await nextTick();
+    expect(root.querySelector("[data-header-context]")!.textContent).toBe("nav.general");
+    for (const section of ["shortcuts", "about", "general"]) {
+      [...root.querySelectorAll<HTMLButtonElement>("nav button")]
+        .find((button) => button.textContent?.includes(`nav.${section}`))!
+        .click();
+      await nextTick();
+      expect(root.querySelector("[data-header-context]")!.textContent).toBe(`nav.${section}`);
+    }
+  });
+
   it("跨窗口恢复搜索词、各栏目滚动位置及未保存草稿", async () => {
     mount(false, true);
     await vi.waitFor(() => expect(mocks.listeners.has("settings:attach-request")).toBe(true));
@@ -196,6 +209,7 @@ describe("settings window separation", () => {
       await vi.waitFor(() => expect(mocks.transferState).toBeNull());
       await nextTick();
       expect(root.querySelector('[aria-current="page"]')!.textContent).toContain("nav.shortcuts");
+      expect(root.querySelector("[data-header-context]")!.textContent).toBe("nav.shortcuts");
       expect(mocks.transferState).toBeNull();
     },
   );

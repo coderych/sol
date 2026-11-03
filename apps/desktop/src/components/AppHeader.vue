@@ -6,6 +6,9 @@ import {
   EyeOff,
   Info,
   LogOut,
+  Maximize2,
+  Minimize2,
+  Minus,
   MoreHorizontal,
   PanelRightOpen,
   Pin,
@@ -25,7 +28,6 @@ import { useHeaderContext, type HeaderContext } from "@/lib/header-context";
 import EntityIcon from "@/components/EntityIcon.vue";
 import { useI18n } from "@/composables/use-i18n";
 import { host } from "@/lib/host";
-import windowControls from "@/assets/window-controls.svg?no-inline";
 
 const props = defineProps<{ context?: HeaderContext }>();
 const emit = defineEmits<{ action: [id: string]; subInput: [value: string, submit: boolean] }>();
@@ -210,18 +212,20 @@ defineExpose({ focusSearch });
         }}</span>
       </div>
       <div
-        class="flex min-w-0 shrink-0 items-stretch pr-1"
+        class="relative flex min-w-0 shrink-0 items-center justify-center"
+        :class="contextLabel ? '-ml-[9px] pl-[23px] pr-[36px]' : 'pr-1'"
         :style="contextLabel && rightMinWidth > 0 ? { minWidth: `${rightMinWidth}px` } : undefined"
       >
         <span
           v-if="contextLabel"
-          class="max-w-32 self-center truncate px-2 text-xs text-muted-foreground"
+          class="max-w-32 truncate text-center text-sm text-muted-foreground"
           :title="contextLabel"
           >{{ contextLabel }}</span
         >
         <button
           type="button"
-          class="sol-icon-button size-6 shrink-0 self-center rounded-full"
+          class="sol-icon-button size-6 shrink-0 rounded-full"
+          :class="{ 'absolute right-1 top-1/2 -translate-y-1/2': contextLabel }"
           :aria-label="t('header.closeContext')"
           @click="action('back')"
         >
@@ -305,9 +309,7 @@ defineExpose({ focusSearch });
         :aria-label="t(maximized ? 'window.restore' : 'window.maximize')"
         @click="action('window:maximize')"
       >
-        <svg class="size-3" viewBox="0 0 85.4 85.4" aria-hidden="true">
-          <use :href="`${windowControls}#${maximized ? 'restore' : 'maximize'}`" />
-        </svg>
+        <component :is="maximized ? Minimize2 : Maximize2" class="size-2" aria-hidden="true" />
       </button>
       <button
         type="button"
@@ -315,9 +317,7 @@ defineExpose({ focusSearch });
         :aria-label="t('window.minimize')"
         @click="action('window:minimize')"
       >
-        <svg class="size-3" viewBox="0 0 85.4 85.4" aria-hidden="true">
-          <use :href="`${windowControls}#minimize`" />
-        </svg>
+        <Minus class="size-2" aria-hidden="true" />
       </button>
       <button
         type="button"
@@ -325,9 +325,7 @@ defineExpose({ focusSearch });
         :aria-label="t('window.close')"
         @click="action('window:close')"
       >
-        <svg class="size-3" viewBox="0 0 85.4 85.4" aria-hidden="true">
-          <use :href="`${windowControls}#close`" />
-        </svg>
+        <X class="size-2.5" aria-hidden="true" />
       </button>
     </div>
   </header>

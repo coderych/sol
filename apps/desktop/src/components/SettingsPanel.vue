@@ -49,6 +49,7 @@ watch(
 );
 const headerContext = computed<HeaderContext>(() => ({
   name: t("nav.settingsTitle"),
+  contextLabel: t(`nav.${section.value}`),
   iconUrl: "/app-icon.png",
   presentation: props.detached ? "detached" : "embedded",
   subInput: { value: navSearch.value, placeholder: t("settings.search") },

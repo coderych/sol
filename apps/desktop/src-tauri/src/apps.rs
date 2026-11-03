@@ -535,7 +535,7 @@ pub async fn apps_icon(
         let key = if store {
             format!("app-store-v2:{}:{dark}", entry.id)
         } else {
-            format!("app:{}", entry.id)
+            format!("app-v2:{}:{icon_target}", entry.id)
         };
         cached_icon(&key, target, size, dark)
     })

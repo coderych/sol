@@ -256,6 +256,7 @@ const zh: Dictionary = {
 
   "more.menu": "更多",
   "more.groupWindow": "窗口",
+  "more.groupContext": "上下文",
   "more.groupApp": "应用",
   "more.about": "关于 Sol",
   "more.quit": "退出 Sol",
@@ -532,6 +533,7 @@ const en: Dictionary = {
 
   "more.menu": "More",
   "more.groupWindow": "Window",
+  "more.groupContext": "Context",
   "more.groupApp": "Application",
   "more.about": "About Sol",
   "more.quit": "Quit Sol",

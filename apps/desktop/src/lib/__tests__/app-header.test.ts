@@ -210,8 +210,8 @@ describe("window controls", () => {
     app.mount(root);
     await vi.waitFor(() => expect(mocks.isMaximized).toHaveBeenCalled());
     await nextTick();
-    const expand = maximizeButton().querySelector("use")!.getAttribute("href");
-    expect(expand).toMatch(/#maximize$/);
+    const expand = maximizeButton().querySelector("svg")!.innerHTML;
+    expect(maximizeButton().querySelector("use")).toBeNull();
     expect(maximizeButton().getAttribute("aria-label")).toBe("window.maximize");
     maximizeButton().click();
     expect(mocks.action).toHaveBeenCalledWith("maximize");
@@ -220,12 +220,12 @@ describe("window controls", () => {
     await mocks.onResized.mock.calls[0]![0]();
     await nextTick();
     expect(maximizeButton().getAttribute("aria-label")).toBe("window.restore");
-    expect(maximizeButton().querySelector("use")!.getAttribute("href")).toMatch(/#restore$/);
+    expect(maximizeButton().querySelector("svg")!.innerHTML).not.toBe(expand);
 
     mocks.isMaximized.mockResolvedValue(false);
     await mocks.onResized.mock.calls[0]![0]();
     await nextTick();
-    expect(maximizeButton().querySelector("use")!.getAttribute("href")).toBe(expand);
+    expect(maximizeButton().querySelector("svg")!.innerHTML).toBe(expand);
   });
 
   it("reads the initial maximized state and removes the native listener on unmount", async () => {
