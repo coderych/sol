@@ -65,7 +65,7 @@ export function useSettings() {
   }
 
   function ensureLoaded(): Promise<void> {
-    if (snapshot.value) {
+    if (snapshot.value && listenersReady) {
       return Promise.resolve();
     }
     loadPromise ??= load().finally(() => {

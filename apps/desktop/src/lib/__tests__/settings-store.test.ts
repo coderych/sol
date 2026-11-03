@@ -91,3 +91,20 @@ it("监听失败清理已注册部分并允许重新加载恢复", async () => {
   mocks.listeners.get("hotkey:failed")!("occupied");
   expect(store.snapshot.value?.hotkey.registered).toBe(false);
 });
+
+it("部分监听失败前收到快照后仍重新注册完整监听", async () => {
+  mocks.listen.mockImplementationOnce(async (event: string, handler: (value: unknown) => void) => {
+    mocks.listeners.set(event, handler);
+    handler(snapshot(2, "dark"));
+    return mocks.unlisten;
+  });
+  mocks.fail = true;
+  const { useSettings } = await import("../../composables/use-settings.js");
+  const store = useSettings();
+  await store.ensureLoaded();
+  expect(store.snapshot.value?.revision).toBe(2);
+  await store.ensureLoaded();
+  expect(mocks.listen).toHaveBeenCalledTimes(4);
+  expect(store.error.value).toBeNull();
+  expect(store.snapshot.value?.revision).toBe(2);
+});

@@ -120,8 +120,11 @@ const visibleNav = computed(() => {
 });
 
 function syncFrom(next: HostSettingsSnapshot): void {
-  Object.assign(draft, copySettings(next.value));
-  baseRevision.value = next.revision;
+  // 页面也可能在广播之后收到旧保存/重置响应，草稿不能回退。
+  const confirmed =
+    snapshot.value && snapshot.value.revision > next.revision ? snapshot.value : next;
+  Object.assign(draft, copySettings(confirmed.value));
+  baseRevision.value = confirmed.revision;
   conflict.value = false;
   localEdited.value = false;
 }
@@ -291,7 +294,12 @@ async function handleSave(): Promise<void> {
       syncFrom(next);
     } else {
       localEdited.value = true;
-      saveQueued = true;
+      if (snapshot.value && snapshot.value.revision > next.revision) {
+        conflict.value = true;
+        saveError.value = t("settings.conflict");
+      } else {
+        saveQueued = true;
+      }
     }
   } catch (cause) {
     const issue = asHostError(cause);

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { createApp, nextTick, type App } from "vue";
+import { createApp, nextTick, toRaw, type App } from "vue";
 import { DEFAULT_SETTINGS, type SolSettings } from "@sol/core";
 import SettingsPanel from "../../components/SettingsPanel.vue";
 
@@ -253,6 +253,44 @@ describe("settings window separation", () => {
     expect(mocks.save.mock.calls[1]![1]).toBe(4);
     expect(root.querySelector("[data-toggle]")!.textContent).toBe("show");
   });
+
+  it.each([false, true])(
+    "迟到保存响应不回退较新快照，保留请求期间草稿并阻止覆盖 (edited=%s)",
+    async (edited) => {
+      let finish!: () => void;
+      mocks.save.mockImplementationOnce(
+        (value: SolSettings, revision: number) =>
+          new Promise((resolve) => {
+            finish = () => resolve({ value, revision: revision + 1, diagnostics: [] });
+          }),
+      );
+      await openShortcuts();
+      root.querySelector<HTMLButtonElement>("[data-toggle]")!.click();
+      await nextTick();
+      await nextTick();
+      expect(mocks.save).toHaveBeenCalledOnce();
+      if (edited) {
+        root.querySelector<HTMLButtonElement>("[data-show]")!.click();
+        await nextTick();
+      }
+      mocks.snapshot.value = {
+        ...mocks.snapshot.value,
+        value: {
+          ...structuredClone(toRaw(mocks.snapshot.value.value)),
+          placeholder: "另一个窗口的新配置",
+        },
+        revision: 5,
+      };
+      await nextTick();
+      finish();
+      await vi.waitFor(() => {
+        expect(root.querySelector("[data-toggle]")!.textContent).toBe(edited ? "show" : "settings");
+        if (edited) expect(root.textContent).toContain("settings.conflict");
+      });
+      expect(mocks.save).toHaveBeenCalledOnce();
+      expect(mocks.snapshot.value.revision).toBe(5);
+    },
+  );
 
   it("transfers the draft and returns the main window to the launcher only after separation succeeds", async () => {
     let finish!: () => void;
