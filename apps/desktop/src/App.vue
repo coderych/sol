@@ -49,14 +49,19 @@ function handleHidden(): void {
 
 onMounted(async () => {
   await ensureLoaded();
+  let receivedSection = false;
   unlisteners.push(
     await listenHost<"general" | "shortcuts" | "about">("nav:settings-section", (section) => {
+      receivedSection = true;
       sectionRequest.value = { section };
       openSettings();
     }),
   );
   const section = await host.settingsSectionGet();
-  if (section) sectionRequest.value = { section };
+  if (section && !receivedSection) {
+    sectionRequest.value = { section };
+    openSettings();
+  }
   if (detached) {
     unlisteners.push(
       await listenHost("window:shown", () => {

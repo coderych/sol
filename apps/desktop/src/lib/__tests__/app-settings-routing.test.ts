@@ -91,6 +91,19 @@ it("consumes the pending section when a detached window has not registered liste
   );
 });
 
+it("also opens embedded settings when the tray request arrives before startup listeners", async () => {
+  mocks.section = "shortcuts";
+  root = document.createElement("div");
+  document.body.append(root);
+  app = createApp(SolApp);
+  app.mount(root);
+  await vi.waitFor(() =>
+    expect(root!.querySelector("[data-settings-panel]")?.getAttribute("data-section")).toBe(
+      "shortcuts",
+    ),
+  );
+});
+
 it("renders detached settings without mounting a launcher", async () => {
   window.location.hash = "#view=settings&detached=1";
   root = document.createElement("div");
