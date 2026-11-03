@@ -9,7 +9,10 @@ vi.mock("@/lib/host", () => ({
     appsList: async () => ({ apps: [] }),
     usageList: async () => [],
     hotkeySetRecording: async () => false,
+    filesState: async () => ({ files: [], revision: 0, indexing: false, error: null }),
+    appsIcon: async () => null,
   },
+  listenHost: async () => () => {},
 }));
 vi.mock("@sol/ui", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@sol/ui")>()),
@@ -35,6 +38,26 @@ afterEach(() => {
 });
 
 describe("quick action changes", () => {
+  it("uses arrows and Enter to choose a target without executing IME selection", async () => {
+    const draft = reactive(structuredClone(DEFAULT_SETTINGS));
+    const commit = vi.fn();
+    root = document.createElement("div");
+    document.body.append(root);
+    app = createApp(QuickActionsSettings, { active: true, draft, onCommit: commit });
+    app.mount(root);
+    const input = root.querySelector("input")!;
+    input.focus();
+    await nextTick();
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }),
+    );
+    expect(commit).not.toHaveBeenCalled();
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    await nextTick();
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(draft.quickActions[0]!.kind).toBe("settings");
+    expect(commit).toHaveBeenCalledOnce();
+  });
   it("commits a selected target immediately, and commits enabling and removing actions", async () => {
     const draft = reactive<SolSettings>({
       ...structuredClone(DEFAULT_SETTINGS),
@@ -71,7 +94,7 @@ describe("quick action changes", () => {
     await nextTick();
     [...root.querySelectorAll<HTMLButtonElement>('[role="option"]')]
       .find((button) => button.textContent?.includes("切换展示模式"))!
-      .dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+      .click();
     expect(committed[0]!.quickActions[0]!.kind).toBe("toggle-display");
     await nextTick();
     root.querySelector<HTMLButtonElement>('[role="switch"]')!.click();

@@ -77,8 +77,8 @@ pub fn setup(app: &AppHandle) {
 }
 
 /// 恢复主唤起键与所有快捷动作，供录制结束、窗口隐藏和超时兜底共用。
-fn restore<R: tauri::Runtime>(app: &AppHandle<R>) {
-    crate::quick_actions::set_suspended(app, false);
+fn restore<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    let quick_result = crate::quick_actions::set_suspended(app, false);
     let accelerator = {
         let state = app.state::<AppState>();
         let hotkey = state
@@ -87,7 +87,11 @@ fn restore<R: tauri::Runtime>(app: &AppHandle<R>) {
             .unwrap_or_else(|error| error.into_inner());
         hotkey.accelerator.clone()
     };
-    let result = activate(app, &accelerator);
+    let result = if app.global_shortcut().is_registered(accelerator.as_str()) {
+        Ok(())
+    } else {
+        activate(app, &accelerator)
+    };
     let state = app.state::<AppState>();
     let mut hotkey = state
         .hotkey
@@ -103,9 +107,11 @@ fn restore<R: tauri::Runtime>(app: &AppHandle<R>) {
             hotkey.registered = false;
             hotkey.error = Some(error.clone());
             log::warn!("恢复全局快捷键失败：{error}");
-            let _ = app.emit("hotkey:failed", error);
+            let _ = app.emit("hotkey:failed", error.clone());
+            return Err(error);
         }
     }
+    quick_result
 }
 
 /// 录制被窗口隐藏、设置页离开或前端异常打断时，清除暂停态。
@@ -116,14 +122,20 @@ pub fn resume<R: tauri::Runtime>(app: &AppHandle<R>) {
         .swap(false, Ordering::SeqCst);
     if suspended {
         log::info!("快捷键录制未正常结束，恢复快捷键与快捷动作");
-        restore(app);
+        if let Err(error) = restore(app) {
+            log::warn!("恢复快捷键失败：{error}");
+        }
     }
 }
 
 /// 录制新快捷键时临时注销全局唤起键，避免按下当前组合键直接切换窗口。
 #[tauri::command]
-pub fn hotkey_set_recording(app: AppHandle, state: State<'_, AppState>, active: bool) -> bool {
-    let was_suspended = state.hotkey_suspended.swap(active, Ordering::SeqCst);
+pub fn hotkey_set_recording(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    active: bool,
+) -> crate::error::HostResult<bool> {
+    let was_suspended = state.hotkey_suspended.load(Ordering::SeqCst);
     if active && !was_suspended {
         let generation = RECORDING_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
         let accelerator = {
@@ -133,8 +145,15 @@ pub fn hotkey_set_recording(app: AppHandle, state: State<'_, AppState>, active: 
                 .unwrap_or_else(|error| error.into_inner());
             hotkey.accelerator.clone()
         };
-        deactivate(&app, &accelerator);
-        crate::quick_actions::set_suspended(&app, true);
+        state.hotkey_suspended.store(true, Ordering::SeqCst);
+        if let Err(error) = app.global_shortcut().unregister_all() {
+            resume(&app);
+            return Err(crate::error::HostError::with_detail(
+                "hotkey_pause_failed",
+                "无法暂停全局快捷键",
+                error,
+            ));
+        }
         log::info!("快捷键录制开始，已临时注销 {accelerator} 与快捷动作");
         // 前端异常或窗口未触发 blur 时，30 秒后自动恢复，避免快捷键永久失效。
         let handle = app.clone();
@@ -153,10 +172,12 @@ pub fn hotkey_set_recording(app: AppHandle, state: State<'_, AppState>, active: 
             }
         });
     } else if !active && was_suspended {
+        state.hotkey_suspended.store(false, Ordering::SeqCst);
         RECORDING_GENERATION.fetch_add(1, Ordering::SeqCst);
-        restore(&app);
+        restore(&app)
+            .map_err(|error| crate::error::HostError::new("hotkey_restore_failed", error))?;
         log::info!("快捷键录制结束，已恢复快捷键与快捷动作");
     }
     // 返回 false 表示由 WebView 捕获按键，不使用系统级键盘钩子。
-    false
+    Ok(false)
 }

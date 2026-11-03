@@ -1009,23 +1009,6 @@ async function execute(index: number): Promise<void> {
   }
 }
 
-async function executeCommandId(commandId: string): Promise<void> {
-  const index = currentResults.value.findIndex(
-    (item) => item.commandId === commandId && item.kind === "command",
-  );
-  if (index >= 0) {
-    await execute(index);
-    return;
-  }
-  try {
-    const descriptor = commandDescriptors.value.find((command) => command.id === commandId);
-    await host.commandsRun(commandId, undefined, descriptor?.name);
-    await loadUsage();
-  } catch (cause) {
-    actionError.value = asHostError(cause).message;
-  }
-}
-
 async function toggleDisplayMode(): Promise<void> {
   if (!snapshot.value) {
     return;
@@ -1309,19 +1292,11 @@ onMounted(async () => {
   unlisteners.push(await listenHost("files:indexed", () => void loadFiles()));
   unlisteners.push(await listenHost("pins:changed", () => void loadPinned()));
   unlisteners.push(
-    await listenHost<string | null>("quick:run-command", (id) => {
-      if (id) {
-        void executeCommandId(id);
-      }
-    }),
-  );
-  unlisteners.push(
     await listenHost<string>("quick:search", (text) => {
       query.value = text;
       focusInput();
     }),
   );
-  unlisteners.push(await listenHost("quick:toggle-display", () => void toggleDisplayMode()));
   unlisteners.push(
     await listenHost<string>("quick:failed", (message) => {
       actionError.value = message;

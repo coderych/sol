@@ -1,8 +1,26 @@
 import { describe, expect, it } from "vite-plus/test";
 import fixtures from "../../../../../tests/fixtures/settings.json";
+import hostCommands from "../../../../../tests/fixtures/host-commands.json";
+import { HOST_COMMAND_IDS } from "../../contracts";
 import { DEFAULT_SETTINGS, isValidHotkey, normalizeSettings, validateSettings } from "../index";
 
 describe("validateSettings", () => {
+  it("宿主命令标识与原生共用夹具一致", () => {
+    expect(HOST_COMMAND_IDS).toEqual(hostCommands);
+    const value = {
+      ...DEFAULT_SETTINGS,
+      quickActions: [
+        {
+          id: "unknown",
+          accelerator: "Ctrl+Alt+9",
+          kind: "command",
+          commandId: "plugin:unknown",
+          enabled: false,
+        },
+      ],
+    };
+    expect(validateSettings(value).ok).toBe(false);
+  });
   for (const fixture of fixtures) {
     it(`共享契约：${fixture.name}`, () => {
       const normalized = normalizeSettings(fixture.input);

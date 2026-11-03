@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed } from "vue";
 import { canonicalAccelerator, type HotkeyStatus, type SolSettings } from "@sol/core";
 import {
   AlertDialog,
@@ -15,15 +15,25 @@ import {
 } from "@sol/ui";
 import QuickActionsSettings from "@/components/settings/QuickActionsSettings.vue";
 import { useI18n } from "@/composables/use-i18n";
-import { host } from "@/lib/host";
-import { acceleratorFromEvent, previewHotkey } from "@/lib/hotkey-recorder";
+import { useHotkeyRecording } from "@/composables/use-hotkey-recording";
 
 const props = defineProps<{ active: boolean; draft: SolSettings; status: HotkeyStatus | null }>();
 const emit = defineEmits<{ reset: []; commit: [] }>();
 const { t } = useI18n();
 
-const recording = ref(false);
-const preview = ref("");
+const {
+  recording,
+  preview,
+  error: recordingError,
+  start: startRecording,
+  stop: stopRecording,
+} = useHotkeyRecording(
+  () => props.active,
+  (accelerator) => {
+    props.draft.hotkey = accelerator;
+    emit("commit");
+  },
+);
 const mainConflict = computed(() =>
   props.draft.quickActions.find(
     (action) =>
@@ -31,86 +41,6 @@ const mainConflict = computed(() =>
       canonicalAccelerator(action.accelerator) === canonicalAccelerator(props.draft.hotkey),
   ),
 );
-
-function releaseListeners(): void {
-  window.removeEventListener("keydown", onKeydown, true);
-  window.removeEventListener("keyup", onKeyup, true);
-}
-
-function stopRecording(): void {
-  if (!recording.value) {
-    return;
-  }
-  recording.value = false;
-  preview.value = "";
-  releaseListeners();
-  void host.hotkeySetRecording(false).catch(() => undefined);
-}
-
-function onKeydown(event: KeyboardEvent): void {
-  if (!recording.value) {
-    return;
-  }
-  event.preventDefault();
-  event.stopImmediatePropagation();
-  if (event.key === "Escape") {
-    stopRecording();
-    return;
-  }
-  preview.value = previewHotkey(event);
-  const accelerator = acceleratorFromEvent(event);
-  if (accelerator) {
-    props.draft.hotkey = accelerator;
-    stopRecording();
-    emit("commit");
-  }
-}
-
-function onKeyup(event: KeyboardEvent): void {
-  if (!recording.value) {
-    return;
-  }
-  event.preventDefault();
-  event.stopImmediatePropagation();
-  preview.value = previewHotkey(event);
-}
-
-async function startRecording(): Promise<void> {
-  if (recording.value) {
-    return;
-  }
-  recording.value = true;
-  preview.value = "";
-  try {
-    await host.hotkeySetRecording(true);
-  } catch {
-    // 注销失败时仍由 WebView 捕获按键。
-  }
-  if (!recording.value) {
-    void host.hotkeySetRecording(false).catch(() => undefined);
-    return;
-  }
-  window.addEventListener("keydown", onKeydown, true);
-  window.addEventListener("keyup", onKeyup, true);
-}
-
-onMounted(() => {
-  window.addEventListener("blur", stopRecording);
-});
-
-watch(
-  () => props.active,
-  (active) => {
-    if (!active) {
-      stopRecording();
-    }
-  },
-);
-
-onBeforeUnmount(() => {
-  window.removeEventListener("blur", stopRecording);
-  stopRecording();
-});
 </script>
 
 <template>
@@ -154,6 +84,9 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <p class="text-xs text-muted-foreground">{{ t("shortcuts.hint") }}</p>
+        <p v-if="recordingError" role="alert" class="text-xs text-destructive">
+          {{ recordingError }}
+        </p>
         <p v-if="status?.error" class="text-xs text-destructive">{{ status.error }}</p>
         <p v-if="mainConflict" class="text-xs text-destructive">
           {{

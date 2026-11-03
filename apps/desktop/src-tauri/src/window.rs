@@ -339,7 +339,7 @@ pub fn toggle_main<R: tauri::Runtime>(app: &AppHandle<R>) {
     }
 }
 
-fn window_should_hide(visible: bool, focused: bool, minimized: bool) -> bool {
+pub(crate) fn window_should_hide(visible: bool, focused: bool, minimized: bool) -> bool {
     visible && focused && !minimized
 }
 

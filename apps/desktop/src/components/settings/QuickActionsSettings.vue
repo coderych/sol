@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, ref } from "vue";
 import { Plus, Trash2 } from "@lucide/vue";
 import {
   canonicalAccelerator,
@@ -21,8 +21,7 @@ import {
 } from "@sol/ui";
 import QuickActionTargetPicker from "@/components/settings/QuickActionTargetPicker.vue";
 import { useI18n } from "@/composables/use-i18n";
-import { host } from "@/lib/host";
-import { acceleratorFromEvent, previewHotkey } from "@/lib/hotkey-recorder";
+import { useHotkeyRecording } from "@/composables/use-hotkey-recording";
 
 const props = defineProps<{ active: boolean; draft: SolSettings }>();
 const emit = defineEmits<{ commit: [] }>();
@@ -31,7 +30,17 @@ const { t } = useI18n();
 const BUILTIN_KINDS: readonly QuickActionKind[] = ["show", "settings", "toggle-display", "search"];
 
 const recordingId = ref<string | null>(null);
-const preview = ref("");
+const recorder = useHotkeyRecording(
+  () => props.active,
+  (accelerator) => {
+    const action = props.draft.quickActions.find((item) => item.id === recordingId.value);
+    if (action) {
+      action.accelerator = accelerator;
+      emit("commit");
+    }
+  },
+);
+const { recording, preview, error: recordingError } = recorder;
 const conflicts = computed(() =>
   quickActionConflicts(props.draft.hotkey, props.draft.quickActions),
 );
@@ -81,82 +90,15 @@ function applySelection(
   emit("commit");
 }
 
-function releaseListeners(): void {
-  window.removeEventListener("keydown", onKeydown, true);
-  window.removeEventListener("keyup", onKeyup, true);
-}
-
 function stopRecording(): void {
-  if (!recordingId.value) {
-    return;
-  }
-  recordingId.value = null;
-  preview.value = "";
-  releaseListeners();
-  void host.hotkeySetRecording(false).catch(() => undefined);
+  recorder.stop();
 }
 
-function onKeyup(event: KeyboardEvent): void {
-  if (!recordingId.value) {
-    return;
-  }
-  event.preventDefault();
-  event.stopImmediatePropagation();
-  preview.value = previewHotkey(event);
-}
-
-function onKeydown(event: KeyboardEvent): void {
-  if (!recordingId.value) {
-    return;
-  }
-  event.preventDefault();
-  event.stopImmediatePropagation();
-  if (event.key === "Escape") {
-    stopRecording();
-    return;
-  }
-  preview.value = previewHotkey(event);
-  const accelerator = acceleratorFromEvent(event);
-  const action = props.draft.quickActions.find((item) => item.id === recordingId.value);
-  if (accelerator && action) {
-    action.accelerator = accelerator;
-    stopRecording();
-    emit("commit");
-  }
-}
-
-async function startRecording(action: QuickAction): Promise<void> {
-  if (recordingId.value) {
-    return;
-  }
+function startRecording(action: QuickAction): void {
+  if (recording.value) return;
   recordingId.value = action.id;
-  preview.value = "";
-  try {
-    await host.hotkeySetRecording(true);
-  } catch {
-    // 注销主快捷键失败时仍由 WebView 捕获按键。
-  }
-  window.addEventListener("keydown", onKeydown, true);
-  window.addEventListener("keyup", onKeyup, true);
+  void recorder.start();
 }
-
-onMounted(() => {
-  window.addEventListener("blur", stopRecording);
-});
-
-watch(
-  () => props.active,
-  (active) => {
-    if (!active) {
-      stopRecording();
-    }
-  },
-);
-
-onBeforeUnmount(() => {
-  window.removeEventListener("blur", stopRecording);
-  stopRecording();
-});
 </script>
 
 <template>
@@ -171,6 +113,8 @@ onBeforeUnmount(() => {
         {{ t("shortcuts.addQuick") }}
       </Button>
     </div>
+
+    <p v-if="recordingError" role="alert" class="text-xs text-destructive">{{ recordingError }}</p>
 
     <p v-if="conflicts.length" class="text-xs text-destructive">
       {{ t("shortcuts.quick.conflict", { field: conflicts[0]!.field }) }}
@@ -211,7 +155,7 @@ onBeforeUnmount(() => {
                 type="button"
                 class="flex h-8 w-full items-center justify-center rounded-md border border-border px-2 text-sm transition-colors"
                 :class="
-                  recordingId === action.id
+                  recording && recordingId === action.id
                     ? 'border-[var(--focus-border)] bg-[var(--focus-background)]'
                     : 'hover:bg-hover-background'
                 "
@@ -220,7 +164,7 @@ onBeforeUnmount(() => {
                 @blur="stopRecording"
               >
                 <span class="truncate">{{
-                  recordingId === action.id
+                  recording && recordingId === action.id
                     ? preview || t("shortcuts.recording")
                     : action.accelerator
                 }}</span>

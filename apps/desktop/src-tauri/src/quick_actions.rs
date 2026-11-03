@@ -140,7 +140,7 @@ pub fn replace(
 }
 
 /// 录制快捷键期间临时注销所有快捷动作，避免按键直接触发已有动作。
-pub fn set_suspended<R: tauri::Runtime>(app: &AppHandle<R>, suspended: bool) {
+pub fn set_suspended<R: tauri::Runtime>(app: &AppHandle<R>, suspended: bool) -> Result<(), String> {
     let keys: Vec<String> = app
         .state::<AppState>()
         .quick_bindings
@@ -149,16 +149,23 @@ pub fn set_suspended<R: tauri::Runtime>(app: &AppHandle<R>, suspended: bool) {
         .keys()
         .cloned()
         .collect();
+    let mut failure = None;
     for key in keys {
         let Ok(shortcut) = key.parse::<Shortcut>() else {
             continue;
         };
         if suspended {
-            let _ = app.global_shortcut().unregister(shortcut);
-        } else if let Err(error) = app.global_shortcut().register(shortcut) {
+            if let Err(error) = app.global_shortcut().unregister(shortcut) {
+                failure.get_or_insert_with(|| error.to_string());
+            }
+        } else if !app.global_shortcut().is_registered(shortcut)
+            && let Err(error) = app.global_shortcut().register(shortcut)
+        {
             log::warn!("恢复快捷动作 {key} 失败：{error}");
+            failure.get_or_insert_with(|| error.to_string());
         }
     }
+    failure.map_or(Ok(()), Err)
 }
 
 /// 全局快捷键按下时分派快捷动作；返回 false 表示不是快捷动作。
@@ -174,12 +181,8 @@ pub fn handle(app: &AppHandle, accelerator: &str) -> bool {
     let Some(action) = action else {
         return false;
     };
-    if action.kind == "settings" {
-        let app = app.clone();
-        tauri::async_runtime::spawn_blocking(move || execute(&app, &action));
-    } else {
-        execute(app, &action);
-    }
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || execute(&app, &action));
     true
 }
 
@@ -202,11 +205,14 @@ fn execute(app: &AppHandle, action: &QuickAction) {
             window::toggle_detached_settings(app)
         }
         "settings" => {
-            let visible = app
-                .get_window(window::MAIN_LABEL)
-                .and_then(|window| window.is_visible().ok())
-                .unwrap_or(false);
-            if visible {
+            let should_toggle = app.get_window(window::MAIN_LABEL).is_some_and(|main| {
+                window::window_should_hide(
+                    main.is_visible().unwrap_or(false),
+                    main.is_focused().unwrap_or(false),
+                    main.is_minimized().unwrap_or(false),
+                )
+            });
+            if should_toggle {
                 let _ = app.emit("quick:toggle-settings", ());
             } else {
                 window::show_main(app);
@@ -214,20 +220,25 @@ fn execute(app: &AppHandle, action: &QuickAction) {
             }
             Ok(())
         }
-        "command" => {
-            window::show_main(app);
-            let _ = app.emit("quick:run-command", action.command_id.clone());
-            Ok(())
-        }
+        "command" => match action.command_id.as_deref() {
+            Some(id) => crate::actions::run(
+                app,
+                id,
+                action.query.as_deref().unwrap_or(""),
+                action.title.as_deref(),
+            ),
+            None => Err(HostError::new(
+                "quick_action_invalid",
+                "快捷动作缺少命令目标",
+            )),
+        },
         "search" => {
             window::show_main(app);
             let _ = app.emit("quick:search", action.query.clone().unwrap_or_default());
             Ok(())
         }
         "toggle-display" => {
-            window::show_main(app);
-            let _ = app.emit("quick:toggle-display", ());
-            Ok(())
+            crate::actions::run(app, "sol:toggle-display", "", action.title.as_deref())
         }
         "show" => {
             window::toggle_main(app);
@@ -258,6 +269,7 @@ fn open_target(app: &AppHandle, action: &QuickAction) -> HostResult<()> {
         .as_deref()
         .ok_or_else(|| HostError::new("quick_action_invalid", "快捷动作缺少路径目标"))?;
     let path = Path::new(target);
+    crate::files::require_known(&app.state::<AppState>(), target)?;
     if !path.exists() {
         return Err(HostError::new(
             crate::files::FILE_NOT_FOUND,
@@ -277,9 +289,10 @@ fn open_target(app: &AppHandle, action: &QuickAction) -> HostResult<()> {
                 .unwrap_or_else(|| target.to_string())
         });
     let kind = if path.is_dir() { "directory" } else { "file" };
+    let prefix = if path.is_dir() { "dir" } else { "file" };
     let state = app.state::<AppState>();
     let request = crate::usage::UsageRecordRequest {
-        key: format!("{kind}:{}", target.to_lowercase()),
+        key: format!("{prefix}:{}", target.to_lowercase()),
         kind: kind.into(),
         title,
         target: target.to_string(),

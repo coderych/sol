@@ -346,3 +346,5 @@ export interface PerformanceMetrics {
   fileCount: number;
   usageCount: number;
 }
+
+export { HOST_COMMAND_IDS } from "./host-commands";

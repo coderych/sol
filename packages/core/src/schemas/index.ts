@@ -1,3 +1,4 @@
+import { HOST_COMMAND_IDS } from "../contracts";
 import type {
   AutoPasteSeconds,
   BlurPolicy,
@@ -391,19 +392,19 @@ export function quickActionConflicts(
   const issues: SettingsIssue[] = [];
   const seen = new Set([canonicalAccelerator(hotkey)]);
   for (const [index, action] of actions.entries()) {
-    if (!action.enabled) {
-      continue;
-    }
     const key = canonicalAccelerator(action.accelerator);
-    if (seen.has(key)) {
+    if (action.enabled && seen.has(key)) {
       issues.push({
         field: `quickActions.${index}.accelerator`,
         message: `快捷键 ${action.accelerator} 与已有绑定冲突`,
       });
     }
-    seen.add(key);
-    if (action.kind === "command" && !action.commandId) {
-      issues.push({ field: `quickActions.${index}.commandId`, message: "命令目标不能为空" });
+    if (action.enabled) seen.add(key);
+    if (
+      action.kind === "command" &&
+      (!action.commandId || !HOST_COMMAND_IDS.includes(action.commandId))
+    ) {
+      issues.push({ field: `quickActions.${index}.commandId`, message: "宿主命令目标无效" });
     }
     if (
       (action.kind === "app" || action.kind === "file" || action.kind === "directory") &&

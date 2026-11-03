@@ -1,0 +1,19 @@
+[
+  "sol:show",
+  "sol:quick-center",
+  "sol:toggle-top",
+  "sol:toggle-autostart",
+  "sol:config",
+  "sol:logs",
+  "sol:about",
+  "sol:settings",
+  "sol:settings-detached",
+  "sol:rescan",
+  "sol:rescan-files",
+  "sol:clear-cache",
+  "sol:toggle-display",
+  "sol:open-url",
+  "sol:copy-text",
+  "sol:reveal-path",
+  "sol:quit"
+]

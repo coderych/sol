@@ -838,6 +838,14 @@ pub fn snapshot(state: &SettingsState, hotkey: HotkeyStatus) -> SettingsSnapshot
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn host_commands_match_the_shared_contract() {
+        let expected: Vec<String> = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/host-commands.json"
+        ))
+        .unwrap();
+        assert_eq!(HOST_COMMANDS, expected);
+    }
 
     fn defaults_value() -> Value {
         serde_json::to_value(Settings::default()).unwrap()

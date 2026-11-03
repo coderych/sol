@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from "vue";
 import {
   searchColumnar,
   prepareSearchIndex,
@@ -13,6 +13,7 @@ import { Input, ScrollArea } from "@sol/ui";
 import { useI18n } from "@/composables/use-i18n";
 import { host, listenHost, asHostError } from "@/lib/host";
 import { hostCommandDescriptors } from "@/lib/host-commands";
+import EntityIcon from "@/components/EntityIcon.vue";
 
 interface ActionOption {
   kind: QuickActionKind;
@@ -35,7 +36,11 @@ const files = shallowRef<FileSearchHit[]>([]);
 const usage = ref<UsageRecord[]>([]);
 const filesLoading = ref(false);
 const loadError = ref<string | null>(null);
-let unlisten: (() => void) | undefined;
+const unlisteners: (() => void)[] = [];
+const selectedIndex = ref(0);
+const optionsId = useId();
+let disposed = false;
+let appSequence = 0;
 let fileRevision = -1;
 let fileSequence = 0;
 let closeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -146,15 +151,7 @@ function openDropdown(): void {
 
 function scheduleClose(): void {
   clearTimeout(closeTimer);
-  closeTimer = setTimeout(() => {
-    const text = query.value.trim();
-    const exact = text ? options.value.find((option) => option.title === text) : null;
-    if (exact) {
-      choose(exact);
-      return;
-    }
-    close();
-  }, 120);
+  closeTimer = setTimeout(close, 120);
 }
 
 function choose(option: ActionOption): void {
@@ -174,27 +171,87 @@ async function loadFiles(): Promise<void> {
     filesLoading.value = snapshot.indexing;
     loadError.value = snapshot.error;
   } catch (cause) {
-    if (sequence === fileSequence) loadError.value = asHostError(cause).message;
+    if (sequence === fileSequence) {
+      files.value = [];
+      filesLoading.value = false;
+      loadError.value = asHostError(cause).message;
+    }
   }
 }
 
-onMounted(async () => {
+async function loadApps(): Promise<void> {
+  const sequence = ++appSequence;
   try {
-    unlisten = await listenHost("files:indexed", () => void loadFiles());
     const snapshot = await host.appsList();
+    if (sequence !== appSequence) return;
     prepareSearchIndex(snapshot.apps, [], hostCommandDescriptors(t));
     apps.value = snapshot.apps;
-    await loadFiles();
-    usage.value = await host.usageList(80);
-  } catch {
-    apps.value = [];
-    usage.value = [];
+  } catch (cause) {
+    if (sequence === appSequence) {
+      apps.value = [];
+      loadError.value = asHostError(cause).message;
+    }
   }
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  if (event.isComposing || event.keyCode === 229) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    close();
+  } else if (open.value && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+    event.preventDefault();
+    event.stopPropagation();
+    const length = options.value.length;
+    if (length)
+      selectedIndex.value =
+        (selectedIndex.value + (event.key === "ArrowDown" ? 1 : -1) + length) % length;
+    void nextTick(() =>
+      document
+        .getElementById(`${optionsId}-${selectedIndex.value}`)
+        ?.scrollIntoView({ block: "nearest" }),
+    );
+  } else if (open.value && event.key === "Enter") {
+    event.preventDefault();
+    event.stopPropagation();
+    const option = options.value[selectedIndex.value];
+    if (option) choose(option);
+  }
+}
+
+watch(options, () => (selectedIndex.value = 0));
+onMounted(async () => {
+  for (const [event, load] of [
+    ["files:indexed", loadFiles],
+    ["apps:indexed", loadApps],
+  ] as const) {
+    const unlisten = await listenHost(event, () => void load());
+    if (disposed) {
+      unlisten();
+      return;
+    }
+    unlisteners.push(unlisten);
+  }
+  await Promise.all([
+    loadApps(),
+    loadFiles(),
+    host
+      .usageList(80)
+      .then((records) => {
+        if (!disposed) usage.value = records;
+      })
+      .catch(() => {
+        usage.value = [];
+      }),
+  ]);
 });
 
 onBeforeUnmount(() => {
   fileSequence++;
-  unlisten?.();
+  appSequence++;
+  disposed = true;
+  for (const unlisten of unlisteners) unlisten();
   clearTimeout(closeTimer);
 });
 </script>
@@ -207,10 +264,13 @@ onBeforeUnmount(() => {
       class="pr-10"
       :placeholder="selectedLabel"
       :aria-label="t('shortcuts.quick.targetSearch')"
+      role="combobox"
+      :aria-expanded="open"
+      :aria-controls="optionsId"
+      :aria-activedescendant="open && options.length ? `${optionsId}-${selectedIndex}` : undefined"
       @focus="openDropdown"
       @blur="scheduleClose"
-      @keydown.esc.stop.prevent="close"
-      @keydown.enter.prevent="options[0] && choose(options[0])"
+      @keydown="onKeydown"
     />
     <span
       v-if="!BUILTINS.includes(props.action.kind)"
@@ -225,15 +285,35 @@ onBeforeUnmount(() => {
       @mousedown.prevent
     >
       <ScrollArea type="auto" :style="{ height: `${optionsHeight}px` }">
-        <div class="py-2 pl-2 pr-1" role="listbox" data-slot="quick-action-options">
+        <div :id="optionsId" class="py-2 pl-2 pr-1" role="listbox" data-slot="quick-action-options">
           <button
-            v-for="option in options"
+            v-for="(option, index) in options"
             :key="`${option.kind}:${option.target ?? ''}`"
             type="button"
             role="option"
+            :id="`${optionsId}-${index}`"
+            :aria-selected="index === selectedIndex"
+            :class="index === selectedIndex ? 'bg-accent' : ''"
             class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-hover-background focus-visible:bg-muted"
-            @mousedown.prevent="choose(option)"
+            @click="choose(option)"
           >
+            <EntityIcon
+              :kind="
+                option.kind === 'app'
+                  ? 'app'
+                  : option.kind === 'file' || option.kind === 'directory'
+                    ? 'file'
+                    : 'host'
+              "
+              :app-id="option.kind === 'app' ? (option.target ?? undefined) : undefined"
+              :path="
+                option.kind === 'file' || option.kind === 'directory'
+                  ? (option.target ?? undefined)
+                  : undefined
+              "
+              :size="24"
+              :alt="option.title"
+            />
             <span class="min-w-0 flex-1">
               <span class="block truncate">{{ option.title }}</span>
               <span v-if="option.subtitle" class="block truncate text-[11px] text-muted-foreground">
