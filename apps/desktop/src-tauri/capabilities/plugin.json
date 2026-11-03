@@ -1,7 +1,0 @@
-{
-  "$schema": "../gen/schemas/desktop-schema.json",
-  "identifier": "plugin",
-  "description": "Sol 插件隔离 WebView 的受限桥入口",
-  "webviews": ["plugin-view-*", "plugin-overlay-*", "plugin-runtime-*"],
-  "permissions": ["allow-plugin-bridge"]
-}

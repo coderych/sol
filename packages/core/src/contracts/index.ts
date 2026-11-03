@@ -1,7 +1,3 @@
-import type { PluginType } from "./plugin";
-
-export * from "./plugin";
-
 /** 错误码常量，前端与 Rust 宿主共用以区分可恢复错误。 */
 export const HOST_ERROR_CODES = {
   settingsConflict: "settings_conflict",
@@ -215,7 +211,6 @@ export interface CommandDescriptor {
   accepts: InputKind[];
   pluginId?: string | null;
   iconUrl?: string | null;
-  commandType?: PluginType;
 }
 
 export interface CommandCandidate {

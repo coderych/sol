@@ -6,10 +6,9 @@ export default defineConfig({
     dts: true,
     format: ["esm"],
     sourcemap: true,
-    exports: true,
   },
   test: {
-    include: ["tests/**/*.test.ts"],
+    include: ["src/**/__tests__/**/*.test.ts"],
     environment: "node",
   },
 });

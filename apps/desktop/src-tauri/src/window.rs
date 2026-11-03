@@ -334,19 +334,6 @@ pub fn handle_window_event<R: tauri::Runtime>(window: &Window<R>, event: &Window
                 .store(false, Ordering::SeqCst);
             crate::hotkey::resume(&app);
         }
-        WindowEvent::CloseRequested { api, .. }
-            if window.label().starts_with("plugin-window-")
-                || window.label().starts_with("plugin-overlay-") =>
-        {
-            api.prevent_close();
-            crate::plugins::runtime::close_window_sessions(&app, window.label());
-        }
-        WindowEvent::Destroyed
-            if window.label().starts_with("plugin-window-")
-                || window.label().starts_with("plugin-overlay-") =>
-        {
-            crate::plugins::runtime::close_window_sessions(&app, window.label());
-        }
         WindowEvent::Focused(false) if matches!(window.label(), MAIN_LABEL | SETTINGS_LABEL) => {
             schedule_blur_hide(&app, window.label());
         }

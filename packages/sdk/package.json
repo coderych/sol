@@ -1,7 +1,7 @@
 {
   "name": "@sol/sdk",
   "version": "0.1.0",
-  "description": "Sol 插件 SDK：框架无关的宿主桥、命令、生命周期与能力代理。",
+  "description": "Sol SDK 公共根入口",
   "license": "MIT",
   "files": [
     "dist"
@@ -14,7 +14,7 @@
   "scripts": {
     "build": "vp pack",
     "dev": "vp pack --watch",
-    "test": "vp test",
+    "test": "vp test --passWithNoTests",
     "typecheck": "tsc --noEmit",
     "check": "vp check"
   },

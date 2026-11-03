@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { imageMimeType } from "@/lib/file-kind";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import {
   ChevronDown,
@@ -24,9 +23,6 @@ import {
   contentCandidates,
   groupResults,
   matchContentRules,
-  pluginCommandDescriptors,
-  pluginIdFromCommandId,
-  pluginMatchCandidates,
   resolveTabCompletion,
   searchColumnar,
   type AppEntry,
@@ -37,9 +33,6 @@ import {
   type FileIndexSnapshot,
   type FileSearchHit,
   type InputCapsule,
-  type InputPayload,
-  type InstalledPluginInfo,
-  type PluginCommandInfo,
   type SearchGroup,
   type SearchResult,
   type UsageRecord,
@@ -131,7 +124,6 @@ const executingId = ref<string | null>(null);
 const capsuleItems = ref<CapsuleItem[]>([]);
 const capsuleAuto = ref(false);
 const expandedGroups = ref<string[]>([]);
-const installedPlugins = shallowRef<InstalledPluginInfo[]>([]);
 
 let requestSequence = 0;
 let lastKeyboardNavAt = 0;
@@ -156,7 +148,7 @@ const displayGroups = computed<Array<{ id: string; results: SearchResult[] }>>((
     return best.length > 0 ? [{ id: "best", results: best }, ...groups.value] : groups.value;
   }
   const normal = groups.value.filter((group) => group.results.length > 0);
-  const pinned = decorateResults(pinnedResults.value).map((result) => {
+  const pinned = pinnedResults.value.map((result) => {
     if (result.kind !== "app") return result;
     const app =
       apps.value.find((entry) => entry.id === result.appId) ??
@@ -178,42 +170,7 @@ const expanded = computed(
     (aggregate.value && pinnedResults.value.length > 0),
 );
 
-const commandDescriptors = computed<CommandDescriptor[]>(() => [
-  ...hostCommandDescriptors(t),
-  ...pluginCommandDescriptors(pluginCommands.value),
-]);
-
-const pluginCommands = computed<PluginCommandInfo[]>(() =>
-  installedPlugins.value.filter((plugin) => plugin.enabled).flatMap((plugin) => plugin.commands),
-);
-
-const enabledPluginIds = computed(
-  () =>
-    new Set(installedPlugins.value.filter((plugin) => plugin.enabled).map((plugin) => plugin.id)),
-);
-
-function pluginIcon(pluginId: string | null): string | null {
-  if (!pluginId) {
-    return null;
-  }
-  return installedPlugins.value.find((plugin) => plugin.id === pluginId)?.iconUrl ?? null;
-}
-
-/** 停用插件的最近使用不再作为候选；每次搜索结果补齐插件真实图标。 */
-function decorateResults(items: SearchResult[]): SearchResult[] {
-  return items
-    .filter((result) => !result.pluginId || enabledPluginIds.value.has(result.pluginId))
-    .map((result) => {
-      const plugin = installedPlugins.value.find((entry) => entry.id === result.pluginId);
-      const command = plugin?.commands.find((entry) => entry.id === result.commandId);
-      return {
-        ...result,
-        title: command?.name ?? result.title,
-        iconUrl: pluginIcon(result.pluginId) ?? result.iconUrl,
-        subtitle: result.pluginId ? (plugin?.name ?? result.subtitle) : result.subtitle,
-      };
-    });
-}
+const commandDescriptors = computed<CommandDescriptor[]>(() => hostCommandDescriptors(t));
 
 const completionCandidates = computed(() =>
   commandDescriptors.value.flatMap((command) => [command.name, ...command.keywords]),
@@ -396,95 +353,6 @@ async function loadUsage(): Promise<void> {
   }
 }
 
-async function loadPlugins(): Promise<void> {
-  try {
-    installedPlugins.value = await host.pluginsList();
-    scheduleSearch();
-  } catch {
-    installedPlugins.value = [];
-  }
-}
-
-/** 只上传已规范化的事实，不把胶囊摘要当作插件业务参数。 */
-function pluginMatchRequest(text: string) {
-  const kinds = new Set<"text" | "image" | "files">();
-  const files: Array<{ kind: "file" | "folder"; name: string }> = [];
-  let image: { mimeType: string; width: number; height: number } | undefined;
-  let capsuleText: string | undefined;
-  if (text.length > 0) kinds.add("text");
-  for (const item of capsuleItems.value) {
-    if (item.kind === "text") {
-      kinds.add("text");
-      capsuleText = `${capsuleText ?? ""}${capsuleText ? "\n" : ""}${item.text}`;
-    } else if (item.kind === "image") {
-      kinds.add("image");
-      image = {
-        mimeType: imageMimeType(item.path),
-        width: item.width,
-        height: item.height,
-      };
-    } else {
-      kinds.add("files");
-      for (const [index, path] of item.paths.entries()) {
-        const name = path.split(/[\\/]/).filter(Boolean).pop() ?? path;
-        files.push({
-          kind: item.kinds?.[index] ?? (/\.([a-z0-9]{1,8})$/i.test(name) ? "file" : "folder"),
-          name,
-        });
-      }
-    }
-  }
-  return {
-    query: text,
-    inputKinds: [...kinds],
-    hasInput: capsuleItems.value.length > 0,
-    text: capsuleText ?? text,
-    image,
-    files,
-  };
-}
-
-function pluginInputPayload(): InputPayload | undefined {
-  const files = capsuleItems.value.find((item) => item.kind === "files");
-  if (files && files.kind === "files") {
-    return {
-      kind: "paths",
-      items: files.paths.map((path, index) => {
-        const name = path.split(/[\\/]/).filter(Boolean).pop() ?? path;
-        return {
-          kind:
-            files.kinds?.[index] ??
-            (/\.([a-z0-9]{1,8})$/i.test(name) ? ("file" as const) : ("folder" as const)),
-          pathToken: files.tokens[index] ?? "",
-          name,
-          displayPath: path,
-          availability: "available" as const,
-        };
-      }),
-    };
-  }
-  const text = capsuleItems.value.find((item) => item.kind === "text");
-  if (text && text.kind === "text") {
-    return {
-      kind: "text",
-      text: text.text,
-      html: text.html ?? undefined,
-      rtf: text.rtf ?? undefined,
-    };
-  }
-  const image = capsuleItems.value.find((item) => item.kind === "image");
-  if (image?.kind === "image") {
-    return {
-      kind: "image",
-      assetId: image.id,
-      mimeType: imageMimeType(image.path),
-      width: image.width,
-      height: image.height,
-    };
-  }
-  return undefined;
-}
-
 function resetQuery(): void {
   clearTimeout(searchTimer);
   requestSequence += 1;
@@ -503,7 +371,7 @@ function resetQuery(): void {
 
 function applyOutcome(outcome: ReturnType<typeof searchColumnar>, text: string): void {
   contentHeight.value = 0;
-  const decorated = decorateResults(outcome.results);
+  const decorated = outcome.results;
   resultsQuery.value = text;
   results.value = decorated;
   groups.value = groupResults(decorated);
@@ -514,7 +382,6 @@ function applyOutcome(outcome: ReturnType<typeof searchColumnar>, text: string):
 
 async function runSearch(text: string, requestId: number): Promise<void> {
   let files: FileSearchHit[] = [];
-  const pluginMatches = host.pluginsMatch(pluginMatchRequest(text)).catch(() => []);
   if (text.length > 0 && settings.value.fileSearchEnabled) {
     try {
       files = await host.filesSearch(text, settings.value.maxResults * 2);
@@ -522,27 +389,19 @@ async function runSearch(text: string, requestId: number): Promise<void> {
       fileError.value = asHostError(cause).message;
     }
   }
-  const pluginHits = await pluginMatches;
   if (requestId !== requestSequence) {
     return;
   }
 
   const matches = matchContentRules(DEFAULT_CONTENT_RULES, contentText.value, capsule.value);
-  const extraCommands = [
-    ...contentCandidates(matches, commandDescriptors.value),
-    ...pluginMatchCandidates(pluginCommands.value, pluginHits),
-  ];
-  const usableUsage = usage.value.filter((record) => {
-    const pluginId = pluginIdFromCommandId(record.target);
-    return !pluginId || enabledPluginIds.value.has(pluginId);
-  });
+  const extraCommands = contentCandidates(matches, commandDescriptors.value);
   const outcome = searchColumnar({
     query: text,
     apps: apps.value,
     files,
     commands: commandDescriptors.value,
     extraCommands,
-    usage: usableUsage,
+    usage: usage.value,
     capsule: capsule.value,
     limit: settings.value.maxResults,
     requestId,
@@ -1051,31 +910,6 @@ async function execute(index: number): Promise<void> {
     return;
   }
   try {
-    if (result.pluginId) {
-      const run = await host.pluginsRun({
-        commandId: result.commandId!,
-        query: contentText.value,
-        input: pluginInputPayload(),
-        trigger: "launcher",
-      });
-      if (run.type === "script") {
-        if (settings.value.clearQueryAfterLaunch) {
-          resetQuery();
-          clearCapsule();
-        }
-        await loadUsage();
-        scheduleSearch();
-        if (run.afterSuccess === "hide") {
-          await host.windowHide();
-        } else if (props.active) {
-          focusInput(false);
-        }
-      } else if (settings.value.clearQueryAfterLaunch) {
-        resetQuery();
-        clearCapsule();
-      }
-      return;
-    }
     if (result.kind === "app") {
       await host.appsLaunch(result.appId!);
     } else if (result.kind === "file" || result.kind === "directory") {
@@ -1128,19 +962,6 @@ async function executeCommandId(commandId: string): Promise<void> {
     return;
   }
   try {
-    if (pluginIdFromCommandId(commandId)) {
-      const run = await host.pluginsRun({
-        commandId,
-        query: contentText.value,
-        input: pluginInputPayload(),
-        trigger: "shortcut",
-      });
-      await loadUsage();
-      if (run.type === "script" && run.afterSuccess === "hide") {
-        await host.windowHide();
-      }
-      return;
-    }
     const descriptor = commandDescriptors.value.find((command) => command.id === commandId);
     await host.commandsRun(commandId, undefined, descriptor?.name);
     await loadUsage();
@@ -1399,11 +1220,6 @@ watch(
   () => scheduleSearch(),
 );
 watch(
-  () => settings.value.commandPreferences,
-  () => void loadPlugins(),
-  { deep: true },
-);
-watch(
   () => props.active,
   (active) => {
     if (active) {
@@ -1429,21 +1245,8 @@ onMounted(async () => {
   document.addEventListener("mousedown", handleDocumentPointer);
   await ensureLoaded();
   await loadUsage();
-  await loadPlugins();
   unlisteners.push(await listenHost<AppIndexSnapshot>("apps:indexed", applyIndex));
   unlisteners.push(await listenHost("files:indexed", () => void loadFiles()));
-  unlisteners.push(await listenHost("plugins:changed", () => void loadPlugins()));
-  unlisteners.push(
-    await listenHost<{ error?: { message: string } }>("plugin:view-failed", (payload) => {
-      actionError.value = payload.error?.message ?? t("search.commandFailed", { message: "" });
-    }),
-  );
-  unlisteners.push(
-    await listenHost<string>("plugin:view-closed", () => {
-      void loadUsage().then(scheduleSearch);
-      void nextTick(() => focusInput(false));
-    }),
-  );
   unlisteners.push(
     await listenHost<string | null>("quick:run-command", (id) => {
       if (id) {

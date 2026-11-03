@@ -167,9 +167,6 @@ fn apply(
 
     let snapshot = current_snapshot(state);
     settings::emit_changed(app, &snapshot);
-    if previous.theme != next.theme {
-        crate::plugins::dispatch_theme(app);
-    }
     Ok(snapshot)
 }
 
@@ -247,7 +244,6 @@ pub async fn window_show_settings(app: AppHandle) -> HostResult<()> {
 
 #[tauri::command]
 pub fn app_quit(app: AppHandle) {
-    crate::plugins::force_close_all(&app);
     app.exit(0);
 }
 
@@ -363,7 +359,6 @@ pub async fn commands_run(
                 .map_err(|error| HostError::with_detail("open_failed", "无法定位路径", error))?;
         }
         "sol:quit" => {
-            crate::plugins::force_close_all(&app);
             app.exit(0);
             return Ok(());
         }

@@ -4,15 +4,14 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "ready": "vp -C packages/core pack && vp check && vp run --filter './apps/*' --filter './packages/*' --filter './plugins/*' typecheck && vp run -r test && vp run -r build && vp run rust:check",
+    "ready": "vp -C packages/core pack && vp check && vp run --filter './apps/*' --filter './packages/*' typecheck && vp run -r test && vp run -r build && vp run rust:check",
     "dev": "vp -C apps/desktop dev",
     "dev:desktop": "vp -C apps/desktop exec tauri dev",
     "tauri": "vp -C apps/desktop exec tauri",
     "test": "vp run -r test",
-    "typecheck": "vp -C packages/core pack && vp run --filter './apps/*' --filter './packages/*' --filter './plugins/*' typecheck",
+    "typecheck": "vp -C packages/core pack && vp run --filter './apps/*' --filter './packages/*' typecheck",
     "rust:check": "cargo fmt --manifest-path apps/desktop/src-tauri/Cargo.toml --check && cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings && cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml",
-    "prepare": "vp config",
-    "fixtures:build": "vp -C packages/core pack && vp -C packages/sdk pack && vp -C plugins/demo run --no-cache build && vp -C plugins/demo-script run --no-cache build"
+    "prepare": "vp config"
   },
   "devDependencies": {
     "vite-plus": "catalog:"

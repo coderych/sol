@@ -35,7 +35,7 @@ export function matchesGeneralGroup(
 }
 
 export function matchesSettingsSection(
-  section: "general" | "shortcuts" | "plugins" | "about",
+  section: "general" | "shortcuts" | "about",
   query: string,
 ): boolean {
   if (section === "general") {

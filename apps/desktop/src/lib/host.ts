@@ -10,17 +10,10 @@ import type {
   FileSearchHit,
   HostErrorPayload,
   InputCapsule,
-  InstalledPluginInfo,
   MaintenanceAction,
   MaintenanceResult,
   PathGrant,
   PerformanceMetrics,
-  PluginMatchHit,
-  PluginMatchRequest,
-  PluginRunRequest,
-  PluginRunResult,
-  PluginSessionInfo,
-  PluginSettingsDetails,
   HostSettingsSnapshot,
   SettingsSaveRequest,
   SolSettings,
@@ -93,65 +86,6 @@ export const host = {
   appInfo: () => invoke<AppInfo>("app_info"),
   appQuit: () => invoke<void>("app_quit"),
   diagnosticsExport: () => invoke<DiagnosticsExportResult>("diagnostics_export"),
-
-  pluginsList: () => invoke<InstalledPluginInfo[]>("plugins_list"),
-  pluginsInstall: (path: string) =>
-    invoke<InstalledPluginInfo>("plugins_install", { request: { path } }),
-  pluginsSetEnabled: (pluginId: string, enabled: boolean) =>
-    invoke<void>("plugins_set_enabled", { request: { pluginId, enabled } }),
-  pluginsUninstall: (pluginId: string, removeData: boolean) =>
-    invoke<void>("plugins_uninstall", { request: { pluginId, removeData } }),
-  pluginsMatch: (request: PluginMatchRequest) =>
-    invoke<PluginMatchHit[]>("plugins_match", { request }),
-  pluginsRun: (request: PluginRunRequest) => invoke<PluginRunResult>("plugins_run", { request }),
-  pluginsSettingsGet: (pluginId: string) =>
-    invoke<PluginSettingsDetails>("plugins_settings_get", { pluginId }),
-  pluginsSettingsSave: (
-    pluginId: string,
-    values: Record<string, unknown>,
-    expectedRevision: number,
-  ) =>
-    invoke<PluginSettingsDetails>("plugins_settings_save", {
-      request: { pluginId, values, expectedRevision },
-    }),
-  pluginsSettingsReset: (pluginId: string, expectedRevision: number) =>
-    invoke<PluginSettingsDetails>("plugins_settings_reset", {
-      request: { pluginId, expectedRevision },
-    }),
-  pluginsSecret: (pluginId: string, field: string) =>
-    invoke<boolean>("plugins_secret", { request: { pluginId, field } }),
-  pluginsSetSecret: (pluginId: string, field: string, value: string) =>
-    invoke<void>("plugins_set_secret", { request: { pluginId, field, value } }),
-  pluginsRemoveSecret: (pluginId: string, field: string) =>
-    invoke<void>("plugins_remove_secret", { request: { pluginId, field } }),
-  pluginsSetPanelBounds: (
-    sessionId: string,
-    x: number,
-    y: number,
-    width: number,
-    height: number,
-    radius: number,
-  ) =>
-    invoke<void>("plugins_set_panel_bounds", {
-      request: { sessionId, x, y, width, height, radius },
-    }),
-  pluginsSubInput: (sessionId: string, value: string, event: "change" | "submit") =>
-    invoke<void>("plugins_sub_input", { request: { sessionId, value, event } }),
-  pluginsShowMenu: (sessionId: string, x: number, y: number) =>
-    invoke<void>("plugins_show_menu", { sessionId, x, y }),
-  pluginsCloseView: (sessionId: string) => invoke<void>("plugins_close_view", { sessionId }),
-  pluginsDetachView: (sessionId: string) => invoke<void>("plugins_detach_view", { sessionId }),
-  pluginsAttachView: (sessionId: string) => invoke<void>("plugins_attach_view", { sessionId }),
-  pluginsReloadView: (sessionId: string) => invoke<void>("plugins_reload_view", { sessionId }),
-  pluginsSessionInfo: (sessionId: string) =>
-    invoke<PluginSessionInfo>("plugins_session_info", { sessionId }),
-  pluginsSetCommandEnabled: (commandId: string, enabled: boolean) =>
-    invoke<void>("plugins_set_command_enabled", { commandId, enabled }),
-  pluginsSetPreferredTextSearch: (commandId: string | null) =>
-    invoke<void>("plugins_set_preferred_text_search", { commandId }),
-  pluginsOpenSettings: (pluginId: string) => invoke<void>("plugins_open_settings", { pluginId }),
-  pluginShellControl: (action: "minimize" | "maximize" | "hide") =>
-    invoke<void>("plugin_shell_control", { action }),
 };
 
 export function listenHost<T>(event: string, handler: (payload: T) => void): Promise<UnlistenFn> {

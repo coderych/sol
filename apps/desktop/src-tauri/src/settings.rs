@@ -380,14 +380,11 @@ fn read_quick_actions(
             .and_then(Value::as_str)
             .map(str::to_string);
         if kind == "command" {
-            let valid = command_id.as_deref().is_some_and(|id| {
-                HOST_COMMANDS.contains(&id) || crate::plugins::manifest::is_plugin_command_id(id)
-            });
+            let valid = command_id
+                .as_deref()
+                .is_some_and(|id| HOST_COMMANDS.contains(&id));
             if !valid {
-                issues.push(issue(
-                    "quickActions",
-                    "命令目标无效；插件命令必须使用 <pluginId>:<code>",
-                ));
+                issues.push(issue("quickActions", "宿主命令目标无效"));
                 continue;
             }
         }

@@ -6,7 +6,6 @@ use crate::apps::AppIndex;
 use crate::clipboard::ClipboardSnapshot;
 use crate::files::FileIndex;
 use crate::grants::PathGrants;
-use crate::plugins::PluginRegistry;
 use crate::settings::{HotkeyStatus, QuickAction, SettingsState};
 use crate::usage::{UsageRecord, UsageRecordRequest, UsageStore};
 
@@ -39,7 +38,6 @@ pub struct AppState {
     pub usage_diagnostics: Mutex<Vec<String>>,
     pub metrics: Mutex<Metrics>,
     pub quick_bindings: Mutex<HashMap<String, QuickAction>>,
-    pub plugins: PluginRegistry,
 }
 
 impl AppState {
@@ -68,7 +66,6 @@ impl AppState {
             usage_diagnostics: Mutex::new(Vec::new()),
             metrics: Mutex::new(Metrics::default()),
             quick_bindings: Mutex::new(HashMap::new()),
-            plugins: PluginRegistry::default(),
         }
     }
 

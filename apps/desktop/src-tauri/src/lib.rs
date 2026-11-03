@@ -9,8 +9,6 @@ mod hotkey;
 mod maintenance;
 mod paths;
 mod platform;
-pub mod plugin_runtime;
-mod plugins;
 mod quick_actions;
 mod settings;
 mod state;
@@ -41,7 +39,6 @@ pub fn run() {
         .build();
 
     let builder = tauri::Builder::default()
-        .on_menu_event(|app, event| plugins::runtime::handle_menu_event(app, event.id().as_ref()))
         .plugin(log_plugin)
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
@@ -65,7 +62,6 @@ pub fn run() {
                 })
                 .build(),
         );
-    let builder = plugins::register_protocol(builder);
     builder
         .setup(move |app| {
             #[cfg(target_os = "macos")]
@@ -82,7 +78,6 @@ pub fn run() {
                 let state = app.state::<AppState>();
                 state.attach_usage(usage::open());
             }
-            plugins::load_all(&handle);
 
             let baseline = clipboard::capture_initial();
             let sequence = baseline.sequence;
@@ -166,31 +161,6 @@ pub fn run() {
             commands::notify_error,
             commands::usage_record,
             commands::commands_run,
-            plugins::plugins_list,
-            plugins::plugins_install,
-            plugins::plugins_set_enabled,
-            plugins::plugins_uninstall,
-            plugins::plugins_settings_get,
-            plugins::plugins_settings_save,
-            plugins::plugins_settings_reset,
-            plugins::plugins_secret,
-            plugins::plugins_set_secret,
-            plugins::plugins_remove_secret,
-            plugins::plugins_match,
-            plugins::plugins_run,
-            plugins::plugins_show_menu,
-            plugins::plugins_set_panel_bounds,
-            plugins::plugins_sub_input,
-            plugins::plugins_close_view,
-            plugins::plugins_reload_view,
-            plugins::plugins_detach_view,
-            plugins::plugins_attach_view,
-            plugins::plugins_session_info,
-            plugins::plugins_set_command_enabled,
-            plugins::plugins_set_preferred_text_search,
-            plugins::plugins_open_settings,
-            plugins::plugin_shell_control,
-            plugins::runtime::plugin_bridge,
         ])
         .run(tauri::generate_context!())
         .expect("无法启动 Sol");

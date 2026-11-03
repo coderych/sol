@@ -1,8 +1,6 @@
 packages:
   - apps/*
   - packages/*
-  - plugins/demo
-  - plugins/demo-script
 
 catalogMode: prefer
 

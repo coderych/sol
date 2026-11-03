@@ -35,8 +35,3 @@ dist-ssr
 # NVIDIA 驱动用户态日志（运行 GPU 应用时可能在当前目录生成）
 NVIDIA Corporation/
 
-# Demo 的 dist 是安装入口，随仓库保留
-!plugins/demo/dist/
-!plugins/demo/dist/**
-!plugins/demo-script/dist/
-!plugins/demo-script/dist/**

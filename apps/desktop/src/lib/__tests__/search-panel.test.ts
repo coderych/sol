@@ -10,9 +10,6 @@ const mocks = vi.hoisted(() => ({
   clipboardLatest: vi.fn().mockResolvedValue({ baseline: true }),
   search: vi.fn(),
   list: vi.fn(),
-  plugins: vi.fn().mockResolvedValue([]),
-  runPlugin: vi.fn(),
-  matches: vi.fn().mockResolvedValue([]),
   listeners: new Map<string, (payload: unknown) => void>(),
   settings: null as any,
   usageRecords: [] as unknown[],
@@ -72,9 +69,6 @@ vi.mock("@/lib/host", () => ({
     }),
     filesSearch: async () => [],
     commandsRun: async () => {},
-    pluginsList: mocks.plugins,
-    pluginsMatch: mocks.matches,
-    pluginsRun: mocks.runPlugin,
     windowSetSize: async () => {},
     appsLaunch: mocks.launch,
     windowHide: mocks.hide,
@@ -142,8 +136,6 @@ beforeEach(async () => {
     hotkey: { accelerator: DEFAULT_SETTINGS.hotkey, registered: true, error: null },
   };
   mocks.usageRecords.length = 0;
-  mocks.plugins.mockResolvedValue([]);
-  mocks.matches.mockClear().mockResolvedValue([]);
   mocks.list.mockResolvedValue(indexSnapshot(["Chrome", "Calculator"], 1));
   vi.stubGlobal(
     "ResizeObserver",
@@ -220,25 +212,21 @@ describe("search panel debounce", () => {
       app = createApp(SearchPanel, { active: true });
       app.mount(root);
       await vi.advanceTimersByTimeAsync(0);
-      mocks.matches.mockClear();
       root
         .querySelector("input")!
         .dispatchEvent(new KeyboardEvent("keydown", { key: "v", ctrlKey: true, bubbles: true }));
       await vi.advanceTimersByTimeAsync(120);
-      expect(mocks.matches).toHaveBeenLastCalledWith(
+      expect(mocks.search).toHaveBeenLastCalledWith(
         expect.objectContaining({
-          hasInput: true,
-          inputKinds: sample.inputKinds,
-          files: sample.facts,
-          ...(sample.imagePath
-            ? {
-                image: {
-                  mimeType: sample.imagePath.endsWith(".jpg") ? "image/jpeg" : "image/png",
-                  width: 320,
-                  height: 240,
-                },
-              }
-            : {}),
+          capsule: expect.objectContaining({
+            items: expect.arrayContaining([
+              expect.objectContaining(
+                sample.imagePath
+                  ? { kind: "image", path: sample.imagePath, width: 320, height: 240 }
+                  : { kind: "files", paths: sample.files, kinds: sample.fileKinds },
+              ),
+            ]),
+          }),
         }),
       );
     },
@@ -268,161 +256,23 @@ describe("search panel debounce", () => {
       await vi.advanceTimersByTimeAsync(120);
     };
     await press("v", { ctrlKey: true });
-    expect(mocks.matches).toHaveBeenLastCalledWith(
-      expect.objectContaining({ hasInput: true, inputKinds: ["image"] }),
-    );
+    expect(root.querySelector('[title="C:/tests/retained.png"]')).not.toBeNull();
     await input("图片匹配");
     await vi.advanceTimersByTimeAsync(120);
-    expect(mocks.matches).toHaveBeenLastCalledWith(
-      expect.objectContaining({ query: "图片匹配", hasInput: true }),
-    );
+    expect(root.querySelector('[title="C:/tests/retained.png"]')).not.toBeNull();
     await press("Backspace");
-    expect(mocks.matches).toHaveBeenLastCalledWith(expect.objectContaining({ hasInput: true }));
+    expect(root.querySelector('[title="C:/tests/retained.png"]')).not.toBeNull();
     await press("v", { ctrlKey: true });
     await input("");
     await vi.advanceTimersByTimeAsync(120);
     await press("Backspace", { isComposing: true });
-    expect(mocks.matches).toHaveBeenLastCalledWith(expect.objectContaining({ hasInput: true }));
+    expect(root.querySelector('[title="C:/tests/retained.png"]')).not.toBeNull();
     await press("Backspace");
     expect(root.querySelector('[title="C:/tests/retained.png"]')).toBeNull();
     await press("v", { ctrlKey: true });
-    expect(mocks.matches).toHaveBeenLastCalledWith(expect.objectContaining({ hasInput: true }));
+    expect(root.querySelector('[title="C:/tests/retained.png"]')).not.toBeNull();
   });
 
-  it.each(["action", "view"])(
-    "does not automatically paste consumed input after running a %s plugin",
-    async (kind) => {
-      app.unmount();
-      mocks.plugins.mockResolvedValue([
-        {
-          id: "dev.test",
-          name: "测试插件",
-          enabled: true,
-          iconUrl: null,
-          commands: [
-            {
-              id: "dev.test:inspect",
-              pluginId: "dev.test",
-              name: "验证输入",
-              enabled: true,
-              kind,
-              keywords: [],
-              matches: [{ type: "image" }],
-            },
-          ],
-        },
-      ]);
-      mocks.matches.mockResolvedValue([{ commandId: "dev.test:inspect", score: 100 }]);
-      mocks.runPlugin.mockResolvedValue({ kind, afterSuccess: "keep" });
-      mocks.clipboardRead.mockResolvedValue({
-        revision: 101,
-        files: [],
-        fileTokens: [],
-        fileKinds: [],
-        text: null,
-        html: null,
-        imagePath: "C:/tests/reusable.png",
-        imageThumbPath: null,
-        imageWidth: 320,
-        imageHeight: 240,
-      });
-      app = createApp(SearchPanel, { active: true });
-      app.mount(root);
-      await vi.advanceTimersByTimeAsync(0);
-      root
-        .querySelector("input")!
-        .dispatchEvent(new KeyboardEvent("keydown", { key: "v", ctrlKey: true, bubbles: true }));
-      await vi.advanceTimersByTimeAsync(120);
-      firstRow()!.click();
-      await vi.advanceTimersByTimeAsync(120);
-      expect(mocks.runPlugin).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          commandId: "dev.test:inspect",
-          input: expect.objectContaining({ kind: "image" }),
-        }),
-      );
-      expect(root.querySelector('[title="C:/tests/reusable.png"]')).toBeNull();
-      mocks.clipboardLatest.mockResolvedValue({
-        revision: 101,
-        capturedAt: Date.now(),
-        baseline: false,
-        files: [],
-        fileTokens: [],
-        fileKinds: [],
-        text: null,
-        html: null,
-        imagePath: "C:/tests/reusable.png",
-        imageThumbPath: null,
-        imageWidth: 320,
-        imageHeight: 240,
-      });
-      mocks.listeners.get("window:shown")!(undefined);
-      await vi.advanceTimersByTimeAsync(120);
-      expect(root.querySelector('[title="C:/tests/reusable.png"]')).toBeNull();
-      mocks.clipboardLatest.mockResolvedValue({
-        revision: 102,
-        capturedAt: Date.now(),
-        baseline: false,
-        files: [],
-        fileTokens: [],
-        fileKinds: [],
-        text: null,
-        html: null,
-        imagePath: "C:/tests/new-copy.png",
-        imageThumbPath: null,
-        imageWidth: 320,
-        imageHeight: 240,
-      });
-      mocks.listeners.get("window:shown")!(undefined);
-      await vi.advanceTimersByTimeAsync(120);
-      expect(root.querySelector('[title="C:/tests/new-copy.png"]')).not.toBeNull();
-    },
-  );
-
-  it("sends typed text to the host as a text matching fact", async () => {
-    await input("192.168.1.1");
-    await vi.advanceTimersByTimeAsync(120);
-    expect(mocks.matches).toHaveBeenLastCalledWith(
-      expect.objectContaining({ query: "192.168.1.1", inputKinds: ["text"], text: "192.168.1.1" }),
-    );
-  });
-  it("uses the current Chinese command name for old plugin history", async () => {
-    app.unmount();
-    mocks.plugins.mockResolvedValue([
-      {
-        id: "dev.fixture.action",
-        name: "测试 · 动作插件",
-        enabled: true,
-        iconUrl: null,
-        commands: [
-          {
-            id: "dev.fixture.action:echo",
-            pluginId: "dev.fixture.action",
-            name: "回显输入",
-            enabled: true,
-            type: "script",
-            keywords: [],
-            matches: [],
-          },
-        ],
-      },
-    ]);
-    mocks.usageRecords.push({
-      key: "command:dev.fixture.action:echo",
-      kind: "command",
-      title: "Echo Input",
-      target: "dev.fixture.action:echo",
-      useCount: 1,
-      lastUsedAt: 1,
-    });
-    mocks.settings.value.value.displayMode = "aggregate";
-    app = createApp(SearchPanel, { active: true });
-    app.mount(root);
-    await vi.advanceTimersByTimeAsync(0);
-    await nextTick();
-    expect(root.textContent).toContain("回显输入");
-    expect(root.textContent).not.toContain("Echo Input");
-  });
   it("sends launch errors to system notifications without an inline error strip", async () => {
     mocks.launch.mockRejectedValueOnce(new Error("launch unavailable"));
     await input("chrome");

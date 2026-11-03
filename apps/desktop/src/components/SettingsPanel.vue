@@ -6,7 +6,6 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import AppHeader from "@/components/AppHeader.vue";
 import GeneralSettings from "@/components/settings/GeneralSettings.vue";
 import ShortcutSettings from "@/components/settings/ShortcutSettings.vue";
-import PluginsSettings from "@/components/settings/PluginsSettings.vue";
 import AboutSettings from "@/components/settings/AboutSettings.vue";
 import { useI18n } from "@/composables/use-i18n";
 import { useSettings } from "@/composables/use-settings";
@@ -14,7 +13,7 @@ import { setThemeMode } from "@/composables/use-theme";
 import { asHostError, host, listenHost } from "@/lib/host";
 import { matchesSettingsSection } from "@/lib/settings-search";
 
-type SectionId = "general" | "shortcuts" | "plugins" | "about";
+type SectionId = "general" | "shortcuts" | "about";
 interface Transfer {
   value: SolSettings;
   revision: number;
@@ -25,7 +24,7 @@ interface Transfer {
 const props = defineProps<{
   active: boolean;
   detached: boolean;
-  initialSection?: "general" | "shortcuts" | "plugins" | "about";
+  initialSection?: "general" | "shortcuts" | "about";
 }>();
 const emit = defineEmits<{ back: [] }>();
 const { t, setLanguage } = useI18n();
@@ -71,7 +70,6 @@ const dirty = computed(() => {
 const navItems = computed<Array<{ id: SectionId; label: string }>>(() => [
   { id: "general", label: t("nav.general") },
   { id: "shortcuts", label: t("nav.shortcuts") },
-  { id: "plugins", label: t("nav.plugins") },
   { id: "about", label: t("nav.about") },
 ]);
 const visibleNav = computed(() => {
@@ -401,10 +399,6 @@ onMounted(async () => {
     await listenHost("nav:settings", () => {
       if (!props.detached) applyTransfer();
     }),
-    await listenHost("plugins:open-settings", () => {
-      navSearch.value = "";
-      section.value = "plugins";
-    }),
   );
   unlisteners.push(
     await listenHost("window:shown", () => {
@@ -536,7 +530,6 @@ onBeforeUnmount(() => {
                     @commit="saveNow"
                     @reset="handleReset('hotkey')"
                   />
-                  <PluginsSettings v-else-if="section === 'plugins'" />
                   <AboutSettings v-else />
                 </template>
               </div>

@@ -11,11 +11,6 @@ pub const APP_NOT_FOUND: &str = "app_not_found";
 pub const APP_LAUNCH_FAILED: &str = "app_launch_failed";
 pub const WINDOW_FAILED: &str = "window_failed";
 pub const DIAGNOSTICS_FAILED: &str = "diagnostics_failed";
-pub const PLUGIN_INVALID: &str = "plugin_invalid";
-pub const PLUGIN_NOT_FOUND: &str = "plugin_not_found";
-pub const PLUGIN_DISABLED: &str = "plugin_disabled";
-pub const PLUGIN_CONFLICT: &str = "plugin_conflict";
-pub const PLUGIN_IO: &str = "plugin_io";
 
 /// 返回给前端的宿主错误；code 用于分支，detail 只放诊断信息。
 #[derive(Debug, Clone, Serialize)]
