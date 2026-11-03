@@ -166,6 +166,12 @@ fn monitor_for<R: tauri::Runtime>(
     app: &AppHandle<R>,
     window: &tauri::Window<R>,
 ) -> Option<Monitor> {
+    if window.label() == SETTINGS_LABEL {
+        return app
+            .get_window(MAIN_LABEL)
+            .and_then(|main| main.current_monitor().ok().flatten())
+            .or_else(|| window.primary_monitor().ok().flatten());
+    }
     let strategy = {
         let state = app.state::<AppState>();
         let settings = state
@@ -257,7 +263,11 @@ fn position_main<R: tauri::Runtime>(app: &AppHandle<R>, window: &tauri::Window<R
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .clone();
-    let position = area.position(size, if remember { saved.as_ref() } else { None });
+    let position = if window.label() == SETTINGS_LABEL {
+        area.center(size)
+    } else {
+        area.position(size, if remember { saved.as_ref() } else { None })
+    };
     let _ = window.set_position(position);
 }
 
@@ -377,11 +387,15 @@ pub(crate) fn schedule_blur_hide<R: tauri::Runtime>(app: &AppHandle<R>, label: &
     thread::spawn(move || {
         thread::sleep(wait);
         let state = handle.state::<AppState>();
-        // 启动器与分离设置之间切焦点，不最小化设置，避免原生窗口再次抢焦点。
-        if label == SETTINGS_LABEL
-            && handle
-                .get_window(MAIN_LABEL)
-                .is_some_and(|window| window.is_focused().unwrap_or(false))
+        // 宿主两个窗口之间切焦点不隐藏或最小化，避免设置迁移丢失焦点。
+        let other_label = if label == SETTINGS_LABEL {
+            MAIN_LABEL
+        } else {
+            SETTINGS_LABEL
+        };
+        if handle
+            .get_window(other_label)
+            .is_some_and(|window| window.is_focused().unwrap_or(false))
         {
             return;
         }

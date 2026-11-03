@@ -53,6 +53,9 @@ impl AppState {
         let remembered_window = settings.file.file_name().and_then(|_| {
             crate::window::geometry::load(&settings.file.with_file_name("window-state.json"))
         });
+        let last_monitor = remembered_window
+            .as_ref()
+            .and_then(|saved| saved.monitor.clone());
         Self {
             remembered_window: Mutex::new(remembered_window),
             apps: RwLock::new(AppIndex::default()),
@@ -63,7 +66,7 @@ impl AppState {
             hotkey: Mutex::new(hotkey),
             clipboard: Mutex::new(clipboard),
             clipboard_capture: Mutex::new(()),
-            last_monitor: Mutex::new(None),
+            last_monitor: Mutex::new(last_monitor),
             blur_suppressed: AtomicBool::new(false),
             active_dialogs: AtomicUsize::new(0),
             native_menu_open: AtomicBool::new(false),

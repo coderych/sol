@@ -41,6 +41,13 @@ impl WorkArea {
         )
     }
 
+    pub fn center(&self, size: PhysicalSize<u32>) -> PhysicalPosition<i32> {
+        PhysicalPosition::new(
+            self.x + self.width.saturating_sub(size.width) as i32 / 2,
+            self.y + self.height.saturating_sub(size.height) as i32 / 2,
+        )
+    }
+
     pub fn position(
         &self,
         size: PhysicalSize<u32>,
@@ -115,6 +122,7 @@ mod tests {
         let size = area.fit_size(720.0, 500.0);
         assert_eq!(size, PhysicalSize::new(1440, 1000));
         assert_eq!(area.position(size, None), PhysicalPosition::new(-2000, 80));
+        assert_eq!(area.center(size), PhysicalPosition::new(-2000, 0));
     }
 
     #[test]
