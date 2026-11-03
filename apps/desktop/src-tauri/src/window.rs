@@ -2,12 +2,13 @@ use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use tauri::{
-    AppHandle, Emitter, LogicalSize, Manager, Monitor, PhysicalPosition, Window, WindowEvent,
-};
+use tauri::{AppHandle, Emitter, Manager, Monitor, PhysicalPosition, Window, WindowEvent};
 
 use crate::error::{HostError, HostResult, WINDOW_FAILED};
 use crate::state::AppState;
+
+pub mod geometry;
+use geometry::WorkArea;
 
 pub const MAIN_LABEL: &str = "main";
 pub const SETTINGS_LABEL: &str = "settings";
@@ -101,16 +102,23 @@ fn monitor_for<R: tauri::Runtime>(
     let monitor = match strategy.as_str() {
         "primary" => window.primary_monitor().ok().flatten(),
         "lastActive" => last_active_monitor(app, window).or_else(|| cursor_monitor(window)),
-        "remember" => window
-            .outer_position()
-            .ok()
-            .and_then(|position| {
-                window
-                    .monitor_from_point(position.x as f64, position.y as f64)
-                    .ok()
-                    .flatten()
-            })
-            .or_else(|| cursor_monitor(window)),
+        "remember" => {
+            let saved = app
+                .state::<AppState>()
+                .remembered_window
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .clone();
+            saved
+                .and_then(|saved| {
+                    window
+                        .available_monitors()
+                        .ok()?
+                        .into_iter()
+                        .find(|monitor| monitor.name() == saved.monitor.as_ref())
+                })
+                .or_else(|| cursor_monitor(window))
+        }
         _ => cursor_monitor(window),
     };
     monitor.or_else(|| window.primary_monitor().ok().flatten())
@@ -122,18 +130,12 @@ fn apply_size<R: tauri::Runtime>(
     width: f64,
     height: f64,
 ) {
-    let (max_width, max_height) = monitor_for(app, window)
-        .map(|monitor| {
-            let scale = window.scale_factor().unwrap_or(1.0);
-            (
-                monitor.work_area().size.width as f64 / scale - 24.0,
-                monitor.work_area().size.height as f64 / scale - 24.0,
-            )
-        })
-        .unwrap_or((width, height));
-    let width = width.clamp(480.0, max_width.max(480.0));
-    let height = height.clamp(40.0, max_height.max(40.0));
-    let _ = window.set_size(LogicalSize::new(width, height));
+    if let Some(monitor) = monitor_for(app, window) {
+        let size = WorkArea::from_monitor(&monitor).fit_size(width, height);
+        let _ = window.set_size(size);
+    } else {
+        let _ = window.set_size(tauri::LogicalSize::new(width, height));
+    }
 }
 
 /// Windows 下透明窗口偶尔会回落到白底，显式把原生背景设为全透明。
@@ -142,6 +144,7 @@ fn ensure_transparent<R: tauri::Runtime>(window: &tauri::Window<R>) {
 }
 
 fn hide_window<R: tauri::Runtime>(app: &AppHandle<R>, window: &tauri::Window<R>) {
+    remember_main(app);
     let _ = window.hide();
     let _ = app.emit("window:hidden", ());
     crate::hotkey::resume(app);
@@ -160,38 +163,26 @@ fn position_main<R: tauri::Runtime>(app: &AppHandle<R>, window: &tauri::Window<R
             .unwrap_or_else(|error| error.into_inner()) = Some(name.clone());
     }
 
-    let area = monitor.work_area();
+    let area = WorkArea::from_monitor(&monitor);
     let size = window
         .outer_size()
         .unwrap_or(tauri::PhysicalSize::new(720, 57));
-    let width = size.width as i32;
-    let height = size.height as i32;
-    let area_width = area.size.width as i32;
-    let area_height = area.size.height as i32;
-
-    let max_x = area.position.x + (area_width - width).max(0);
-    let max_y = area.position.y + (area_height - height).max(0);
-
-    let strategy = {
-        let state = app.state::<AppState>();
-        let settings = state
+    let state = app.state::<AppState>();
+    let remember = window.label() == MAIN_LABEL
+        && state
             .settings
             .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        settings.value.window_position.clone()
-    };
-    if strategy == "remember"
-        && let Ok(position) = window.outer_position()
-    {
-        let x = position.x.clamp(area.position.x, max_x);
-        let y = position.y.clamp(area.position.y, max_y);
-        let _ = window.set_position(PhysicalPosition::new(x, y));
-        return;
-    }
-
-    let x = (area.position.x + (area_width - width) / 2).clamp(area.position.x, max_x);
-    let y = (area.position.y + area_height / 6).clamp(area.position.y, max_y);
-    let _ = window.set_position(PhysicalPosition::new(x, y));
+            .unwrap_or_else(|error| error.into_inner())
+            .value
+            .window_position
+            == "remember";
+    let saved = state
+        .remembered_window
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone();
+    let position = area.position(size, if remember { saved.as_ref() } else { None });
+    let _ = window.set_position(position);
 }
 
 pub fn show_main<R: tauri::Runtime>(app: &AppHandle<R>) {
@@ -204,7 +195,7 @@ pub fn show_main<R: tauri::Runtime>(app: &AppHandle<R>) {
     state.blur_suppressed.store(false, Ordering::SeqCst);
     let _ = window.unminimize();
     ensure_transparent(&window);
-    position_main(app, &window);
+    clamp_window_to_monitor(app, &window);
     let _ = window.show();
     let _ = window.set_focus();
     let _ = window.emit_to(window.label(), "window:shown", ());
@@ -220,6 +211,40 @@ pub fn show_main<R: tauri::Runtime>(app: &AppHandle<R>) {
 pub fn hide_main<R: tauri::Runtime>(app: &AppHandle<R>) {
     if let Ok(window) = main_window(app) {
         hide_window(app, &window);
+    }
+}
+
+pub fn remember_main<R: tauri::Runtime>(app: &AppHandle<R>) {
+    let Ok(window) = main_window(app) else {
+        return;
+    };
+    let (Ok(position), Ok(Some(monitor))) = (window.outer_position(), window.current_monitor())
+    else {
+        return;
+    };
+    let area = monitor.work_area();
+    let saved = geometry::RememberedWindow {
+        x: position.x,
+        y: position.y,
+        monitor: monitor.name().cloned(),
+        origin_x: area.position.x,
+        origin_y: area.position.y,
+        scale: monitor.scale_factor(),
+    };
+    let state = app.state::<AppState>();
+    *state
+        .remembered_window
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = Some(saved.clone());
+    let settings = state
+        .settings
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if settings.file.file_name().is_some() {
+        let path = settings.file.with_file_name("window-state.json");
+        if let Err(error) = geometry::save(&path, &saved) {
+            log::warn!("保存窗口位置失败：{error}");
+        }
     }
 }
 
@@ -353,12 +378,14 @@ fn clamp_window_to_monitor<R: tauri::Runtime>(app: &AppHandle<R>, window: &tauri
         return;
     };
     let scale = window.scale_factor().unwrap_or(1.0);
+    position_main(app, window);
     apply_size(
         app,
         window,
         size.width as f64 / scale,
         size.height as f64 / scale,
     );
+    position_main(app, window);
 }
 
 fn open_settings<R: tauri::Runtime>(app: &AppHandle<R>) -> HostResult<()> {
@@ -398,7 +425,6 @@ fn open_settings<R: tauri::Runtime>(app: &AppHandle<R>) -> HostResult<()> {
     let _ = window.show();
     if !was_detached {
         clamp_window_to_monitor(app, &window);
-        position_main(app, &window);
     }
     let _ = window.set_focus();
     let _ = window.emit_to(window.label(), "window:shown", ());
@@ -459,7 +485,7 @@ pub fn setup<R: tauri::Runtime>(app: &AppHandle<R>) -> HostResult<()> {
         window.inner_size().ok(),
         window.outer_size().ok()
     );
-    position_main(app, &window);
+    clamp_window_to_monitor(app, &window);
 
     Ok(())
 }
@@ -484,6 +510,7 @@ pub async fn window_set_size(app: AppHandle, width: f64, height: f64) {
     let Ok(window) = main_window(&app) else {
         return;
     };
+    position_main(&app, &window);
     apply_size(&app, &window, width, height);
     position_main(&app, &window);
 }

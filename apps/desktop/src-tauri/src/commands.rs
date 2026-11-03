@@ -262,6 +262,7 @@ pub async fn window_show_settings(app: AppHandle) -> HostResult<()> {
 
 #[tauri::command]
 pub fn app_quit(app: AppHandle) {
+    window::remember_main(&app);
     app.exit(0);
 }
 

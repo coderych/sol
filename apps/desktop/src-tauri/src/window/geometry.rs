@@ -1,0 +1,186 @@
+use serde::{Deserialize, Serialize};
+use tauri::{PhysicalPosition, PhysicalSize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RememberedWindow {
+    pub x: i32,
+    pub y: i32,
+    pub monitor: Option<String>,
+    pub origin_x: i32,
+    pub origin_y: i32,
+    pub scale: f64,
+}
+
+pub struct WorkArea {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub scale: f64,
+}
+
+impl WorkArea {
+    pub fn from_monitor(monitor: &tauri::Monitor) -> Self {
+        let area = monitor.work_area();
+        Self {
+            x: area.position.x,
+            y: area.position.y,
+            width: area.size.width,
+            height: area.size.height,
+            scale: monitor.scale_factor(),
+        }
+    }
+
+    pub fn fit_size(&self, width: f64, height: f64) -> PhysicalSize<u32> {
+        let max_width = (self.width as f64 / self.scale - 24.0).max(1.0);
+        let max_height = (self.height as f64 / self.scale - 24.0).max(1.0);
+        PhysicalSize::new(
+            (width.clamp(40.0_f64.min(max_width), max_width) * self.scale).round() as u32,
+            (height.clamp(40.0_f64.min(max_height), max_height) * self.scale).round() as u32,
+        )
+    }
+
+    pub fn position(
+        &self,
+        size: PhysicalSize<u32>,
+        remembered: Option<&RememberedWindow>,
+    ) -> PhysicalPosition<i32> {
+        let (x, y) = if let Some(saved) =
+            remembered.filter(|saved| saved.scale.is_finite() && saved.scale > 0.0)
+        {
+            (
+                self.x
+                    + ((saved.x as f64 - saved.origin_x as f64) / saved.scale * self.scale).round()
+                        as i32,
+                self.y
+                    + ((saved.y as f64 - saved.origin_y as f64) / saved.scale * self.scale).round()
+                        as i32,
+            )
+        } else {
+            (
+                self.x + (self.width as i32 - size.width as i32) / 2,
+                self.y + (self.height as f64 * 0.2).round() as i32,
+            )
+        };
+        PhysicalPosition::new(
+            x.clamp(
+                self.x,
+                self.x + self.width.saturating_sub(size.width) as i32,
+            ),
+            y.clamp(
+                self.y,
+                self.y + self.height.saturating_sub(size.height) as i32,
+            ),
+        )
+    }
+}
+
+pub fn load(path: &std::path::Path) -> Option<RememberedWindow> {
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+}
+
+pub fn save(path: &std::path::Path, state: &RememberedWindow) -> std::io::Result<()> {
+    use std::io::Write;
+    let temp = path.with_extension("json.tmp");
+    let bytes = serde_json::to_vec(state)?;
+    let result = (|| {
+        let mut file = std::fs::File::create(&temp)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(temp);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn negative_coordinates_and_target_dpi_use_physical_pixels() {
+        let area = WorkArea {
+            x: -2560,
+            y: -200,
+            width: 2560,
+            height: 1400,
+            scale: 2.0,
+        };
+        let size = area.fit_size(720.0, 500.0);
+        assert_eq!(size, PhysicalSize::new(1440, 1000));
+        assert_eq!(area.position(size, None), PhysicalPosition::new(-2000, 80));
+    }
+
+    #[test]
+    fn small_screens_and_stale_positions_remain_in_the_work_area() {
+        let area = WorkArea {
+            x: -320,
+            y: 0,
+            width: 320,
+            height: 240,
+            scale: 1.5,
+        };
+        let size = area.fit_size(720.0, 620.0);
+        assert!(size.width <= 320 && size.height <= 240);
+        let saved = RememberedWindow {
+            x: 9999,
+            y: -9999,
+            monitor: None,
+            origin_x: 0,
+            origin_y: 0,
+            scale: 1.0,
+        };
+        let position = area.position(size, Some(&saved));
+        assert!(position.x >= -320 && position.x + size.width as i32 <= 0);
+        assert!(position.y >= 0 && position.y + size.height as i32 <= 240);
+    }
+
+    #[test]
+    fn remembered_offsets_survive_dpi_and_monitor_origin_changes() {
+        let area = WorkArea {
+            x: 1920,
+            y: 0,
+            width: 3840,
+            height: 2160,
+            scale: 2.0,
+        };
+        let saved = RememberedWindow {
+            x: -1800,
+            y: 200,
+            monitor: Some("screen".into()),
+            origin_x: -1920,
+            origin_y: 0,
+            scale: 1.0,
+        };
+        assert_eq!(
+            area.position(PhysicalSize::new(1440, 600), Some(&saved)),
+            PhysicalPosition::new(2160, 400)
+        );
+    }
+
+    #[test]
+    fn memory_is_saved_and_restored_from_a_separate_json_file() {
+        let path =
+            std::env::temp_dir().join(format!("sol-window-state-{}.json", std::process::id()));
+        let saved = RememberedWindow {
+            x: -800,
+            y: 120,
+            monitor: Some("screen".into()),
+            origin_x: -1920,
+            origin_y: 0,
+            scale: 1.25,
+        };
+        save(&path, &saved).unwrap();
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded.x, -800);
+        assert_eq!(loaded.monitor, saved.monitor);
+        assert_eq!(loaded.scale, 1.25);
+        let _ = std::fs::remove_file(path);
+    }
+}

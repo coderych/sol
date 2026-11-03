@@ -17,7 +17,7 @@
         "title": "Sol",
         "width": 720,
         "height": 57,
-        "minWidth": 480,
+        "minWidth": 40,
         "minHeight": 40,
         "resizable": false,
         "decorations": false,

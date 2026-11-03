@@ -26,6 +26,7 @@ pub struct AppState {
     pub hotkey: Mutex<HotkeyStatus>,
     pub clipboard: Mutex<ClipboardSnapshot>,
     pub clipboard_capture: Mutex<()>,
+    pub remembered_window: Mutex<Option<crate::window::geometry::RememberedWindow>>,
     pub last_monitor: Mutex<Option<String>>,
     pub blur_suppressed: AtomicBool,
     pub active_dialogs: AtomicUsize,
@@ -47,7 +48,11 @@ impl AppState {
             registered: false,
             error: None,
         };
+        let remembered_window = settings.file.file_name().and_then(|_| {
+            crate::window::geometry::load(&settings.file.with_file_name("window-state.json"))
+        });
         Self {
+            remembered_window: Mutex::new(remembered_window),
             apps: RwLock::new(AppIndex::default()),
             files: RwLock::new(FileIndex::default()),
             settings: Mutex::new(settings),

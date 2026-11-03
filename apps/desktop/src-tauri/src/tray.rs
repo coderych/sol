@@ -54,7 +54,10 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
                     }
                 });
             }
-            TrayAction::Quit => app.exit(0),
+            TrayAction::Quit => {
+                crate::window::remember_main(app);
+                app.exit(0)
+            }
             TrayAction::Ignore => {}
         })
         .on_tray_icon_event(move |_tray, event| {
