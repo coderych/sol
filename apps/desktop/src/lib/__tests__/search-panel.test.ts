@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
   search: vi.fn(),
   list: vi.fn(),
   files: vi.fn(),
+  pins: [] as any[],
+  pinSet: vi.fn(),
   listeners: new Map<string, (payload: unknown) => void>(),
   settings: null as any,
   usageRecords: [] as unknown[],
@@ -48,6 +50,8 @@ vi.mock("@/lib/host", () => ({
     revokePathToken: async () => {},
     releaseCachedAsset: async () => {},
     usageList: async () => mocks.usageRecords,
+    pinnedList: async () => mocks.pins,
+    pinnedSet: mocks.pinSet,
     usageRemove: mocks.removeUsage,
     notifyError: mocks.notify,
     filesState: mocks.files,
@@ -67,6 +71,16 @@ vi.mock("@/components/EntityIcon.vue", () => ({
 vi.mock("@sol/ui", () => ({
   ScrollArea: { template: "<div><slot /></div>" },
 }));
+
+function setPinnedFixture(_key: string, json: string): void {
+  mocks.pins = JSON.parse(json).map((result: any) => ({
+    key: result.id,
+    kind: result.kind,
+    title: result.title,
+    target: result.target,
+    args: "",
+  }));
+}
 
 let app: App;
 let root: HTMLDivElement;
@@ -108,6 +122,13 @@ beforeEach(async () => {
   mocks.launch.mockClear();
   mocks.hide.mockClear();
   mocks.notify.mockClear();
+  mocks.pins = [];
+  mocks.pinSet.mockReset().mockImplementation(async (entry: any, pinned: boolean) => {
+    mocks.pins = pinned
+      ? [...mocks.pins, entry]
+      : mocks.pins.filter((pin) => pin.key !== entry.key);
+    return mocks.pins;
+  });
   mocks.removeUsage.mockReset();
   mocks.removeUsage.mockImplementation(async (key: string) => {
     mocks.usageRecords = mocks.usageRecords.filter((record: any) => record.key !== key);
@@ -153,6 +174,32 @@ afterEach(() => {
 });
 
 describe("搜索快照与输入", () => {
+  it("固定项写入失败保留原状态，成功才出现在空查询聚合中", async () => {
+    mocks.settings.value.value.displayMode = "aggregate";
+    await input("chrome");
+    const openPinMenu = async () => {
+      firstRow()!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+      await nextTick();
+      return [...root.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((button) =>
+        button.textContent?.includes("固定"),
+      )!;
+    };
+    mocks.pinSet.mockRejectedValueOnce(new Error("pin write failed"));
+    (await openPinMenu()).click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.pins).toHaveLength(0);
+    expect(mocks.notify).toHaveBeenCalledWith(expect.stringContaining("pin write failed"));
+    (await openPinMenu()).click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.pins[0]).toMatchObject({
+      key: "app:chrome.exe\u0000",
+      target: "Chrome.exe",
+      args: "",
+    });
+    await input("");
+    expect(root.querySelector('section[aria-label="固定"]')).not.toBeNull();
+    expect(localStorage.getItem("sol.pinned-results")).toBeNull();
+  });
   it("文件快照迟到时不能覆盖新索引，查询复用完整快照", async () => {
     let resolve!: (snapshot: unknown) => void;
     mocks.files.mockReturnValueOnce(
@@ -510,7 +557,7 @@ describe("搜索快照与输入", () => {
   it.each(["list", "aggregate"])(
     "%s: only aggregate mode displays pinned results",
     async (displayMode) => {
-      localStorage.setItem(
+      setPinnedFixture(
         "sol.pinned-results",
         JSON.stringify([
           {
@@ -581,7 +628,7 @@ describe("搜索快照与输入", () => {
       useCount: 1,
       lastUsedAt: 1,
     };
-    localStorage.setItem("sol.pinned-results", JSON.stringify([pinned]));
+    setPinnedFixture("sol.pinned-results", JSON.stringify([pinned]));
     mocks.usageRecords.push({
       key: pinned.id,
       kind: "app",
@@ -615,7 +662,7 @@ describe("搜索快照与输入", () => {
         lastUsedAt: 100 - index,
       })),
     );
-    localStorage.setItem(
+    setPinnedFixture(
       "sol.pinned-results",
       JSON.stringify([
         {

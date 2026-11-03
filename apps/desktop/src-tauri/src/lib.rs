@@ -158,6 +158,8 @@ pub fn run() {
             maintenance::maintenance_run,
             maintenance::pick_directory,
             commands::usage_list,
+            commands::pinned_list,
+            commands::pinned_set,
             commands::usage_remove,
             commands::notify_error,
             commands::usage_record,

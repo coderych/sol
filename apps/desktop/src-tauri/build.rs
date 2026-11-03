@@ -33,6 +33,8 @@ fn main() {
             "diagnostics_export",
             "performance_metrics",
             "usage_list",
+            "pinned_list",
+            "pinned_set",
             "usage_remove",
             "notify_error",
             "usage_record",

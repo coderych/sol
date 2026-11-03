@@ -12,6 +12,7 @@ import type {
   MaintenanceAction,
   MaintenanceResult,
   PathGrant,
+  PinnedEntry,
   PerformanceMetrics,
   HostSettingsSnapshot,
   SettingsSaveRequest,
@@ -44,6 +45,9 @@ export const host = {
   openUrl: (url: string) => invoke<void>("open_url", { url }),
 
   usageList: (limit = 200) => invoke<UsageRecord[]>("usage_list", { limit }),
+  pinnedList: () => invoke<PinnedEntry[]>("pinned_list"),
+  pinnedSet: (entry: PinnedEntry, pinned: boolean) =>
+    invoke<PinnedEntry[]>("pinned_set", { entry, pinned }),
   usageRemove: (key: string) => invoke<void>("usage_remove", { key }),
   notifyError: (message: string) => invoke<void>("notify_error", { message }),
   usageRecord: (request: UsageRecordRequest) => invoke<UsageRecord>("usage_record", { request }),

@@ -8,7 +8,7 @@ use crate::error::{
 };
 use crate::settings::{self, HotkeyStatus, SettingsSnapshot};
 use crate::state::AppState;
-use crate::usage::{UsageRecord, UsageRecordRequest};
+use crate::usage::{PinnedEntry, UsageRecord, UsageRecordRequest};
 use crate::{files, hotkey, quick_actions, window};
 
 #[derive(Debug, Deserialize)]
@@ -292,6 +292,73 @@ pub fn notify_error(app: AppHandle, message: String) -> HostResult<()> {
 #[tauri::command]
 pub fn usage_remove(state: State<'_, AppState>, key: String) -> HostResult<()> {
     state.remove_usage(&key)
+}
+
+#[tauri::command]
+pub async fn pinned_list(app: AppHandle) -> HostResult<Vec<PinnedEntry>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let guard = state
+            .usage
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        guard
+            .as_ref()
+            .map_or(Ok(Vec::new()), |store| store.pinned())
+    })
+    .await
+    .map_err(|error| HostError::with_detail(crate::usage::USAGE_IO, "读取固定项失败", error))?
+}
+
+#[tauri::command]
+pub async fn pinned_set(
+    app: AppHandle,
+    entry: PinnedEntry,
+    pinned: bool,
+) -> HostResult<Vec<PinnedEntry>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        if pinned {
+            let expected_key = match entry.kind.as_str() {
+                "app" => format!("app:{}\0{}", entry.target.to_lowercase(), entry.args),
+                "file" => format!("file:{}", entry.target.to_lowercase()),
+                "directory" => format!("dir:{}", entry.target.to_lowercase()),
+                "command" => format!("command:{}", entry.target),
+                _ => return Err(HostError::new(SETTINGS_INVALID, "固定目标无效")),
+            };
+            if entry.key != expected_key {
+                return Err(HostError::new(SETTINGS_INVALID, "固定目标标识无效"));
+            }
+            match entry.kind.as_str() {
+                "app" => {
+                    let apps = state.apps.read().unwrap_or_else(|error| error.into_inner());
+                    if !apps
+                        .apps
+                        .iter()
+                        .any(|app| app.target == entry.target && app.args == entry.args)
+                    {
+                        return Err(HostError::new(SETTINGS_INVALID, "应用目标已失效"));
+                    }
+                }
+                "file" | "directory" => files::require_known(&state, &entry.target)?,
+                "command" if settings::HOST_COMMANDS.contains(&entry.target.as_str()) => {}
+                _ => return Err(HostError::new(SETTINGS_INVALID, "固定目标无效")),
+            }
+        }
+        let guard = state
+            .usage
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let store = guard
+            .as_ref()
+            .ok_or_else(|| HostError::new(crate::usage::USAGE_IO, "固定项存储不可用"))?;
+        store.set_pinned(&entry, pinned)?;
+        let records = store.pinned()?;
+        let _ = app.emit("pins:changed", ());
+        Ok(records)
+    })
+    .await
+    .map_err(|error| HostError::with_detail(crate::usage::USAGE_IO, "保存固定项失败", error))?
 }
 
 #[tauri::command]

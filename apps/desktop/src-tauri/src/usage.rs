@@ -48,6 +48,16 @@ pub struct UsageRecordRequest {
     pub target: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PinnedEntry {
+    pub key: String,
+    pub kind: String,
+    pub title: String,
+    pub target: String,
+    pub args: String,
+}
+
 pub struct UsageStore {
     connection: Mutex<Connection>,
     pub path: PathBuf,
@@ -61,6 +71,7 @@ pub struct UsageOpen {
 }
 
 const MIGRATIONS: &[(i64, &str)] = &[
+    // 旧版本迁移编号保持不变，插件表不再参与运行链。
     (
         1,
         "CREATE TABLE usage_records (
@@ -95,6 +106,17 @@ const MIGRATIONS: &[(i64, &str)] = &[
             key TEXT NOT NULL,
             value_json TEXT NOT NULL CHECK (json_valid(value_json)),
             PRIMARY KEY (plugin_id, key)
+        );",
+    ),
+    (
+        3,
+        "CREATE TABLE pinned_records (
+            key TEXT PRIMARY KEY NOT NULL,
+            kind TEXT NOT NULL,
+            title TEXT NOT NULL,
+            target TEXT NOT NULL,
+            args TEXT NOT NULL,
+            position INTEGER NOT NULL
         );",
     ),
 ];
@@ -217,6 +239,45 @@ pub fn open() -> UsageOpen {
 }
 
 impl UsageStore {
+    pub fn pinned(&self) -> HostResult<Vec<PinnedEntry>> {
+        let connection = self
+            .connection
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut statement = connection
+            .prepare(
+                "SELECT key, kind, title, target, args FROM pinned_records ORDER BY position, key",
+            )
+            .map_err(|error| HostError::with_detail(USAGE_IO, "无法读取固定项", error))?;
+        let records = statement
+            .query_map([], |row| {
+                Ok(PinnedEntry {
+                    key: row.get(0)?,
+                    kind: row.get(1)?,
+                    title: row.get(2)?,
+                    target: row.get(3)?,
+                    args: row.get(4)?,
+                })
+            })
+            .map_err(|error| HostError::with_detail(USAGE_IO, "无法读取固定项", error))?;
+        records
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|error| HostError::with_detail(USAGE_IO, "无法读取固定项", error))
+    }
+
+    pub fn set_pinned(&self, entry: &PinnedEntry, pinned: bool) -> HostResult<()> {
+        let connection = self
+            .connection
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let result = if pinned {
+            connection.execute("INSERT OR IGNORE INTO pinned_records(key, kind, title, target, args, position) VALUES (?1, ?2, ?3, ?4, ?5, (SELECT COALESCE(MAX(position), -1) + 1 FROM pinned_records))", params![entry.key, entry.kind, entry.title, entry.target, entry.args])
+        } else {
+            connection.execute("DELETE FROM pinned_records WHERE key = ?1", [&entry.key])
+        };
+        result.map_err(|error| HostError::with_detail(USAGE_IO, "无法保存固定项", error))?;
+        Ok(())
+    }
     pub fn remove(&self, key: &str) -> HostResult<()> {
         self.connection
             .lock()
@@ -247,7 +308,7 @@ impl UsageStore {
         let mut statement = connection
             .prepare(
                 "SELECT key, kind, title, target, use_count, last_used_at
-                 FROM usage_records ORDER BY last_used_at DESC LIMIT ?1",
+                 FROM usage_records ORDER BY last_used_at DESC, use_count DESC, key LIMIT ?1",
             )
             .map_err(|error| HostError::with_detail(USAGE_IO, "无法读取使用记录", error))?;
         let rows = statement
@@ -374,6 +435,42 @@ mod tests {
         let records = store_at(&path).list(20).unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].key, "app:two");
+        drop(store);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn pinned_order_and_launch_arguments_persist_independently_of_usage() {
+        let path = temp_path("pins");
+        let store = store_at(&path);
+        let entry = PinnedEntry {
+            key: "app:editor\0--profile work".into(),
+            kind: "app".into(),
+            title: "Editor".into(),
+            target: "editor".into(),
+            args: "--profile work".into(),
+        };
+        let other = PinnedEntry {
+            key: "command:sol:settings".into(),
+            kind: "command".into(),
+            title: "设置".into(),
+            target: "sol:settings".into(),
+            args: "".into(),
+        };
+        store.set_pinned(&entry, true).unwrap();
+        store.set_pinned(&other, true).unwrap();
+        store.set_pinned(&entry, true).unwrap();
+        store.record(&request(&entry.key)).unwrap();
+        store.remove(&entry.key).unwrap();
+        let reopened = store_at(&path);
+        assert_eq!(
+            reopened.pinned().unwrap(),
+            vec![entry.clone(), other.clone()]
+        );
+        reopened.set_pinned(&entry, false).unwrap();
+        assert_eq!(store.pinned().unwrap(), vec![other]);
+        assert_eq!(store.count().unwrap(), 0);
+        drop(reopened);
         drop(store);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }

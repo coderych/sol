@@ -37,6 +37,7 @@ import {
   type SearchGroup,
   type SearchResult,
   type UsageRecord,
+  type PinnedEntry,
 } from "@sol/core";
 import { ScrollArea } from "@sol/ui";
 import AggregateResults from "@/components/AggregateResults.vue";
@@ -83,8 +84,9 @@ const fileError = ref<string | null>(null);
 const status = ref<SearchStatus>("idle");
 const results = ref<SearchResult[]>([]);
 const groups = ref<SearchGroup[]>([]);
-const PINNED_RESULTS_KEY = "sol.pinned-results";
-const pinnedResults = ref<SearchResult[]>(readPinnedResults());
+const pinnedResults = ref<SearchResult[]>([]);
+const pinnedEntries = shallowRef<PinnedEntry[]>([]);
+const pinBusy = ref(false);
 interface ContextMenuState {
   x: number;
   y: number;
@@ -93,27 +95,37 @@ interface ContextMenuState {
 }
 const contextMenu = ref<ContextMenuState | null>(null);
 
-function readPinnedResults(): SearchResult[] {
-  try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(PINNED_RESULTS_KEY) ?? "[]");
-    if (!Array.isArray(parsed)) {
-      return [];
-    }
-    return parsed.filter(
-      (item): item is SearchResult =>
-        typeof item === "object" &&
-        item !== null &&
-        typeof (item as SearchResult).id === "string" &&
-        typeof (item as SearchResult).title === "string" &&
-        typeof (item as SearchResult).kind === "string",
-    );
-  } catch {
-    return [];
-  }
+function pinnedToResult(entry: PinnedEntry): SearchResult {
+  const app =
+    entry.kind === "app"
+      ? apps.value.find(
+          (app) =>
+            app.target.toLowerCase() === entry.target.toLowerCase() && app.args === entry.args,
+        )
+      : undefined;
+  return {
+    id: entry.key,
+    kind: entry.kind,
+    title: app?.name ?? entry.title,
+    subtitle: entry.kind === "command" ? null : entry.target,
+    target: entry.target,
+    section: "recent",
+    baseScore: 0,
+    score: 0,
+    useCount: 0,
+    lastUsedAt: null,
+    appId: app?.id ?? null,
+    commandId: entry.kind === "command" ? entry.target : null,
+  };
 }
-
-function persistPinnedResults(): void {
-  localStorage.setItem(PINNED_RESULTS_KEY, JSON.stringify(pinnedResults.value));
+async function loadPinned(): Promise<void> {
+  try {
+    pinnedEntries.value = await host.pinnedList();
+    pinnedResults.value = pinnedEntries.value.map(pinnedToResult);
+    scheduleSearch();
+  } catch (cause) {
+    actionError.value = asHostError(cause).message;
+  }
 }
 
 const recentOnly = ref(false);
@@ -151,14 +163,10 @@ const displayGroups = computed<Array<{ id: string; results: SearchResult[] }>>((
     return best.length > 0 ? [{ id: "best", results: best }, ...groups.value] : groups.value;
   }
   const normal = groups.value.filter((group) => group.results.length > 0);
-  const pinned = pinnedResults.value.map((result) => {
-    if (result.kind !== "app") return result;
-    const app =
-      apps.value.find((entry) => entry.id === result.appId) ??
-      apps.value.find((entry) => entry.target.toLowerCase() === result.target.toLowerCase());
-    return { ...result, appId: app?.id ?? null };
-  });
-  return pinnedResults.value.length > 0 ? [...normal, { id: "pinned", results: pinned }] : normal;
+  const pinned = pinnedEntries.value
+    .map(pinnedToResult)
+    .filter((result) => settings.value.showHostCommands || result.kind !== "command");
+  return pinned.length > 0 ? [...normal, { id: "pinned", results: pinned }] : normal;
 });
 /** 聚合模式的下标按可见分组顺序排列，保证键盘导航与卡片位置一致。 */
 const aggregateResults = computed<SearchResult[]>(() =>
@@ -651,21 +659,29 @@ async function removeUsageResult(result: SearchResult): Promise<void> {
   }
 }
 
-function togglePinnedResult(result: SearchResult): void {
-  pinnedResults.value = isPinnedResult(result.id)
-    ? pinnedResults.value.filter((item) => item.id !== result.id)
-    : [...pinnedResults.value, result];
-  persistPinnedResults();
-  closeContextMenu();
-  void nextTick(() => {
-    const index = currentResults.value.findIndex((item) => item.id === result.id);
-    if (index >= 0) {
-      select(index);
-    } else if (selectedIndex.value >= currentResults.value.length) {
-      selectedIndex.value = currentResults.value.length - 1;
-    }
+async function togglePinnedResult(result: SearchResult): Promise<void> {
+  if (pinBusy.value) return;
+  pinBusy.value = true;
+  try {
+    const app = apps.value.find((app) => app.id === result.appId);
+    const entry = {
+      key: result.id,
+      kind: result.kind,
+      title: result.title,
+      target: result.target,
+      args: app?.args ?? "",
+    };
+    pinnedEntries.value = await host.pinnedSet(entry, !isPinnedResult(result.id));
+    pinnedResults.value = pinnedEntries.value.map(pinnedToResult);
+    closeContextMenu();
+    scheduleSearch();
+    await nextTick();
     syncWindowSize();
-  });
+  } catch (cause) {
+    actionError.value = asHostError(cause).message;
+  } finally {
+    pinBusy.value = false;
+  }
 }
 
 function handleDocumentPointer(event: MouseEvent): void {
@@ -1291,6 +1307,7 @@ onMounted(async () => {
   await loadUsage();
   unlisteners.push(await listenHost<AppIndexSnapshot>("apps:indexed", applyIndex));
   unlisteners.push(await listenHost("files:indexed", () => void loadFiles()));
+  unlisteners.push(await listenHost("pins:changed", () => void loadPinned()));
   unlisteners.push(
     await listenHost<string | null>("quick:run-command", (id) => {
       if (id) {
@@ -1314,7 +1331,7 @@ onMounted(async () => {
   unlisteners.push(await listenHost("window:hidden", handleHidden));
   unlisteners.push(await listenHost<number>("clipboard:cleared", handleClipboardCleared));
   unlisteners.push(await getCurrentWebview().onDragDropEvent(handleDragDrop));
-  await Promise.all([loadIndex(), loadFiles()]);
+  await Promise.all([loadIndex(), loadFiles(), loadPinned()]);
   scheduleSearch();
   await nextTick();
   observePanel();

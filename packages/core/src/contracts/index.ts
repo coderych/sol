@@ -276,6 +276,14 @@ export interface UsageRecordRequest {
   target: string;
 }
 
+export interface PinnedEntry {
+  key: string;
+  kind: ResultKind;
+  title: string;
+  target: string;
+  args: string;
+}
+
 /** 文件索引命中；path 仅能通过 files_open 打开。 */
 export interface FileSearchHit {
   path: string;
