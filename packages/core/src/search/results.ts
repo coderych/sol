@@ -221,7 +221,7 @@ function compareResults(left: SearchResult, right: SearchResult): number {
   );
 }
 
-function dedupe(results: readonly SearchResult[]): SearchResult[] {
+function dedupe(results: Iterable<SearchResult>): SearchResult[] {
   const best = new Map<string, SearchResult>();
   for (const result of results) {
     const existing = best.get(result.id);
@@ -233,13 +233,19 @@ function dedupe(results: readonly SearchResult[]): SearchResult[] {
 }
 
 /** 相关度、使用次数和最近使用共同排序；同一目标只保留最高分。 */
-export function rankResults(results: readonly SearchResult[], limit = Infinity): SearchResult[] {
-  const unique = dedupe(results);
-  if (unique.length <= limit) return unique.sort(compareResults);
-  // 全量评分、去重后只维护前 N 项，避免 5 万项的全排序阻塞输入。
+export function rankResults(results: Iterable<SearchResult>, limit = Infinity): SearchResult[] {
+  if (!Number.isFinite(limit)) return dedupe(results).sort(compareResults);
+  if (limit <= 0) return [];
+  // 每个候选仍参与评分；被淘汰的实体不可能让后续更弱副本进入前 N 项。
   const ranked: SearchResult[] = [];
-  for (const result of unique) {
+  const included = new Map<string, SearchResult>();
+  for (const result of results) {
     if (ranked.length === limit && compareResults(result, ranked[limit - 1]!) >= 0) continue;
+    const existing = included.get(result.id);
+    if (existing) {
+      if (compareResults(result, existing) >= 0) continue;
+      ranked.splice(ranked.indexOf(existing), 1);
+    }
     let low = 0;
     let high = ranked.length;
     while (low < high) {
@@ -248,7 +254,8 @@ export function rankResults(results: readonly SearchResult[], limit = Infinity):
       else low = middle + 1;
     }
     ranked.splice(low, 0, result);
-    if (ranked.length > limit) ranked.pop();
+    included.set(result.id, result);
+    if (ranked.length > limit) included.delete(ranked.pop()!.id);
   }
   return ranked;
 }
@@ -310,13 +317,6 @@ export function searchColumnar(input: ColumnarSearchInput): ColumnarSearchOutcom
     };
   }
 
-  const appHits: AppSearchHit[] = [];
-  if (query.length > 0) {
-    for (const app of input.apps) {
-      const match = matchPrepared(prepareApp(app), preparedQuery);
-      if (match) appHits.push({ app, ...match });
-    }
-  }
   const commandCandidates = [
     ...(query.length > 0
       ? matchCommands(
@@ -327,16 +327,20 @@ export function searchColumnar(input: ColumnarSearchInput): ColumnarSearchOutcom
       : []),
     ...(input.showHostCommands === false ? [] : (input.extraCommands ?? [])),
   ];
-  const ranked = rankResults(
-    [
-      ...appHits.map((hit) => appToResult(hit, usage, now)),
-      ...input.files
-        .map((hit) => fileToResult(hit, usage, now, preparedQuery))
-        .filter((result): result is SearchResult => result !== null),
-      ...commandCandidates.map((candidate) => commandToResult(candidate, usage, now)),
-    ],
-    input.limit + 1,
-  );
+  function* scoredResults(): Generator<SearchResult> {
+    if (query.length > 0) {
+      for (const app of input.apps) {
+        const match = matchPrepared(prepareApp(app), preparedQuery);
+        if (match) yield appToResult({ app, ...match }, usage, now);
+      }
+    }
+    for (const file of input.files) {
+      const result = fileToResult(file, usage, now, preparedQuery);
+      if (result) yield result;
+    }
+    for (const candidate of commandCandidates) yield commandToResult(candidate, usage, now);
+  }
+  const ranked = rankResults(scoredResults(), input.limit + 1);
   const combined =
     query.length === 0
       ? [

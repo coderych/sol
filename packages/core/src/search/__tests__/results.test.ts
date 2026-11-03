@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
-import type { AppEntry, FileSearchHit, UsageRecord } from "../../contracts";
+import type { AppEntry, FileSearchHit, UsageRecord, SearchResult } from "../../contracts";
 import {
   bestMatches,
   groupResults,
   resolveTabCompletion,
   searchColumnar,
   usageBoost,
+  rankResults,
 } from "../results";
 import type { ColumnarSearchInput } from "../results";
 
@@ -251,4 +252,28 @@ it("最近使用解析完整启动参数，并采用当前宿主命令名称", (
   });
   expect(outcome.results[0]!.appId).toBe("second");
   expect(outcome.results[1]!.title).toBe("关于 Sol");
+});
+
+it("逐候选去重截取与全量去重排序等价，迟到强副本可替换已选项", () => {
+  const results: SearchResult[] = Array.from({ length: 5000 }, (_, index) => ({
+    id: String(index % 93),
+    kind: "app",
+    title: "条目 " + (index % 97),
+    subtitle: null,
+    target: "target",
+    section: "apps",
+    baseScore: 300 + ((index * 37) % 701),
+    score: 300 + ((index * 37) % 701) + (index % 201),
+    useCount: 0,
+    lastUsedAt: null,
+    appId: "app",
+    commandId: null,
+  }));
+  const all = rankResults(results);
+  for (const limit of [1, 2, 20, 100]) {
+    expect(rankResults(results, limit)).toEqual(all.slice(0, limit));
+    expect(rankResults(results.toReversed(), limit)).toEqual(
+      rankResults(results.toReversed()).slice(0, limit),
+    );
+  }
 });
