@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-window-search-geometry"
+description = "Enables the window_search_geometry command without any pre-configured scope."
+commands.allow = ["window_search_geometry"]
+
+[[permission]]
+identifier = "deny-window-search-geometry"
+description = "Denies the window_search_geometry command without any pre-configured scope."
+commands.deny = ["window_search_geometry"]

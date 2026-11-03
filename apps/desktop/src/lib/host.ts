@@ -79,8 +79,9 @@ export const host = {
   windowShow: () => invoke<void>("window_show"),
   windowHide: () => invoke<void>("window_hide"),
   windowToggle: () => invoke<void>("window_toggle"),
-  windowSetSize: (width: number, height: number) =>
-    invoke<void>("window_set_size", { width, height }),
+  windowSetSize: (width: number, height: number, search = false) =>
+    invoke<void>("window_set_size", { width, height, search }),
+  windowSearchGeometry: () => invoke<number>("window_search_geometry"),
   windowSetBlurSuppressed: (active: boolean) =>
     invoke<void>("window_set_blur_suppressed", { active }),
   windowOpenSettings: () => invoke<void>("window_open_settings"),

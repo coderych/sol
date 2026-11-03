@@ -16,7 +16,7 @@
         "label": "main",
         "title": "Sol",
         "width": 720,
-        "height": 57,
+        "height": 58,
         "minWidth": 40,
         "minHeight": 40,
         "resizable": false,

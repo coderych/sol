@@ -248,7 +248,7 @@ fn position_main<R: tauri::Runtime>(app: &AppHandle<R>, window: &tauri::Window<R
     let area = WorkArea::from_monitor(&monitor);
     let size = window
         .outer_size()
-        .unwrap_or(tauri::PhysicalSize::new(720, 57));
+        .unwrap_or(tauri::PhysicalSize::new(720, 58));
     let state = app.state::<AppState>();
     let remember = window.label() == MAIN_LABEL
         && state
@@ -436,8 +436,14 @@ pub fn handle_window_event<R: tauri::Runtime>(window: &Window<R>, event: &Window
                         position: tauri::Position::Physical(PhysicalPosition::new(0, 0)),
                         size: tauri::Size::Physical(size),
                     });
+                    let _ = window.emit_to(window.label(), "window:geometry-changed", ());
                 }
             });
+        }
+        WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. }
+            if window.label() == MAIN_LABEL =>
+        {
+            let _ = window.emit_to(window.label(), "window:geometry-changed", ());
         }
         WindowEvent::CloseRequested { api, .. } if window.label() == MAIN_LABEL => {
             api.prevent_close();
@@ -635,13 +641,51 @@ pub async fn window_toggle(app: AppHandle) {
 }
 
 #[tauri::command]
-pub async fn window_set_size(app: AppHandle, width: f64, height: f64) {
+pub async fn window_set_size(app: AppHandle, width: f64, height: f64, search: bool) {
     let Ok(window) = main_window(&app) else {
         return;
     };
-    position_main(&app, &window);
-    apply_size(&app, &window, width, height);
-    position_main(&app, &window);
+    if !search {
+        position_main(&app, &window);
+        apply_size(&app, &window, width, height);
+        position_main(&app, &window);
+        return;
+    }
+    // 输入引发的尺寸变化保留当前屏幕与锚点；唤起时才选择光标屏。
+    if let Ok(Some(monitor)) = window.current_monitor()
+        && let Ok(position) = window.outer_position()
+    {
+        let area = WorkArea::from_monitor(&monitor);
+        let bottom = area.y as f64 + area.height as f64;
+        let available = ((bottom - position.y as f64) / area.scale - 8.0).max(58.0);
+        let size = tauri::PhysicalSize::new(
+            (width.min(area.width as f64 / area.scale) * area.scale).round() as u32,
+            (height.min(available) * area.scale).round() as u32,
+        );
+        let _ = window.set_size(size);
+    }
+}
+
+#[tauri::command]
+pub async fn window_search_geometry(app: AppHandle) -> HostResult<f64> {
+    let window = main_window(&app)?;
+    let monitor = window
+        .current_monitor()
+        .map_err(|error| HostError::new(WINDOW_FAILED, error.to_string()))?
+        .ok_or_else(|| HostError::new(WINDOW_FAILED, "无法读取主窗口显示器"))?;
+    let position = window
+        .outer_position()
+        .map_err(|error| HostError::new(WINDOW_FAILED, error.to_string()))?;
+    let size = window
+        .outer_size()
+        .map_err(|error| HostError::new(WINDOW_FAILED, error.to_string()))?;
+    let (clamped, height) = WorkArea::from_monitor(&monitor).search_layout(position, size.width);
+    if clamped != position {
+        window
+            .set_position(clamped)
+            .map_err(|error| HostError::new(WINDOW_FAILED, error.to_string()))?;
+    }
+    Ok(height)
 }
 
 #[tauri::command]

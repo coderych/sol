@@ -141,6 +141,7 @@ pub fn run() {
             window::window_hide,
             window::window_toggle,
             window::window_set_size,
+            window::window_search_geometry,
             window::window_set_blur_suppressed,
             window::window_open_settings,
             window::window_control,

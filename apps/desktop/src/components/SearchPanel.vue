@@ -221,10 +221,12 @@ watch(
   },
 );
 const placeholder = computed(() => settings.value.placeholder.trim() || t("search.placeholder"));
-const resultsMaxHeight = computed(() => (aggregate.value ? aggregateMaxHeight.value : 320));
+const resultsMaxHeight = computed(() =>
+  Math.min(aggregate.value ? Infinity : 320, aggregateMaxHeight.value),
+);
 const resultsHeight = computed(() => {
   if (status.value !== "ready") {
-    return 112;
+    return Math.min(resultsMaxHeight.value, 112);
   }
   const fallback = aggregate.value
     ? displayGroups.value.length === 0
@@ -244,10 +246,19 @@ const resultsHeight = computed(() => {
 const loadingLabel = computed(() =>
   indexing.value && apps.value.length === 0 ? t("search.indexing") : t("search.loading"),
 );
-const aggregateMaxHeight = computed(() => {
-  const available = window.screen?.availHeight ?? 0;
-  return available > 240 ? Math.max(320, Math.round(available - 96)) : 420;
-});
+const aggregateMaxHeight = ref(0);
+let geometrySequence = 0;
+
+async function refreshSearchGeometry(): Promise<void> {
+  if (!props.active) return;
+  const sequence = ++geometrySequence;
+  try {
+    const height = await host.windowSearchGeometry();
+    if (sequence === geometrySequence) aggregateMaxHeight.value = height;
+  } catch (cause) {
+    if (sequence === geometrySequence) actionError.value = asHostError(cause).message;
+  }
+}
 const selectedId = computed(() =>
   selectedIndex.value >= 0 ? `sol-result-${selectedIndex.value}` : undefined,
 );
@@ -278,7 +289,7 @@ function syncWindowSize(): void {
     return;
   }
   appliedHeight = height;
-  void host.windowSetSize(WINDOW_WIDTH, height).catch(() => undefined);
+  void host.windowSetSize(WINDOW_WIDTH, height, true).catch(() => undefined);
   void nextTick(measureScroll);
 }
 
@@ -1267,6 +1278,7 @@ watch(
   (active) => {
     if (active) {
       appliedHeight = 0;
+      void refreshSearchGeometry();
       focusInput();
       void nextTick(observePanel);
       armClearTimer();
@@ -1277,6 +1289,7 @@ watch(
         }
       });
     } else {
+      geometrySequence++;
       clearClearTimer();
       appliedHeight = 0;
     }
@@ -1287,6 +1300,7 @@ onMounted(async () => {
   document.addEventListener("keydown", onKeydown, true);
   document.addEventListener("mousedown", handleDocumentPointer);
   await ensureLoaded();
+  await refreshSearchGeometry();
   await loadUsage();
   unlisteners.push(await listenHost<AppIndexSnapshot>("apps:indexed", applyIndex));
   unlisteners.push(await listenHost("files:indexed", () => void loadFiles()));
@@ -1302,7 +1316,13 @@ onMounted(async () => {
       actionError.value = message;
     }),
   );
-  unlisteners.push(await listenHost("window:shown", () => void handleShown()));
+  unlisteners.push(
+    await listenHost("window:shown", () => {
+      void refreshSearchGeometry();
+      void handleShown();
+    }),
+  );
+  unlisteners.push(await listenHost("window:geometry-changed", () => void refreshSearchGeometry()));
   unlisteners.push(await listenHost("window:hidden", handleHidden));
   unlisteners.push(await listenHost<number>("clipboard:cleared", handleClipboardCleared));
   unlisteners.push(await getCurrentWebview().onDragDropEvent(handleDragDrop));
@@ -1316,6 +1336,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  geometrySequence++;
   requestSequence++;
   fileLoadSequence++;
   document.removeEventListener("keydown", onKeydown, true);

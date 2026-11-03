@@ -23,6 +23,7 @@ fn main() {
             "window_hide",
             "window_toggle",
             "window_set_size",
+            "window_search_geometry",
             "window_set_blur_suppressed",
             "window_open_settings",
             "window_control",

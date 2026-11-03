@@ -32,6 +32,7 @@
     "allow-window-hide",
     "allow-window-toggle",
     "allow-window-set-size",
+    "allow-window-search-geometry",
     "allow-window-set-blur-suppressed",
     "allow-window-open-settings",
     "allow-window-control",

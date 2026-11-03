@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   hide: vi.fn(),
   removeUsage: vi.fn(),
   notify: vi.fn().mockResolvedValue(undefined),
+  geometry: vi.fn().mockResolvedValue(420),
 }));
 
 vi.mock("@sol/core", async (importOriginal) => {
@@ -58,6 +59,7 @@ vi.mock("@/lib/host", () => ({
     filesRescan: mocks.files,
     commandsRun: async () => {},
     windowSetSize: async () => {},
+    windowSearchGeometry: mocks.geometry,
     appsLaunch: mocks.launch,
     windowHide: mocks.hide,
   },
@@ -97,6 +99,33 @@ const callsFor = (needle: string) =>
     (call) => (call[0] as { query?: string } | undefined)?.query === needle,
   );
 
+it("uses the current work area budget without a minimum height and ignores late geometry", async () => {
+  app.unmount();
+  mocks.settings.value.value.displayMode = "aggregate";
+  app = createApp(SearchPanel, { active: true });
+  app.mount(root);
+  await vi.advanceTimersByTimeAsync(0);
+  let old!: (height: number) => void;
+  mocks.geometry.mockImplementationOnce(
+    () =>
+      new Promise<number>((resolve) => {
+        old = resolve;
+      }),
+  );
+  mocks.listeners.get("window:geometry-changed")!({});
+  mocks.geometry.mockResolvedValueOnce(0);
+  mocks.listeners.get("window:geometry-changed")!({});
+  await vi.advanceTimersByTimeAsync(0);
+  expect(results()?.style.height).toBe("0px");
+  old(420);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(results()?.style.height).toBe("0px");
+  mocks.geometry.mockResolvedValueOnce(83);
+  mocks.listeners.get("window:geometry-changed")!({});
+  await vi.advanceTimersByTimeAsync(0);
+  expect(results()?.style.height).toBe("83px");
+});
+
 function indexSnapshot(names: string[], revision: number) {
   return {
     apps: names.map((name) => ({
@@ -122,6 +151,7 @@ beforeEach(async () => {
   mocks.launch.mockClear();
   mocks.hide.mockClear();
   mocks.notify.mockClear();
+  mocks.geometry.mockReset().mockResolvedValue(420);
   mocks.pins = [];
   mocks.pinSet.mockReset().mockImplementation(async (entry: any, pinned: boolean) => {
     mocks.pins = pinned

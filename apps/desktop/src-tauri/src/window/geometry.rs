@@ -48,6 +48,27 @@ impl WorkArea {
         )
     }
 
+    /// 先保证搜索行可见，再按所在屏幕的逻辑像素计算结果区预算。
+    pub fn search_layout(
+        &self,
+        position: PhysicalPosition<i32>,
+        width: u32,
+    ) -> (PhysicalPosition<i32>, f64) {
+        let search_height = (58.0 * self.scale).ceil() as u32;
+        let position = PhysicalPosition::new(
+            position
+                .x
+                .clamp(self.x, self.x + self.width.saturating_sub(width) as i32),
+            position.y.clamp(
+                self.y,
+                self.y + self.height.saturating_sub(search_height) as i32,
+            ),
+        );
+        let remaining = (self.y as f64 + self.height as f64 - position.y as f64) / self.scale;
+        // 56px 输入行、2px 外框、1px 分隔与底部 8px 留白。
+        (position, (remaining - 67.0).max(0.0))
+    }
+
     pub fn position(
         &self,
         size: PhysicalSize<u32>,
@@ -109,6 +130,25 @@ pub fn save(path: &std::path::Path, state: &RememberedWindow) -> std::io::Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_budget_uses_work_area_origin_dpi_and_keeps_small_budgets() {
+        let area = WorkArea {
+            x: -2560,
+            y: -200,
+            width: 2560,
+            height: 1400,
+            scale: 2.0,
+        };
+        let (position, height) = area.search_layout(PhysicalPosition::new(-2000, 800), 1440);
+        assert_eq!(position, PhysicalPosition::new(-2000, 800));
+        assert_eq!(height, 133.0);
+        let (position, height) = area.search_layout(PhysicalPosition::new(9999, 9999), 1440);
+        assert_eq!(position, PhysicalPosition::new(-1440, 1084));
+        assert_eq!(height, 0.0);
+        let (_, height) = area.search_layout(PhysicalPosition::new(-2000, -200), 1440);
+        assert_eq!(height, 633.0);
+    }
 
     #[test]
     fn negative_coordinates_and_target_dpi_use_physical_pixels() {
