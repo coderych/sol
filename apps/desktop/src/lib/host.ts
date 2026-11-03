@@ -7,7 +7,6 @@ import type {
   ClipboardSnapshot,
   DiagnosticsExportResult,
   FileIndexSnapshot,
-  FileSearchHit,
   HostErrorPayload,
   InputCapsule,
   MaintenanceAction,
@@ -36,8 +35,6 @@ export const host = {
   revokePathToken: (token: string) => invoke<void>("revoke_path_token", { token }),
 
   filesState: () => invoke<FileIndexSnapshot>("files_state"),
-  filesSearch: (query: string, limit: number) =>
-    invoke<FileSearchHit[]>("files_search", { query, limit }),
   filesRescan: () => invoke<FileIndexSnapshot>("files_rescan"),
   filesIcon: (path: string, size: number) => invoke<string | null>("files_icon", { path, size }),
   filesOpen: (path: string) => invoke<void>("files_open", { path }),

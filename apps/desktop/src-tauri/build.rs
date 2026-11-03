@@ -35,7 +35,6 @@ fn main() {
             "notify_error",
             "usage_record",
             "files_state",
-            "files_search",
             "files_rescan",
             "files_icon",
             "files_open",

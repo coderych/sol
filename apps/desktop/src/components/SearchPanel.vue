@@ -25,6 +25,7 @@ import {
   matchContentRules,
   resolveTabCompletion,
   searchColumnar,
+  prepareSearchIndex,
   type AppEntry,
   type AppIndexSnapshot,
   type CapsuleItem,
@@ -71,7 +72,10 @@ const query = ref("");
 const resultsQuery = ref("");
 const searchPending = ref(false);
 const inputElement = ref<HTMLInputElement | null>(null);
-const apps = ref<AppEntry[]>([]);
+const apps = shallowRef<AppEntry[]>([]);
+const files = shallowRef<FileSearchHit[]>([]);
+const indexLoaded = ref(false);
+const filesLoaded = ref(false);
 const indexing = ref(false);
 const indexError = ref<string | null>(null);
 const fileIndexing = ref(false);
@@ -127,7 +131,6 @@ const expandedGroups = ref<string[]>([]);
 
 let requestSequence = 0;
 let lastKeyboardNavAt = 0;
-let searchTimer: ReturnType<typeof setTimeout> | undefined;
 let clearTimer: ReturnType<typeof setTimeout> | undefined;
 let lastQueryAt = 0;
 let consumedClipboardRevision: number | undefined;
@@ -325,12 +328,16 @@ function focusInput(): void {
 }
 
 let indexRevision = -1;
+let filesRevision = -1;
+let fileLoadSequence = 0;
 
 function applyIndex(next: AppIndexSnapshot): void {
   if (next.revision < indexRevision) {
     return;
   }
   indexRevision = next.revision;
+  indexLoaded.value = true;
+  prepareSearchIndex(next.apps, [], commandDescriptors.value);
   apps.value = next.apps;
   indexing.value = next.indexing;
   indexError.value = next.error;
@@ -341,14 +348,17 @@ function applyIndex(next: AppIndexSnapshot): void {
 }
 
 function applyFiles(next: FileIndexSnapshot): void {
+  if (next.revision < filesRevision) return;
+  filesRevision = next.revision;
+  filesLoaded.value = true;
+  prepareSearchIndex([], next.files, []);
+  files.value = next.files;
   fileIndexing.value = next.indexing;
   fileError.value = next.error;
   if (!next.indexing && !next.error) {
     void loadUsage().then(scheduleSearch);
   }
-  if (query.value.trim().length > 0) {
-    scheduleSearch();
-  }
+  scheduleSearch();
 }
 
 async function loadIndex(rescan = false): Promise<void> {
@@ -361,10 +371,15 @@ async function loadIndex(rescan = false): Promise<void> {
 }
 
 async function loadFiles(rescan = false): Promise<void> {
+  const loadId = ++fileLoadSequence;
   try {
-    applyFiles(rescan ? await host.filesRescan() : await host.filesState());
+    const snapshot = rescan ? await host.filesRescan() : await host.filesState();
+    if (loadId !== fileLoadSequence) return;
+    applyFiles(snapshot);
   } catch (cause) {
+    if (loadId !== fileLoadSequence) return;
     fileError.value = asHostError(cause).message;
+    scheduleSearch();
   }
 }
 
@@ -377,7 +392,6 @@ async function loadUsage(): Promise<void> {
 }
 
 function resetQuery(): void {
-  clearTimeout(searchTimer);
   requestSequence += 1;
   contentHeight.value = 0;
   query.value = "";
@@ -403,25 +417,14 @@ function applyOutcome(outcome: ReturnType<typeof searchColumnar>, text: string):
   selectedIndex.value = currentResults.value.length > 0 ? 0 : -1;
 }
 
-async function runSearch(text: string, requestId: number): Promise<void> {
-  let files: FileSearchHit[] = [];
-  if (text.length > 0 && settings.value.fileSearchEnabled) {
-    try {
-      files = await host.filesSearch(text, settings.value.maxResults * 2);
-    } catch (cause) {
-      fileError.value = asHostError(cause).message;
-    }
-  }
-  if (requestId !== requestSequence) {
-    return;
-  }
-
+function runSearch(text: string, requestId: number): void {
+  if (requestId !== requestSequence) return;
   const matches = matchContentRules(DEFAULT_CONTENT_RULES, contentText.value, capsule.value);
   const extraCommands = contentCandidates(matches, commandDescriptors.value);
   const outcome = searchColumnar({
     query: text,
     apps: apps.value,
-    files,
+    files: settings.value.fileSearchEnabled ? files.value : [],
     commands: commandDescriptors.value,
     extraCommands,
     usage: usage.value,
@@ -438,8 +441,11 @@ async function runSearch(text: string, requestId: number): Promise<void> {
   applyOutcome(outcome, text);
 }
 
+function retrySearch(): void {
+  void Promise.all([loadIndex(true), loadFiles(true)]);
+}
+
 function scheduleSearch(): void {
-  clearTimeout(searchTimer);
   const text = query.value.trim();
   const requestId = ++requestSequence;
 
@@ -459,7 +465,9 @@ function scheduleSearch(): void {
       query: "",
       apps: apps.value,
       files: [],
-      commands: [],
+      commands: commandDescriptors.value,
+      showHostCommands: settings.value.showHostCommands,
+      showRecent: settings.value.showRecent,
       usage: settings.value.showRecent ? usage.value : [],
       capsule: capsule.value,
       limit: settings.value.maxResults,
@@ -469,21 +477,27 @@ function scheduleSearch(): void {
     return;
   }
 
-  if (indexError.value && apps.value.length === 0) {
+  results.value = [];
+  groups.value = [];
+  selectedIndex.value = -1;
+  resultsQuery.value = text;
+  if (indexError.value || (settings.value.fileSearchEnabled && fileError.value)) {
+    searchPending.value = false;
     status.value = "error";
-
     return;
   }
-  if (indexing.value && apps.value.length === 0) {
+  if (
+    !indexLoaded.value ||
+    (settings.value.fileSearchEnabled && !filesLoaded.value) ||
+    (indexing.value && apps.value.length === 0) ||
+    (fileIndexing.value && files.value.length === 0)
+  ) {
+    searchPending.value = true;
     status.value = "loading";
+    return;
   }
   searchPending.value = true;
-  searchTimer = setTimeout(() => {
-    if (requestId !== requestSequence) {
-      return;
-    }
-    void runSearch(text, requestId);
-  }, 120);
+  runSearch(text, requestId);
 }
 
 function select(index: number, fromPointer = false): void {
@@ -1238,7 +1252,11 @@ watch([status, results, groups, expandedGroups, columns, aggregate], () => {
   void nextTick(measureScroll);
 });
 watch(
-  () => settings.value.maxResults,
+  () => [
+    settings.value.maxResults,
+    settings.value.showHostCommands,
+    settings.value.fileSearchEnabled,
+  ],
   () => scheduleSearch(),
 );
 watch(
@@ -1306,9 +1324,10 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  requestSequence++;
+  fileLoadSequence++;
   document.removeEventListener("keydown", onKeydown, true);
   document.removeEventListener("mousedown", handleDocumentPointer);
-  clearTimeout(searchTimer);
   clearClearTimer();
   panelObserver?.disconnect();
   for (const unlisten of unlisteners) {
@@ -1410,7 +1429,7 @@ onBeforeUnmount(() => {
                 <button
                   type="button"
                   class="mt-1 inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-foreground hover:bg-hover-background focus-visible:bg-muted"
-                  @click="loadIndex(true)"
+                  @click="retrySearch"
                 >
                   <RefreshCw class="size-3.5" />
                   {{ t("search.retry") }}

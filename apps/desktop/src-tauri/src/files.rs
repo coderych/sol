@@ -11,9 +11,7 @@ use crate::state::AppState;
 
 pub const FILE_NOT_FOUND: &str = "file_not_found";
 pub const FILE_UNAVAILABLE: &str = "file_unavailable";
-const MAX_ENTRIES: usize = 20_000;
-const MAX_DEPTH: usize = 6;
-const SEARCH_BUDGET_MS: u128 = 20;
+const MAX_ENTRIES: usize = 50_000;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -27,6 +25,7 @@ pub struct FileSearchHit {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileIndexSnapshot {
+    pub files: Vec<FileSearchHit>,
     pub roots: Vec<String>,
     pub count: usize,
     pub indexing: bool,
@@ -36,7 +35,7 @@ pub struct FileIndexSnapshot {
     pub truncated: bool,
 }
 
-/// 内存索引只保存路径与类型；名称和父路径在命中时计算，避免三份字符串常驻。
+/// 内存索引只保存路径与类型；名称和父路径在快照时计算，避免三份字符串常驻。
 #[derive(Debug, Clone)]
 pub struct FileEntry {
     pub path: Box<str>,
@@ -55,8 +54,17 @@ pub struct FileIndex {
 }
 
 impl FileIndex {
+    fn replace_entries(&mut self, revision: u64, entries: Vec<FileEntry>) -> bool {
+        if self.revision != revision {
+            return false;
+        }
+        self.entries = Arc::new(entries);
+        true
+    }
+
     pub fn snapshot(&self) -> FileIndexSnapshot {
         FileIndexSnapshot {
+            files: self.entries.iter().map(entry_hit).collect(),
             roots: self.roots.clone(),
             count: self.entries.len(),
             indexing: self.indexing,
@@ -139,7 +147,6 @@ fn scan(roots: &[PathBuf]) -> (Vec<FileEntry>, bool, Vec<String>) {
 
     'roots: for root in roots {
         let walker = WalkDir::new(root)
-            .max_depth(MAX_DEPTH)
             .follow_links(false)
             .into_iter()
             .filter_entry(|entry| {
@@ -184,18 +191,19 @@ fn scan(roots: &[PathBuf]) -> (Vec<FileEntry>, bool, Vec<String>) {
 }
 
 fn request_scan_with<R: tauri::Runtime>(app: &AppHandle<R>, roots: Vec<PathBuf>) {
-    {
+    let revision = {
         let state = app.state::<AppState>();
         let mut index = state
             .files
             .write()
             .unwrap_or_else(|error| error.into_inner());
-        if index.indexing {
-            return;
-        }
+        // 新扫描或关闭数据源使旧扫描失效，旧线程不能重新填回索引。
+        index.revision += 1;
         index.indexing = true;
         index.error = None;
-    }
+        index.revision
+    };
+    let _ = app.emit("files:indexed", ());
     let handle = app.clone();
     std::thread::spawn(move || {
         let started = Instant::now();
@@ -207,7 +215,9 @@ fn request_scan_with<R: tauri::Runtime>(app: &AppHandle<R>, roots: Vec<PathBuf>)
                 .files
                 .write()
                 .unwrap_or_else(|error| error.into_inner());
-            index.entries = Arc::new(entries);
+            if !index.replace_entries(revision, entries) {
+                return;
+            }
             index.roots = roots
                 .iter()
                 .map(|root| root.to_string_lossy().into_owned())
@@ -285,53 +295,6 @@ pub fn scan_requested_roots(app: &AppHandle) {
     request_scan_with(app, roots);
 }
 
-fn score(name: &str, path: &str, query: &str) -> Option<i32> {
-    let name = name.to_lowercase();
-    let path = path.to_lowercase();
-    if name == query {
-        return Some(1000);
-    }
-    if name.starts_with(query) {
-        return Some(900 - name.len().min(100) as i32);
-    }
-    if let Some(index) = name.find(query) {
-        return Some(700 - index.min(200) as i32);
-    }
-    if path.contains(query) {
-        return Some(420);
-    }
-    None
-}
-
-fn search_entries(entries: &[FileEntry], raw_query: &str, limit: usize) -> Vec<FileSearchHit> {
-    let query = raw_query.trim().to_lowercase();
-    if query.is_empty() {
-        return Vec::new();
-    }
-    let started = Instant::now();
-    let mut hits: Vec<(i32, &FileEntry)> = Vec::new();
-    for entry in entries {
-        if started.elapsed().as_millis() > SEARCH_BUDGET_MS {
-            break;
-        }
-        let path = &*entry.path;
-        if let Some(score) = score(file_name(path), path, &query) {
-            hits.push((score, entry));
-        }
-    }
-    hits.sort_by(|left, right| {
-        right
-            .0
-            .cmp(&left.0)
-            .then_with(|| left.1.path.len().cmp(&right.1.path.len()))
-            .then_with(|| left.1.path.cmp(&right.1.path))
-    });
-    hits.into_iter()
-        .take(limit)
-        .map(|(_, entry)| entry_hit(entry))
-        .collect()
-}
-
 pub(crate) fn require_known(state: &AppState, path: &str) -> HostResult<()> {
     let settings = state
         .settings
@@ -359,15 +322,6 @@ pub fn files_state(state: State<'_, AppState>) -> FileIndexSnapshot {
         .read()
         .unwrap_or_else(|error| error.into_inner())
         .snapshot()
-}
-
-#[tauri::command]
-pub fn files_search(state: State<'_, AppState>, query: String, limit: usize) -> Vec<FileSearchHit> {
-    let index = state
-        .files
-        .read()
-        .unwrap_or_else(|error| error.into_inner());
-    search_entries(&index.entries, &query, limit.clamp(1, 50))
 }
 
 #[tauri::command]
@@ -456,13 +410,6 @@ mod tests {
     }
 
     #[test]
-    fn score_prefers_exact_and_prefix() {
-        assert!(score("report.pdf", "C:\\x\\report.pdf", "report").unwrap() > 800);
-        assert!(score("my-report.pdf", "C:\\x\\my-report.pdf", "report").unwrap() < 800);
-        assert_eq!(score("notes.txt", "C:\\x\\notes.txt", "zzz"), None);
-    }
-
-    #[test]
     fn compact_entries_derive_name_and_parent_on_hits() {
         let entries = vec![
             FileEntry {
@@ -474,8 +421,13 @@ mod tests {
                 is_directory: true,
             },
         ];
-        let hits = search_entries(&entries, "report", 10);
-        assert_eq!(hits.len(), 1);
+        let snapshot = FileIndex {
+            entries: Arc::new(entries),
+            ..Default::default()
+        }
+        .snapshot();
+        let hits = snapshot.files;
+        assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].name, "report.pdf");
         assert_eq!(hits[0].parent, "C:\\Docs");
         assert!(!hits[0].is_directory);
@@ -511,6 +463,33 @@ mod tests {
         assert!(index.scanned_at.is_none());
         assert!(!index.truncated);
         assert_eq!(index.revision, 1);
+    }
+
+    #[test]
+    fn a_scan_started_before_disabling_cannot_publish_its_results() {
+        let mut index = FileIndex {
+            indexing: true,
+            revision: 7,
+            ..Default::default()
+        };
+        clear_index(&mut index);
+        assert!(!index.replace_entries(
+            7,
+            vec![FileEntry {
+                path: "old.txt".into(),
+                is_directory: false
+            }]
+        ));
+        assert!(index.entries.is_empty());
+        assert!(!index.indexing);
+        assert!(index.replace_entries(
+            8,
+            vec![FileEntry {
+                path: "new.txt".into(),
+                is_directory: false
+            }]
+        ));
+        assert_eq!(&*index.entries[0].path, "new.txt");
     }
 
     #[test]

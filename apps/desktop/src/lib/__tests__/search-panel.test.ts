@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   clipboardLatest: vi.fn().mockResolvedValue({ baseline: true }),
   search: vi.fn(),
   list: vi.fn(),
+  files: vi.fn(),
   listeners: new Map<string, (payload: unknown) => void>(),
   settings: null as any,
   usageRecords: [] as unknown[],
@@ -49,25 +50,8 @@ vi.mock("@/lib/host", () => ({
     usageList: async () => mocks.usageRecords,
     usageRemove: mocks.removeUsage,
     notifyError: mocks.notify,
-    filesState: async () => ({
-      roots: [],
-      count: 0,
-      indexing: false,
-      revision: 0,
-      scannedAt: null,
-      error: null,
-      truncated: false,
-    }),
-    filesRescan: async () => ({
-      roots: [],
-      count: 0,
-      indexing: false,
-      revision: 0,
-      scannedAt: null,
-      error: null,
-      truncated: false,
-    }),
-    filesSearch: async () => [],
+    filesState: mocks.files,
+    filesRescan: mocks.files,
     commandsRun: async () => {},
     windowSetSize: async () => {},
     appsLaunch: mocks.launch,
@@ -137,6 +121,16 @@ beforeEach(async () => {
   };
   mocks.usageRecords.length = 0;
   mocks.list.mockResolvedValue(indexSnapshot(["Chrome", "Calculator"], 1));
+  mocks.files.mockReset().mockResolvedValue({
+    files: [],
+    roots: [],
+    count: 0,
+    revision: 0,
+    indexing: false,
+    scannedAt: 1,
+    error: null,
+    truncated: false,
+  });
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -158,7 +152,68 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("search panel debounce", () => {
+describe("搜索快照与输入", () => {
+  it("文件快照迟到时不能覆盖新索引，查询复用完整快照", async () => {
+    let resolve!: (snapshot: unknown) => void;
+    mocks.files.mockReturnValueOnce(
+      new Promise((done) => {
+        resolve = done;
+      }),
+    );
+    mocks.listeners.get("files:indexed")!(undefined);
+    mocks.files.mockResolvedValueOnce({
+      files: [{ path: "C:/new.txt", name: "new.txt", parent: "C:/", isDirectory: false }],
+      roots: ["C:/"],
+      count: 1,
+      revision: 3,
+      indexing: false,
+      error: null,
+      scannedAt: 3,
+      truncated: false,
+    });
+    mocks.listeners.get("files:indexed")!(undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    resolve({
+      files: [],
+      roots: [],
+      count: 0,
+      revision: 2,
+      indexing: false,
+      error: "old error",
+      scannedAt: 2,
+      truncated: false,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await input("new");
+    expect(firstRow()?.title).toBe("C:/new.txt");
+    expect(mocks.notify).not.toHaveBeenCalledWith(expect.stringContaining("old error"));
+    mocks.settings.value.value.fileSearchEnabled = false;
+    await nextTick();
+    expect(firstRow()).toBeNull();
+  });
+
+  it("首次扫描显示加载，不把加载或失败当作无匹配", async () => {
+    mocks.files.mockResolvedValueOnce({
+      files: [],
+      roots: [],
+      count: 0,
+      revision: 1,
+      indexing: true,
+      error: null,
+      scannedAt: null,
+      truncated: false,
+    });
+    mocks.listeners.get("files:indexed")!(undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    await input("unknown");
+    expect(firstRow()).toBeNull();
+    expect(root.textContent).not.toContain("未找到匹配结果");
+    mocks.files.mockRejectedValueOnce(new Error("file access failed"));
+    mocks.listeners.get("files:indexed")!(undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.textContent).not.toContain("未找到匹配结果");
+    expect(root.textContent).toContain("重试");
+  });
   it("restores text and a backward selection when the window is shown again", async () => {
     await input("Chrome Canary");
     const field = root.querySelector("input")!;
@@ -398,37 +453,31 @@ describe("search panel debounce", () => {
     expect(firstRow()?.title).toBe("NewApp.exe");
   });
 
-  it("waits until 120ms after the last keystroke before searching and expanding", async () => {
-    await input("c");
-    await vi.advanceTimersByTimeAsync(80);
+  it("查询在下一次渲染完成，不等待定时器或发起 IPC", async () => {
+    const calls = mocks.files.mock.calls.length;
     await input("ch");
-    await vi.advanceTimersByTimeAsync(119);
-    expect(callsFor("ch")).toHaveLength(0);
-    expect(firstRow()).toBeNull();
-    await vi.advanceTimersByTimeAsync(1);
-    await vi.advanceTimersByTimeAsync(0);
     expect(callsFor("ch")).toHaveLength(1);
     expect(firstRow()?.title).toContain("Chrome.exe");
+    await input("cal");
+    expect(firstRow()?.title).toBe("Calculator.exe");
+    expect(mocks.files).toHaveBeenCalledTimes(calls);
   });
 
-  it("keeps rows and height stable while typing and blocks launching stale results", async () => {
-    await input("c");
-    await vi.advanceTimersByTimeAsync(120);
+  it("加载失败移除旧结果并禁止执行，恢复后重新查询", async () => {
+    await input("chrome");
+    expect(firstRow()?.title).toBe("Chrome.exe");
+    mocks.files.mockRejectedValueOnce(new Error("scan failed"));
+    mocks.listeners.get("files:indexed")!(undefined);
     await vi.advanceTimersByTimeAsync(0);
-    const row = firstRow()!;
-    const height = results()!.style.height;
-    await input("ca");
-    await vi.advanceTimersByTimeAsync(80);
-    await input("cal");
-    expect(firstRow()).toBe(row);
-    expect(results()!.style.height).toEqual(height);
-    row.click();
+    expect(firstRow()).toBeNull();
+    root
+      .querySelector("input")!
+      .dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     await nextTick();
     expect(mocks.launch).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(120);
+    mocks.listeners.get("files:indexed")!(undefined);
     await vi.advanceTimersByTimeAsync(0);
-    expect(callsFor("cal")).toHaveLength(1);
-    expect(firstRow()?.title).toBe("Calculator.exe");
+    expect(firstRow()?.title).toBe("Chrome.exe");
   });
 
   it("clears immediately, cancels a pending search and keeps list mode collapsed", async () => {
@@ -441,7 +490,7 @@ describe("search panel debounce", () => {
     expect(results()).toBeNull();
     await vi.advanceTimersByTimeAsync(120);
     expect(results()).toBeNull();
-    expect(callsFor("chrome")).toHaveLength(0);
+    expect(callsFor("chrome").length).toBeGreaterThan(0);
   });
 
   it("types into search when focus is outside the input", async () => {

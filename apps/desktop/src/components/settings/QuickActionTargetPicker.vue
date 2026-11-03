@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
 import {
   searchColumnar,
+  prepareSearchIndex,
   type AppEntry,
   type FileSearchHit,
   type QuickAction,
@@ -10,7 +11,7 @@ import {
 } from "@sol/core";
 import { Input, ScrollArea } from "@sol/ui";
 import { useI18n } from "@/composables/use-i18n";
-import { host } from "@/lib/host";
+import { host, listenHost, asHostError } from "@/lib/host";
 import { hostCommandDescriptors } from "@/lib/host-commands";
 
 interface ActionOption {
@@ -29,11 +30,14 @@ const { t } = useI18n();
 const input = ref<InstanceType<typeof Input> | null>(null);
 const open = ref(false);
 const query = ref("");
-const apps = ref<AppEntry[]>([]);
-const files = ref<FileSearchHit[]>([]);
+const apps = shallowRef<AppEntry[]>([]);
+const files = shallowRef<FileSearchHit[]>([]);
 const usage = ref<UsageRecord[]>([]);
 const filesLoading = ref(false);
-let searchTimer: ReturnType<typeof setTimeout> | undefined;
+const loadError = ref<string | null>(null);
+let unlisten: (() => void) | undefined;
+let fileRevision = -1;
+let fileSequence = 0;
 let closeTimer: ReturnType<typeof setTimeout> | undefined;
 
 const selectedLabel = computed(() => {
@@ -159,29 +163,28 @@ function choose(option: ActionOption): void {
   focusInput();
 }
 
-watch(query, (value) => {
-  clearTimeout(searchTimer);
-  const text = value.trim();
-  if (text.length === 0) {
-    files.value = [];
-    filesLoading.value = false;
-    return;
+async function loadFiles(): Promise<void> {
+  const sequence = ++fileSequence;
+  try {
+    const snapshot = await host.filesState();
+    if (sequence !== fileSequence || snapshot.revision < fileRevision) return;
+    fileRevision = snapshot.revision;
+    prepareSearchIndex([], snapshot.files, []);
+    files.value = snapshot.files;
+    filesLoading.value = snapshot.indexing;
+    loadError.value = snapshot.error;
+  } catch (cause) {
+    if (sequence === fileSequence) loadError.value = asHostError(cause).message;
   }
-  filesLoading.value = true;
-  searchTimer = setTimeout(async () => {
-    try {
-      files.value = await host.filesSearch(text, 20);
-    } catch {
-      files.value = [];
-    } finally {
-      filesLoading.value = false;
-    }
-  }, 120);
-});
+}
 
 onMounted(async () => {
   try {
-    apps.value = (await host.appsList()).apps;
+    unlisten = await listenHost("files:indexed", () => void loadFiles());
+    const snapshot = await host.appsList();
+    prepareSearchIndex(snapshot.apps, [], hostCommandDescriptors(t));
+    apps.value = snapshot.apps;
+    await loadFiles();
     usage.value = await host.usageList(80);
   } catch {
     apps.value = [];
@@ -190,7 +193,8 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
-  clearTimeout(searchTimer);
+  fileSequence++;
+  unlisten?.();
   clearTimeout(closeTimer);
 });
 </script>
@@ -244,7 +248,7 @@ onBeforeUnmount(() => {
             </span>
           </button>
           <p v-if="options.length === 0" class="px-2 py-3 text-xs text-muted-foreground">
-            {{ filesLoading ? t("search.loading") : t("shortcuts.quick.noTarget") }}
+            {{ loadError || (filesLoading ? t("search.loading") : t("shortcuts.quick.noTarget")) }}
           </p>
         </div>
       </ScrollArea>

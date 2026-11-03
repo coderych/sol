@@ -275,6 +275,7 @@ export interface FileSearchHit {
 }
 
 export interface FileIndexSnapshot {
+  files: FileSearchHit[];
   roots: string[];
   count: number;
   indexing: boolean;

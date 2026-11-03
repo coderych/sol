@@ -44,7 +44,6 @@
     "allow-notify-error",
     "allow-usage-record",
     "allow-files-state",
-    "allow-files-search",
     "allow-files-rescan",
     "allow-files-icon",
     "allow-files-open",

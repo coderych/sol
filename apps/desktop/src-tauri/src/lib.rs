@@ -147,7 +147,6 @@ pub fn run() {
             diagnostics::diagnostics_export,
             diagnostics::performance_metrics,
             files::files_state,
-            files::files_search,
             files::files_rescan,
             files::files_icon,
             files::files_open,
