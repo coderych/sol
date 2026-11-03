@@ -35,7 +35,9 @@ function groupLabel(id: string): string {
       :aria-selected="index === props.selectedIndex"
       class="sol-result-row sol-result-text flex min-h-12 cursor-default items-center gap-3 rounded-lg px-3 py-1.5 transition-colors duration-100"
       :class="
-        index === props.selectedIndex ? 'bg-accent text-accent-foreground' : 'hover:bg-muted/50'
+        index === props.selectedIndex
+          ? 'bg-accent text-accent-foreground'
+          : 'hover:bg-hover-background'
       "
       :title="result.target"
       @mousemove="$emit('hover', index)"

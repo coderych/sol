@@ -100,6 +100,6 @@ watch(
       draggable="false"
       @error="fail"
     />
-    <span v-else class="block h-full w-full rounded-[4px] bg-muted/70" aria-hidden="true" />
+    <span v-else class="block h-full w-full rounded-[4px] bg-muted" aria-hidden="true" />
   </span>
 </template>

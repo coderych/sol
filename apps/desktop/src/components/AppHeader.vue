@@ -179,7 +179,7 @@ defineExpose({ focusSearch });
 
 <template>
   <header
-    class="flex h-[var(--header-height)] min-w-0 shrink-0 items-center gap-2 overflow-hidden border-b-[0.5px] border-border px-3"
+    class="flex h-[var(--header-height)] min-w-0 shrink-0 items-center gap-2 overflow-hidden border-b-[1px] border-border px-3"
     :class="surface === 'background' ? 'bg-background' : 'bg-card'"
     data-tauri-drag-region="deep"
   >
@@ -236,7 +236,7 @@ defineExpose({ focusSearch });
           :class="
             tab.id === activeTab
               ? 'font-medium text-foreground'
-              : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground'
+              : 'text-muted-foreground hover:bg-hover-background hover:text-foreground'
           "
           :aria-current="tab.id === activeTab ? 'page' : undefined"
           @click="tab.id !== activeTab && emit('tab', tab.id)"

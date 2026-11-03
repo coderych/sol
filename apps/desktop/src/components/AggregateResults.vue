@@ -56,7 +56,7 @@ function flatIndex(id: string, groupId: string): number {
         <button
           v-if="group.results.length > props.columns"
           type="button"
-          class="flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted/60 focus-visible:bg-muted/60"
+          class="flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-hover-background focus-visible:bg-muted"
           :aria-expanded="props.expandedGroups.includes(group.id)"
           @click="$emit('toggleGroup', group.id)"
         >

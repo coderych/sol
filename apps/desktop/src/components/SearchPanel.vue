@@ -1363,7 +1363,7 @@ onBeforeUnmount(() => {
         />
         <span
           v-if="settings.showHotkeyHint && !expanded && !capsuleItems.length"
-          class="hidden shrink-0 rounded-md border-[0.5px] border-border px-1.5 py-0.5 text-[11px] text-muted-foreground sm:inline"
+          class="hidden shrink-0 rounded-md border-[1px] border-border px-1.5 py-0.5 text-[11px] text-muted-foreground sm:inline"
         >
           {{ settings.hotkey }}
         </span>
@@ -1382,7 +1382,7 @@ onBeforeUnmount(() => {
           <Settings class="size-4" />
         </button>
       </div>
-      <div v-if="expanded" class="border-t-[0.5px] border-border">
+      <div v-if="expanded" class="border-t-[1px] border-border">
         <div
           id="sol-search-results"
           role="listbox"
@@ -1407,7 +1407,7 @@ onBeforeUnmount(() => {
                 <p class="text-sm text-foreground">{{ t("search.error") }}</p>
                 <button
                   type="button"
-                  class="mt-1 inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-foreground hover:bg-muted/60 focus-visible:bg-muted/60"
+                  class="mt-1 inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-foreground hover:bg-hover-background focus-visible:bg-muted"
                   @click="loadIndex(true)"
                 >
                   <RefreshCw class="size-3.5" />
@@ -1481,7 +1481,7 @@ onBeforeUnmount(() => {
         v-if="contextMenu.groupId"
         type="button"
         role="menuitem"
-        class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-muted/60 focus-visible:bg-muted/60"
+        class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-hover-background focus-visible:bg-muted"
         @click="
           toggleGroup(contextMenu.groupId);
           closeContextMenu();
@@ -1502,7 +1502,7 @@ onBeforeUnmount(() => {
         <button
           type="button"
           role="menuitem"
-          class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-muted/60 focus-visible:bg-muted/60"
+          class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-hover-background focus-visible:bg-muted"
           @click="runMenuResult(contextMenu.result)"
         >
           <Play class="size-3.5 text-muted-foreground" />
@@ -1512,7 +1512,7 @@ onBeforeUnmount(() => {
           v-if="resultHasPath(contextMenu.result)"
           type="button"
           role="menuitem"
-          class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-muted/60 focus-visible:bg-muted/60"
+          class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-hover-background focus-visible:bg-muted"
           @click="revealMenuResult(contextMenu.result)"
         >
           <FolderSearch class="size-3.5 text-muted-foreground" />
@@ -1521,7 +1521,7 @@ onBeforeUnmount(() => {
         <button
           type="button"
           role="menuitem"
-          class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-muted/60 focus-visible:bg-muted/60"
+          class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-hover-background focus-visible:bg-muted"
           @click="copyMenuResult(contextMenu.result)"
         >
           <Copy class="size-3.5 text-muted-foreground" />
@@ -1531,7 +1531,7 @@ onBeforeUnmount(() => {
         <button
           type="button"
           role="menuitem"
-          class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-muted/60 focus-visible:bg-muted/60"
+          class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-hover-background focus-visible:bg-muted"
           @click="removeUsageResult(contextMenu.result)"
         >
           <Trash2 class="size-3.5 text-muted-foreground" />
@@ -1541,7 +1541,7 @@ onBeforeUnmount(() => {
           v-if="aggregate"
           type="button"
           role="menuitem"
-          class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-muted/60 focus-visible:bg-muted/60"
+          class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-hover-background focus-visible:bg-muted"
           @click="togglePinnedResult(contextMenu.result)"
         >
           <PinOff

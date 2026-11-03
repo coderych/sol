@@ -48,7 +48,7 @@ function imageFile(item: CapsuleItem): boolean {
     <div
       v-for="(item, index) in props.items"
       :key="item.kind + item.id"
-      class="flex h-9 max-w-[180px] shrink-0 items-center overflow-hidden rounded-xl border-[0.5px] border-dashed border-border bg-background text-xs"
+      class="flex h-9 max-w-[180px] shrink-0 items-center overflow-hidden rounded-xl border-[1px] border-dashed border-border bg-background text-xs"
       :title="detail(item)"
     >
       <button

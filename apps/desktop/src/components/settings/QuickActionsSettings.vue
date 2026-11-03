@@ -213,7 +213,7 @@ onBeforeUnmount(() => {
                 :class="
                   recordingId === action.id
                     ? 'border-[var(--focus-border)] bg-[var(--focus-background)]'
-                    : 'hover:bg-muted/60'
+                    : 'hover:bg-hover-background'
                 "
                 :aria-label="t('shortcuts.recordAria')"
                 @click="startRecording(action)"
@@ -251,7 +251,7 @@ onBeforeUnmount(() => {
             <TableCell class="px-2 py-2 text-center align-middle">
               <button
                 type="button"
-                class="rounded-md p-1 text-muted-foreground hover:bg-muted/60 hover:text-foreground focus-visible:bg-muted/60"
+                class="rounded-md p-1 text-muted-foreground hover:bg-hover-background hover:text-foreground focus-visible:bg-muted"
                 :aria-label="t('shortcuts.removeQuick')"
                 @click="removeAction(action.id)"
               >

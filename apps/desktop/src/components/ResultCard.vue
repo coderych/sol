@@ -17,11 +17,11 @@ defineEmits<{ execute: []; hover: []; contextmenu: [event: MouseEvent] }>();
     type="button"
     role="option"
     :aria-selected="props.selected"
-    class="flex aspect-square w-full min-w-0 cursor-default flex-col items-center justify-center gap-2 rounded-xl border-[0.5px] px-1.5 py-1 text-center transition-colors duration-100"
+    class="flex aspect-square w-full min-w-0 cursor-default flex-col items-center justify-center gap-2 rounded-xl border-[1px] px-1.5 py-1 text-center transition-colors duration-100"
     :class="
       props.selected
         ? 'sol-result-selected font-medium text-foreground'
-        : 'border-border bg-card hover:bg-muted/50'
+        : 'border-border bg-card hover:bg-hover-background'
     "
     :title="`${props.result.title}\n${props.result.subtitle ?? props.result.target}`"
     @mousemove="$emit('hover')"

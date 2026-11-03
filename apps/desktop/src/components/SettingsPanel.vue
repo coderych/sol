@@ -462,7 +462,7 @@ onBeforeUnmount(() => {
                 :class="
                   section === item.id
                     ? 'bg-accent text-accent-foreground'
-                    : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground'
+                    : 'text-muted-foreground hover:bg-hover-background hover:text-foreground'
                 "
                 :aria-current="section === item.id ? 'page' : undefined"
                 @click="section = item.id"
@@ -494,7 +494,7 @@ onBeforeUnmount(() => {
 
                 <div
                   v-if="snapshot?.diagnostics.length"
-                  class="mb-4 rounded-lg border border-border bg-muted/30 px-3 py-2"
+                  class="mb-4 rounded-lg border border-border bg-muted px-3 py-2"
                 >
                   <p class="text-xs font-medium">{{ t("settings.diagnostics") }}</p>
                   <ul class="mt-1 space-y-1">

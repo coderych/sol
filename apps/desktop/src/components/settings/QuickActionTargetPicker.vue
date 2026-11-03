@@ -227,7 +227,7 @@ onBeforeUnmount(() => {
             :key="`${option.kind}:${option.target ?? ''}`"
             type="button"
             role="option"
-            class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-muted/60 focus-visible:bg-muted/60"
+            class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-hover-background focus-visible:bg-muted"
             @mousedown.prevent="choose(option)"
           >
             <span class="min-w-0 flex-1">

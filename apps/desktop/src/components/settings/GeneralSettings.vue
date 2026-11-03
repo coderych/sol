@@ -534,7 +534,7 @@ onBeforeUnmount(() => {
                 <span class="min-w-0 flex-1 truncate text-xs" :title="root">{{ root }}</span>
                 <button
                   type="button"
-                  class="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-muted/60 hover:text-foreground focus-visible:bg-muted/60"
+                  class="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-hover-background hover:text-foreground focus-visible:bg-muted"
                   :aria-label="t('general.fileSearchRemoveDir')"
                   @click="removeFileRoot(root)"
                 >

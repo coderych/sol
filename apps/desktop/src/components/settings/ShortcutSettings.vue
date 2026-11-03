@@ -141,7 +141,7 @@ onBeforeUnmount(() => {
               :class="
                 recording
                   ? 'border-[var(--focus-border)] bg-[var(--focus-background)] text-foreground'
-                  : 'bg-transparent text-foreground hover:bg-muted/60'
+                  : 'bg-transparent text-foreground hover:bg-hover-background'
               "
               :aria-label="t('shortcuts.recordAria')"
               @click="startRecording"
