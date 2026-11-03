@@ -9,27 +9,42 @@ const snapshot = shallowRef<HostSettingsSnapshot | null>(null);
 const loading = ref(false);
 const error = ref<HostErrorPayload | null>(null);
 let listenersReady = false;
+let listenerSetup: Promise<void> | null = null;
 
 function applySnapshot(next: HostSettingsSnapshot): void {
+  // 广播可能早于 invoke 返回，不能让旧响应回退宿主已确认的状态。
+  if (snapshot.value && next.revision < snapshot.value.revision) return;
   snapshot.value = next;
   setThemeMode(next.value.theme);
   setLanguage(next.value.language);
 }
 
-async function attachListeners(): Promise<void> {
-  if (listenersReady) {
-    return;
+function hotkeyFailed(message: string): void {
+  if (!snapshot.value) return;
+  snapshot.value = {
+    ...snapshot.value,
+    hotkey: { ...snapshot.value.hotkey, registered: false, error: message },
+  };
+}
+
+async function registerListeners(): Promise<void> {
+  const attached: UnlistenFn[] = [];
+  try {
+    attached.push(await listenHost<HostSettingsSnapshot>("settings:changed", applySnapshot));
+    attached.push(await listenHost<string>("hotkey:failed", hotkeyFailed));
+    listenersReady = true;
+  } catch (cause) {
+    attached.forEach((unlisten) => unlisten());
+    throw cause;
   }
-  listenersReady = true;
-  await listenHost<HostSettingsSnapshot>("settings:changed", applySnapshot);
-  await listenHost<string>("hotkey:failed", (message) => {
-    if (snapshot.value) {
-      snapshot.value = {
-        ...snapshot.value,
-        hotkey: { ...snapshot.value.hotkey, registered: false, error: message },
-      };
-    }
+}
+
+function attachListeners(): Promise<void> {
+  if (listenersReady) return Promise.resolve();
+  listenerSetup ??= registerListeners().finally(() => {
+    listenerSetup = null;
   });
+  return listenerSetup;
 }
 
 let loadPromise: Promise<void> | null = null;
