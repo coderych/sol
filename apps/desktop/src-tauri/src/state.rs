@@ -96,6 +96,28 @@ impl AppState {
                 .unwrap_or_else(|error| error.into_inner());
             diagnostics.extend(open.diagnostics);
         }
+        if !open.store.in_memory {
+            let path = open.store.path.with_file_name("search-index.db");
+            let attach = || -> crate::error::HostResult<()> {
+                let mut apps = self.apps.write().unwrap_or_else(|e| e.into_inner());
+                apps.apps = crate::search_index::IndexStore::open(&path, "apps")?;
+                if let Some(metadata) = apps.apps.metadata()? {
+                    apps.scanned_at = metadata["scannedAt"].as_u64();
+                }
+                let mut files = self.files.write().unwrap_or_else(|e| e.into_inner());
+                files.entries = crate::search_index::IndexStore::open(&path, "files")?;
+                if let Some(metadata) = files.entries.metadata()? {
+                    files.scanned_at = metadata["scannedAt"].as_u64();
+                    files.roots =
+                        serde_json::from_value(metadata["roots"].clone()).unwrap_or_default();
+                    files.truncated = metadata["truncated"].as_bool().unwrap_or(false);
+                }
+                Ok(())
+            };
+            if let Err(error) = attach() {
+                log::warn!("持久化搜索索引不可用：{error}");
+            }
+        }
         *self.usage.lock().unwrap_or_else(|error| error.into_inner()) = Some(open.store);
     }
 
@@ -111,15 +133,13 @@ impl AppState {
                 Vec::new()
             }
         };
-        let apps = {
-            let index = self.apps.read().unwrap_or_else(|error| error.into_inner());
-            (index.scanned_at.is_some() && !index.indexing && index.error.is_none())
-                .then(|| index.apps.clone())
-        };
+        let index = self.apps.read().unwrap_or_else(|error| error.into_inner());
+        let apps = (index.scanned_at.is_some() && !index.indexing && index.error.is_none())
+            .then_some(&index.apps);
         let guard = self.usage.lock().unwrap_or_else(|error| error.into_inner());
         match guard.as_ref() {
             Some(store) => {
-                store.prune_invalid(apps.as_deref(), &file_roots)?;
+                store.prune_invalid(apps, &file_roots)?;
                 store.list(limit)
             }
             None => Ok(Vec::new()),

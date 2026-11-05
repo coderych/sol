@@ -11,9 +11,11 @@ mod maintenance;
 mod paths;
 mod platform;
 mod quick_actions;
+mod search_index;
 mod settings;
 mod settings_service;
 mod state;
+mod system_settings;
 mod tray;
 mod usage;
 mod window;
@@ -119,10 +121,12 @@ pub fn run() {
         })
         .on_window_event(window::handle_window_event)
         .invoke_handler(tauri::generate_handler![
+            search_index::search_candidates,
             apps::apps_list,
             apps::apps_rescan,
             apps::apps_launch,
             apps::apps_icon,
+            system_settings::system_settings_icon,
             apps::paths_inspect,
             apps::revoke_path_token,
             apps::file_icon,

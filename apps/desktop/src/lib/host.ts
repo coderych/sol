@@ -2,6 +2,8 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
+  AppEntry,
+  FileSearchHit,
   AppIndexSnapshot,
   AppInfo,
   ClipboardSnapshot,
@@ -25,11 +27,19 @@ import type {
 export { convertFileSrc };
 
 export const host = {
+  searchCandidates: (text: string, compact: string, targets: string[]) =>
+    invoke<{ apps: AppEntry[]; files: FileSearchHit[] }>("search_candidates", {
+      text,
+      compact,
+      targets,
+    }),
   appsList: () => invoke<AppIndexSnapshot>("apps_list"),
   appsRescan: () => invoke<AppIndexSnapshot>("apps_rescan"),
   appsLaunch: (id: string) => invoke<void>("apps_launch", { id }),
   appsIcon: (id: string, size: number, dark = false) =>
     invoke<string | null>("apps_icon", { id, size, dark }),
+  systemSettingsIcon: (size: number, dark = false) =>
+    invoke<string | null>("system_settings_icon", { size, dark }),
   fileIcon: (token: string, size: number) => invoke<string | null>("file_icon", { token, size }),
   imagePreview: (token: string, size: number) =>
     invoke<string | null>("image_preview", { token, size }),
@@ -51,8 +61,13 @@ export const host = {
   usageRemove: (key: string) => invoke<void>("usage_remove", { key }),
   notifyError: (message: string) => invoke<void>("notify_error", { message }),
   usageRecord: (request: UsageRecordRequest) => invoke<UsageRecord>("usage_record", { request }),
-  commandsRun: (commandId: string, query?: string, title?: string) =>
-    invoke<void>("commands_run", { commandId, query, title }),
+  commandsRun: (commandId: string, query?: string, title?: string, pathTokens?: string[]) =>
+    invoke<void>("commands_run", {
+      commandId,
+      query,
+      title,
+      ...(pathTokens ? { pathTokens } : {}),
+    }),
 
   maintenanceRun: (action: MaintenanceAction) =>
     invoke<MaintenanceResult>("maintenance_run", { action }),

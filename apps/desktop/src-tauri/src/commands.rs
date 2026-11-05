@@ -146,6 +146,11 @@ pub async fn pinned_set(
                     let apps = state.apps.read().unwrap_or_else(|error| error.into_inner());
                     if !apps
                         .apps
+                        .candidates::<crate::apps::AppEntry>(
+                            "",
+                            "",
+                            &[entry.target.to_lowercase()],
+                        )?
                         .iter()
                         .any(|app| app.target == entry.target && app.args == entry.args)
                     {
@@ -153,7 +158,7 @@ pub async fn pinned_set(
                     }
                 }
                 "file" | "directory" => files::require_known(&state, &entry.target)?,
-                "command" if settings::HOST_COMMANDS.contains(&entry.target.as_str()) => {}
+                "command" if settings::is_host_command(&entry.target) => {}
                 _ => return Err(HostError::new(SETTINGS_INVALID, "固定目标无效")),
             }
         }
@@ -188,11 +193,13 @@ pub async fn commands_run(
     command_id: String,
     query: Option<String>,
     title: Option<String>,
+    path_tokens: Option<Vec<String>>,
 ) -> HostResult<()> {
     crate::actions::run(
         &app,
         &command_id,
         query.as_deref().unwrap_or(""),
         title.as_deref(),
+        &path_tokens.unwrap_or_default(),
     )
 }

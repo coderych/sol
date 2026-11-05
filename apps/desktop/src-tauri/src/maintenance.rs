@@ -116,7 +116,7 @@ pub async fn pick_directory(app: AppHandle, title: Option<String>) -> Option<Str
 }
 
 #[tauri::command]
-pub fn maintenance_run(
+pub async fn maintenance_run(
     app: AppHandle,
     state: State<'_, AppState>,
     action: String,
@@ -132,7 +132,7 @@ pub fn maintenance_run(
             })
         }
         "rebuild-files" => {
-            let snapshot = crate::files::files_rescan(app.clone());
+            let snapshot = crate::files::files_rescan(app.clone()).await;
             Ok(MaintenanceResult {
                 action,
                 ok: true,

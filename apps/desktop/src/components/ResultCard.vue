@@ -32,9 +32,10 @@ defineEmits<{ execute: []; hover: []; contextmenu: [event: MouseEvent] }>();
   >
     <EntityIcon
       :kind="
-        props.result.kind === 'app' ? 'app' : props.result.kind === 'command' ? 'host' : 'file'
+        props.result.kind === 'app' ? 'app' : props.result.kind === 'command' ? 'command' : 'file'
       "
       :app-id="props.result.appId ?? undefined"
+      :command-id="props.result.commandId ?? undefined"
       :src="props.result.iconUrl ?? undefined"
       :path="
         props.result.kind === 'file' || props.result.kind === 'directory'

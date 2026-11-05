@@ -367,24 +367,24 @@ pub(crate) fn schedule_blur_hide<R: tauri::Runtime>(app: &AppHandle<R>, label: &
     {
         return;
     }
-    let (policy, delay) = {
-        let state = app.state::<AppState>();
-        let settings = state
-            .settings
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        (
-            settings.value.blur_policy.clone(),
-            settings.value.blur_delay_ms,
-        )
-    };
-    let Some(wait) = blur_delay(&policy, delay) else {
-        return;
-    };
-
     let handle = app.clone();
     let label = label.to_owned();
     thread::spawn(move || {
+        // 失焦回调在原生消息泵中执行，读取设置锁也必须放到后台。
+        let (policy, delay) = {
+            let state = handle.state::<AppState>();
+            let settings = state
+                .settings
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            (
+                settings.value.blur_policy.clone(),
+                settings.value.blur_delay_ms,
+            )
+        };
+        let Some(wait) = blur_delay(&policy, delay) else {
+            return;
+        };
         thread::sleep(wait);
         let state = handle.state::<AppState>();
         // 宿主两个窗口之间切焦点不隐藏或最小化，避免设置迁移丢失焦点。

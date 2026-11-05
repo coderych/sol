@@ -7,7 +7,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -35,7 +35,7 @@ impl RefreshRequests {
     }
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AppEntry {
     pub id: String,
@@ -51,6 +51,7 @@ pub struct AppEntry {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppIndexSnapshot {
+    pub count: usize,
     pub apps: Vec<AppEntry>,
     pub indexing: bool,
     pub revision: u64,
@@ -60,7 +61,7 @@ pub struct AppIndexSnapshot {
 
 #[derive(Default)]
 pub struct AppIndex {
-    pub apps: Vec<AppEntry>,
+    pub apps: crate::search_index::IndexStore,
     pub indexing: bool,
     pub revision: u64,
     pub scanned_at: Option<u64>,
@@ -74,9 +75,19 @@ impl AppIndex {
         match result {
             Ok(mut apps) => {
                 apps.sort_by_key(|app| app.name.to_lowercase());
-                changed |= self.apps != apps || self.error.is_some();
-                self.apps = apps;
-                self.error = None;
+                match self
+                    .apps
+                    .replace(&apps, &serde_json::json!({"scannedAt": now_millis()}))
+                {
+                    Ok(updated) => {
+                        changed |= updated || self.error.is_some();
+                        self.error = None;
+                    }
+                    Err(error) => {
+                        changed = true;
+                        self.error = Some(error.to_string());
+                    }
+                }
             }
             Err(error) => {
                 changed |= self.error.as_ref() != Some(&error);
@@ -99,7 +110,8 @@ impl AppIndex {
 
     pub fn snapshot(&self) -> AppIndexSnapshot {
         AppIndexSnapshot {
-            apps: self.apps.clone(),
+            apps: Vec::new(),
+            count: self.apps.len(),
             indexing: self.indexing,
             revision: self.revision,
             scanned_at: self.scanned_at,
@@ -281,7 +293,7 @@ pub fn start_scan<R: tauri::Runtime>(app: &AppHandle<R>) {
 
 fn find_entry(state: &AppState, id: &str) -> Option<AppEntry> {
     let index = state.apps.read().unwrap_or_else(|error| error.into_inner());
-    index.apps.iter().find(|entry| entry.id == id).cloned()
+    index.apps.get(id).ok().flatten()
 }
 
 pub fn launch_entry(entry: &AppEntry) -> HostResult<()> {
@@ -289,13 +301,14 @@ pub fn launch_entry(entry: &AppEntry) -> HostResult<()> {
 }
 
 #[tauri::command]
-pub fn apps_list(state: State<'_, AppState>) -> AppIndexSnapshot {
+pub async fn apps_list(app: AppHandle) -> AppIndexSnapshot {
+    let state = app.state::<AppState>();
     let index = state.apps.read().unwrap_or_else(|error| error.into_inner());
     index.snapshot()
 }
 
 #[tauri::command]
-pub fn apps_rescan(app: AppHandle) -> AppIndexSnapshot {
+pub async fn apps_rescan(app: AppHandle) -> AppIndexSnapshot {
     start_scan(&app);
     let state = app.state::<AppState>();
     let index = state.apps.read().unwrap_or_else(|error| error.into_inner());
@@ -303,7 +316,7 @@ pub fn apps_rescan(app: AppHandle) -> AppIndexSnapshot {
 }
 
 #[tauri::command]
-pub fn apps_launch(app: AppHandle, state: State<'_, AppState>, id: String) -> HostResult<()> {
+pub async fn apps_launch(app: AppHandle, state: State<'_, AppState>, id: String) -> HostResult<()> {
     launch_id(&app, &state, &id)
 }
 
@@ -700,6 +713,21 @@ mod tests {
             }
         }
 
+        fn next_apps(&self) -> serde_json::Value {
+            self.next_event();
+            serde_json::to_value(
+                self.app
+                    .state::<AppState>()
+                    .apps
+                    .read()
+                    .unwrap()
+                    .apps
+                    .all::<AppEntry>()
+                    .unwrap(),
+            )
+            .unwrap()
+        }
+
         fn next_event(&self) -> serde_json::Value {
             self.events.recv_timeout(Duration::from_secs(5)).unwrap()
         }
@@ -739,7 +767,7 @@ mod tests {
         assert!(index.finish_scan(Ok(vec![old.clone(), new.clone()])));
         assert_eq!(index.apps.len(), 2);
         assert!(index.finish_scan(Ok(vec![new.clone()])));
-        assert_eq!(index.apps, [new]);
+        assert_eq!(index.apps.all::<AppEntry>().unwrap(), [new]);
         assert_eq!(index.revision, 3);
         assert!(!index.indexing);
     }
@@ -755,7 +783,7 @@ mod tests {
         last.name = "Zulu".into();
         assert!(index.finish_scan(Ok(vec![last.clone(), first.clone()])));
         assert!(!index.finish_scan(Ok(vec![first.clone(), last.clone()])));
-        assert_eq!(index.apps, [first, last]);
+        assert_eq!(index.apps.all::<AppEntry>().unwrap(), [first, last]);
     }
 
     #[test]
@@ -764,7 +792,10 @@ mod tests {
         let app = entry("app.exe", "");
         index.finish_scan(Ok(vec![app.clone()]));
         assert!(index.finish_scan(Err("unavailable".into())));
-        assert_eq!(index.apps.as_slice(), std::slice::from_ref(&app));
+        assert_eq!(
+            index.apps.all::<AppEntry>().unwrap().as_slice(),
+            std::slice::from_ref(&app)
+        );
         assert!(!index.indexing);
         assert!(!index.finish_scan(Err("unavailable".into())));
         assert!(index.finish_scan(Ok(vec![app])));
@@ -778,7 +809,7 @@ mod tests {
         index.finish_scan(Ok(vec![app.clone()]));
         app.name = "Renamed app".into();
         assert!(index.finish_scan(Ok(vec![app.clone()])));
-        assert_eq!(index.apps, [app]);
+        assert_eq!(index.apps.all::<AppEntry>().unwrap(), [app]);
     }
 
     #[test]
@@ -786,11 +817,11 @@ mod tests {
         let old = entry("old.exe", "");
         let new = entry("new.exe", "");
         let monitor = RefreshHarness::new(vec![old.clone()]);
-        assert_eq!(monitor.next_event()["apps"][0]["target"], "old.exe");
+        assert_eq!(monitor.next_apps()[0]["target"], "old.exe");
         *monitor.apps.lock().unwrap() = vec![old, new.clone()];
-        assert_eq!(monitor.next_event()["apps"].as_array().unwrap().len(), 2);
+        assert_eq!(monitor.next_event()["count"].as_u64().unwrap(), 2);
         *monitor.apps.lock().unwrap() = vec![new];
-        assert_eq!(monitor.next_event()["apps"][0]["target"], "new.exe");
+        assert_eq!(monitor.next_apps()[0]["target"], "new.exe");
     }
 
     #[test]
@@ -855,13 +886,13 @@ mod tests {
         monitor.next_event();
         *monitor.apps.lock().unwrap() = vec![entry("installed.exe", "")];
         std::fs::write(root.join("Installed.lnk"), "shortcut").unwrap();
-        assert_eq!(monitor.next_event()["apps"][0]["target"], "installed.exe");
+        assert_eq!(monitor.next_apps()[0]["target"], "installed.exe");
         *monitor.apps.lock().unwrap() = vec![entry("renamed.exe", "")];
         std::fs::rename(root.join("Installed.lnk"), root.join("Renamed.lnk")).unwrap();
-        assert_eq!(monitor.next_event()["apps"][0]["target"], "renamed.exe");
+        assert_eq!(monitor.next_apps()[0]["target"], "renamed.exe");
         monitor.apps.lock().unwrap().clear();
         std::fs::remove_file(root.join("Renamed.lnk")).unwrap();
-        assert!(monitor.next_event()["apps"].as_array().unwrap().is_empty());
+        assert_eq!(monitor.next_event()["count"].as_u64().unwrap(), 0);
     }
 
     #[test]
@@ -873,15 +904,15 @@ mod tests {
         *monitor.apps.lock().unwrap() = vec![entry("first.exe", "")];
         std::fs::create_dir(&root).unwrap();
         std::fs::write(root.join("First.lnk"), "shortcut").unwrap();
-        assert_eq!(monitor.next_event()["apps"][0]["target"], "first.exe");
+        assert_eq!(monitor.next_apps()[0]["target"], "first.exe");
         monitor.apps.lock().unwrap().clear();
         std::fs::remove_file(root.join("First.lnk")).unwrap();
         std::fs::remove_dir(&root).unwrap();
-        assert!(monitor.next_event()["apps"].as_array().unwrap().is_empty());
+        assert!(monitor.next_event()["count"].as_u64().unwrap() == 0);
         *monitor.apps.lock().unwrap() = vec![entry("second.exe", "")];
         std::fs::create_dir(&root).unwrap();
         std::fs::write(root.join("Second.lnk"), "shortcut").unwrap();
-        assert_eq!(monitor.next_event()["apps"][0]["target"], "second.exe");
+        assert_eq!(monitor.next_apps()[0]["target"], "second.exe");
     }
 
     #[test]

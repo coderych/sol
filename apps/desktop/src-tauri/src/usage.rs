@@ -11,19 +11,16 @@ pub const USAGE_IO: &str = "usage_io";
 
 fn record_is_valid(
     record: &UsageRecord,
-    apps: Option<&[crate::apps::AppEntry]>,
+    apps: Option<&crate::search_index::IndexStore>,
     file_roots: &[String],
 ) -> bool {
     match record.kind.as_str() {
-        "app" => apps.is_none_or(|apps| {
-            apps.iter()
-                .any(|app| app.target.eq_ignore_ascii_case(&record.target))
-        }),
+        "app" => apps.is_none_or(|apps| apps.contains_target(&record.target).unwrap_or(true)),
         "file" | "directory" => {
             crate::files::within_roots(file_roots, Path::new(&record.target))
                 && Path::new(&record.target).try_exists().unwrap_or(true)
         }
-        "command" => crate::settings::HOST_COMMANDS.contains(&record.target.as_str()),
+        "command" => crate::settings::is_host_command(&record.target),
         _ => true,
     }
 }
@@ -289,7 +286,7 @@ impl UsageStore {
 
     pub fn prune_invalid(
         &self,
-        apps: Option<&[crate::apps::AppEntry]>,
+        apps: Option<&crate::search_index::IndexStore>,
         file_roots: &[String],
     ) -> HostResult<()> {
         for record in self.list(i64::MAX as usize)? {
@@ -522,7 +519,7 @@ mod tests {
         assert!(remaining.iter().any(|record| record.key == app.key));
         store
             .prune_invalid(
-                Some(&[]),
+                Some(&crate::search_index::IndexStore::default()),
                 &[path.parent().unwrap().to_string_lossy().into_owned()],
             )
             .unwrap();

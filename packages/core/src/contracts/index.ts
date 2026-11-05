@@ -36,6 +36,7 @@ export interface AppEntry {
 
 /** Rust 应用索引快照；扫描在后台线程进行。 */
 export interface AppIndexSnapshot {
+  count: number;
   apps: AppEntry[];
   indexing: boolean;
   revision: number;
@@ -110,6 +111,7 @@ export interface SolSettings {
   blurDelayMs: number;
   autoPasteSeconds: AutoPasteSeconds;
   clearQueryAfterLaunch: boolean;
+  spaceToOpen: boolean;
   clearSearchIdle: ClearSearchIdle;
   returnToSearch: ReturnToSearch;
   showHotkeyHint: boolean;
@@ -226,12 +228,24 @@ export interface InputCapsule {
 
 export type InputKind = "text" | "image" | "files";
 
-/** 命令只声明可接受的输入类型；搜索阶段不执行 handler。 */
+export type CommandMatchRule =
+  | { type: "keyword"; value: string; mode?: "exact" | "prefix" | "fuzzy" | "regexp" }
+  | {
+      type: "text";
+      minLength?: number;
+      maxLength?: number;
+      regexp?: string;
+      regexpFlags?: string;
+      format?: "url" | "path" | "email" | "number";
+    }
+  | { type: "file" | "folder" | "paths" };
+
+/** 显式 matches 只匹配声明的规则；省略时保留名称与输入类型匹配。 */
 export interface CommandDescriptor {
   id: string;
   name: string;
-  keywords: string[];
-  accepts: InputKind[];
+  accepts?: InputKind[];
+  matches?: CommandMatchRule[];
   iconUrl?: string | null;
 }
 
@@ -371,4 +385,4 @@ export interface PerformanceMetrics {
   usageCount: number;
 }
 
-export { HOST_COMMAND_IDS } from "./host-commands";
+export { HOST_COMMAND_IDS, SYSTEM_SETTINGS } from "./host-commands";

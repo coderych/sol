@@ -1,3 +1,7 @@
+import systemSettings from "./system-settings.json";
+
+export const SYSTEM_SETTINGS = systemSettings;
+
 /** M1 宿主可执行命令的稳定标识；与原生白名单共用夹具验证。 */
 export const HOST_COMMAND_IDS: readonly string[] = [
   "sol:show",
@@ -16,5 +20,10 @@ export const HOST_COMMAND_IDS: readonly string[] = [
   "sol:open-url",
   "sol:copy-text",
   "sol:reveal-path",
+  "sol:open-path",
+  "sol:open-file",
+  "sol:open-directory",
+  "sol:copy-path",
   "sol:quit",
+  ...SYSTEM_SETTINGS.map((entry) => entry.id),
 ];

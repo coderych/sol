@@ -27,7 +27,14 @@ const snapshot: ColumnarSearchInput = {
     },
   ],
   files: [{ path: "chrome.txt", name: "chrome.txt", parent: "", isDirectory: false }],
-  commands: [{ id: "sol:chrome", name: "浏览器", keywords: ["chrome"], accepts: [] }],
+  commands: [
+    {
+      id: "sol:chrome",
+      name: "浏览器",
+      matches: [{ type: "keyword", value: "chrome", mode: "fuzzy" }],
+      accepts: [],
+    },
+  ],
   usage: [
     {
       key: "command:sol:chrome",
@@ -41,6 +48,58 @@ const snapshot: ColumnarSearchInput = {
 };
 
 describe("公共 Provider 管线", () => {
+  it.each([
+    { id: "sol:open-url", name: "打开链接", keyword: "open url" },
+    { id: "sol:open-path", name: "打开文件或目录", keyword: "open path" },
+    { id: "sol:open-file", name: "打开文件", keyword: "open file" },
+    { id: "sol:open-directory", name: "打开文件夹", keyword: "open folder" },
+    { id: "sol:reveal-path", name: "显示路径", keyword: "reveal" },
+    { id: "sol:copy-path", name: "复制路径", keyword: "copy path" },
+    { id: "sol:copy-text", name: "复制文本", keyword: "copy" },
+  ])("内容操作 $name 不通过名称或关键词产生候选", ({ id, name, keyword }) => {
+    const command = {
+      id,
+      name,
+      matches: [{ type: "file" as const }],
+    };
+    for (const query of [name, keyword]) {
+      expect(
+        searchColumnar({
+          ...snapshot,
+          query,
+          apps: [],
+          files: [],
+          commands: [command],
+          usage: [],
+        }).results,
+      ).toEqual([]);
+    }
+  });
+
+  it("匹配规则由 matches 声明决定，不对宿主命令 ID 特判", () => {
+    const commands = [
+      {
+        id: "sol:open-url",
+        name: "自定义名称",
+        matches: [{ type: "keyword" as const, value: "custom", mode: "fuzzy" as const }],
+      },
+      {
+        id: "plugin:content",
+        name: "custom",
+        matches: [{ type: "text" as const, format: "url" as const }],
+      },
+    ];
+    const input = { ...snapshot, apps: [], files: [], usage: [], commands };
+    expect(
+      searchColumnar({ ...input, query: "custom" }).results.map((row) => row.commandId),
+    ).toEqual(["sol:open-url"]);
+    expect(
+      searchColumnar({ ...input, query: "https://example.com" }).results.map(
+        (row) => row.commandId,
+      ),
+    ).toEqual(["plugin:content"]);
+  });
+
   it("四个来源产出稳定目标，统一排序且最近使用只参与空查询", () => {
     const providers = createLocalSearchProviders(snapshot);
     expect(providers.map((provider) => provider.id)).toEqual([
@@ -74,6 +133,58 @@ describe("公共 Provider 管线", () => {
     const search = vi.fn(() => []);
     expect(searchProviders(request, [{ id: "commands", search }], 20).requestId).toBe(19);
     expect(search).toHaveBeenCalledWith(request);
+  });
+
+  it("有胶囊时走搜索来源，不调用最近使用来源；清除后恢复", () => {
+    const search = vi.fn(() => []);
+    const recent = vi.fn(() => []);
+    const providers: SearchProvider[] = [
+      { id: "commands", search },
+      { id: "recent", search: recent },
+    ];
+    const request: SearchRequest = {
+      query: "",
+      input: {
+        revision: 1,
+        items: [{ kind: "image", id: "image", path: "C:/image.png", width: 10, height: 10 }],
+      },
+      requestId: 20,
+      signal: new AbortController().signal,
+    };
+    const outcome = searchProviders(request, providers, 20);
+    expect(search).toHaveBeenCalledWith(request);
+    expect(recent).not.toHaveBeenCalled();
+    expect(outcome.recentOnly).toBe(false);
+    expect(outcome.results).toEqual([]);
+
+    const empty = { ...request, input: null };
+    expect(searchProviders(empty, providers, 20).recentOnly).toBe(true);
+    expect(recent).toHaveBeenCalledWith(empty);
+  });
+
+  it.each(["image", "files"] as const)("空查询按 %s 胶囊匹配声明的命令", (kind) => {
+    const command = { id: "process-input", name: "处理内容", accepts: [kind] };
+    const capsule: NonNullable<ColumnarSearchInput["capsule"]> = {
+      revision: 1,
+      items: [
+        kind === "image"
+          ? { kind, id: "image", path: "C:/image.png", width: 10, height: 10 }
+          : { kind, id: "files", paths: ["C:/notes.txt"], tokens: ["path-token"] },
+      ],
+    };
+    const outcome = searchColumnar({
+      ...snapshot,
+      query: "",
+      capsule,
+      commands: [command, ...snapshot.commands],
+      showRecent: true,
+    });
+    expect(outcome.results.map((result) => result.commandId)).toEqual([command.id]);
+    expect(outcome.recentOnly).toBe(false);
+    expect(searchColumnar({ ...snapshot, query: "", capsule }).results).toEqual([]);
+    expect(
+      searchColumnar({ ...snapshot, query: "", capsule: null }).results.map((result) => result.id),
+    ).toEqual(["command:sol:chrome"]);
   });
 
   it("开始前取消不调用来源，扫描中取消丢弃所有部分结果", () => {

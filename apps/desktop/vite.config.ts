@@ -17,7 +17,13 @@ export default defineConfig({
   },
   plugins: lazyPlugins(() => [vue(), tailwindcss()]),
   resolve: {
-    alias: [{ find: "@", replacement: fileURLToPath(new URL("./src", import.meta.url)) }],
+    alias: [
+      { find: "@", replacement: fileURLToPath(new URL("./src", import.meta.url)) },
+      {
+        find: "@sol/core",
+        replacement: fileURLToPath(new URL("../../packages/core/src/index.ts", import.meta.url)),
+      },
+    ],
   },
   server: {
     host: "127.0.0.1",

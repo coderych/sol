@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { createApp, nextTick, type App } from "vue";
-import { DEFAULT_SETTINGS } from "@sol/core";
+import { DEFAULT_SETTINGS, type ClipboardSnapshot } from "@sol/core";
 import SearchPanel from "../../components/SearchPanel.vue";
 
 const mocks = vi.hoisted(() => ({
@@ -10,6 +10,11 @@ const mocks = vi.hoisted(() => ({
   clipboardLatest: vi.fn().mockResolvedValue({ baseline: true }),
   search: vi.fn(),
   list: vi.fn(),
+  candidates: vi.fn(),
+  appRows: [] as any[],
+  fileRows: [] as any[],
+  appRevision: -1,
+  fileRevision: -1,
   files: vi.fn(),
   pins: [] as any[],
   pinSet: vi.fn(),
@@ -41,11 +46,25 @@ vi.mock("@/composables/use-settings", async () => {
 vi.mock("@/lib/host", () => ({
   asHostError: (cause: unknown) => ({ code: "unknown", message: String(cause) }),
   listenHost: async (event: string, handler: (payload: unknown) => void) => {
-    mocks.listeners.set(event, handler);
+    mocks.listeners.set(event, (payload: any) => {
+      if (event === "apps:indexed" && payload.revision >= mocks.appRevision) {
+        mocks.appRows = payload.apps;
+        mocks.appRevision = payload.revision;
+      }
+      handler(payload);
+    });
     return () => mocks.listeners.delete(event);
   },
   host: {
-    appsList: mocks.list,
+    searchCandidates: mocks.candidates,
+    appsList: async () => {
+      const snapshot = await mocks.list();
+      if (snapshot.revision >= mocks.appRevision) {
+        mocks.appRows = snapshot.apps;
+        mocks.appRevision = snapshot.revision;
+      }
+      return { ...snapshot, apps: [] };
+    },
     appsRescan: () => mocks.list(),
     clipboardLatest: mocks.clipboardLatest,
     clipboardRead: mocks.clipboardRead,
@@ -56,7 +75,14 @@ vi.mock("@/lib/host", () => ({
     pinnedSet: mocks.pinSet,
     usageRemove: mocks.removeUsage,
     notifyError: mocks.notify,
-    filesState: mocks.files,
+    filesState: async () => {
+      const snapshot = await mocks.files();
+      if (snapshot.revision >= mocks.fileRevision) {
+        mocks.fileRows = snapshot.files;
+        mocks.fileRevision = snapshot.revision;
+      }
+      return { ...snapshot, files: [] };
+    },
     filesRescan: mocks.files,
     commandsRun: mocks.command,
     windowSetSize: async () => {},
@@ -87,11 +113,12 @@ function setPinnedFixture(_key: string, json: string): void {
 
 let app: App;
 let root: HTMLDivElement;
-async function input(value: string): Promise<void> {
+async function input(value: string, settle = true): Promise<void> {
   const element = root.querySelector("input")!;
   element.value = value;
   element.dispatchEvent(new Event("input", { bubbles: true }));
   await nextTick();
+  await vi.advanceTimersByTimeAsync(settle ? 150 : 0);
 }
 const results = () => root.querySelector<HTMLElement>("#sol-search-results");
 const firstRow = () => root.querySelector<HTMLElement>('[role="option"]');
@@ -129,6 +156,7 @@ it("uses the current work area budget without a minimum height and ignores late 
 
 function indexSnapshot(names: string[], revision: number) {
   return {
+    count: names.length,
     apps: names.map((name) => ({
       id: name,
       name,
@@ -149,6 +177,13 @@ beforeEach(async () => {
   vi.useFakeTimers();
   mocks.clipboardLatest.mockResolvedValue({ baseline: true });
   mocks.search.mockClear();
+  mocks.appRevision = -1;
+  mocks.fileRevision = -1;
+  mocks.appRows = [];
+  mocks.fileRows = [];
+  mocks.candidates
+    .mockReset()
+    .mockImplementation(async () => ({ apps: mocks.appRows, files: mocks.fileRows }));
   mocks.launch.mockClear();
   mocks.hide.mockClear();
   mocks.notify.mockClear();
@@ -206,6 +241,190 @@ afterEach(() => {
 });
 
 describe("搜索快照与输入", () => {
+  it.each(["list", "aggregate"])("%s 模式空格打开选中结果并清空查询", async (displayMode) => {
+    app.unmount();
+    mocks.settings.value.value.displayMode = displayMode;
+    mocks.settings.value.value.spaceToOpen = true;
+    mocks.list.mockResolvedValue(indexSnapshot(["Chrome", "Chrome Canary"], 1));
+    app = createApp(SearchPanel, { active: true });
+    app.mount(root);
+    await vi.advanceTimersByTimeAsync(0);
+    await input("chrome");
+    expect(firstRow()?.textContent).toContain("Chrome");
+    const field = root.querySelector("input")!;
+    field.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: displayMode === "list" ? "ArrowDown" : "ArrowRight",
+        bubbles: true,
+      }),
+    );
+    await nextTick();
+    expect(root.querySelector('[role="option"][aria-selected="true"]')?.textContent).toContain(
+      "Chrome Canary",
+    );
+    const event = new KeyboardEvent("keydown", {
+      key: " ",
+      code: "Space",
+      bubbles: true,
+      cancelable: true,
+    });
+    field.dispatchEvent(event);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(event.defaultPrevented).toBe(true);
+    expect(mocks.launch).toHaveBeenCalledExactlyOnceWith("Chrome Canary");
+    expect(field.value).toBe("");
+    expect(mocks.hide).toHaveBeenCalledOnce();
+  });
+
+  it("空格打开开关立即生效，关闭时保留输入", async () => {
+    app.unmount();
+    app = createApp(SearchPanel, { active: true });
+    app.mount(root);
+    await vi.advanceTimersByTimeAsync(0);
+    await input("chrome");
+    const field = root.querySelector("input")!;
+    const space = () =>
+      new KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true, cancelable: true });
+    const disabled = space();
+    field.dispatchEvent(disabled);
+    expect(disabled.defaultPrevented).toBe(false);
+    expect(mocks.launch).not.toHaveBeenCalled();
+    mocks.settings.value.value.spaceToOpen = true;
+    await nextTick();
+    field.dispatchEvent(space());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.launch).toHaveBeenCalledExactlyOnceWith("Chrome");
+  });
+
+  it("空格打开不影响其他输入框、按钮和 IME 选字", async () => {
+    app.unmount();
+    mocks.settings.value.value.spaceToOpen = true;
+    app = createApp(SearchPanel, { active: true });
+    app.mount(root);
+    await vi.advanceTimersByTimeAsync(0);
+    await input("chrome");
+    const otherInput = document.createElement("input");
+    root.append(otherInput);
+    for (const target of [otherInput, root.querySelector("button")!]) {
+      const event = new KeyboardEvent("keydown", {
+        key: " ",
+        code: "Space",
+        bubbles: true,
+        cancelable: true,
+      });
+      target.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+    }
+    root
+      .querySelector("input")!
+      .dispatchEvent(
+        new KeyboardEvent("keydown", { key: " ", code: "Space", isComposing: true, bubbles: true }),
+      );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.launch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { paths: ["C:/tests/README"], kinds: ["file"], id: "sol:open-file" },
+    { paths: ["C:/tests/folder.with.dot"], kinds: ["folder"], id: "sol:open-directory" },
+    {
+      paths: ["C:/tests/README", "C:/tests/folder.with.dot"],
+      kinds: ["file", "folder"],
+      id: "sol:copy-path",
+    },
+  ])("文件操作 $id 传递整组路径句柄，不依赖查询文本", async ({ paths, kinds, id }) => {
+    app.unmount();
+    const tokens = paths.map((_, index) => `path-${index}`);
+    mocks.clipboardRead.mockResolvedValue({
+      revision: 201,
+      text: null,
+      html: null,
+      files: paths,
+      fileTokens: tokens,
+      fileKinds: kinds,
+      imagePath: null,
+    });
+    app = createApp(SearchPanel, { active: true });
+    app.mount(root);
+    await vi.advanceTimersByTimeAsync(0);
+    root
+      .querySelector("input")!
+      .dispatchEvent(new KeyboardEvent("keydown", { key: "v", ctrlKey: true, bubbles: true }));
+    await vi.advanceTimersByTimeAsync(0);
+    const row = [...root.querySelectorAll<HTMLElement>('[role="option"]')].find(
+      (row) => row.title === id,
+    )!;
+    expect(row).toBeDefined();
+    row.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.command).toHaveBeenCalledWith(id, paths.join("\n"), expect.any(String), tokens);
+    expect(mocks.hide).toHaveBeenCalled();
+  });
+
+  it("搜索系统设置后执行固定命令并隐藏窗口", async () => {
+    app.unmount();
+    vi.stubGlobal("navigator", { userAgent: "Windows NT 10.0" });
+    app = createApp(SearchPanel, { active: true });
+    app.mount(root);
+    await vi.advanceTimersByTimeAsync(0);
+    await input("代理配置");
+    expect(firstRow()?.title).toBe("sol:system:proxy");
+    firstRow()!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.command).toHaveBeenCalledWith("sol:system:proxy", undefined, "代理");
+    expect(mocks.hide).toHaveBeenCalled();
+  });
+
+  it("已固定的系统设置使用当前名称，去掉历史标题前缀", async () => {
+    app.unmount();
+    vi.stubGlobal("navigator", { userAgent: "Windows NT 10.0" });
+    mocks.settings.value.value.displayMode = "aggregate";
+    mocks.pins = [
+      {
+        key: "command:sol:system:proxy",
+        kind: "command",
+        target: "sol:system:proxy",
+        title: "系统设置：代理",
+        args: "",
+      },
+    ];
+    app = createApp(SearchPanel, { active: true });
+    app.mount(root);
+    await vi.advanceTimersByTimeAsync(150);
+    const row = [...root.querySelectorAll<HTMLElement>('[role="option"]')].find((row) =>
+      row.title.includes("sol:system:proxy"),
+    )!;
+    expect(row.textContent).toContain("代理");
+    expect(row.textContent).not.toContain("系统设置：");
+  });
+
+  it("迟到的数据库响应不能覆盖新查询，状态快照不携带全量索引", async () => {
+    let resolveOld!: (value: unknown) => void;
+    mocks.candidates.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveOld = resolve;
+        }),
+    );
+    await input("chrome");
+    await input("calculator", false);
+    resolveOld({ apps: indexSnapshot(["Chrome"], 1).apps, files: [] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(firstRow()).toBeNull();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(firstRow()?.title).toBe("Calculator.exe");
+    expect(callsFor("chrome")).toHaveLength(0);
+    expect(mocks.candidates).toHaveBeenCalledWith("calculator", "calculator", expect.any(Array));
+  });
+
+  it("数据库查询失败保留复制文本，下一次输入重试应用搜索", async () => {
+    mocks.candidates.mockRejectedValueOnce(new Error("database unavailable"));
+    await input("chrome");
+    expect(firstRow()?.title).toBe("sol:copy-text");
+    expect(mocks.notify).toHaveBeenCalledWith(expect.stringContaining("database unavailable"));
+    await input("calculator");
+    expect(firstRow()?.title).toBe("Calculator.exe");
+  });
   it("Provider 和宿主执行保留查询原文的前后空白", async () => {
     const raw = "  user@example.com  ";
     await input(raw);
@@ -241,7 +460,7 @@ describe("搜索快照与输入", () => {
     expect(root.querySelector('section[aria-label="固定"]')).not.toBeNull();
     expect(localStorage.getItem("sol.pinned-results")).toBeNull();
   });
-  it("文件快照迟到时不能覆盖新索引，查询复用完整快照", async () => {
+  it("文件状态迟到时不能覆盖新索引，查询从数据库取候选", async () => {
     let resolve!: (snapshot: unknown) => void;
     mocks.files.mockReturnValueOnce(
       new Promise((done) => {
@@ -280,7 +499,7 @@ describe("搜索快照与输入", () => {
     expect(firstRow()).toBeNull();
   });
 
-  it("首次扫描显示加载，不把加载或失败当作无匹配", async () => {
+  it("首次扫描或索引失败时仍可复制文本", async () => {
     mocks.files.mockResolvedValueOnce({
       files: [],
       roots: [],
@@ -294,13 +513,14 @@ describe("搜索快照与输入", () => {
     mocks.listeners.get("files:indexed")!(undefined);
     await vi.advanceTimersByTimeAsync(0);
     await input("unknown");
-    expect(firstRow()).toBeNull();
+    expect(firstRow()?.title).toBe("sol:copy-text");
     expect(root.textContent).not.toContain("未找到匹配结果");
     mocks.files.mockRejectedValueOnce(new Error("file access failed"));
     mocks.listeners.get("files:indexed")!(undefined);
     await vi.advanceTimersByTimeAsync(0);
     expect(root.textContent).not.toContain("未找到匹配结果");
-    expect(root.textContent).toContain("重试");
+    expect(firstRow()?.title).toBe("sol:copy-text");
+    expect(mocks.notify).toHaveBeenCalledWith(expect.stringContaining("file access failed"));
   });
   it("restores text and a backward selection when the window is shown again", async () => {
     await input("Chrome Canary");
@@ -317,6 +537,94 @@ describe("搜索快照与输入", () => {
       8,
       "backward",
     ]);
+  });
+
+  it("keeps matching results visible while refreshing after the window is shown", async () => {
+    app.unmount();
+    app = createApp(SearchPanel, { active: true });
+    app.mount(root);
+    await vi.advanceTimersByTimeAsync(0);
+    await input("chrome");
+    expect(firstRow()?.title).toBe("Chrome.exe");
+    mocks.listeners.get("window:hidden")!(undefined);
+    mocks.listeners.get("window:shown")!(undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.querySelector("input")!.value).toBe("chrome");
+    expect(firstRow()?.title).toBe("Chrome.exe");
+    await vi.advanceTimersByTimeAsync(300);
+    expect(firstRow()?.title).toBe("Chrome.exe");
+  });
+
+  it.each([
+    { displayMode: "list", clearSearchIdle: "3m" },
+    { displayMode: "aggregate", clearSearchIdle: "3m" },
+    { displayMode: "list", clearSearchIdle: "onShow" },
+    { displayMode: "aggregate", clearSearchIdle: "onShow" },
+    { displayMode: "list", clearSearchIdle: "immediate" },
+    { displayMode: "aggregate", clearSearchIdle: "immediate" },
+  ])(
+    "$displayMode / $clearSearchIdle: 重新打开空查询时保留最近使用节点和高度，响应后更新历史",
+    async ({ displayMode, clearSearchIdle }) => {
+      app.unmount();
+      mocks.settings.value.value.displayMode = displayMode;
+      mocks.settings.value.value.clearSearchIdle = clearSearchIdle;
+      mocks.usageRecords = [
+        {
+          key: "app:chrome.exe\u0000",
+          kind: "app",
+          title: "Chrome",
+          target: "Chrome.exe",
+          useCount: 1,
+          lastUsedAt: 1,
+        },
+      ];
+      app = createApp(SearchPanel, { active: true });
+      app.mount(root);
+      await vi.advanceTimersByTimeAsync(0);
+      const row = firstRow();
+      const height = results()!.style.height;
+      expect(row?.title).toContain("Chrome.exe");
+      let resolve!: (value: unknown) => void;
+      mocks.candidates.mockImplementationOnce(
+        () =>
+          new Promise((done) => {
+            resolve = done;
+          }),
+      );
+      mocks.usageRecords = [
+        {
+          key: "app:calculator.exe\u0000",
+          kind: "app",
+          title: "Calculator",
+          target: "Calculator.exe",
+          useCount: 1,
+          lastUsedAt: 2,
+        },
+      ];
+      mocks.listeners.get("window:hidden")!(undefined);
+      mocks.listeners.get("window:shown")!(undefined);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(firstRow()).toBe(row);
+      expect(results()!.style.height).toBe(height);
+      expect(root.textContent).not.toContain("暂无最近使用");
+      resolve({ apps: mocks.appRows, files: mocks.fileRows });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(firstRow()?.title).toContain("Calculator.exe");
+    },
+  );
+
+  it("clears the query on show when configured", async () => {
+    app.unmount();
+    mocks.settings.value.value.clearSearchIdle = "onShow";
+    app = createApp(SearchPanel, { active: true });
+    app.mount(root);
+    await vi.advanceTimersByTimeAsync(0);
+    await input("chrome");
+    mocks.listeners.get("window:hidden")!(undefined);
+    mocks.listeners.get("window:shown")!(undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.querySelector("input")!.value).toBe("");
+    expect(firstRow()?.title).not.toBe("Chrome.exe");
   });
 
   it("places the caret at the end for new programmatic input without a saved selection", async () => {
@@ -382,7 +690,7 @@ describe("搜索快照与输入", () => {
       root
         .querySelector("input")!
         .dispatchEvent(new KeyboardEvent("keydown", { key: "v", ctrlKey: true, bubbles: true }));
-      await vi.advanceTimersByTimeAsync(120);
+      await vi.advanceTimersByTimeAsync(300);
       expect(mocks.search).toHaveBeenLastCalledWith(
         expect.objectContaining({
           capsule: expect.objectContaining({
@@ -420,18 +728,18 @@ describe("搜索快照与输入", () => {
       root
         .querySelector("input")!
         .dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, ...options }));
-      await vi.advanceTimersByTimeAsync(120);
+      await vi.advanceTimersByTimeAsync(300);
     };
     await press("v", { ctrlKey: true });
     expect(root.querySelector('[title="C:/tests/retained.png"]')).not.toBeNull();
     await input("图片匹配");
-    await vi.advanceTimersByTimeAsync(120);
+    await vi.advanceTimersByTimeAsync(300);
     expect(root.querySelector('[title="C:/tests/retained.png"]')).not.toBeNull();
     await press("Backspace");
     expect(root.querySelector('[title="C:/tests/retained.png"]')).not.toBeNull();
     await press("v", { ctrlKey: true });
     await input("");
-    await vi.advanceTimersByTimeAsync(120);
+    await vi.advanceTimersByTimeAsync(300);
     await press("Backspace", { isComposing: true });
     expect(root.querySelector('[title="C:/tests/retained.png"]')).not.toBeNull();
     await press("Backspace");
@@ -440,10 +748,200 @@ describe("搜索快照与输入", () => {
     expect(root.querySelector('[title="C:/tests/retained.png"]')).not.toBeNull();
   });
 
+  it.each([
+    { mode: "manual", blocked: false },
+    { mode: "automatic", blocked: false },
+    { mode: "manual", blocked: true },
+    { mode: "automatic", blocked: true },
+  ])(
+    "$mode / blocked=$blocked: 链接胶囊立即匹配，打开前去掉首尾空白",
+    async ({ mode, blocked }) => {
+      app.unmount();
+      mocks.settings.value.value.showRecent = false;
+      app = createApp(SearchPanel, { active: true });
+      app.mount(root);
+      await vi.advanceTimersByTimeAsync(0);
+      if (blocked) {
+        await input("chrome");
+        mocks.files.mockRejectedValueOnce(new Error("file index unavailable"));
+        mocks.listeners.get("files:indexed")!(undefined);
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      const url = "  https://example.com/articles/clipboard-search?source=sol  ";
+      const snapshot: ClipboardSnapshot = {
+        revision: 101,
+        capturedAt: Date.now(),
+        baseline: false,
+        text: url,
+        html: null,
+        rtf: null,
+        files: [],
+        fileTokens: [],
+        imagePath: null,
+        imageThumbPath: null,
+        imageWidth: null,
+        imageHeight: null,
+      };
+      mocks.candidates.mockClear();
+      mocks.clipboardRead.mockResolvedValue(snapshot);
+      mocks.clipboardLatest.mockResolvedValue(snapshot);
+      if (mode === "manual") {
+        root
+          .querySelector("input")!
+          .dispatchEvent(new KeyboardEvent("keydown", { key: "v", ctrlKey: true, bubbles: true }));
+      } else {
+        mocks.listeners.get("window:shown")!(undefined);
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      const open = [...root.querySelectorAll<HTMLElement>('[role="option"]')].find(
+        (row) => row.title === "sol:open-url",
+      );
+      expect(open).toBeDefined();
+      expect(mocks.candidates).not.toHaveBeenCalled();
+      expect(mocks.command).not.toHaveBeenCalled();
+      open!.click();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mocks.command).toHaveBeenCalledWith("sol:open-url", url.trim(), expect.any(String));
+    },
+  );
+
+  it.each([
+    { mode: "manual", text: "普通文本" },
+    { mode: "automatic", text: "12345" },
+    { mode: "manual", text: "  第一行\r\n第二行  " },
+    { mode: "manual", text: "  第一行\r\n第二行".repeat(300) + "  " },
+    { mode: "automatic", text: "  第一行\r\n第二行".repeat(300) + "  " },
+    { mode: "manual", text: "https://?" },
+    { mode: "automatic", text: "  https://example.com/保留原文  " },
+  ])("$mode: 粘贴文本后可复制完整原文（$text.length）", async ({ mode, text }) => {
+    app.unmount();
+    app = createApp(SearchPanel, { active: true });
+    app.mount(root);
+    await vi.advanceTimersByTimeAsync(0);
+    const snapshot: ClipboardSnapshot = {
+      revision: 103,
+      capturedAt: Date.now(),
+      baseline: false,
+      text,
+      html: null,
+      rtf: null,
+      files: [],
+      fileTokens: [],
+      imagePath: null,
+      imageThumbPath: null,
+      imageWidth: null,
+      imageHeight: null,
+    };
+    mocks.clipboardRead.mockResolvedValue(snapshot);
+    mocks.clipboardLatest.mockResolvedValue(snapshot);
+    if (mode === "manual") {
+      root
+        .querySelector("input")!
+        .dispatchEvent(new KeyboardEvent("keydown", { key: "v", ctrlKey: true, bubbles: true }));
+    } else {
+      mocks.listeners.get("window:shown")!(undefined);
+    }
+    await vi.advanceTimersByTimeAsync(300);
+    const rows = [...root.querySelectorAll<HTMLElement>('[role="option"]')];
+    const copy = rows.find((row) => row.title === "sol:copy-text");
+    expect(copy).toBeDefined();
+    if (text === "https://?") {
+      expect(rows.some((row) => row.title === "sol:open-url")).toBe(false);
+    }
+    copy!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.command).toHaveBeenCalledWith("sol:copy-text", text, expect.any(String));
+  });
+
+  it.each([
+    { mode: "manual", displayMode: "list" },
+    { mode: "automatic", displayMode: "list" },
+    { mode: "manual", displayMode: "aggregate" },
+    { mode: "automatic", displayMode: "aggregate" },
+  ])(
+    "$mode / $displayMode: 图片胶囊无匹配时为空，清除后恢复历史和固定项",
+    async ({ mode, displayMode }) => {
+      app.unmount();
+      mocks.settings.value.value.displayMode = displayMode;
+      mocks.usageRecords.push({
+        key: "app:chrome.exe\u0000",
+        kind: "app",
+        title: "Chrome",
+        target: "Chrome.exe",
+        useCount: 1,
+        lastUsedAt: 1,
+      });
+      mocks.pins.push({
+        key: "command:sol:settings",
+        kind: "command",
+        title: "设置",
+        target: "sol:settings",
+        args: "",
+      });
+      mocks.files.mockResolvedValue({
+        files: [],
+        roots: [],
+        count: 0,
+        revision: 1,
+        indexing: true,
+        scannedAt: null,
+        error: null,
+        truncated: false,
+      });
+      app = createApp(SearchPanel, { active: true });
+      app.mount(root);
+      await vi.advanceTimersByTimeAsync(0);
+      const snapshot: ClipboardSnapshot = {
+        revision: 102,
+        capturedAt: Date.now(),
+        baseline: false,
+        text: null,
+        html: null,
+        rtf: null,
+        files: [],
+        fileTokens: [],
+        imagePath: "C:/tests/pasted-image.png",
+        imageThumbPath: null,
+        imageWidth: 320,
+        imageHeight: 240,
+      };
+      mocks.search.mockClear();
+      mocks.clipboardRead.mockResolvedValue(snapshot);
+      mocks.clipboardLatest.mockResolvedValue(snapshot);
+      if (mode === "manual") {
+        root
+          .querySelector("input")!
+          .dispatchEvent(new KeyboardEvent("keydown", { key: "v", ctrlKey: true, bubbles: true }));
+      } else {
+        mocks.listeners.get("window:shown")!(undefined);
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mocks.search).toHaveBeenCalledWith(
+        expect.objectContaining({
+          capsule: expect.objectContaining({
+            items: [expect.objectContaining({ kind: "image", path: snapshot.imagePath })],
+          }),
+        }),
+      );
+      expect(root.textContent).not.toContain("搜索中");
+      expect(root.textContent).toContain("没有可处理此内容的命令");
+      expect(firstRow()).toBeNull();
+      expect(root.querySelector('section[aria-label="固定"]')).toBeNull();
+      root
+        .querySelector("input")!
+        .dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(firstRow()?.textContent).toContain("Chrome");
+      expect(root.querySelector('section[aria-label="固定"]') !== null).toBe(
+        displayMode === "aggregate",
+      );
+    },
+  );
+
   it("sends launch errors to system notifications without an inline error strip", async () => {
     mocks.launch.mockRejectedValueOnce(new Error("launch unavailable"));
     await input("chrome");
-    await vi.advanceTimersByTimeAsync(120);
+    await vi.advanceTimersByTimeAsync(300);
     firstRow()!.click();
     await vi.advanceTimersByTimeAsync(0);
     expect(mocks.notify).toHaveBeenCalledWith(expect.stringContaining("launch unavailable"));
@@ -452,7 +950,7 @@ describe("搜索快照与输入", () => {
 
   it("provides the usage deletion menu for list results too", async () => {
     await input("chrome");
-    await vi.advanceTimersByTimeAsync(120);
+    await vi.advanceTimersByTimeAsync(300);
     firstRow()!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
     await nextTick();
     expect(
@@ -500,23 +998,23 @@ describe("搜索快照与输入", () => {
       expect(mocks.removeUsage).toHaveBeenLastCalledWith("app:chrome.exe\u0000");
       expect(firstRow()).toBeNull();
       await input("chrome");
-      await vi.advanceTimersByTimeAsync(120);
+      await vi.advanceTimersByTimeAsync(300);
       expect(firstRow()!.textContent).toContain("Chrome");
     },
   );
 
   it("automatically updates results for the current query after installs and uninstalls", async () => {
     await input("c");
-    await vi.advanceTimersByTimeAsync(120);
+    await vi.advanceTimersByTimeAsync(300);
     mocks.listeners.get("apps:indexed")!(indexSnapshot(["Calculator", "CoolApp"], 2));
-    await vi.advanceTimersByTimeAsync(120);
+    await vi.advanceTimersByTimeAsync(300);
     const titles = () =>
       [...root.querySelectorAll<HTMLElement>('[role="option"]')].map((row) => row.title);
     expect(titles()).toContain("CoolApp.exe");
     expect(titles()).not.toContain("Chrome.exe");
     expect(root.querySelector("input")!.value).toBe("c");
     mocks.listeners.get("apps:indexed")!(indexSnapshot(["Chrome"], 1));
-    await vi.advanceTimersByTimeAsync(120);
+    await vi.advanceTimersByTimeAsync(300);
     expect(titles()).toContain("CoolApp.exe");
     expect(titles()).not.toContain("Chrome.exe");
   });
@@ -537,48 +1035,69 @@ describe("搜索快照与输入", () => {
     resolve(indexSnapshot(["OldApp"], 2));
     await vi.advanceTimersByTimeAsync(0);
     await input("new");
-    await vi.advanceTimersByTimeAsync(120);
+    await vi.advanceTimersByTimeAsync(300);
     expect(firstRow()?.title).toBe("NewApp.exe");
   });
 
-  it("查询在下一次渲染完成，不等待定时器或发起 IPC", async () => {
-    const calls = mocks.files.mock.calls.length;
-    await input("ch");
-    expect(callsFor("ch")).toHaveLength(1);
-    expect(firstRow()?.title).toContain("Chrome.exe");
-    await input("cal");
+  it("防抖期间保留上次结果，禁止执行旧结果，停输后再切换", async () => {
+    await input("chrome");
+    mocks.candidates.mockClear();
+    await input("calculator", false);
+    await vi.advanceTimersByTimeAsync(149);
+    expect(firstRow()?.title).toBe("Chrome.exe");
+    expect(root.textContent).not.toContain("正在搜索");
+    expect(mocks.candidates).not.toHaveBeenCalled();
+    firstRow()!.click();
+    await nextTick();
+    expect(mocks.launch).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
     expect(firstRow()?.title).toBe("Calculator.exe");
-    expect(mocks.files).toHaveBeenCalledTimes(calls);
+    expect(mocks.candidates).toHaveBeenCalledTimes(1);
   });
 
-  it("加载失败移除旧结果并禁止执行，恢复后重新查询", async () => {
+  it("连续输入只在停顿 150ms 后查询一次数据库", async () => {
+    mocks.candidates.mockClear();
+    await input("c", false);
+    await vi.advanceTimersByTimeAsync(60);
+    await input("ch", false);
+    await vi.advanceTimersByTimeAsync(60);
+    await input("chrome", false);
+    await vi.advanceTimersByTimeAsync(149);
+    expect(mocks.candidates).not.toHaveBeenCalled();
+    expect(firstRow()).toBeNull();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mocks.candidates).toHaveBeenCalledExactlyOnceWith("chrome", "chrome", expect.any(Array));
+    expect(firstRow()?.title).toBe("Chrome.exe");
+  });
+
+  it("加载失败移除旧应用但保留复制文本，恢复后重新查询", async () => {
     await input("chrome");
     expect(firstRow()?.title).toBe("Chrome.exe");
     mocks.files.mockRejectedValueOnce(new Error("scan failed"));
     mocks.listeners.get("files:indexed")!(undefined);
     await vi.advanceTimersByTimeAsync(0);
-    expect(firstRow()).toBeNull();
+    expect(firstRow()?.title).toBe("sol:copy-text");
     root
       .querySelector("input")!
       .dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     await nextTick();
     expect(mocks.launch).not.toHaveBeenCalled();
     mocks.listeners.get("files:indexed")!(undefined);
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(300);
     expect(firstRow()?.title).toBe("Chrome.exe");
   });
 
   it("clears immediately, cancels a pending search and keeps list mode collapsed", async () => {
     await input("c");
-    await vi.advanceTimersByTimeAsync(120);
+    await vi.advanceTimersByTimeAsync(300);
     await vi.advanceTimersByTimeAsync(0);
     mocks.settings.value.value.showRecent = false;
-    await input("chrome");
+    await input("chrome", false);
     await input("");
     expect(results()).toBeNull();
-    await vi.advanceTimersByTimeAsync(120);
+    await vi.advanceTimersByTimeAsync(300);
     expect(results()).toBeNull();
-    expect(callsFor("chrome").length).toBeGreaterThan(0);
+    expect(callsFor("chrome")).toHaveLength(0);
   });
 
   it("types into search when focus is outside the input", async () => {
@@ -587,7 +1106,7 @@ describe("搜索快照与输入", () => {
     app.mount(root);
     await vi.advanceTimersByTimeAsync(0);
     await input("c");
-    await vi.advanceTimersByTimeAsync(120);
+    await vi.advanceTimersByTimeAsync(300);
     await vi.advanceTimersByTimeAsync(0);
     const row = firstRow()!;
     row.dispatchEvent(new KeyboardEvent("keydown", { key: "x", bubbles: true }));
@@ -635,7 +1154,7 @@ describe("搜索快照与输入", () => {
         expect(root.textContent).not.toContain("Pinned Command");
       }
       await input("切换展示");
-      await vi.advanceTimersByTimeAsync(120);
+      await vi.advanceTimersByTimeAsync(300);
       expect(root.querySelector('section[aria-label="固定"]')).toBeNull();
       if (displayMode === "aggregate") {
         expect(root.querySelector('section[aria-label="最佳匹配"]')).not.toBeNull();
@@ -688,7 +1207,7 @@ describe("搜索快照与输入", () => {
     const updated = indexSnapshot(["Chrome"], 2);
     updated.apps[0]!.id = "fresh-index-id";
     mocks.listeners.get("apps:indexed")!(updated);
-    await vi.advanceTimersByTimeAsync(120);
+    await vi.advanceTimersByTimeAsync(300);
     expect(pinnedIcon()?.getAttribute("data-app-id")).toBe("fresh-index-id");
   });
 
@@ -781,12 +1300,13 @@ describe("搜索快照与输入", () => {
     app.mount(root);
     await vi.advanceTimersByTimeAsync(0);
     await input("chrome");
-    await vi.advanceTimersByTimeAsync(120);
+    await vi.advanceTimersByTimeAsync(300);
     expect(root.querySelector('section[aria-label="最佳匹配"]')).not.toBeNull();
     expect(root.querySelector('section[aria-label="固定"]')).toBeNull();
     const cards = [...root.querySelectorAll<HTMLElement>('[role="option"]')];
-    expect(cards).toHaveLength(2);
-    expect(new Set(cards.map((card) => card.id)).size).toBe(2);
+    expect(cards).toHaveLength(3);
+    expect(new Set(cards.map((card) => card.id)).size).toBe(3);
+    expect(cards[2]?.textContent).toContain("复制文本");
     root
       .querySelector("input")!
       .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
@@ -839,9 +1359,10 @@ describe("搜索快照与输入", () => {
     expect(firstRow()?.title).toContain("Chrome.exe");
 
     await input("zzzz");
-    await vi.advanceTimersByTimeAsync(120);
+    await vi.advanceTimersByTimeAsync(300);
     await nextTick();
-    expect(root.textContent).toContain("未找到匹配结果");
+    expect(firstRow()?.textContent).toContain("复制文本");
+    expect(root.querySelector('section[aria-label="最佳匹配"]')).toBeNull();
 
     await input("");
     await vi.advanceTimersByTimeAsync(0);

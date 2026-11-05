@@ -174,10 +174,9 @@ describe("resolveTabCompletion", () => {
     const matched = {
       id: "sol:ip",
       name: "识别 IP 地址",
-      keywords: [],
       accepts: ["text" as const],
     };
-    const rejected = { ...matched, id: "sol:order", name: "识别订单号" };
+    const rejected = { ...matched, id: "sol:order", name: "识别订单号", accepts: [] };
     const result = searchColumnar(
       baseInput({
         query: "",
@@ -207,7 +206,17 @@ it("高亮保留胜出关键词原文，拼音和路径不伪造名称命中", (
     now: 1000,
     apps: [],
     files: [],
-    commands: [{ id: "sol:config", name: "配置目录", keywords: ["Ｃｈｒｏｍｅ"], accepts: [] }],
+    commands: [
+      {
+        id: "sol:config",
+        name: "配置目录",
+        matches: [
+          { type: "keyword" as const, value: "配置目录", mode: "fuzzy" as const },
+          { type: "keyword" as const, value: "Ｃｈｒｏｍｅ", mode: "fuzzy" as const },
+        ],
+        accepts: [],
+      },
+    ],
     usage: [],
     capsule: null,
     limit: 20,
@@ -247,7 +256,7 @@ it("最近使用解析完整启动参数，并采用当前宿主命令名称", (
     now: 1000,
     apps,
     files: [],
-    commands: [{ id: "sol:about", name: "关于 Sol", keywords: [], accepts: [] }],
+    commands: [{ id: "sol:about", name: "关于 Sol", accepts: [] }],
     usage,
     capsule: null,
     limit: 20,

@@ -30,6 +30,23 @@ fn launcher_layer_is_opt_in_and_blur_hiding_is_independent() {
     assert_eq!(blur_delay("never", 200), None);
 }
 
+#[test]
+fn focus_loss_does_not_wait_for_the_settings_lock() {
+    let app = test_app();
+    let settings = app.state::<AppState>();
+    let guard = settings.settings.lock().unwrap();
+    let window = app.get_window(MAIN_LABEL).unwrap();
+    let (done, completed) = std::sync::mpsc::channel();
+    let callback = std::thread::spawn(move || {
+        handle_window_event(&window, &WindowEvent::Focused(false));
+        done.send(()).unwrap();
+    });
+    let returned = completed.recv_timeout(Duration::from_millis(200)).is_ok();
+    drop(guard);
+    callback.join().unwrap();
+    assert!(returned, "失焦回调不能等待后台持有的设置锁");
+}
+
 fn test_app_with_settings(precreate: bool) -> tauri::App<MockRuntime> {
     let settings = crate::settings::SettingsState {
         value: Default::default(),

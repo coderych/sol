@@ -121,20 +121,24 @@
 
 ### 2.1 匹配规则
 
-插件名和指令名参与常规名称搜索，额外触发规则统一放在 `matches`。各规则以 OR 关系生成候选，同一 commandId 去重，多个输入项在一条内容规则内必须全部满足约束。
+`CommandDescriptor.matches` 定义宿主内置命令与插件指令的声明式匹配规则。省略时按名称检索，宿主命令声明 `accepts` 时同时校验输入类型；显式声明时只按数组中的规则匹配，空数组不产生搜索候选。规则之间为 OR 关系，同一 commandId 只保留最高分。
 
-| 规则      | 字段与含义                                                                                     |
-| --------- | ---------------------------------------------------------------------------------------------- |
-| `keyword` | `value` 为匹配词；`mode` 为 exact、prefix、fuzzy、regexp，默认 exact；fuzzy 支持中文拼音首字母 |
-| `text`    | 可选 minLength、maxLength、regexp；format=ip 使用真实 IPv4/IPv6 解析                           |
-| `image`   | 可选 mimeTypes、minWidth、maxWidth、minHeight、maxHeight                                       |
-| `file`    | 可选 extensions、minCount、maxCount；扩展名不含点，大小写不敏感                                |
-| `folder`  | 可选 minCount、maxCount，按文件系统事实识别目录                                                |
-| `paths`   | 混合路径输入，itemTypes 为 file/folder 数组，可限定 minCount、maxCount；每项均须满足           |
+内容操作按输入声明规则：打开链接使用 `matches: [{ type: "text", format: "url" }]`，打开文件使用 `matches: [{ type: "file" }]`，打开文件夹使用 `matches: [{ type: "folder" }]`。一条规则中的格式、长度与正则约束必须全部满足。
 
-正则使用 Rust regex 的安全子集，注册时由宿主校验，core 在索引加载时预编译，限制表达式和匹配输入预算。明确关键词优先于受限内容规则，受限规则优先于通用文本规则；规则基础分、字段权重与层级见 [02 搜索权重](./02-技术架构设计.md#32-匹配矩阵)。不执行插件 JavaScript 来匹配。
+名称与触发词通过 `{ type: "keyword", value, mode }` 声明。内置普通命令的名称与触发词使用 `fuzzy` 规则，评分与高亮按名称、关键词字段计算。显式声明 `matches` 时，名称须作为关键词规则列入数组才能参与检索，Tab 补全使用关键词规则的 `value`；省略 `matches` 时补全名称。纯内容规则只按输入内容匹配。
 
-胶囊变化立即安排搜索。有胶囊时内容规则匹配胶囊，否则 text 匹配完整 query。可解码单图片文件转换为图片输入；混合路径保持逐项类型，解码失败保留文件输入。图片校验实际 MIME 与尺寸。
+| 规则      | 字段与含义                                                                                                              |
+| --------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `keyword` | `value` 为匹配词；`mode` 默认 exact，prefix 要求完整 query 以 value 开头，fuzzy 支持模糊与拼音匹配，regexp 使用安全正则 |
+| `text`    | 可选 minLength、maxLength、regexp、regexpFlags；format 支持 url、path、email、number、ip，ip 使用真实 IPv4/IPv6 解析    |
+| `image`   | 可选 mimeTypes、minWidth、maxWidth、minHeight、maxHeight                                                                |
+| `file`    | 可选 extensions、minCount、maxCount；扩展名不含点，大小写不敏感                                                         |
+| `folder`  | 可选 minCount、maxCount，按文件系统事实识别目录                                                                         |
+| `paths`   | 混合路径输入，itemTypes 为 file/folder 数组，可限定 minCount、maxCount；每项均须满足                                    |
+
+正则使用 Rust regex 的安全子集，注册时由宿主校验语法与表达式长度，core 在索引加载时预编译。正则匹配输入上限为 2048 字符，超限跳过正则判定，原文保持完整；通用文本匹配与 URL 解析使用完整内容。明确关键词优先于受限内容规则，受限规则优先于通用文本规则；规则基础分、字段权重与层级见 [02 搜索权重](./02-技术架构设计.md#32-匹配矩阵)。匹配阶段只解释声明式规则。
+
+胶囊变化触发候选更新。text 优先匹配文本胶囊，无文本胶囊时匹配完整 query；file、folder 与 paths 匹配文件胶囊，纯图片只参与图片规则。可解码单图片文件转换为图片输入；混合路径保持逐项类型，解码失败保留文件输入。图片校验实际 MIME 与尺寸。
 
 query/input 保留完整原文，不裁去触发词、空白或捕获组。规范化副本仅用于匹配，最终参数由指令自行解析。确认前不启动 script、不执行 handler 或业务网络请求；无结果时 Enter 不执行过期候选。
 

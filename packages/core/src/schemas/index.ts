@@ -23,6 +23,7 @@ export const DEFAULT_SETTINGS: SolSettings = {
   blurDelayMs: 200,
   autoPasteSeconds: 3,
   clearQueryAfterLaunch: true,
+  spaceToOpen: false,
   clearSearchIdle: "3m",
   returnToSearch: "3m",
   showHotkeyHint: false,
@@ -115,6 +116,7 @@ export const SETTINGS_SCHEMA = {
     "blurDelayMs",
     "autoPasteSeconds",
     "clearQueryAfterLaunch",
+    "spaceToOpen",
     "clearSearchIdle",
     "returnToSearch",
     "showHotkeyHint",
@@ -157,6 +159,7 @@ export const SETTINGS_SCHEMA = {
       type: "boolean",
       default: DEFAULT_SETTINGS.clearQueryAfterLaunch,
     },
+    spaceToOpen: { type: "boolean", default: DEFAULT_SETTINGS.spaceToOpen },
     clearSearchIdle: {
       type: "string",
       enum: CLEAR_SEARCH_IDLE,
@@ -456,6 +459,12 @@ export function validateSettings(value: unknown): SettingsValidation {
       value.clearQueryAfterLaunch,
       "clearQueryAfterLaunch",
       DEFAULT_SETTINGS.clearQueryAfterLaunch,
+      issues,
+    ),
+    spaceToOpen: readBoolean(
+      value.spaceToOpen,
+      "spaceToOpen",
+      DEFAULT_SETTINGS.spaceToOpen,
       issues,
     ),
     autoPasteSeconds: readChoice(

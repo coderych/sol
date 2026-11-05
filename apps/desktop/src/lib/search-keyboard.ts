@@ -27,6 +27,7 @@ export function resolveSearchKey(
   event: SearchKeyEventLike,
   composing: boolean,
   query = "",
+  spaceToOpen = false,
 ): SearchKeyAction {
   if (event.isComposing === true || composing || event.keyCode === 229) {
     return { type: "ignore" };
@@ -56,6 +57,16 @@ export function resolveSearchKey(
     return { type: "quick", index: Number(event.code.slice(5)) - 1 };
   }
   if (event.key === "Enter") {
+    return { type: "execute" };
+  }
+  if (
+    spaceToOpen &&
+    event.key === " " &&
+    !event.altKey &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.shiftKey
+  ) {
     return { type: "execute" };
   }
   return { type: "none" };

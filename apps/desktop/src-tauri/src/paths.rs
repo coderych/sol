@@ -4,6 +4,11 @@ use tauri::Manager;
 
 /// 宿主数据统一收拢到用户目录下的 .sol，便于备份与排查。
 pub fn root() -> PathBuf {
+    // 原生 e2e 使用独立数据目录；发布构建仍固定使用用户的 .sol。
+    #[cfg(debug_assertions)]
+    if let Some(path) = std::env::var_os("SOL_E2E_DATA_DIR") {
+        return PathBuf::from(path);
+    }
     dirs::home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join(".sol")

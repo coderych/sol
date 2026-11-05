@@ -1,0 +1,371 @@
+[
+  {
+    "id": "sol:system:proxy",
+    "name": {
+      "zh-CN": "代理",
+      "en-US": "Proxy"
+    },
+    "keywords": ["代理配置", "系统代理", "代理服务器", "proxy settings"],
+    "uri": "ms-settings:network-proxy"
+  },
+  {
+    "id": "sol:system:background",
+    "name": {
+      "zh-CN": "背景",
+      "en-US": "Background"
+    },
+    "keywords": ["桌面背景", "壁纸", "wallpaper", "desktop background"],
+    "uri": "ms-settings:personalization-background"
+  },
+  {
+    "id": "sol:system:colors",
+    "name": {
+      "zh-CN": "颜色",
+      "en-US": "Colors"
+    },
+    "keywords": ["主题色", "强调色", "深色模式", "color", "accent color", "dark mode"],
+    "uri": "ms-settings:personalization-colors"
+  },
+  {
+    "id": "sol:system:themes",
+    "name": {
+      "zh-CN": "主题",
+      "en-US": "Themes"
+    },
+    "keywords": ["系统主题", "Windows 主题", "theme"],
+    "uri": "ms-settings:themes"
+  },
+  {
+    "id": "sol:system:lock-screen",
+    "name": {
+      "zh-CN": "锁屏",
+      "en-US": "Lock screen"
+    },
+    "keywords": ["锁屏背景", "锁定屏幕", "lock screen"],
+    "uri": "ms-settings:lockscreen"
+  },
+  {
+    "id": "sol:system:taskbar",
+    "name": {
+      "zh-CN": "任务栏",
+      "en-US": "Taskbar"
+    },
+    "keywords": ["任务栏设置", "taskbar settings"],
+    "uri": "ms-settings:taskbar"
+  },
+  {
+    "id": "sol:system:start",
+    "name": {
+      "zh-CN": "开始菜单",
+      "en-US": "Start menu"
+    },
+    "keywords": ["开始设置", "start settings"],
+    "uri": "ms-settings:personalization-start"
+  },
+  {
+    "id": "sol:system:display",
+    "name": {
+      "zh-CN": "显示",
+      "en-US": "Display"
+    },
+    "keywords": [
+      "显示器",
+      "屏幕分辨率",
+      "缩放",
+      "亮度",
+      "多显示器",
+      "resolution",
+      "scaling",
+      "brightness"
+    ],
+    "uri": "ms-settings:display"
+  },
+  {
+    "id": "sol:system:night-light",
+    "name": {
+      "zh-CN": "夜间模式",
+      "en-US": "Night light"
+    },
+    "keywords": ["护眼", "蓝光", "night light"],
+    "uri": "ms-settings:nightlight"
+  },
+  {
+    "id": "sol:system:sound",
+    "name": {
+      "zh-CN": "声音",
+      "en-US": "Sound"
+    },
+    "keywords": ["音量", "音频", "扬声器", "麦克风", "volume", "audio", "speaker", "microphone"],
+    "uri": "ms-settings:sound"
+  },
+  {
+    "id": "sol:system:notifications",
+    "name": {
+      "zh-CN": "通知",
+      "en-US": "Notifications"
+    },
+    "keywords": ["系统通知", "通知设置", "notification settings"],
+    "uri": "ms-settings:notifications"
+  },
+  {
+    "id": "sol:system:power",
+    "name": {
+      "zh-CN": "电源与电池",
+      "en-US": "Power & battery"
+    },
+    "keywords": ["睡眠", "电池", "电源", "节能", "power", "battery", "sleep"],
+    "uri": "ms-settings:powersleep"
+  },
+  {
+    "id": "sol:system:storage",
+    "name": {
+      "zh-CN": "存储",
+      "en-US": "Storage"
+    },
+    "keywords": ["磁盘空间", "存储空间", "存储感知", "disk space", "storage sense"],
+    "uri": "ms-settings:storagesense"
+  },
+  {
+    "id": "sol:system:about",
+    "name": {
+      "zh-CN": "系统信息",
+      "en-US": "System information"
+    },
+    "keywords": ["系统版本", "设备规格", "关于电脑", "system info", "device specifications"],
+    "uri": "ms-settings:about"
+  },
+  {
+    "id": "sol:system:bluetooth",
+    "name": {
+      "zh-CN": "蓝牙和设备",
+      "en-US": "Bluetooth & devices"
+    },
+    "keywords": ["蓝牙", "蓝牙设备", "bluetooth devices"],
+    "uri": "ms-settings:bluetooth"
+  },
+  {
+    "id": "sol:system:printers",
+    "name": {
+      "zh-CN": "打印机和扫描仪",
+      "en-US": "Printers & scanners"
+    },
+    "keywords": ["打印机", "扫描仪", "printer", "scanner"],
+    "uri": "ms-settings:printers"
+  },
+  {
+    "id": "sol:system:mouse",
+    "name": {
+      "zh-CN": "鼠标",
+      "en-US": "Mouse"
+    },
+    "keywords": ["鼠标指针", "鼠标速度", "mouse pointer", "mouse speed"],
+    "uri": "ms-settings:mousetouchpad"
+  },
+  {
+    "id": "sol:system:touchpad",
+    "name": {
+      "zh-CN": "触摸板",
+      "en-US": "Touchpad"
+    },
+    "keywords": ["触控板", "手势", "touchpad gestures"],
+    "uri": "ms-settings:devices-touchpad"
+  },
+  {
+    "id": "sol:system:network",
+    "name": {
+      "zh-CN": "网络和 Internet",
+      "en-US": "Network & Internet"
+    },
+    "keywords": ["网络设置", "网络状态", "network settings", "internet"],
+    "uri": "ms-settings:network-status"
+  },
+  {
+    "id": "sol:system:wifi",
+    "name": {
+      "zh-CN": "WLAN",
+      "en-US": "Wi-Fi"
+    },
+    "keywords": ["无线网络", "WiFi", "无线网", "wifi settings"],
+    "uri": "ms-settings:network-wifi"
+  },
+  {
+    "id": "sol:system:ethernet",
+    "name": {
+      "zh-CN": "以太网",
+      "en-US": "Ethernet"
+    },
+    "keywords": ["有线网络", "网卡", "wired network"],
+    "uri": "ms-settings:network-ethernet"
+  },
+  {
+    "id": "sol:system:vpn",
+    "name": {
+      "zh-CN": "VPN",
+      "en-US": "VPN"
+    },
+    "keywords": ["虚拟专用网络", "vpn settings"],
+    "uri": "ms-settings:network-vpn"
+  },
+  {
+    "id": "sol:system:hotspot",
+    "name": {
+      "zh-CN": "移动热点",
+      "en-US": "Mobile hotspot"
+    },
+    "keywords": ["网络共享", "热点", "hotspot", "tethering"],
+    "uri": "ms-settings:network-mobilehotspot"
+  },
+  {
+    "id": "sol:system:airplane",
+    "name": {
+      "zh-CN": "飞行模式",
+      "en-US": "Airplane mode"
+    },
+    "keywords": ["飞行模式设置", "airplane mode"],
+    "uri": "ms-settings:network-airplanemode"
+  },
+  {
+    "id": "sol:system:apps",
+    "name": {
+      "zh-CN": "已安装的应用",
+      "en-US": "Installed apps"
+    },
+    "keywords": ["应用卸载", "卸载软件", "应用和功能", "installed apps", "uninstall"],
+    "uri": "ms-settings:appsfeatures"
+  },
+  {
+    "id": "sol:system:default-apps",
+    "name": {
+      "zh-CN": "默认应用",
+      "en-US": "Default apps"
+    },
+    "keywords": ["默认浏览器", "文件关联", "default browser", "file associations"],
+    "uri": "ms-settings:defaultapps"
+  },
+  {
+    "id": "sol:system:startup",
+    "name": {
+      "zh-CN": "启动应用",
+      "en-US": "Startup apps"
+    },
+    "keywords": ["开机启动", "启动项", "自启动", "startup apps"],
+    "uri": "ms-settings:startupapps"
+  },
+  {
+    "id": "sol:system:accounts",
+    "name": {
+      "zh-CN": "账户信息",
+      "en-US": "Account info"
+    },
+    "keywords": ["账户", "用户信息", "account", "user info"],
+    "uri": "ms-settings:yourinfo"
+  },
+  {
+    "id": "sol:system:sign-in",
+    "name": {
+      "zh-CN": "登录选项",
+      "en-US": "Sign-in options"
+    },
+    "keywords": ["密码", "PIN", "Windows Hello", "password", "sign in"],
+    "uri": "ms-settings:signinoptions"
+  },
+  {
+    "id": "sol:system:date-time",
+    "name": {
+      "zh-CN": "日期和时间",
+      "en-US": "Date & time"
+    },
+    "keywords": ["时间", "时区", "日期", "time zone", "date time"],
+    "uri": "ms-settings:dateandtime"
+  },
+  {
+    "id": "sol:system:language",
+    "name": {
+      "zh-CN": "语言和区域",
+      "en-US": "Language & region"
+    },
+    "keywords": ["语言", "区域", "输入法", "language", "region", "keyboard language"],
+    "uri": "ms-settings:regionlanguage"
+  },
+  {
+    "id": "sol:system:keyboard",
+    "name": {
+      "zh-CN": "键盘",
+      "en-US": "Keyboard"
+    },
+    "keywords": ["粘滞键", "筛选键", "屏幕键盘", "sticky keys", "on screen keyboard"],
+    "uri": "ms-settings:easeofaccess-keyboard"
+  },
+  {
+    "id": "sol:system:accessibility",
+    "name": {
+      "zh-CN": "辅助功能",
+      "en-US": "Accessibility"
+    },
+    "keywords": ["无障碍", "轻松使用", "accessibility settings"],
+    "uri": "ms-settings:easeofaccess"
+  },
+  {
+    "id": "sol:system:privacy",
+    "name": {
+      "zh-CN": "隐私",
+      "en-US": "Privacy"
+    },
+    "keywords": ["隐私设置", "权限", "privacy settings", "permissions"],
+    "uri": "ms-settings:privacy"
+  },
+  {
+    "id": "sol:system:camera",
+    "name": {
+      "zh-CN": "相机权限",
+      "en-US": "Camera permissions"
+    },
+    "keywords": ["摄像头权限", "相机隐私", "camera privacy", "webcam"],
+    "uri": "ms-settings:privacy-webcam"
+  },
+  {
+    "id": "sol:system:microphone",
+    "name": {
+      "zh-CN": "麦克风权限",
+      "en-US": "Microphone permissions"
+    },
+    "keywords": ["麦克风隐私", "录音权限", "microphone privacy"],
+    "uri": "ms-settings:privacy-microphone"
+  },
+  {
+    "id": "sol:system:update",
+    "name": {
+      "zh-CN": "Windows 更新",
+      "en-US": "Windows Update"
+    },
+    "keywords": ["更新", "系统更新", "检查更新", "update", "check for updates"],
+    "uri": "ms-settings:windowsupdate"
+  },
+  {
+    "id": "sol:system:security",
+    "name": {
+      "zh-CN": "Windows 安全中心",
+      "en-US": "Windows Security"
+    },
+    "keywords": ["安全", "防病毒", "病毒防护", "security", "antivirus"],
+    "uri": "ms-settings:windowsdefender"
+  },
+  {
+    "id": "sol:system:recovery",
+    "name": {
+      "zh-CN": "恢复",
+      "en-US": "Recovery"
+    },
+    "keywords": ["重置电脑", "恢复系统", "reset PC", "system recovery"],
+    "uri": "ms-settings:recovery"
+  },
+  {
+    "id": "sol:system:developers",
+    "name": {
+      "zh-CN": "开发者选项",
+      "en-US": "For developers"
+    },
+    "keywords": ["开发者模式", "开发人员", "developer mode"],
+    "uri": "ms-settings:developers"
+  }
+]

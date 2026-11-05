@@ -74,4 +74,29 @@ describe("resolveSearchKey", () => {
   it("普通输入不拦截", () => {
     expect(resolveSearchKey(key({ key: "a", code: "KeyA" }), false)).toEqual({ type: "none" });
   });
+
+  it("空格默认保持输入，启用配置后执行选中结果", () => {
+    const space = key({ key: " ", code: "Space" });
+    expect(resolveSearchKey(space, false, "chrome")).toEqual({ type: "none" });
+    expect(resolveSearchKey(space, false, "chrome", true)).toEqual({ type: "execute" });
+  });
+
+  it.each(["altKey", "ctrlKey", "metaKey", "shiftKey"] as const)(
+    "启用空格打开也不拦截 %s 组合键",
+    (modifier) => {
+      expect(
+        resolveSearchKey(key({ key: " ", code: "Space", [modifier]: true }), false, "", true),
+      ).toEqual({ type: "none" });
+    },
+  );
+
+  it("启用空格打开后仍忽略 IME 组合输入", () => {
+    expect(resolveSearchKey(key({ key: " " }), true, "", true)).toEqual({ type: "ignore" });
+    expect(resolveSearchKey(key({ key: " ", isComposing: true }), false, "", true)).toEqual({
+      type: "ignore",
+    });
+    expect(resolveSearchKey(key({ key: " ", keyCode: 229 }), false, "", true)).toEqual({
+      type: "ignore",
+    });
+  });
 });

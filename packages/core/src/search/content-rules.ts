@@ -1,7 +1,23 @@
 import type { CommandCandidate, CommandDescriptor, InputCapsule, InputKind } from "../contracts";
-import { capsuleKinds } from "./commands";
 
-export type ContentType = "url" | "path" | "email" | "number" | "regex";
+/** 胶囊底层类型只用于匹配与路由，摘要展示不影响这里。 */
+export function capsuleKinds(capsule: InputCapsule | null): Set<InputKind> {
+  const kinds = new Set<InputKind>();
+  for (const item of capsule?.items ?? []) {
+    kinds.add(item.kind === "files" ? "files" : item.kind);
+  }
+  return kinds;
+}
+
+export type ContentType =
+  | "text"
+  | "url"
+  | "path"
+  | "file"
+  | "directory"
+  | "email"
+  | "number"
+  | "regex";
 
 /** 声明式内容规则；匹配阶段只读文本，不执行插件或命令代码。 */
 export interface ContentRule {
@@ -10,6 +26,8 @@ export interface ContentRule {
   types: ContentType[];
   regex?: string;
   regexFlags?: string;
+  minLength?: number;
+  maxLength?: number;
   commandIds: string[];
 }
 
@@ -19,8 +37,7 @@ const MAX_PATTERN_LENGTH = 200;
 const MAX_INPUT_LENGTH = 2048;
 const SAFE_FLAGS = new Set(["i", "m", "s", "u"]);
 
-const DETECTORS: Record<Exclude<ContentType, "regex" | "path">, RegExp> = {
-  url: /^https?:\/\/[^\s]+$/i,
+const DETECTORS: Record<"email" | "number", RegExp> = {
   email: /^[^\s@]+@[^\s@]+\.[^\s@]+$/,
   number: /^-?\d+(?:\.\d+)?$/,
 };
@@ -92,40 +109,99 @@ export function validateContentRules(rules: readonly ContentRule[]): ContentRule
         errors.push(`${rule.id}: ${compiled.error}`);
       }
     }
+    for (const bound of ["minLength", "maxLength"] as const) {
+      const value = rule[bound];
+      if (value !== undefined && (!Number.isInteger(value) || value < 0)) {
+        errors.push(`${rule.id} 的 ${bound} 必须是非负整数`);
+      }
+    }
+    if (
+      rule.minLength !== undefined &&
+      rule.maxLength !== undefined &&
+      rule.minLength > rule.maxLength
+    ) {
+      errors.push(`${rule.id} 的 minLength 不能大于 maxLength`);
+    }
   }
   return { ok: errors.length === 0, errors };
 }
 
 function isPathLike(text: string): boolean {
+  if (text.startsWith('"') && text.endsWith('"')) text = text.slice(1, -1);
   if (/^[a-zA-Z]:[\\/]/.test(text) || /^\\\\[^\\]+\\/.test(text)) {
     return true;
   }
   return text.startsWith("/") && text.split("/").length > 2;
 }
 
-function matchesRule(rule: ContentRule, text: string): boolean {
+function isHttpUrl(text: string): boolean {
+  if (!/^https?:\/\//i.test(text) || /\s/.test(text)) {
+    return false;
+  }
+  try {
+    const url = new URL(text);
+    return (url.protocol === "http:" || url.protocol === "https:") && url.hostname.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+function matchRuleScore(
+  rule: ContentRule,
+  text: string,
+  rawLength: number,
+  capsule: InputCapsule | null,
+): number | null {
+  if (
+    (rule.minLength !== undefined && text.length < rule.minLength) ||
+    (rule.maxLength !== undefined && text.length > rule.maxLength)
+  ) {
+    return null;
+  }
+  if (rule.regex) {
+    if (rawLength > MAX_INPUT_LENGTH) return null;
+    const compiled = compileSafeRegex(rule.regex, rule.regexFlags);
+    if (!compiled.ok || !compiled.regex.test(text)) return null;
+  }
+  const paths = (capsule?.items ?? []).filter((item) => item.kind === "files");
   for (const type of rule.types) {
+    if (type === "text") {
+      continue;
+    }
+    if (type === "url") {
+      if (isHttpUrl(text)) {
+        return 720;
+      }
+      continue;
+    }
+    if (type === "file" || type === "directory") {
+      if (paths.some((item) => item.kinds?.includes(type === "file" ? "file" : "folder"))) {
+        return 840;
+      }
+      continue;
+    }
+    if (type === "path" && paths.some((item) => item.paths.length > 0)) {
+      return 840;
+    }
+    // 正则类判定保留预算；通用文本与 URL 解析使用完整内容。
+    if (rawLength > MAX_INPUT_LENGTH) {
+      continue;
+    }
     if (type === "path") {
       if (isPathLike(text)) {
-        return true;
+        return 720;
       }
       continue;
     }
     if (type === "regex") {
-      if (!rule.regex) {
-        continue;
-      }
-      const compiled = compileSafeRegex(rule.regex, rule.regexFlags);
-      if (compiled.ok && compiled.regex.test(text)) {
-        return true;
-      }
+      if (rule.regex) return 720;
       continue;
     }
     if (DETECTORS[type].test(text)) {
-      return true;
+      return 720;
     }
   }
-  return false;
+  return text.length > 0 && rule.types.includes("text") ? 600 : null;
 }
 
 function inputAccepted(rule: ContentRule, capsule: InputCapsule | null, hasText: boolean): boolean {
@@ -142,6 +218,7 @@ function inputAccepted(rule: ContentRule, capsule: InputCapsule | null, hasText:
 export interface ContentMatch {
   ruleId: string;
   commandIds: string[];
+  score: number;
 }
 
 /** 多类型逐项匹配；归一化只用于判定，不修改业务原文。 */
@@ -150,20 +227,20 @@ export function matchContentRules(
   rawText: string,
   capsule: InputCapsule | null,
 ): ContentMatch[] {
-  // 超出匹配预算时跳过候选判定，不把原文前缀当作完整内容。
-  if (rawText.length > MAX_INPUT_LENGTH) {
-    return [];
-  }
   const text = rawText.trim();
-  if (text.length === 0) {
+  if (!text && !capsule?.items.some((item) => item.kind === "files" && item.paths.length > 0)) {
     return [];
   }
   const matches: ContentMatch[] = [];
   for (const rule of rules) {
-    if (!inputAccepted(rule, capsule, true) || !matchesRule(rule, text)) {
+    if (!inputAccepted(rule, capsule, text.length > 0)) {
       continue;
     }
-    matches.push({ ruleId: rule.id, commandIds: [...rule.commandIds] });
+    const score = matchRuleScore(rule, text, rawText.length, capsule);
+    if (score === null) {
+      continue;
+    }
+    matches.push({ ruleId: rule.id, commandIds: [...rule.commandIds], score });
   }
   return matches;
 }
@@ -173,30 +250,77 @@ export function contentCandidates(
   matches: readonly ContentMatch[],
   commands: readonly CommandDescriptor[],
 ): CommandCandidate[] {
-  const ids = new Set(matches.flatMap((match) => match.commandIds));
+  const scores = new Map<string, number>();
+  for (const match of matches) {
+    for (const id of match.commandIds) {
+      scores.set(id, Math.max(scores.get(id) ?? 0, match.score));
+    }
+  }
   return commands
-    .filter((command) => ids.has(command.id))
-    .map((command) => ({ command, score: 720 }));
+    .filter((command) => scores.has(command.id))
+    .map((command) => ({ command, score: scores.get(command.id)! }));
 }
 
-/** 默认宿主规则：网址、路径与邮箱产生明确命令候选。 */
-export const DEFAULT_CONTENT_RULES: readonly ContentRule[] = [
-  {
-    id: "host:url",
-    inputKinds: ["text"],
-    types: ["url"],
-    commandIds: ["sol:open-url", "sol:copy-text"],
-  },
-  {
-    id: "host:path",
-    inputKinds: ["text", "files"],
-    types: ["path"],
-    commandIds: ["sol:reveal-path", "sol:copy-text"],
-  },
-  {
-    id: "host:email",
-    inputKinds: ["text"],
-    types: ["email"],
-    commandIds: ["sol:copy-text"],
-  },
-];
+/** 将命令自身的 matches 投影到内容规则引擎，不依赖特定命令 ID。 */
+export function commandContentRules(commands: readonly CommandDescriptor[]): ContentRule[] {
+  return commands.flatMap((command) =>
+    (command.matches ?? []).flatMap((match, index): ContentRule[] => {
+      if (match.type === "keyword") return [];
+      const text = match.type === "text" ? match : undefined;
+      const type: ContentType = text
+        ? (text.format ?? (text.regexp ? "regex" : "text"))
+        : match.type === "folder"
+          ? "directory"
+          : match.type === "paths"
+            ? "path"
+            : "file";
+      return [
+        {
+          id: `${command.id}:${index}`,
+          inputKinds: text ? ["text"] : ["files"],
+          types: [type],
+          regex: text?.regexp,
+          regexFlags: text?.regexpFlags,
+          minLength: text?.minLength,
+          maxLength: text?.maxLength,
+          commandIds: [command.id],
+        },
+      ];
+    }),
+  );
+}
+
+/** 文本胶囊优先于查询，业务原文保持完整；规则以 OR 生成候选。 */
+export function matchCommandContents(
+  commands: readonly CommandDescriptor[],
+  rawQuery: string,
+  capsule: InputCapsule | null,
+): CommandCandidate[] {
+  const text =
+    capsule?.items
+      .filter((item) => item.kind === "text")
+      .map((item) => item.text)
+      .join("\n") || rawQuery;
+  return contentCandidates(
+    matchContentRules(commandContentRules(commands), text, capsule),
+    commands,
+  );
+}
+
+/** 配置加载时校验 matches；搜索期不执行命令或业务代码。 */
+export function validateCommandMatches(
+  commands: readonly CommandDescriptor[],
+): ContentRuleValidation {
+  const { errors } = validateContentRules(commandContentRules(commands));
+  for (const command of commands) {
+    for (const match of command.matches ?? []) {
+      if (match.type !== "keyword") continue;
+      if (!match.value.trim()) errors.push(`${command.id} 的 keyword 不能为空`);
+      if (match.mode === "regexp") {
+        const compiled = compileSafeRegex(match.value);
+        if (!compiled.ok) errors.push(`${command.id}: ${compiled.error}`);
+      }
+    }
+  }
+  return { ok: errors.length === 0, errors };
+}

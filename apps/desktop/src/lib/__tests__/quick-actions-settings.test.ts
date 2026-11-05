@@ -4,9 +4,15 @@ import { createApp, nextTick, reactive, type App } from "vue";
 import { DEFAULT_SETTINGS, type SolSettings } from "@sol/core";
 import QuickActionsSettings from "../../components/settings/QuickActionsSettings.vue";
 
+const mocks = vi.hoisted(() => ({
+  candidates: vi.fn(async () => ({ apps: [], files: [] })),
+}));
+
 vi.mock("@/lib/host", () => ({
+  asHostError: (cause: unknown) => ({ message: String(cause) }),
   host: {
-    appsList: async () => ({ apps: [] }),
+    searchCandidates: mocks.candidates,
+    appsList: async () => ({ apps: [], count: 0 }),
     usageList: async () => [],
     hotkeySetRecording: async () => false,
     filesState: async () => ({ files: [], revision: 0, indexing: false, error: null }),
@@ -35,9 +41,50 @@ let root: HTMLDivElement;
 afterEach(() => {
   app.unmount();
   root.remove();
+  vi.useRealTimers();
 });
 
 describe("quick action changes", () => {
+  it("debounces target queries and cancels the pending query when cleared", async () => {
+    vi.useFakeTimers();
+    const draft = reactive(structuredClone(DEFAULT_SETTINGS));
+    root = document.createElement("div");
+    document.body.append(root);
+    app = createApp(QuickActionsSettings, { active: true, draft });
+    app.mount(root);
+    await vi.advanceTimersByTimeAsync(0);
+    mocks.candidates.mockClear();
+    const field = root.querySelector("input")!;
+    field.focus();
+    await nextTick();
+    const initialOptions = [...root.querySelectorAll('[role="option"]')].map(
+      (row) => row.textContent,
+    );
+    const type = async (value: string) => {
+      field.value = value;
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      await nextTick();
+    };
+    await type("c");
+    await vi.advanceTimersByTimeAsync(60);
+    await type("chrome");
+    await vi.advanceTimersByTimeAsync(149);
+    expect(mocks.candidates).not.toHaveBeenCalled();
+    expect([...root.querySelectorAll('[role="option"]')].map((row) => row.textContent)).toEqual(
+      initialOptions,
+    );
+    expect(initialOptions.length).toBeGreaterThan(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mocks.candidates).toHaveBeenCalledExactlyOnceWith("chrome", "chrome", []);
+    expect(root.querySelectorAll('[role="option"]')).toHaveLength(0);
+    mocks.candidates.mockClear();
+    await type("calculator");
+    await type("");
+    expect(mocks.candidates).toHaveBeenCalledExactlyOnceWith("", "", []);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(mocks.candidates).toHaveBeenCalledTimes(1);
+  });
+
   it("uses arrows and Enter to choose a target without executing IME selection", async () => {
     const draft = reactive(structuredClone(DEFAULT_SETTINGS));
     const commit = vi.fn();

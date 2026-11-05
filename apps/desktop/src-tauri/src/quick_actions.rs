@@ -226,6 +226,7 @@ fn execute(app: &AppHandle, action: &QuickAction) {
                 id,
                 action.query.as_deref().unwrap_or(""),
                 action.title.as_deref(),
+                &[],
             ),
             None => Err(HostError::new(
                 "quick_action_invalid",
@@ -238,7 +239,7 @@ fn execute(app: &AppHandle, action: &QuickAction) {
             Ok(())
         }
         "toggle-display" => {
-            crate::actions::run(app, "sol:toggle-display", "", action.title.as_deref())
+            crate::actions::run(app, "sol:toggle-display", "", action.title.as_deref(), &[])
         }
         "show" => {
             window::toggle_main(app);

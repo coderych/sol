@@ -111,7 +111,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
             let app = app.clone();
             let id = event.id().as_ref().to_string();
             tauri::async_runtime::spawn_blocking(move || {
-                if let Err(error) = crate::actions::run(&app, &id, "", None) {
+                if let Err(error) = crate::actions::run(&app, &id, "", None, &[]) {
                     log::warn!("托盘动作失败：{error}");
                     use tauri_plugin_notification::NotificationExt;
                     let _ = app

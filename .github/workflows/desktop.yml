@@ -9,6 +9,27 @@ permissions:
   contents: read
 
 jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: voidzero-dev/setup-vp@v1.21.2
+        with:
+          node-version: "24"
+          run-install: false
+      - run: vp install --frozen-lockfile
+      - run: vp -C packages/core pack
+      - run: vp -C tests exec playwright install --with-deps chromium
+      - run: vp run test:e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: browser-e2e-report
+          path: |
+            tests/playwright-report/browser/
+            tests/test-results/browser/
+          retention-days: 7
   desktop:
     strategy:
       fail-fast: false
@@ -28,3 +49,13 @@ jobs:
       - run: vp install --frozen-lockfile
       - run: vp run ready
       - run: vp run tauri build --no-bundle
+      - run: vp run test:e2e:native
+        if: runner.os == 'Windows'
+      - uses: actions/upload-artifact@v4
+        if: failure() && runner.os == 'Windows'
+        with:
+          name: native-e2e-report
+          path: |
+            tests/playwright-report/native/
+            tests/test-results/native/
+          retention-days: 7

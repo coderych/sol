@@ -45,8 +45,9 @@ function groupLabel(id: string): string {
       @contextmenu.prevent="$emit('resultContextmenu', result, $event)"
     >
       <EntityIcon
-        :kind="result.kind === 'app' ? 'app' : result.kind === 'command' ? 'host' : 'file'"
+        :kind="result.kind === 'app' ? 'app' : result.kind === 'command' ? 'command' : 'file'"
         :app-id="result.appId ?? undefined"
+        :command-id="result.commandId ?? undefined"
         :src="result.iconUrl ?? undefined"
         :path="result.kind === 'file' || result.kind === 'directory' ? result.target : undefined"
         :size="24"

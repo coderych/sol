@@ -1,10 +1,12 @@
 fn main() {
     let attributes =
         tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(&[
+            "search_candidates",
             "apps_list",
             "apps_rescan",
             "apps_launch",
             "apps_icon",
+            "system_settings_icon",
             "paths_inspect",
             "revoke_path_token",
             "file_icon",

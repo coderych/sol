@@ -14,6 +14,7 @@ describe("settings search", () => {
 
   it("匹配说明、选项、快捷键和关于页内容", () => {
     expect(matchesGeneralGroup("behavior", "开机")).toBe(true);
+    expect(matchesGeneralGroup("search", "空格")).toBe(true);
     expect(matchesGeneralGroup("window", "主屏幕")).toBe(true);
     expect(matchesGeneralGroup("index", "重建索引")).toBe(true);
     expect(matchesSettingsSection("shortcuts", "组合键")).toBe(true);
@@ -39,6 +40,7 @@ describe("settings search", () => {
     setLanguage("en-US");
     expect(matchesSettingsSection("general", "  THEME  ")).toBe(true);
     expect(matchesGeneralGroup("appearance", "  THEME  ")).toBe(true);
+    expect(matchesGeneralGroup("search", "Space")).toBe(true);
     expect(matchesGeneralGroup("window", "primary monitor")).toBe(true);
     expect(matchesSettingsSection("about", "EXPORT LOGS")).toBe(true);
     expect(matchesSettingsSection("general", "主题")).toBe(false);

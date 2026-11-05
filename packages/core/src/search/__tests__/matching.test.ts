@@ -49,7 +49,14 @@ describe("文档评分矩阵", () => {
           },
         ],
       ),
-      commands: [{ id: "sol:chrome", name: "打开浏览器", keywords: ["chrome"], accepts: [] }],
+      commands: [
+        {
+          id: "sol:chrome",
+          name: "打开浏览器",
+          matches: [{ type: "keyword", value: "chrome", mode: "fuzzy" }],
+          accepts: [],
+        },
+      ],
     });
     expect(outcome.results.map((result) => [result.title, result.baseScore])).toEqual([
       ["Chrome", 1000],

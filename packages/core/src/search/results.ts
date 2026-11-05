@@ -147,7 +147,7 @@ export function searchProviders(
   }
   const ranked = rankResults(candidates(), limit + 1);
   if (request.signal.aborted) return cancelled();
-  const recent = empty
+  const recent = recentOnly
     ? providers
         .filter((provider) => provider.id === "recent")
         .flatMap((provider) => [...provider.search(request)])

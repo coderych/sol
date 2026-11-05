@@ -4,12 +4,13 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "ready": "vp -C packages/core pack && vp check && vp run --filter './apps/*' --filter './packages/*' typecheck && vp run -r test && vp run -r build && vp run rust:check",
+    "ready": "vp -C packages/core pack && vp check && vp run --filter './apps/*' --filter './packages/*' --filter './tests' typecheck && vp run -r test && vp run -r build && vp run rust:check",
     "dev": "vp -C apps/desktop dev",
-    "dev:desktop": "vp -C apps/desktop exec tauri dev",
+    "build:desktop": "vp -C apps/desktop exec tauri build",
+    "build:portable": "vp -C apps/desktop exec tauri build --no-bundle",
     "tauri": "vp -C apps/desktop exec tauri",
     "test": "vp run -r test",
-    "typecheck": "vp -C packages/core pack && vp run --filter './apps/*' --filter './packages/*' typecheck",
+    "typecheck": "vp -C packages/core pack && vp run --filter './apps/*' --filter './packages/*' --filter './tests' typecheck",
     "rust:check": "cargo fmt --manifest-path apps/desktop/src-tauri/Cargo.toml --check && cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings && cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml",
     "prepare": "vp config"
   },

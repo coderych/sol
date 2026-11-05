@@ -17,15 +17,14 @@ import {
 import type { Event, UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
 import {
-  DEFAULT_CONTENT_RULES,
   DEFAULT_SETTINGS,
   bestMatches,
-  contentCandidates,
   groupResults,
-  matchContentRules,
+  matchCommandContents,
   resolveTabCompletion,
   searchColumnar,
-  prepareSearchIndex,
+  normalizeQuery,
+  compactQuery,
   type AppEntry,
   type AppIndexSnapshot,
   type CapsuleItem,
@@ -62,7 +61,7 @@ import { autoPasteWindowMs, clearSearchIdleDelay } from "@/lib/settings-time";
 const props = defineProps<{ active: boolean }>();
 const emit = defineEmits<{ "open-settings": [] }>();
 
-const { t } = useI18n();
+const { t, language } = useI18n();
 const store = useSettings();
 const { snapshot, error: settingsError, ensureLoaded } = store;
 const settings = computed(() => snapshot.value?.value ?? DEFAULT_SETTINGS);
@@ -75,6 +74,8 @@ const searchPending = ref(false);
 const inputElement = ref<HTMLInputElement | null>(null);
 const apps = shallowRef<AppEntry[]>([]);
 const files = shallowRef<FileSearchHit[]>([]);
+const appsCount = ref(0);
+const filesCount = ref(0);
 const indexLoaded = ref(false);
 const filesLoaded = ref(false);
 const indexing = ref(false);
@@ -96,6 +97,10 @@ interface ContextMenuState {
 const contextMenu = ref<ContextMenuState | null>(null);
 
 function pinnedToResult(entry: PinnedEntry): SearchResult {
+  const setting =
+    entry.kind === "command" && entry.target.startsWith("sol:system:")
+      ? commandDescriptors.value.find((command) => command.id === entry.target)
+      : undefined;
   const app =
     entry.kind === "app"
       ? apps.value.find(
@@ -106,7 +111,7 @@ function pinnedToResult(entry: PinnedEntry): SearchResult {
   return {
     id: entry.key,
     kind: entry.kind,
-    title: app?.name ?? entry.title,
+    title: setting?.name ?? app?.name ?? entry.title,
     subtitle: entry.kind === "command" ? null : entry.target,
     target: entry.target,
     section: "recent",
@@ -143,6 +148,7 @@ const expandedGroups = ref<string[]>([]);
 
 let requestSequence = 0;
 let searchController: AbortController | null = null;
+let searchTimer: ReturnType<typeof setTimeout> | undefined;
 let lastKeyboardNavAt = 0;
 let clearTimer: ReturnType<typeof setTimeout> | undefined;
 let lastQueryAt = 0;
@@ -163,6 +169,7 @@ const displayGroups = computed<Array<{ id: string; results: SearchResult[] }>>((
     const best = bestMatches(results.value);
     return best.length > 0 ? [{ id: "best", results: best }, ...groups.value] : groups.value;
   }
+  if (capsuleItems.value.length > 0) return groups.value;
   const normal = groups.value.filter((group) => group.results.length > 0);
   const pinned = pinnedEntries.value
     .map(pinnedToResult)
@@ -182,10 +189,17 @@ const expanded = computed(
     (aggregate.value && pinnedResults.value.length > 0),
 );
 
-const commandDescriptors = computed<CommandDescriptor[]>(() => hostCommandDescriptors(t));
+const commandDescriptors = computed<CommandDescriptor[]>(() =>
+  hostCommandDescriptors(t, language.value),
+);
 
 const completionCandidates = computed(() =>
-  commandDescriptors.value.flatMap((command) => [command.name, ...command.keywords]),
+  commandDescriptors.value.flatMap(
+    (command) =>
+      command.matches?.flatMap((match) => (match.type === "keyword" ? [match.value] : [])) ?? [
+        command.name,
+      ],
+  ),
 );
 
 const capsule = computed<InputCapsule | null>(() =>
@@ -197,7 +211,10 @@ const capsuleText = computed(() =>
     .map((item) => item.text)
     .join("\n"),
 );
-const contentText = computed(() => (query.value.trim() ? query.value : capsuleText.value));
+const contentText = computed(() => capsuleText.value || query.value);
+const contentCommands = computed(() =>
+  matchCommandContents(commandDescriptors.value, query.value, capsule.value),
+);
 
 const hotkeyWarning = computed(() => {
   const hotkey = snapshot.value?.hotkey;
@@ -245,7 +262,7 @@ const resultsHeight = computed(() => {
   return Math.min(resultsMaxHeight.value, contentHeight.value > 0 ? contentHeight.value : fallback);
 });
 const loadingLabel = computed(() =>
-  indexing.value && apps.value.length === 0 ? t("search.indexing") : t("search.loading"),
+  indexing.value && appsCount.value === 0 ? t("search.indexing") : t("search.loading"),
 );
 const aggregateMaxHeight = ref(0);
 let geometrySequence = 0;
@@ -357,13 +374,12 @@ function applyIndex(next: AppIndexSnapshot): void {
   }
   indexRevision = next.revision;
   indexLoaded.value = true;
-  prepareSearchIndex(next.apps, [], commandDescriptors.value);
-  apps.value = next.apps;
+  appsCount.value = next.count;
   indexing.value = next.indexing;
   indexError.value = next.error;
   scheduleSearch();
   if (!next.indexing && !next.error) {
-    void loadUsage().then(scheduleSearch);
+    void loadUsage().then(() => scheduleSearch());
   }
 }
 
@@ -371,12 +387,11 @@ function applyFiles(next: FileIndexSnapshot): void {
   if (next.revision < filesRevision) return;
   filesRevision = next.revision;
   filesLoaded.value = true;
-  prepareSearchIndex([], next.files, []);
-  files.value = next.files;
+  filesCount.value = next.count;
   fileIndexing.value = next.indexing;
   fileError.value = next.error;
   if (!next.indexing && !next.error) {
-    void loadUsage().then(scheduleSearch);
+    void loadUsage().then(() => scheduleSearch());
   }
   scheduleSearch();
 }
@@ -412,6 +427,7 @@ async function loadUsage(): Promise<void> {
 }
 
 function resetQuery(): void {
+  clearTimeout(searchTimer);
   requestSequence += 1;
   contentHeight.value = 0;
   query.value = "";
@@ -437,16 +453,17 @@ function applyOutcome(outcome: ReturnType<typeof searchColumnar>, text: string):
   selectedIndex.value = currentResults.value.length > 0 ? 0 : -1;
 }
 
-function runSearch(text: string, requestId: number): void {
-  if (requestId !== requestSequence) return;
-  const matches = matchContentRules(DEFAULT_CONTENT_RULES, contentText.value, capsule.value);
-  const extraCommands = contentCandidates(matches, commandDescriptors.value);
-  const outcome = searchColumnar({
+function searchSnapshot(
+  text: string,
+  requestId: number,
+  appCandidates: AppEntry[],
+  fileCandidates: FileSearchHit[],
+): ReturnType<typeof searchColumnar> {
+  return searchColumnar({
     query: text,
-    apps: apps.value,
-    files: settings.value.fileSearchEnabled ? files.value : [],
+    apps: appCandidates,
+    files: settings.value.fileSearchEnabled ? fileCandidates : [],
     commands: commandDescriptors.value,
-    extraCommands,
     usage: usage.value,
     capsule: capsule.value,
     showHostCommands: settings.value.showHostCommands,
@@ -456,25 +473,78 @@ function runSearch(text: string, requestId: number): void {
     signal: searchController?.signal,
     now: Date.now(),
   });
-  if (requestId !== requestSequence) {
-    return;
+}
+
+async function runSearch(text: string, requestId: number): Promise<void> {
+  if (requestId !== requestSequence) return;
+  try {
+    const normalized = normalizeQuery(text);
+    const candidates = await host.searchCandidates(normalized, compactQuery(normalized), [
+      ...usage.value
+        .filter((record) => record.kind === "app")
+        .map((record) => record.target.toLowerCase()),
+      ...pinnedEntries.value
+        .filter((entry) => entry.kind === "app")
+        .map((entry) => entry.target.toLowerCase()),
+    ]);
+    if (requestId !== requestSequence) return;
+    apps.value = candidates.apps;
+    files.value = candidates.files;
+    pinnedResults.value = pinnedEntries.value.map(pinnedToResult);
+    const outcome = searchSnapshot(text, requestId, apps.value, files.value);
+    if (requestId !== requestSequence) {
+      return;
+    }
+    searchPending.value = false;
+    applyOutcome(outcome, text);
+  } catch (cause) {
+    if (requestId !== requestSequence) return;
+    searchPending.value = false;
+    actionError.value = asHostError(cause).message;
+    if (capsule.value || contentCommands.value.length > 0) {
+      applyOutcome(searchSnapshot(text, requestId, [], []), text);
+    } else {
+      status.value = "error";
+    }
   }
-  searchPending.value = false;
-  applyOutcome(outcome, text);
 }
 
 function retrySearch(): void {
   void Promise.all([loadIndex(true), loadFiles(true)]);
 }
 
-function scheduleSearch(): void {
+function scheduleSearch(keepResults = false): void {
+  clearTimeout(searchTimer);
   searchController?.abort();
   searchController = new AbortController();
   const text = query.value;
   const requestId = ++requestSequence;
+  const indexUnavailable =
+    indexError.value || (settings.value.fileSearchEnabled && fileError.value);
+  const indexPending =
+    !indexLoaded.value ||
+    (settings.value.fileSearchEnabled && !filesLoaded.value) ||
+    (indexing.value && appsCount.value === 0) ||
+    (settings.value.fileSearchEnabled && fileIndexing.value && filesCount.value === 0);
+
+  // 内容匹配只依赖当前输入，不等待应用/文件索引或数据库候选。
+  if (capsule.value || (contentCommands.value.length > 0 && (indexUnavailable || indexPending))) {
+    searchPending.value = false;
+    applyOutcome(searchSnapshot(text, requestId, text.trim() ? [] : apps.value, []), text);
+    if (!text.trim() || indexUnavailable || indexPending) return;
+    keepResults = true;
+  }
 
   if (text.trim().length === 0 && capsuleItems.value.length === 0) {
     searchPending.value = false;
+    if (!keepResults || resultsQuery.value.trim().length > 0) {
+      apps.value = [];
+      files.value = [];
+      resultsQuery.value = "";
+      results.value = [];
+      groups.value = [];
+      selectedIndex.value = -1;
+    }
 
     if (!settings.value.showRecent && (!aggregate.value || pinnedResults.value.length === 0)) {
       resultsQuery.value = "";
@@ -485,45 +555,42 @@ function scheduleSearch(): void {
       status.value = "idle";
       return;
     }
-    const outcome = searchColumnar({
-      query: "",
-      apps: apps.value,
-      files: [],
-      commands: commandDescriptors.value,
-      showHostCommands: settings.value.showHostCommands,
-      showRecent: settings.value.showRecent,
-      usage: settings.value.showRecent ? usage.value : [],
-      capsule: capsule.value,
-      limit: settings.value.maxResults,
-      requestId,
-      signal: searchController.signal,
-      now: Date.now(),
-    });
-    applyOutcome(outcome, "");
+    void runSearch(text, requestId);
     return;
   }
 
-  results.value = [];
-  groups.value = [];
-  selectedIndex.value = -1;
-  resultsQuery.value = text;
-  if (indexError.value || (settings.value.fileSearchEnabled && fileError.value)) {
+  if (!keepResults) {
+    results.value = [];
+    groups.value = [];
+    selectedIndex.value = -1;
+    resultsQuery.value = text;
+    status.value = "loading";
+  }
+  if (indexUnavailable) {
     searchPending.value = false;
+    results.value = [];
+    groups.value = [];
+    selectedIndex.value = -1;
+    resultsQuery.value = text;
     status.value = "error";
     return;
   }
-  if (
-    !indexLoaded.value ||
-    (settings.value.fileSearchEnabled && !filesLoaded.value) ||
-    (indexing.value && apps.value.length === 0) ||
-    (fileIndexing.value && files.value.length === 0)
-  ) {
+  if (indexPending) {
     searchPending.value = true;
     status.value = "loading";
     return;
   }
   searchPending.value = true;
-  runSearch(text, requestId);
+  searchTimer = setTimeout(
+    () => {
+      if (status.value !== "ready") {
+        resultsQuery.value = text;
+        status.value = "loading";
+      }
+      void runSearch(text, requestId);
+    },
+    text.trim() ? 150 : 0,
+  );
 }
 
 function select(index: number, fromPointer = false): void {
@@ -910,12 +977,12 @@ async function handleShown(): Promise<void> {
     return;
   }
   const policy = settings.value.clearSearchIdle;
-  if (policy === "onShow" || policy === "immediate") {
+  if ((policy === "onShow" || policy === "immediate") && query.value.length > 0) {
     resetQuery();
   }
   focusInput();
   await loadUsage();
-  scheduleSearch();
+  scheduleSearch(status.value === "ready" && resultsQuery.value === query.value);
   await maybeAutoPaste();
   armClearTimer();
   await nextTick();
@@ -953,17 +1020,36 @@ async function manualPaste(): Promise<void> {
 }
 
 function commandQuery(result: SearchResult): string | undefined {
-  if (result.commandId === "sol:open-url" || result.commandId === "sol:copy-text") {
-    return contentText.value;
+  if (result.commandId === "sol:open-url") {
+    return contentText.value.trim();
   }
-  if (result.commandId === "sol:reveal-path") {
-    return query.value.trim() ? query.value : contentText.value;
+  if (PATH_COMMAND_IDS.includes(result.commandId ?? "")) {
+    return (
+      capsuleItems.value
+        .filter((item) => item.kind === "files")
+        .flatMap((item) => item.paths)
+        .join("\n") || contentText.value.trim()
+    );
+  }
+  if (result.commandId === "sol:copy-text") {
+    return contentText.value;
   }
   return undefined;
 }
 
+const PATH_COMMAND_IDS = [
+  "sol:open-path",
+  "sol:open-file",
+  "sol:open-directory",
+  "sol:reveal-path",
+  "sol:copy-path",
+];
+
 function hideAfterCommand(id: string): boolean {
-  return ["sol:open-url", "sol:copy-text", "sol:reveal-path"].includes(id);
+  return (
+    ["sol:open-url", "sol:copy-text", ...PATH_COMMAND_IDS].includes(id) ||
+    id.startsWith("sol:system:")
+  );
 }
 
 async function execute(index: number): Promise<void> {
@@ -989,7 +1075,14 @@ async function execute(index: number): Promise<void> {
     } else if (result.kind === "file" || result.kind === "directory") {
       await host.filesOpen(result.target);
     } else {
-      await host.commandsRun(result.commandId!, commandQuery(result), result.title);
+      if (PATH_COMMAND_IDS.includes(result.commandId!)) {
+        const tokens = capsuleItems.value
+          .filter((item) => item.kind === "files")
+          .flatMap((item) => item.tokens);
+        await host.commandsRun(result.commandId!, commandQuery(result), result.title, tokens);
+      } else {
+        await host.commandsRun(result.commandId!, commandQuery(result), result.title);
+      }
     }
     if (
       settings.value.clearQueryAfterLaunch &&
@@ -1119,7 +1212,7 @@ function onKeydown(event: KeyboardEvent): void {
     closeContextMenu();
     return;
   }
-  const action = resolveSearchKey(event, composing.value, query.value);
+  const action = resolveSearchKey(event, composing.value, query.value, settings.value.spaceToOpen);
   if (
     action.type !== "ignore" &&
     event.key === "Backspace" &&
@@ -1174,8 +1267,16 @@ function onKeydown(event: KeyboardEvent): void {
       }
       return;
     case "execute":
+      if (
+        event.key === " " &&
+        event.target !== inputElement.value &&
+        (isEditableTarget(event.target) || isInteractiveTarget(event.target))
+      ) {
+        return;
+      }
       if (expanded.value && status.value === "ready" && selectedIndex.value >= 0) {
         event.preventDefault();
+        if (event.key === " " && event.repeat) return;
         void execute(selectedIndex.value);
       }
       return;
@@ -1240,7 +1341,7 @@ function handleClipboardCleared(): void {
 watch(query, () => {
   closeContextMenu();
   lastQueryAt = query.value.trim().length > 0 ? Date.now() : 0;
-  scheduleSearch();
+  scheduleSearch(true);
   armClearTimer();
 });
 watch(capsuleItems, () => scheduleSearch(), { deep: true });
@@ -1273,6 +1374,7 @@ watch(
     settings.value.maxResults,
     settings.value.showHostCommands,
     settings.value.fileSearchEnabled,
+    settings.value.fileSearchDirectories,
   ],
   () => scheduleSearch(),
 );
@@ -1343,6 +1445,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  clearTimeout(searchTimer);
   searchController?.abort();
   geometrySequence++;
   requestSequence++;
@@ -1470,7 +1573,9 @@ onBeforeUnmount(() => {
               </div>
 
               <div
-                v-else-if="status === 'idle' && capsuleItems.length > 0"
+                v-else-if="
+                  status === 'ready' && capsuleItems.length > 0 && currentResults.length === 0
+                "
                 class="flex h-24 flex-col items-center justify-center gap-1 text-center"
               >
                 <p class="text-sm text-foreground">{{ t("search.capsuleEmpty.title") }}</p>

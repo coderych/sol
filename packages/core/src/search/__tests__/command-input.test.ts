@@ -9,23 +9,73 @@ function capsule(items: InputCapsule["items"]): InputCapsule {
 const organize: CommandDescriptor = {
   id: "organize-text",
   name: "整理文本",
-  keywords: ["整理", "organize"],
   accepts: ["text"],
 };
 const saveFiles: CommandDescriptor = {
   id: "save-files",
   name: "保存文件",
-  keywords: ["保存", "save"],
   accepts: ["files", "image"],
 };
 const toggleDisplay: CommandDescriptor = {
   id: "toggle-display",
   name: "切换展示模式",
-  keywords: ["切换展示模式", "aggregate"],
+  matches: [
+    { type: "keyword", value: "切换展示模式", mode: "fuzzy" },
+    { type: "keyword", value: "aggregate", mode: "fuzzy" },
+  ],
   accepts: [],
 };
 
 describe("matchCommands", () => {
+  it.each([
+    { mode: "exact" as const, value: "copy", query: "COPY", score: 1000 },
+    { mode: "prefix" as const, value: "copy", query: "copy original text", score: 940 },
+    { mode: "fuzzy" as const, value: "整理文本", query: "zlwb", score: 830 },
+    { mode: "regexp" as const, value: "^order-\\d+$", query: "order-123", score: 920 },
+  ])("matches 的 $mode 关键词规则独立匹配", ({ mode, value, query, score }) => {
+    const command = {
+      id: "configured",
+      name: "无关名称",
+      matches: [{ type: "keyword" as const, value, mode }],
+    };
+    expect(matchCommands([command], query, null)).toMatchObject([{ command, score }]);
+    expect(matchCommands([command], "无关名称", null)).toEqual([]);
+  });
+
+  it("关键词规则默认精确，规则之间取最高分且不重复候选", () => {
+    const exact = {
+      id: "exact",
+      name: "指令",
+      matches: [{ type: "keyword" as const, value: "copy" }],
+    };
+    expect(matchCommands([exact], "cop", null)).toEqual([]);
+    expect(
+      matchCommands(
+        [{ ...exact, matches: [{ type: "keyword", value: "copy", mode: "prefix" }] }],
+        "cop",
+        null,
+      ),
+    ).toEqual([]);
+    const command: CommandDescriptor = {
+      ...exact,
+      matches: [...exact.matches, { type: "keyword", value: "copy", mode: "prefix" }],
+    };
+    expect(matchCommands([command], "copy", null)).toMatchObject([{ command, score: 1000 }]);
+    expect(matchCommands([{ ...command, matches: [] }], "指令", null)).toEqual([]);
+  });
+
+  it("关键词正则拒绝危险模式并遵守原文长度预算", () => {
+    const command: CommandDescriptor = {
+      id: "regexp",
+      name: "指令",
+      matches: [{ type: "keyword", value: "^a+$", mode: "regexp" }],
+    };
+    expect(matchCommands([command], "a".repeat(2048), null)).toHaveLength(1);
+    expect(matchCommands([command], "a".repeat(2049), null)).toEqual([]);
+    command.matches = [{ type: "keyword", value: "(a+)+", mode: "regexp" }];
+    expect(matchCommands([command], "aaa", null)).toEqual([]);
+  });
+
   it("关键词和内容类型同时参与匹配", () => {
     const text = capsule([{ kind: "text", id: "t", text: "原文" }]);
     const files = capsule([{ kind: "files", id: "f", paths: ["C:\\a"], tokens: ["path-1"] }]);

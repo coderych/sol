@@ -31,8 +31,16 @@ pub const HOST_COMMANDS: &[&str] = &[
     "sol:open-url",
     "sol:copy-text",
     "sol:reveal-path",
+    "sol:open-path",
+    "sol:open-file",
+    "sol:open-directory",
+    "sol:copy-path",
     "sol:quit",
 ];
+
+pub fn is_host_command(id: &str) -> bool {
+    HOST_COMMANDS.contains(&id) || crate::system_settings::find(id).is_some()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -57,6 +65,7 @@ pub struct Settings {
     pub blur_delay_ms: i64,
     pub auto_paste_seconds: i64,
     pub clear_query_after_launch: bool,
+    pub space_to_open: bool,
     pub clear_search_idle: String,
     pub return_to_search: String,
     pub show_hotkey_hint: bool,
@@ -86,6 +95,7 @@ impl Default for Settings {
             blur_delay_ms: 200,
             auto_paste_seconds: 3,
             clear_query_after_launch: true,
+            space_to_open: false,
             clear_search_idle: "3m".into(),
             return_to_search: "3m".into(),
             show_hotkey_hint: false,
@@ -345,9 +355,7 @@ fn read_quick_actions(
             .and_then(Value::as_str)
             .map(str::to_string);
         if kind == "command" {
-            let valid = command_id
-                .as_deref()
-                .is_some_and(|id| HOST_COMMANDS.contains(&id));
+            let valid = command_id.as_deref().is_some_and(is_host_command);
             if !valid {
                 issues.push(issue("quickActions", "宿主命令目标无效"));
                 continue;
@@ -482,6 +490,12 @@ fn normalize(value: &Value) -> (Settings, Vec<SettingsIssue>) {
             object.get("clearQueryAfterLaunch"),
             "clearQueryAfterLaunch",
             defaults.clear_query_after_launch,
+            &mut issues,
+        ),
+        space_to_open: read_bool(
+            object.get("spaceToOpen"),
+            "spaceToOpen",
+            defaults.space_to_open,
             &mut issues,
         ),
         auto_paste_seconds: read_choice_integer(
@@ -844,7 +858,16 @@ mod tests {
             "../../../../tests/fixtures/host-commands.json"
         ))
         .unwrap();
-        assert_eq!(HOST_COMMANDS, expected);
+        let actual: Vec<&str> = HOST_COMMANDS
+            .iter()
+            .copied()
+            .chain(
+                crate::system_settings::ENTRIES
+                    .iter()
+                    .map(|entry| entry.id.as_str()),
+            )
+            .collect();
+        assert_eq!(actual, expected);
     }
 
     fn defaults_value() -> Value {
@@ -1115,7 +1138,8 @@ mod tests {
     #[test]
     fn persist_increments_revision_and_rejects_stale_write() {
         let mut state = temp_state("persist");
-        let value = defaults_value();
+        let mut value = defaults_value();
+        value["spaceToOpen"] = json!(true);
         persist(&mut state, &value, 0).unwrap();
         assert_eq!(state.revision, 1);
 

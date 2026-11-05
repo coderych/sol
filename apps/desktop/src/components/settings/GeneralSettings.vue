@@ -88,7 +88,7 @@ function applyIndex(snapshot: AppIndexSnapshot): void {
     return;
   }
   indexRevision = snapshot.revision;
-  appsCount.value = snapshot.apps.length;
+  appsCount.value = snapshot.count;
   indexing.value = snapshot.indexing;
   indexError.value = snapshot.error;
 }
@@ -355,6 +355,14 @@ onBeforeUnmount(() => {
         <div class="flex items-center justify-between gap-4 px-3 py-2.5">
           <p class="text-sm">{{ t("general.clearAfterLaunch") }}</p>
           <Switch v-model="draft.clearQueryAfterLaunch" />
+        </div>
+
+        <div class="flex items-center justify-between gap-4 px-3 py-2.5">
+          <div>
+            <p class="text-sm">{{ t("general.spaceToOpen") }}</p>
+            <p class="mt-0.5 text-xs text-muted-foreground">{{ t("general.spaceToOpenHint") }}</p>
+          </div>
+          <Switch v-model="draft.spaceToOpen" :aria-label="t('general.spaceToOpen')" />
         </div>
 
         <div class="flex items-center justify-between gap-4 px-3 py-2.5">

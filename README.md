@@ -10,6 +10,7 @@ Sol 是本地桌面效率启动器，通过全局快捷键唤起，搜索并打�
 - `packages/core`：公共契约、schema 与纯搜索函数。
 - `packages/sdk`：SDK 公共入口，插件能力随 M2 接入。
 - `packages/ui`：共享基础组件、设计令牌和滚动区域。
+- `tests`：私有测试包 `@sol/tests`，管理端到端测试、宿主 fixtures 和 Playwright 配置。
 - `docs`：需求、架构、设计、开发规范与实施记录。
 
 ## 开发
@@ -29,6 +30,14 @@ vp run dev:desktop     # Tauri 桌面开发
 vp check
 vp test
 vp run ready
+```
+
+端到端测试见 [e2e 说明](./tests/e2e/README.md)：
+
+```bash
+vp run test:e2e        # 浏览器 UI 流程
+vp run test:e2e:native # Windows 真实 Tauri / WebView2 流程，自动构建独立测试程序
+vp run test:e2e:all    # 依次运行两套测试
 ```
 
 Windows 桌面开发需要 Rust MSVC 工具链和 WebView2。平台支持以实施记录中的真实验收结果为准。

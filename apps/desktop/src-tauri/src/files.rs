@@ -1,8 +1,7 @@
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 use walkdir::WalkDir;
 
@@ -13,7 +12,7 @@ pub const FILE_NOT_FOUND: &str = "file_not_found";
 pub const FILE_UNAVAILABLE: &str = "file_unavailable";
 const MAX_ENTRIES: usize = 50_000;
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct FileSearchHit {
     pub path: String,
@@ -35,7 +34,7 @@ pub struct FileIndexSnapshot {
     pub truncated: bool,
 }
 
-/// 内存索引只保存路径与类型；名称和父路径在快照时计算，避免三份字符串常驻。
+/// 扫描期间的临时条目；发布后由 SQLite 保存。
 #[derive(Debug, Clone)]
 pub struct FileEntry {
     pub path: Box<str>,
@@ -44,7 +43,7 @@ pub struct FileEntry {
 
 #[derive(Default)]
 pub struct FileIndex {
-    pub entries: Arc<Vec<FileEntry>>,
+    pub entries: crate::search_index::IndexStore,
     pub roots: Vec<String>,
     pub indexing: bool,
     pub revision: u64,
@@ -58,13 +57,23 @@ impl FileIndex {
         if self.revision != revision {
             return false;
         }
-        self.entries = Arc::new(entries);
-        true
+        let hits: Vec<_> = entries.iter().map(entry_hit).collect();
+        let metadata = serde_json::json!({
+            "roots": self.roots, "scannedAt": now_millis(), "truncated": self.truncated
+        });
+        match self.entries.replace(&hits, &metadata) {
+            Ok(_) => true,
+            Err(error) => {
+                self.error = Some(error.to_string());
+                self.indexing = false;
+                false
+            }
+        }
     }
 
     pub fn snapshot(&self) -> FileIndexSnapshot {
         FileIndexSnapshot {
-            files: self.entries.iter().map(entry_hit).collect(),
+            files: Vec::new(),
             roots: self.roots.clone(),
             count: self.entries.len(),
             indexing: self.indexing,
@@ -215,13 +224,23 @@ fn request_scan_with<R: tauri::Runtime>(app: &AppHandle<R>, roots: Vec<PathBuf>)
                 .files
                 .write()
                 .unwrap_or_else(|error| error.into_inner());
-            if !index.replace_entries(revision, entries) {
+            if index.revision != revision {
                 return;
             }
+            let previous_roots = index.roots.clone();
+            let previous_truncated = index.truncated;
             index.roots = roots
                 .iter()
                 .map(|root| root.to_string_lossy().into_owned())
                 .collect();
+            index.truncated = truncated;
+            if !index.replace_entries(revision, entries) {
+                index.roots = previous_roots;
+                index.truncated = previous_truncated;
+                drop(index);
+                let _ = handle.emit("files:indexed", ());
+                return;
+            }
             index.indexing = false;
             index.revision += 1;
             index.scanned_at = Some(now_millis());
@@ -256,11 +275,24 @@ pub fn start_monitor(app: &AppHandle) {
     };
     if enabled {
         request_scan_with(app, roots);
+    } else {
+        clear_index(
+            &mut app
+                .state::<AppState>()
+                .files
+                .write()
+                .unwrap_or_else(|e| e.into_inner()),
+        );
     }
 }
 
 fn clear_index(index: &mut FileIndex) {
-    index.entries = Arc::new(Vec::new());
+    if let Err(error) = index
+        .entries
+        .replace::<FileSearchHit>(&[], &serde_json::json!({}))
+    {
+        log::warn!("清空文件索引失败：{error}");
+    }
     index.roots.clear();
     index.indexing = false;
     index.revision += 1;
@@ -316,7 +348,8 @@ pub(crate) fn require_known(state: &AppState, path: &str) -> HostResult<()> {
 }
 
 #[tauri::command]
-pub fn files_state(state: State<'_, AppState>) -> FileIndexSnapshot {
+pub async fn files_state(app: AppHandle) -> FileIndexSnapshot {
+    let state = app.state::<AppState>();
     state
         .files
         .read()
@@ -325,9 +358,9 @@ pub fn files_state(state: State<'_, AppState>) -> FileIndexSnapshot {
 }
 
 #[tauri::command]
-pub fn files_rescan(app: AppHandle) -> FileIndexSnapshot {
+pub async fn files_rescan(app: AppHandle) -> FileIndexSnapshot {
     scan_requested_roots(&app);
-    files_state(app.state())
+    files_state(app).await
 }
 
 #[tauri::command]
@@ -421,12 +454,11 @@ mod tests {
                 is_directory: true,
             },
         ];
-        let snapshot = FileIndex {
-            entries: Arc::new(entries),
-            ..Default::default()
-        }
-        .snapshot();
-        let hits = snapshot.files;
+        let mut index = FileIndex::default();
+        assert!(index.replace_entries(0, entries));
+        let hits = index.entries.all::<FileSearchHit>().unwrap();
+        assert!(index.snapshot().files.is_empty());
+        assert_eq!(index.snapshot().count, 2);
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].name, "report.pdf");
         assert_eq!(hits[0].parent, "C:\\Docs");
@@ -449,14 +481,17 @@ mod tests {
     fn disabling_file_search_clears_entries_and_roots() {
         let mut index = FileIndex {
             roots: vec!["C:\\Docs".into()],
-            entries: Arc::new(vec![FileEntry {
-                path: "C:\\Docs\\report.pdf".into(),
-                is_directory: false,
-            }]),
             scanned_at: Some(1),
             truncated: true,
             ..Default::default()
         };
+        assert!(index.replace_entries(
+            0,
+            vec![FileEntry {
+                path: "report.pdf".into(),
+                is_directory: false
+            }]
+        ));
         clear_index(&mut index);
         assert!(index.entries.is_empty());
         assert!(index.roots.is_empty());
@@ -489,7 +524,12 @@ mod tests {
                 is_directory: false
             }]
         ));
-        assert_eq!(&*index.entries[0].path, "new.txt");
+        assert_eq!(
+            index.entries.all::<FileSearchHit>().unwrap()[0]
+                .path
+                .as_str(),
+            "new.txt"
+        );
     }
 
     #[test]

@@ -104,10 +104,16 @@ export function prepareFile(file: FileSearchHit): PreparedEntry {
 export function prepareCommand(command: CommandDescriptor): PreparedEntry {
   let entry = commandCache.get(command);
   if (!entry) {
+    const values = (command.matches ?? []).flatMap((match) =>
+      match.type === "keyword" && match.mode === "fuzzy" && match.value.trim() ? [match.value] : [],
+    );
+    const titles =
+      command.matches === undefined || values.includes(command.name) ? [command.name] : [];
+    const keywords = values.filter((value) => value !== command.name);
     entry = {
-      titles: [field(command.name)],
-      keywords: command.keywords.map(field),
-      aliases: [...aliases(command.name), ...command.keywords.flatMap(aliases)],
+      titles: titles.map(field),
+      keywords: keywords.map(field),
+      aliases: [...titles, ...keywords].flatMap(aliases),
       path: "",
     };
     commandCache.set(command, entry);

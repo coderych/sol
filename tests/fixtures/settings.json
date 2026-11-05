@@ -4,6 +4,7 @@
     "input": { "theme": "dark" },
     "expected": {
       "theme": "dark",
+      "spaceToOpen": false,
       "clearSearchIdle": "3m",
       "returnToSearch": "3m",
       "maxResults": 20,
@@ -11,6 +12,24 @@
       "alwaysOnTop": false
     },
     "issues": []
+  },
+  {
+    "name": "启用空格打开",
+    "input": { "spaceToOpen": true },
+    "expected": { "spaceToOpen": true },
+    "issues": []
+  },
+  {
+    "name": "关闭空格打开",
+    "input": { "spaceToOpen": false },
+    "expected": { "spaceToOpen": false },
+    "issues": []
+  },
+  {
+    "name": "空格打开仅接受布尔值",
+    "input": { "spaceToOpen": "true" },
+    "expected": { "spaceToOpen": false },
+    "issues": ["spaceToOpen"]
   },
   {
     "name": "迁移明确旧值",

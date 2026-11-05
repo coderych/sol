@@ -56,9 +56,7 @@ export function createLocalSearchProviders(snapshot: LocalSearchSnapshot): Searc
       id: "commands",
       *search(request: SearchRequest): Generator<SearchResult> {
         if (request.signal.aborted || snapshot.showHostCommands === false) return;
-        const candidates = request.query.trim()
-          ? matchCommands(snapshot.commands, request.query, request.input)
-          : [];
+        const candidates = matchCommands(snapshot.commands, request.query, request.input);
         for (const candidate of [...candidates, ...(snapshot.extraCommands ?? [])]) {
           if (request.signal.aborted) return;
           yield commandToResult(candidate, usage, snapshot.now);
@@ -68,7 +66,13 @@ export function createLocalSearchProviders(snapshot: LocalSearchSnapshot): Searc
     {
       id: "recent",
       *search(request: SearchRequest): Generator<SearchResult> {
-        if (request.signal.aborted || request.query.trim() || snapshot.showRecent === false) return;
+        if (
+          request.signal.aborted ||
+          request.query.trim() ||
+          request.input?.items.length ||
+          snapshot.showRecent === false
+        )
+          return;
         const records = snapshot.usage.filter(
           (record) => snapshot.showHostCommands !== false || record.kind !== "command",
         );

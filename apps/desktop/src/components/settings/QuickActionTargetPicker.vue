@@ -2,7 +2,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from "vue";
 import {
   searchColumnar,
-  prepareSearchIndex,
+  normalizeQuery,
+  compactQuery,
   type AppEntry,
   type FileSearchHit,
   type QuickAction,
@@ -26,11 +27,13 @@ const BUILTINS: readonly QuickActionKind[] = ["show", "settings", "toggle-displa
 
 const props = defineProps<{ action: QuickAction }>();
 const emit = defineEmits<{ select: [option: ActionOption] }>();
-const { t } = useI18n();
+const { t, language } = useI18n();
 
 const input = ref<InstanceType<typeof Input> | null>(null);
 const open = ref(false);
 const query = ref("");
+const resultsQuery = ref("");
+const searchPending = ref(false);
 const apps = shallowRef<AppEntry[]>([]);
 const files = shallowRef<FileSearchHit[]>([]);
 const usage = ref<UsageRecord[]>([]);
@@ -41,6 +44,7 @@ const selectedIndex = ref(0);
 const optionsId = useId();
 let disposed = false;
 let searchController: AbortController | null = null;
+let searchTimer: ReturnType<typeof setTimeout> | undefined;
 let requestSequence = 0;
 let appSequence = 0;
 let fileRevision = -1;
@@ -59,10 +63,11 @@ const selectedLabel = computed(() => {
   );
 });
 const options = computed<ActionOption[]>(() => {
-  searchController?.abort();
-  searchController = new AbortController();
-  const text = query.value.trim();
-  const commandDescriptors = hostCommandDescriptors(t);
+  const text = resultsQuery.value.trim();
+  const commandDescriptors = hostCommandDescriptors(t, language.value).map((command) => ({
+    ...command,
+    matches: command.matches?.filter((match) => match.type === "keyword"),
+  }));
   const builtins: ActionOption[] = text
     ? []
     : BUILTINS.map((kind) => ({
@@ -72,7 +77,7 @@ const options = computed<ActionOption[]>(() => {
         subtitle: null,
       }));
   const outcome = searchColumnar({
-    query: query.value,
+    query: resultsQuery.value,
     apps: apps.value,
     files: text ? files.value : [],
     commands: commandDescriptors,
@@ -80,8 +85,8 @@ const options = computed<ActionOption[]>(() => {
     capsule: null,
     limit: 20,
     now: Date.now(),
-    requestId: ++requestSequence,
-    signal: searchController.signal,
+    requestId: requestSequence,
+    signal: searchController?.signal,
   });
   const results: ActionOption[] = [];
   for (const result of outcome.results) {
@@ -162,6 +167,7 @@ function scheduleClose(): void {
 }
 
 function choose(option: ActionOption): void {
+  if (searchPending.value && query.value !== resultsQuery.value) return;
   emit("select", option);
   close();
   focusInput();
@@ -173,8 +179,7 @@ async function loadFiles(): Promise<void> {
     const snapshot = await host.filesState();
     if (sequence !== fileSequence || snapshot.revision < fileRevision) return;
     fileRevision = snapshot.revision;
-    prepareSearchIndex([], snapshot.files, []);
-    files.value = snapshot.files;
+    void refreshCandidates();
     filesLoading.value = snapshot.indexing;
     loadError.value = snapshot.error;
   } catch (cause) {
@@ -189,10 +194,9 @@ async function loadFiles(): Promise<void> {
 async function loadApps(): Promise<void> {
   const sequence = ++appSequence;
   try {
-    const snapshot = await host.appsList();
+    await host.appsList();
     if (sequence !== appSequence) return;
-    prepareSearchIndex(snapshot.apps, [], hostCommandDescriptors(t));
-    apps.value = snapshot.apps;
+    void refreshCandidates();
   } catch (cause) {
     if (sequence === appSequence) {
       apps.value = [];
@@ -227,6 +231,47 @@ function onKeydown(event: KeyboardEvent): void {
   }
 }
 
+function refreshCandidates(): void {
+  clearTimeout(searchTimer);
+  const sequence = ++requestSequence;
+  searchController?.abort();
+  searchController = new AbortController();
+  const raw = query.value;
+  const text = normalizeQuery(raw);
+  searchPending.value = true;
+  if (!text) {
+    resultsQuery.value = "";
+    apps.value = [];
+    files.value = [];
+  }
+  const run = async () => {
+    try {
+      const candidates = await host.searchCandidates(
+        text,
+        compactQuery(text),
+        usage.value
+          .filter((record) => record.kind === "app")
+          .map((record) => record.target.toLowerCase()),
+      );
+      if (disposed || sequence !== requestSequence) return;
+      apps.value = candidates.apps;
+      files.value = candidates.files;
+      resultsQuery.value = raw;
+      searchPending.value = false;
+    } catch (cause) {
+      if (disposed || sequence !== requestSequence) return;
+      apps.value = [];
+      files.value = [];
+      loadError.value = asHostError(cause).message;
+      resultsQuery.value = raw;
+      searchPending.value = false;
+    }
+  };
+  if (text) searchTimer = setTimeout(() => void run(), 150);
+  else void run();
+}
+
+watch([query, usage], () => void refreshCandidates());
 watch(options, () => (selectedIndex.value = 0));
 onMounted(async () => {
   for (const [event, load] of [
@@ -255,6 +300,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  clearTimeout(searchTimer);
   searchController?.abort();
   fileSequence++;
   appSequence++;
@@ -315,9 +361,12 @@ onBeforeUnmount(() => {
                   ? 'app'
                   : option.kind === 'file' || option.kind === 'directory'
                     ? 'file'
-                    : 'host'
+                    : 'command'
               "
               :app-id="option.kind === 'app' ? (option.target ?? undefined) : undefined"
+              :command-id="
+                option.kind === 'command' ? (option.target ?? undefined) : `sol:${option.kind}`
+              "
               :path="
                 option.kind === 'file' || option.kind === 'directory'
                   ? (option.target ?? undefined)

@@ -2,33 +2,43 @@ import type {
   CommandCandidate,
   CommandDescriptor,
   CommandInvocation,
+  CommandMatchRule,
   InputCapsule,
   InputKind,
 } from "../contracts";
 import { matchPrepared, prepareCommand, prepareQuery } from "./matching";
-
-/** 胶囊底层类型只用于匹配与路由，摘要展示不影响这里。 */
-export function capsuleKinds(capsule: InputCapsule | null): Set<InputKind> {
-  const kinds = new Set<InputKind>();
-  for (const item of capsule?.items ?? []) {
-    if (item.kind === "text") {
-      kinds.add("text");
-    } else if (item.kind === "image") {
-      kinds.add("image");
-    } else {
-      kinds.add("files");
-    }
-  }
-  return kinds;
-}
+import { normalizeQuery } from "./normalize";
+import { capsuleKinds, compileSafeRegex, matchCommandContents } from "./content-rules";
 
 function acceptsInput(command: CommandDescriptor, kinds: Set<InputKind>): boolean {
-  return command.accepts.length === 0 || command.accepts.some((kind) => kinds.has(kind));
+  const accepts = command.accepts ?? [];
+  return accepts.length === 0 || accepts.some((kind) => kinds.has(kind));
+}
+
+function matchKeywordRule(
+  rule: Extract<CommandMatchRule, { type: "keyword" }>,
+  rawQuery: string,
+): Omit<CommandCandidate, "command"> | null {
+  const query = prepareQuery(rawQuery);
+  if (!query.text || !rule.value.trim()) return null;
+  const value = normalizeQuery(rule.value);
+  switch (rule.mode ?? "exact") {
+    case "exact":
+      return query.text === value ? { score: 1000 } : null;
+    case "prefix":
+      return query.text.startsWith(value) ? { score: 940 } : null;
+    case "regexp": {
+      if (rawQuery.length > 2048) return null;
+      const compiled = compileSafeRegex(rule.value);
+      return compiled.ok && compiled.regex.test(rawQuery) ? { score: 920 } : null;
+    }
+  }
+  return null;
 }
 
 /**
- * 关键词与内容类型共同筛选命令候选；只返回元数据，不调用任何 handler。
- * 查询为空时允许按胶囊类型产生候选，供“内容类型命令”入口使用。
+ * 名称、关键词和声明式 matches 统一产生候选；只返回元数据，不调用 handler。
+ * 显式 matches 以 OR 匹配；未声明时保留原有名称和胶囊类型匹配。
  */
 export function matchCommands(
   commands: readonly CommandDescriptor[],
@@ -40,13 +50,29 @@ export function matchCommands(
   const bestById = new Map<string, CommandCandidate>();
 
   for (const command of commands) {
+    if (command.matches !== undefined) {
+      const fuzzy = query.text ? matchPrepared(prepareCommand(command), query) : null;
+      const existing = bestById.get(command.id);
+      if (fuzzy && (existing === undefined || existing.score < fuzzy.score)) {
+        bestById.set(command.id, { command, score: fuzzy.score, highlight: fuzzy.highlight });
+      }
+      for (const rule of command.matches) {
+        if (rule.type !== "keyword" || rule.mode === "fuzzy") continue;
+        const match = matchKeywordRule(rule, rawQuery);
+        const existing = bestById.get(command.id);
+        if (match && (existing === undefined || existing.score < match.score)) {
+          bestById.set(command.id, { command, ...match });
+        }
+      }
+      continue;
+    }
     if (!acceptsInput(command, kinds)) {
       continue;
     }
     const match = query.text ? matchPrepared(prepareCommand(command), query) : null;
     const score = query.text
       ? (match?.score ?? null)
-      : command.accepts.length > 0 && kinds.size > 0
+      : (command.accepts?.length ?? 0) > 0 && kinds.size > 0
         ? 840
         : null;
     if (score === null) {
@@ -59,6 +85,13 @@ export function matchCommands(
     const existing = bestById.get(command.id);
     if (existing === undefined || existing.score < candidate.score) {
       bestById.set(command.id, candidate);
+    }
+  }
+
+  for (const candidate of matchCommandContents(commands, rawQuery, capsule)) {
+    const existing = bestById.get(candidate.command.id);
+    if (existing === undefined || existing.score < candidate.score) {
+      bestById.set(candidate.command.id, candidate);
     }
   }
 

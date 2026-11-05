@@ -12,6 +12,12 @@ export default defineConfig({
   },
   run: {
     cache: true,
+    tasks: {
+      "dev:desktop": { command: "vp -C apps/desktop exec tauri dev", cache: false },
+      "test:e2e": { command: "vp -C tests run test:e2e", cache: false },
+      "test:e2e:native": { command: "vp -C tests run test:e2e:native", cache: false },
+      "test:e2e:all": { command: "vp -C tests run test:e2e:all", cache: false },
+    },
   },
   test: {
     projects: [

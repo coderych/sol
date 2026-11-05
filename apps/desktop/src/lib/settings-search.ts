@@ -15,6 +15,7 @@ const generalGroups = {
     "search",
     "autoPaste",
     "clearAfterLaunch",
+    "spaceToOpen",
     "clearSearchIdle",
     "returnToSearch",
     "placeholder",
