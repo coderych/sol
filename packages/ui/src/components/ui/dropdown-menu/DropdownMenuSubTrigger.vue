@@ -2,7 +2,7 @@
 import type { DropdownMenuSubTriggerProps } from "reka-ui";
 
 import type { HTMLAttributes } from "vue";
-import { ChevronRightIcon } from "@lucide/vue";
+import { PhCaretRight as ChevronRightIcon } from "@phosphor-icons/vue";
 import { reactiveOmit } from "@vueuse/core";
 import { cn } from "cn";
 import { DropdownMenuSubTrigger, useForwardProps } from "reka-ui";

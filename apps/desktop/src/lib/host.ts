@@ -2,6 +2,9 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
+  BackupPreview,
+  BackupStatus,
+  BackupExportResult,
   AppEntry,
   FileSearchHit,
   AppIndexSnapshot,
@@ -22,11 +25,73 @@ import type {
   SolSettings,
   UsageRecord,
   UsageRecordRequest,
+  PluginCommand,
+  PluginSummary,
+  PluginInstallDraft,
+  PluginMarketSnapshot,
+  PluginSessionInfo,
+  PluginLauncherInput,
+  JsonObject,
 } from "@sol/core";
 
 export { convertFileSrc };
 
 export const host = {
+  backupsPick: (exporting = false) => invoke<string | null>("backups_pick", { export: exporting }),
+  backupsExport: (path: string) => invoke<BackupExportResult>("backups_export", { path }),
+  backupsPrepare: (path: string) => invoke<BackupPreview>("backups_prepare", { path }),
+  backupsDiscard: (token: string) => invoke<void>("backups_discard", { token }),
+  backupsSchedule: (token: string) => invoke<BackupStatus>("backups_schedule", { token }),
+  backupsStatus: (cancel = false) => invoke<BackupStatus>("backups_status", { cancel }),
+  pluginsCommands: () => invoke<PluginCommand[]>("plugins_commands"),
+  pluginsList: () => invoke<PluginSummary[]>("plugins_list"),
+  pluginSettingsOpen: (pluginId: string) => invoke<void>("plugins_settings_open", { pluginId }),
+  pluginHttpAuthorize: (pluginId: string) => invoke<void>("plugins_http_authorize", { pluginId }),
+  pluginSecretHas: (pluginId: string, field: string) =>
+    invoke<boolean>("plugins_secret", { pluginId, field, action: "has" }),
+  pluginSecretSave: (pluginId: string, field: string, value: string) =>
+    invoke<{ revision: number; values: JsonObject }>("plugins_secret", {
+      pluginId,
+      field,
+      action: "set",
+      value,
+    }),
+  pluginSecretRemove: (pluginId: string, field: string) =>
+    invoke<{ revision: number; values: JsonObject }>("plugins_secret", {
+      pluginId,
+      field,
+      action: "remove",
+    }),
+  pluginsPick: (directory = false) => invoke<string | null>("plugins_pick", { directory }),
+  pluginsPrepare: (path: string) => invoke<PluginInstallDraft>("plugins_prepare", { path }),
+  pluginsMarket: (refresh = false) => invoke<PluginMarketSnapshot>("plugins_market", { refresh }),
+  pluginsMarketPrepare: (offerId: string) =>
+    invoke<PluginInstallDraft>("plugins_market_prepare", { offerId }),
+  pluginsDiscard: (token: string) => invoke<void>("plugins_discard", { token }),
+  pluginsInstall: (token: string, permissions: string[]) =>
+    invoke<void>("plugins_install", { token, permissions }),
+  pluginsEnable: (pluginId: string, enabled: boolean) =>
+    invoke<void>("plugins_enable", { pluginId, enabled }),
+  pluginsUninstall: (pluginId: string, removeData: boolean) =>
+    invoke<void>("plugins_uninstall", { pluginId, removeData }),
+  pluginsRun: (commandId: string, query = "", input?: PluginLauncherInput) =>
+    invoke<{ type: "script" | "ui"; afterSuccess?: "hide" | "keep"; sessionId?: string }>(
+      "plugins_run",
+      { request: { commandId, query, input } },
+    ),
+  pluginSession: (sessionId: string) => invoke<PluginSessionInfo>("plugin_session", { sessionId }),
+  pluginControl: (sessionId: string, action: string, value?: unknown) =>
+    invoke<void>("plugin_control", { sessionId, action, value }),
+  pluginBounds: (
+    sessionId: string,
+    bounds: { x: number; y: number; width: number; height: number },
+  ) => invoke<void>("plugin_bounds", { sessionId, ...bounds }),
+  pluginSettingsSave: (pluginId: string, values: JsonObject, expectedRevision: number) =>
+    invoke<{ revision: number; values: JsonObject }>("plugins_settings_save", {
+      pluginId,
+      values,
+      expectedRevision,
+    }),
   searchCandidates: (text: string, compact: string, targets: string[]) =>
     invoke<{ apps: AppEntry[]; files: FileSearchHit[] }>("search_candidates", {
       text,
@@ -75,7 +140,7 @@ export const host = {
   performanceMetrics: () => invoke<PerformanceMetrics>("performance_metrics"),
 
   settingsSectionGet: () =>
-    invoke<"general" | "shortcuts" | "about" | null>("settings_section_get"),
+    invoke<"general" | "shortcuts" | "plugins" | "about" | null>("settings_section_get"),
   settingsGet: () => invoke<HostSettingsSnapshot>("settings_get"),
   settingsTransfer: (target: "main" | "settings", view: SettingsViewState) =>
     invoke<void>("settings_transfer", { target, view }),

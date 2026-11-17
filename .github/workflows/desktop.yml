@@ -34,7 +34,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: [windows-latest, macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -46,8 +46,24 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - name: Install Linux desktop and media libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libxdo-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libpulse-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav gstreamer1.0-pipewire xvfb xauth
       - run: vp install --frozen-lockfile
       - run: vp run ready
+        if: runner.os != 'Linux'
+      - run: xvfb-run -a vp run ready
+        if: runner.os == 'Linux'
+      - name: Verify isolated X11 clipboard and capture
+        if: runner.os == 'Linux'
+        run: |
+          xvfb-run -a sh -ec '
+            export SOL_M2_X11_TEST_DISPLAY="$DISPLAY"
+            cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml native_clipboard_versions_are_stable_between_real_selection_changes -- --ignored
+            cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml native_composition_keeps_background_pixels_under_a_visible_host_window -- --ignored
+          '
       - run: vp run tauri build --no-bundle
       - run: vp run test:e2e:native
         if: runner.os == 'Windows'

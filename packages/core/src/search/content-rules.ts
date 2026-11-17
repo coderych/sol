@@ -17,6 +17,7 @@ export type ContentType =
   | "directory"
   | "email"
   | "number"
+  | "ip"
   | "regex";
 
 /** 声明式内容规则；匹配阶段只读文本，不执行插件或命令代码。 */
@@ -146,6 +147,20 @@ function isHttpUrl(text: string): boolean {
   }
 }
 
+function isIp(text: string): boolean {
+  if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(text)) {
+    return text
+      .split(".")
+      .every((part) => Number(part) <= 255 && (part === "0" || !part.startsWith("0")));
+  }
+  if (!text.includes(":") || /[\s%[\]]/.test(text)) return false;
+  try {
+    return new URL(`http://[${text}]/`).hostname.startsWith("[");
+  } catch {
+    return false;
+  }
+}
+
 function matchRuleScore(
   rule: ContentRule,
   text: string,
@@ -195,6 +210,10 @@ function matchRuleScore(
     }
     if (type === "regex") {
       if (rule.regex) return 720;
+      continue;
+    }
+    if (type === "ip") {
+      if (isIp(text)) return 720;
       continue;
     }
     if (DETECTORS[type].test(text)) {
@@ -265,7 +284,7 @@ export function contentCandidates(
 export function commandContentRules(commands: readonly CommandDescriptor[]): ContentRule[] {
   return commands.flatMap((command) =>
     (command.matches ?? []).flatMap((match, index): ContentRule[] => {
-      if (match.type === "keyword") return [];
+      if (match.type === "keyword" || match.type === "image") return [];
       const text = match.type === "text" ? match : undefined;
       const type: ContentType = text
         ? (text.format ?? (text.regexp ? "regex" : "text"))
@@ -301,10 +320,62 @@ export function matchCommandContents(
       .filter((item) => item.kind === "text")
       .map((item) => item.text)
       .join("\n") || rawQuery;
-  return contentCandidates(
-    matchContentRules(commandContentRules(commands), text, capsule),
+  const candidates = contentCandidates(
+    matchContentRules(
+      commandContentRules(commands).filter((rule) => rule.inputKinds.includes("text")),
+      text,
+      capsule,
+    ),
     commands,
   );
+  for (const command of commands) {
+    for (const rule of command.matches ?? []) {
+      if (rule.type === "keyword" || rule.type === "text") continue;
+      if (matchesBinaryContent(rule, capsule)) candidates.push({ command, score: 840 });
+    }
+  }
+  const best = new Map<string, CommandCandidate>();
+  for (const candidate of candidates) {
+    if ((best.get(candidate.command.id)?.score ?? 0) < candidate.score)
+      best.set(candidate.command.id, candidate);
+  }
+  return [...best.values()];
+}
+
+function inRange(value: number, min?: number, max?: number): boolean {
+  return (min === undefined || value >= min) && (max === undefined || value <= max);
+}
+
+function matchesBinaryContent(
+  rule: Exclude<import("../contracts").CommandMatchRule, { type: "text" | "keyword" }>,
+  capsule: InputCapsule | null,
+): boolean {
+  if (rule.type === "image") {
+    return (capsule?.items ?? []).some(
+      (item) =>
+        item.kind === "image" &&
+        inRange(item.width, rule.minWidth, rule.maxWidth) &&
+        inRange(item.height, rule.minHeight, rule.maxHeight) &&
+        (!rule.mimeTypes ||
+          (item.mimeType !== undefined && rule.mimeTypes.includes(item.mimeType))),
+    );
+  }
+  const paths = (capsule?.items ?? []).flatMap((item) =>
+    item.kind === "files"
+      ? item.paths.map((path, index) => ({ path, kind: item.kinds?.[index] }))
+      : [],
+  );
+  const items = rule.type === "paths" ? paths : paths.filter((item) => item.kind === rule.type);
+  if (!items.length || !inRange(items.length, rule.minCount, rule.maxCount)) return false;
+  return items.every((item) => {
+    if (!item.kind) return false;
+    if (rule.type === "paths") return !rule.itemTypes || rule.itemTypes.includes(item.kind);
+    if (item.kind !== rule.type) return false;
+    if (rule.type === "folder" || !rule.extensions) return true;
+    const name = item.path.split(/[\\/]/).at(-1) ?? "";
+    const extension = name.includes(".") ? name.split(".").at(-1)!.toLowerCase() : "";
+    return rule.extensions.some((allowed) => allowed.toLowerCase() === extension);
+  });
 }
 
 /** 配置加载时校验 matches；搜索期不执行命令或业务代码。 */
@@ -314,6 +385,28 @@ export function validateCommandMatches(
   const { errors } = validateContentRules(commandContentRules(commands));
   for (const command of commands) {
     for (const match of command.matches ?? []) {
+      for (const [key, value] of Object.entries(match)) {
+        if (
+          /^(min|max)(Count|Width|Height)$/.test(key) &&
+          (typeof value !== "number" || !Number.isInteger(value) || value < 0)
+        )
+          errors.push(`${command.id} 的 ${key} 必须是非负整数`);
+      }
+      for (const suffix of ["Count", "Width", "Height"]) {
+        const bounds = match as unknown as Record<string, number>;
+        if ((bounds[`min${suffix}`] ?? 0) > (bounds[`max${suffix}`] ?? Infinity))
+          errors.push(`${command.id} 的 min${suffix} 不能大于 max${suffix}`);
+      }
+      if (
+        match.type === "file" &&
+        match.extensions?.some((extension) => !/^[a-z0-9]+$/i.test(extension))
+      )
+        errors.push(`${command.id} 的扩展名格式无效`);
+      if (
+        match.type === "image" &&
+        match.mimeTypes?.some((mime) => !/^image\/(png|jpeg|gif|webp|bmp)$/.test(mime))
+      )
+        errors.push(`${command.id} 的 MIME 无效`);
       if (match.type !== "keyword") continue;
       if (!match.value.trim()) errors.push(`${command.id} 的 keyword 不能为空`);
       if (match.mode === "regexp") {

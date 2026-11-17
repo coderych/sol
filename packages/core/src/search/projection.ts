@@ -123,10 +123,7 @@ function recentResult(
   const isApp = record.key.startsWith("app:");
   const isCommand = record.key.startsWith("command:");
   const app = isApp
-    ? (apps.find(
-        (entry) =>
-          appResultKey(entry.target, entry.args).toLowerCase() === record.key.toLowerCase(),
-      ) ??
+    ? (apps.find((entry) => appResultKey(entry.target, entry.args) === record.key) ??
       (!record.key.includes("\u0000")
         ? apps.find((entry) => entry.target.toLowerCase() === record.target.toLowerCase())
         : undefined))

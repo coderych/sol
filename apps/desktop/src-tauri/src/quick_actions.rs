@@ -6,7 +6,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
 use crate::error::{HostError, HostResult};
-use crate::settings::QuickAction;
+use crate::settings::{QuickAction, Settings};
 use crate::state::AppState;
 use crate::window;
 
@@ -22,6 +22,59 @@ fn binding_key(accelerator: &str) -> Result<String, String> {
 
 fn enabled(actions: &[QuickAction]) -> Vec<&QuickAction> {
     actions.iter().filter(|action| action.enabled).collect()
+}
+
+pub fn available(state: &AppState, settings: &Settings) -> Vec<QuickAction> {
+    let plugins = state
+        .plugins
+        .installed
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    settings
+        .quick_actions
+        .iter()
+        .filter(|action| {
+            action.enabled
+                && action.command_id.as_deref().is_none_or(|id| {
+                    !crate::settings::is_plugin_command(id)
+                        || (settings
+                            .command_preferences
+                            .get(id)
+                            .is_none_or(|pref| pref.enabled)
+                            && plugins.values().any(|plugin| {
+                                plugin.enabled
+                                    && plugin.commands.iter().any(|command| command.id == id)
+                            }))
+                })
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn registered(state: &AppState) -> Vec<QuickAction> {
+    state
+        .quick_bindings
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .values()
+        .cloned()
+        .collect()
+}
+
+pub fn refresh_plugins(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let settings = state
+        .settings
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let next = available(&state, &settings.value);
+    let retained: Vec<_> = registered(&state)
+        .into_iter()
+        .filter(|action| next.iter().any(|next| next.id == action.id))
+        .collect();
+    if let Err(error) = replace(app, &retained, &next) {
+        let _ = app.emit("quick:failed", error);
+    }
 }
 
 fn register(app: &AppHandle, actions: &[&QuickAction]) -> Result<Vec<String>, String> {
@@ -56,17 +109,16 @@ fn bindings<'a>(
 
 /// 启动时注册已启用的快捷动作；失败只影响对应绑定，不阻止启动器。
 pub fn setup(app: &AppHandle) {
-    let (actions, hotkey) = {
+    let settings = {
         let state = app.state::<AppState>();
         let settings = state
             .settings
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        (
-            settings.value.quick_actions.clone(),
-            settings.value.hotkey.clone(),
-        )
+        settings.value.clone()
     };
+    let actions = available(&app.state::<AppState>(), &settings);
+    let hotkey = settings.hotkey;
     let actions: Vec<&QuickAction> = enabled(&actions)
         .into_iter()
         .filter(|action| {
@@ -103,7 +155,24 @@ pub fn replace(
     let next_actions: Vec<&QuickAction> = next.iter().filter(|action| action.enabled).collect();
     let next_map = bindings(next_actions.iter().copied())?;
 
-    for key in previous_map.keys() {
+    if app
+        .state::<AppState>()
+        .hotkey_suspended
+        .load(Ordering::SeqCst)
+    {
+        *app.state::<AppState>()
+            .quick_bindings
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = next_map;
+        return Ok(());
+    }
+    let current_map = app
+        .state::<AppState>()
+        .quick_bindings
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone();
+    for key in current_map.keys() {
         if let Ok(shortcut) = key.parse::<Shortcut>() {
             let _ = app.global_shortcut().unregister(shortcut);
         }
@@ -123,6 +192,10 @@ pub fn replace(
                     let _ = app.global_shortcut().register(shortcut);
                 }
             }
+            *app.state::<AppState>()
+                .quick_bindings
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) = previous_map;
             return Err(format!(
                 "快捷动作 {} 注册失败，可能与其他应用冲突：{error}",
                 action.accelerator
@@ -182,11 +255,40 @@ pub fn handle(app: &AppHandle, accelerator: &str) -> bool {
         return false;
     };
     let app = app.clone();
+    if action.kind == "command"
+        && action
+            .command_id
+            .as_deref()
+            .is_some_and(crate::settings::is_plugin_command)
+    {
+        tauri::async_runtime::spawn(async move {
+            if !is_current(&app, &action) {
+                return;
+            }
+            let result = crate::plugins::sessions::start(
+                &app,
+                crate::plugins::sessions::RunRequest {
+                    command_id: action.command_id.clone().unwrap(),
+                    query: action.query.clone().unwrap_or_default(),
+                    input: None,
+                    args: None,
+                },
+                "shortcut",
+            )
+            .await
+            .map(|_| ());
+            report(&app, &action, result);
+        });
+        return true;
+    }
     tauri::async_runtime::spawn_blocking(move || execute(&app, &action));
     true
 }
 
 fn execute(app: &AppHandle, action: &QuickAction) {
+    if !is_current(app, action) {
+        return;
+    }
     let result = match action.kind.as_str() {
         "app" => match action.target.as_deref() {
             Some(id) => crate::apps::launch_id(app, &app.state::<AppState>(), id),
@@ -250,6 +352,23 @@ fn execute(app: &AppHandle, action: &QuickAction) {
             Ok(())
         }
     };
+    report(app, action, result);
+}
+
+fn is_current(app: &AppHandle, action: &QuickAction) -> bool {
+    let state = app.state::<AppState>();
+    !state.hotkey_suspended.load(Ordering::SeqCst)
+        && binding_key(&action.accelerator).is_ok_and(|key| {
+            state
+                .quick_bindings
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .get(&key)
+                == Some(action)
+        })
+}
+
+fn report(app: &AppHandle, action: &QuickAction, result: HostResult<()>) {
     if let Err(error) = result {
         window::show_main(app);
         let _ = app.emit(

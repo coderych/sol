@@ -13,6 +13,7 @@ fn record_is_valid(
     record: &UsageRecord,
     apps: Option<&crate::search_index::IndexStore>,
     file_roots: &[String],
+    plugin_commands: &std::collections::HashSet<String>,
 ) -> bool {
     match record.kind.as_str() {
         "app" => apps.is_none_or(|apps| apps.contains_target(&record.target).unwrap_or(true)),
@@ -20,7 +21,10 @@ fn record_is_valid(
             crate::files::within_roots(file_roots, Path::new(&record.target))
                 && Path::new(&record.target).try_exists().unwrap_or(true)
         }
-        "command" => crate::settings::is_host_command(&record.target),
+        "command" => {
+            crate::settings::is_host_command(&record.target)
+                || plugin_commands.contains(&record.target)
+        }
         _ => true,
     }
 }
@@ -56,7 +60,7 @@ pub struct PinnedEntry {
 }
 
 pub struct UsageStore {
-    connection: Mutex<Connection>,
+    pub(crate) connection: Mutex<Connection>,
     pub path: PathBuf,
     pub in_memory: bool,
 }
@@ -116,6 +120,33 @@ const MIGRATIONS: &[(i64, &str)] = &[
             position INTEGER NOT NULL
         );",
     ),
+    (
+        4,
+        "CREATE TABLE development_plugin (
+            plugin_id TEXT PRIMARY KEY NOT NULL REFERENCES installed_plugin(id) ON DELETE CASCADE,
+            registration_json TEXT NOT NULL CHECK (json_valid(registration_json))
+        );",
+    ),
+    (
+        5,
+        "CREATE TABLE asset (
+            id TEXT PRIMARY KEY NOT NULL,
+            owner_plugin_id TEXT,
+            relative_path TEXT NOT NULL UNIQUE,
+            mime_type TEXT NOT NULL,
+            byte_size INTEGER NOT NULL CHECK (byte_size >= 0),
+            content_hash TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            width INTEGER,
+            height INTEGER
+        );",
+    ),
+    (
+        6,
+        include_str!("../migrations/0006_config_write_journal.sql"),
+    ),
+    (7, include_str!("../migrations/0007_clipboard_history.sql")),
+    (8, include_str!("../migrations/0008_recording_task.sql")),
 ];
 
 fn now_millis() -> u64 {
@@ -163,28 +194,30 @@ fn configure(connection: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn try_open(path: &Path) -> rusqlite::Result<Connection> {
+pub(crate) fn try_open(path: &Path) -> rusqlite::Result<Connection> {
     let mut connection = Connection::open(path)?;
     configure(&connection)?;
     apply_migrations(&mut connection, MIGRATIONS)?;
     Ok(connection)
 }
 
-fn quarantine(path: &Path, stamp: u64) {
-    for suffix in ["", "-wal", "-shm"] {
-        let source = PathBuf::from(format!("{}{suffix}", path.display()));
-        if source.exists() {
-            let target = PathBuf::from(format!("{}.corrupt-{stamp}{suffix}", path.display()));
-            let _ = std::fs::rename(&source, target);
-        }
+#[cfg(test)]
+pub(crate) fn test_store(path: &Path) -> UsageStore {
+    UsageStore {
+        connection: Mutex::new(try_open(path).unwrap()),
+        path: path.into(),
+        in_memory: false,
     }
 }
 
-/// 打开使用记录库；损坏时隔离旧文件并重建，失败再退回内存库。
+/// 打开数据库；不可读时保留数据库/WAL 与未确认配置，本次只使用内存历史。
 pub fn open() -> UsageOpen {
+    open_at(&crate::paths::config_dir())
+}
+
+fn open_at(dir: &Path) -> UsageOpen {
     let started = Instant::now();
-    let dir = crate::paths::config_dir();
-    let _ = crate::paths::ensure(&dir);
+    let _ = crate::paths::ensure(dir);
     let path = dir.join("sol.db");
     let mut diagnostics = Vec::new();
 
@@ -199,37 +232,21 @@ pub fn open() -> UsageOpen {
             elapsed_ms: started.elapsed().as_millis() as u64,
         },
         Err(error) => {
-            diagnostics.push(format!("使用记录库打开失败，已隔离旧文件：{error}"));
+            diagnostics.push(format!(
+                "数据库打开失败，保留原文件与待恢复配置，本次使用内存历史：{error}"
+            ));
             log::warn!("使用记录库打开失败：{error}");
-            quarantine(&path, now_millis());
-            match try_open(&path) {
-                Ok(connection) => UsageOpen {
-                    store: UsageStore {
-                        connection: Mutex::new(connection),
-                        path,
-                        in_memory: false,
-                    },
-                    diagnostics,
-                    elapsed_ms: started.elapsed().as_millis() as u64,
+            let mut connection = Connection::open_in_memory().expect("内存 SQLite 不可用");
+            let _ = configure(&connection);
+            let _ = apply_migrations(&mut connection, MIGRATIONS);
+            UsageOpen {
+                store: UsageStore {
+                    connection: Mutex::new(connection),
+                    path,
+                    in_memory: true,
                 },
-                Err(retry_error) => {
-                    diagnostics.push(format!(
-                        "重建使用记录库失败，本次会话使用内存记录：{retry_error}"
-                    ));
-                    log::error!("重建使用记录库失败：{retry_error}");
-                    let mut connection = Connection::open_in_memory().expect("内存 SQLite 不可用");
-                    let _ = configure(&connection);
-                    let _ = apply_migrations(&mut connection, MIGRATIONS);
-                    UsageOpen {
-                        store: UsageStore {
-                            connection: Mutex::new(connection),
-                            path,
-                            in_memory: true,
-                        },
-                        diagnostics,
-                        elapsed_ms: started.elapsed().as_millis() as u64,
-                    }
-                }
+                diagnostics,
+                elapsed_ms: started.elapsed().as_millis() as u64,
             }
         }
     }
@@ -288,9 +305,10 @@ impl UsageStore {
         &self,
         apps: Option<&crate::search_index::IndexStore>,
         file_roots: &[String],
+        plugin_commands: &std::collections::HashSet<String>,
     ) -> HostResult<()> {
         for record in self.list(i64::MAX as usize)? {
-            if !record_is_valid(&record, apps, file_roots) {
+            if !record_is_valid(&record, apps, file_roots, plugin_commands) {
                 self.remove(&record.key)?;
             }
         }
@@ -322,6 +340,19 @@ impl UsageStore {
             .map_err(|error| HostError::with_detail(USAGE_IO, "无法读取使用记录", error))?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(|error| HostError::with_detail(USAGE_IO, "使用记录格式异常", error))
+    }
+
+    pub fn recent_commands(&self) -> HostResult<Vec<String>> {
+        let connection = self
+            .connection
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut statement = connection.prepare("SELECT target FROM usage_records WHERE kind='command' ORDER BY last_used_at DESC, use_count DESC, key").map_err(|error| HostError::with_detail(USAGE_IO, "无法读取指令使用记录", error))?;
+        statement
+            .query_map([], |row| row.get(0))
+            .map_err(|error| HostError::with_detail(USAGE_IO, "无法读取指令使用记录", error))?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|error| HostError::with_detail(USAGE_IO, "指令使用记录格式异常", error))
     }
 
     /// 只在执行成功后调用；失败不会计数。
@@ -512,6 +543,7 @@ mod tests {
             .prune_invalid(
                 None,
                 &[path.parent().unwrap().to_string_lossy().into_owned()],
+                &Default::default(),
             )
             .unwrap();
         let remaining = store.list(20).unwrap();
@@ -521,6 +553,7 @@ mod tests {
             .prune_invalid(
                 Some(&crate::search_index::IndexStore::default()),
                 &[path.parent().unwrap().to_string_lossy().into_owned()],
+                &Default::default(),
             )
             .unwrap();
         let remaining = store_at(&path).list(20).unwrap();
@@ -650,7 +683,7 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_database_is_quarantined() {
+    fn unreadable_database_is_preserved_instead_of_discarding_pending_configuration() {
         let dir = std::env::temp_dir().join(format!(
             "sol-usage-{}-{}-corrupt",
             std::process::id(),
@@ -660,9 +693,11 @@ mod tests {
         let path = dir.join("sol.db");
         std::fs::write(&path, b"not-a-database").unwrap();
         assert!(try_open(&path).is_err());
-        quarantine(&path, now_millis());
-        assert!(!path.exists());
-        assert!(try_open(&path).is_ok());
+        let opened = open_at(&dir);
+        assert!(opened.store.in_memory);
+        assert_eq!(std::fs::read(&path).unwrap(), b"not-a-database");
+        assert!(!opened.diagnostics.is_empty());
+        drop(opened);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { SearchResult } from "@sol/core";
-import { LoaderCircle } from "@lucide/vue";
+import { PhSpinnerGap as LoaderCircle } from "@phosphor-icons/vue";
 import EntityIcon from "@/components/EntityIcon.vue";
 import { useI18n } from "@/composables/use-i18n";
 import { highlightParts } from "@/lib/highlight";

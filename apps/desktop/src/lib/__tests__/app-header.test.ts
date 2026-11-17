@@ -6,33 +6,14 @@ import AppHeader from "../../components/AppHeader.vue";
 
 const mocks = vi.hoisted(() => ({
   isMaximized: vi.fn(),
-  isAlwaysOnTop: vi.fn(),
-  setAlwaysOnTop: vi.fn(),
   onResized: vi.fn(),
   unlisten: vi.fn(),
   action: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => mocks }));
-vi.mock("@/lib/host", () => ({
-  host: { windowSetBlurSuppressed: async () => {} },
-}));
 vi.mock("@/composables/use-i18n", () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 vi.mock("@/components/EntityIcon.vue", () => ({ default: { render: () => null } }));
-vi.mock("@sol/ui", () => {
-  const slot = { template: "<div><slot /></div>" };
-  return {
-    DropdownMenu: slot,
-    DropdownMenuContent: slot,
-    DropdownMenuItem: {
-      emits: ["select"],
-      template: "<button @click=\"$emit('select')\"><slot /></button>",
-    },
-    DropdownMenuLabel: slot,
-    DropdownMenuSeparator: slot,
-    DropdownMenuTrigger: slot,
-  };
-});
 
 function context(partial: Partial<HeaderContext> = {}): HeaderContext {
   return {
@@ -40,7 +21,7 @@ function context(partial: Partial<HeaderContext> = {}): HeaderContext {
     iconUrl: null,
     presentation: "detached",
     subInput: { value: "", placeholder: "Search" },
-    actions: [{ id: "attach", label: "more.close", group: "window", icon: "close" }],
+    actions: [{ id: "attach", label: "header.attach", icon: "attach" }],
     ...partial,
   };
 }
@@ -53,8 +34,6 @@ const maximizeButton = () =>
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.isMaximized.mockResolvedValue(false);
-  mocks.isAlwaysOnTop.mockResolvedValue(false);
-  mocks.setAlwaysOnTop.mockResolvedValue(undefined);
   mocks.onResized.mockResolvedValue(mocks.unlisten);
   vi.stubGlobal(
     "ResizeObserver",
@@ -119,7 +98,19 @@ describe("window controls", () => {
     const command = root.querySelector('[title="查看输入"]')!;
     expect(command.parentElement!.style.minWidth).toBe("");
   });
-  it("returns to embedded mode from the menu without invoking the titlebar close action", () => {
+  it("无上下文标签时移除斜切右段，保留返回按钮与弹性占位", () => {
+    app = createApp(AppHeader, {
+      context: context({ presentation: "embedded", subInput: null, actions: [] }),
+    });
+    app.mount(root);
+    expect(root.querySelector(".sol-header-name")).toBeNull();
+    expect(root.querySelector('[aria-label="header.closeContext"]')).not.toBeNull();
+    expect(root.querySelector('[data-slot="header-input"]')?.classList.contains("flex-1")).toBe(
+      true,
+    );
+    expect(root.querySelector('[aria-label="more.menu"]')).toBeNull();
+  });
+  it("returns to embedded mode directly without invoking the titlebar close action", () => {
     const attach = vi.fn();
     app = createApp(AppHeader, {
       context: context(),
@@ -129,10 +120,12 @@ describe("window controls", () => {
       },
     });
     app.mount(root);
-    const close = [...root.querySelectorAll("button")].find(
-      (button) => button.textContent?.trim() === "more.close",
-    )!;
-    close.click();
+    expect(root.querySelector('[aria-haspopup="menu"]')).toBeNull();
+    const button = root.querySelector<HTMLButtonElement>('[aria-label="header.attach"]')!;
+    expect(root.querySelectorAll("button[title]")).toHaveLength(1);
+    expect(button.title).toBe("header.attach");
+    expect(button.querySelector("svg")).not.toBeNull();
+    button.click();
     expect(attach).toHaveBeenCalledOnce();
     expect(mocks.action).not.toHaveBeenCalled();
   });
@@ -142,7 +135,6 @@ describe("window controls", () => {
     app.mount(root);
     expect(root.querySelector(".sol-window-controls")).toBeNull();
     expect(root.querySelector("button[aria-pressed]")).toBeNull();
-    expect(mocks.isAlwaysOnTop).not.toHaveBeenCalled();
     expect(mocks.onResized).not.toHaveBeenCalled();
   });
 
@@ -156,54 +148,6 @@ describe("window controls", () => {
     ]);
     buttons.forEach((button) => button.click());
     expect(mocks.action.mock.calls).toEqual([["maximize"], ["minimize"], ["close"]]);
-  });
-
-  it("does not toggle the pin twice while a native update is pending", async () => {
-    let complete!: () => void;
-    mocks.setAlwaysOnTop.mockReturnValue(
-      new Promise<void>((resolve) => {
-        complete = resolve;
-      }),
-    );
-    app.mount(root);
-    const pin = root.querySelector<HTMLButtonElement>("button[aria-pressed]")!;
-    await vi.waitFor(() => expect(pin.disabled).toBe(false));
-    pin.click();
-    await nextTick();
-    expect(pin.disabled).toBe(true);
-    expect(pin.getAttribute("aria-pressed")).toBe("false");
-    pin.click();
-    expect(mocks.setAlwaysOnTop).toHaveBeenCalledOnce();
-    complete();
-    await vi.waitFor(() => expect(pin.getAttribute("aria-pressed")).toBe("true"));
-  });
-
-  it("pins and unpins the detached window using the native always-on-top state", async () => {
-    app.mount(root);
-    const pin = root.querySelector<HTMLButtonElement>("button[aria-pressed]")!;
-    await vi.waitFor(() => expect(pin.disabled).toBe(false));
-    expect(pin.getAttribute("aria-pressed")).toBe("false");
-    pin.click();
-    await vi.waitFor(() => expect(pin.getAttribute("aria-pressed")).toBe("true"));
-    expect(mocks.setAlwaysOnTop).toHaveBeenLastCalledWith(true);
-    expect(pin.getAttribute("aria-label")).toBe("window.unpin");
-    await vi.waitFor(() => expect(pin.disabled).toBe(false));
-    pin.click();
-    await vi.waitFor(() => expect(pin.getAttribute("aria-pressed")).toBe("false"));
-    expect(mocks.setAlwaysOnTop).toHaveBeenLastCalledWith(false);
-  });
-
-  it("restores an existing pin state and leaves it unchanged if the native update fails", async () => {
-    mocks.isAlwaysOnTop.mockResolvedValue(true);
-    mocks.setAlwaysOnTop.mockRejectedValue(new Error("native failure"));
-    app.mount(root);
-    const pin = root.querySelector<HTMLButtonElement>("button[aria-pressed]")!;
-    await vi.waitFor(() => expect(pin.disabled).toBe(false));
-    expect(pin.getAttribute("aria-pressed")).toBe("true");
-    pin.click();
-    await vi.waitFor(() => expect(mocks.setAlwaysOnTop).toHaveBeenCalledWith(false));
-    await vi.waitFor(() => expect(pin.disabled).toBe(false));
-    expect(pin.getAttribute("aria-pressed")).toBe("true");
   });
 
   it("uses different glyphs for maximize and restore and follows native resize events", async () => {

@@ -1,27 +1,27 @@
 import type { Component } from "vue";
 import {
-  AppWindow,
-  Command,
-  Copy,
-  ExternalLink,
-  File,
-  FolderOpen,
-  FolderCog,
-  FolderSearch,
-  FolderSync,
-  Globe,
-  Info,
-  LayoutGrid,
-  LogOut,
-  Pin,
-  Rocket,
-  ScanSearch,
-  ScrollText,
-  Search,
-  Settings,
-  Trash2,
-  Zap,
-} from "@lucide/vue";
+  PhAppWindow as AppWindow,
+  PhCommand as Command,
+  PhCopy as Copy,
+  PhArrowSquareOut as ExternalLink,
+  PhFile as File,
+  PhFolderOpen as FolderOpen,
+  PhGearSix as FolderCog,
+  PhFolderOpen as FolderSearch,
+  PhArrowsClockwise as FolderSync,
+  PhGlobe as Globe,
+  PhInfo as Info,
+  PhSquaresFour as LayoutGrid,
+  PhSignOut as LogOut,
+  PhPushPin as Pin,
+  PhRocketLaunch as Rocket,
+  PhScan as ScanSearch,
+  PhScroll as ScrollText,
+  PhMagnifyingGlass as Search,
+  PhGearSix as Settings,
+  PhTrash as Trash2,
+  PhLightning as Zap,
+} from "@phosphor-icons/vue";
 
 interface CommandIcon {
   component: Component;
@@ -29,7 +29,7 @@ interface CommandIcon {
   darkColor: string;
 }
 
-/** Lucide 开源图标：https://lucide.dev/icons/（ISC / MIT）；深色主题使用较亮的同色系。 */
+/** Phosphor 开源图标：https://phosphoricons.com/（MIT）；深色主题使用较亮的同色系。 */
 const commandIcons: Readonly<Record<string, CommandIcon>> = {
   "sol:show": { component: AppWindow, color: "#2563eb", darkColor: "#60a5fa" },
   "sol:quick-center": { component: Zap, color: "#d97706", darkColor: "#fbbf24" },

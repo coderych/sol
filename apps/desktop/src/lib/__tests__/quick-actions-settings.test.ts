@@ -6,6 +6,7 @@ import QuickActionsSettings from "../../components/settings/QuickActionsSettings
 
 const mocks = vi.hoisted(() => ({
   candidates: vi.fn(async () => ({ apps: [], files: [] })),
+  plugins: vi.fn(async () => [] as any[]),
 }));
 
 vi.mock("@/lib/host", () => ({
@@ -13,6 +14,7 @@ vi.mock("@/lib/host", () => ({
   host: {
     searchCandidates: mocks.candidates,
     appsList: async () => ({ apps: [], count: 0 }),
+    pluginsCommands: mocks.plugins,
     usageList: async () => [],
     hotkeySetRecording: async () => false,
     filesState: async () => ({ files: [], revision: 0, indexing: false, error: null }),
@@ -42,9 +44,43 @@ afterEach(() => {
   app.unmount();
   root.remove();
   vi.useRealTimers();
+  mocks.plugins.mockResolvedValue([]);
 });
 
 describe("quick action changes", () => {
+  it("searches content-only plugin commands by name and rejects pending old options", async () => {
+    vi.useFakeTimers();
+    const id = "com.example.tools:search:a";
+    mocks.plugins.mockResolvedValue([
+      { id, pluginId: "com.example.tools", name: "A 搜索", matches: [{ type: "text" }] },
+    ]);
+    const draft = reactive(structuredClone(DEFAULT_SETTINGS));
+    const commit = vi.fn();
+    root = document.createElement("div");
+    document.body.append(root);
+    app = createApp(QuickActionsSettings, { active: true, draft, onCommit: commit });
+    app.mount(root);
+    await vi.advanceTimersByTimeAsync(0);
+    const field = root.querySelector("input")!;
+    field.focus();
+    await nextTick();
+    field.value = "A 搜索";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    await nextTick();
+    const old = [...root.querySelectorAll<HTMLButtonElement>('[role="option"]')].find((button) =>
+      button.textContent?.includes("A 搜索"),
+    )!;
+    expect(old.disabled).toBe(true);
+    old.click();
+    expect(commit).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(150);
+    const options = root.querySelectorAll<HTMLButtonElement>('[role="option"]');
+    expect(options).toHaveLength(1);
+    expect(options[0]!.disabled).toBe(false);
+    options[0]!.click();
+    expect(draft.quickActions[0]!.commandId).toBe(id);
+    expect(commit).toHaveBeenCalledOnce();
+  });
   it("debounces target queries and cancels the pending query when cleared", async () => {
     vi.useFakeTimers();
     const draft = reactive(structuredClone(DEFAULT_SETTINGS));

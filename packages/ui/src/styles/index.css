@@ -134,8 +134,6 @@
 
 :root {
   --border-width: 1px;
-  --inner-stroke: rgb(0 0 0 / 8%);
-  --inner-stroke-offset: -0.5px;
   --search-height: 56px;
   --search-radius-full: 28px;
   --search-radius-expand: 14px;
@@ -152,7 +150,6 @@
 }
 
 .dark {
-  --inner-stroke: rgb(255 255 255 / 18%);
   --focus-border: oklch(0.78 0.1 255);
   --result-selected-background: #505153;
   --hover-background: #47484a;
@@ -193,19 +190,6 @@
   border-radius: var(--search-radius-expand);
 }
 
-.sol-search-surface::after {
-  content: "";
-  position: absolute;
-  inset: var(--inner-stroke-offset);
-  border: 1px solid var(--inner-stroke);
-  border-radius: calc(var(--search-radius-full) - var(--inner-stroke-offset));
-  pointer-events: none;
-}
-
-.sol-search-surface[data-expanded="true"]::after {
-  border-radius: calc(var(--search-radius-expand) - var(--inner-stroke-offset));
-}
-
 .sol-search-icon {
   display: inline-flex;
   width: 20px;
@@ -220,10 +204,6 @@
   width: 0;
   opacity: 0;
   margin-right: -12px;
-}
-
-.settings-panel {
-  --surface-border-width: 1px;
 }
 
 /* 左侧名称段的约 15° 斜切右缘；胶囊内高 34px，水平偏移约 9px。 */
@@ -324,28 +304,16 @@ input:focus-visible,
   background: transparent;
 }
 
-.sol-traffic-light {
-  display: inline-flex;
-  width: 12px;
-  height: 12px;
-  align-items: center;
-  justify-content: center;
-  border-radius: 9999px;
-  border: 1px solid rgb(0 0 0 / 0.12);
-  color: rgb(0 0 0 / 0.55);
-}
-
-.sol-traffic-light > svg {
-  opacity: 0;
-  transition: opacity 90ms ease;
-}
-
-.sol-window-controls:hover .sol-traffic-light > svg,
-.sol-traffic-light:focus-visible > svg {
-  opacity: 1;
-}
-
 .sol-result-row,
 .sol-chip {
   user-select: none;
+}
+
+/* ScrollArea supplies the visible scrollbars; native scrollbars stay hidden. */
+* {
+  scrollbar-width: none;
+}
+
+*::-webkit-scrollbar {
+  display: none;
 }

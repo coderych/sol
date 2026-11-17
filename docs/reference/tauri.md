@@ -41,14 +41,16 @@ Source: [Configuration](https://v2.tauri.app/reference/config/)、[Vite Setup](h
     "frontendDist": "../dist"
   },
   "app": {
+    "macOSPrivateApi": true,
     "windows": [
       {
         "label": "main",
         "title": "Sol",
         "width": 720,
-        "height": 420,
+        "height": 56,
         "visible": true,
         "decorations": false,
+        "transparent": true,
         "shadow": false,
         "alwaysOnTop": false,
         "skipTaskbar": true
@@ -60,6 +62,8 @@ Source: [Configuration](https://v2.tauri.app/reference/config/)、[Vite Setup](h
 ```
 
 窗口尺寸是接入示例；先保持可见，快捷键/托盘可恢复后再采用隐藏启动。build 脚本运行 vp build，beforeDevCommand 不能再次启动 Tauri。frontendDist 相对配置文件，指向 desktop/dist；CSP 按实际资源设置，参见 [CSP](https://v2.tauri.app/security/csp/)。
+
+项目窗口关闭系统阴影，前端绘制完整 1px 外边框。搜索框使用收起 28px、展开 14px 圆角，设置和插件外壳使用 12px 圆角。搜索窗口高度包含浏览器实际边框和分隔线宽度，并按 DPI 对齐物理像素；插件内容 WebView 左右和底部保留 2px 内距供外壳绘制边框。Windows 插件窗口通过 `CreateRoundRectRgn` 与 `SetWindowRgn` 配置按 DPI 缩放的原生区域，尺寸和缩放变化时更新，最大化时清除区域；内容 WebView 采用视口坐标裁切底角。
 
 ## 注册 Rust 命令并调用
 
@@ -89,6 +93,16 @@ const platform = await invoke<string>("platform_name");
 ```
 
 业务参数/结果仍须运行期校验；嵌套 DTO 用 serde 显式声明 camelCase。这个连接示例不替代 Sol SDK 实现。
+
+## 插件宿主弹出菜单
+
+Source: [Menu](https://docs.rs/tauri/latest/tauri/menu/struct.Menu.html)、[ContextMenu](https://docs.rs/tauri/latest/tauri/menu/trait.ContextMenu.html)
+
+插件 Header 与右键请求经 IPC 交给 Rust，在所属窗口上调用 `Menu::popup_at`。坐标为窗口客户区逻辑坐标；内容页右键需先加子 WebView 的原生位置。菜单独立于 WebView 绘制，可以越过应用窗口边界，系统负责屏幕边缘避让。
+
+Windows 的 Tauri/muda 使用 Win32 `TrackPopupMenu`，macOS 使用 NSMenu，Linux 使用 GTK 菜单。uTools 的 Electron 菜单同样由宿主弹出，但 Electron 在 Windows 使用 Chromium Views，外观不保证与 Tauri 相同。原生菜单不使用网页主题和 shadcn 样式。
+
+弹出 API 会跟踪到菜单关闭，需在后台发起，不能在跟踪期间持有插件生命周期锁。菜单期间保护失焦，关闭后释放且不主动恢复焦点；页面销毁或迁移时取消菜单。菜单事件需复核会话、所属窗口与调用，旧菜单完成时只能清理自身状态。实机检查应覆盖 Header/右键坐标、DPI、窗口与屏幕边缘、Esc/外部点击、运行设置、分离与收回、关闭以及外部应用焦点。
 
 ## 限制应用命令权限
 

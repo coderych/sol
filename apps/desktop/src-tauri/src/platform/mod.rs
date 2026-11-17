@@ -6,11 +6,15 @@ mod macos;
 mod windows;
 
 #[cfg(target_os = "linux")]
+pub(crate) use linux::icons::{browser_icon, file_icon_png as icon_png, system_icon};
+#[cfg(target_os = "linux")]
+pub(crate) use linux::x11;
+#[cfg(target_os = "linux")]
 pub use linux::{application_dirs, clipboard_sequence, scan_apps};
 #[cfg(target_os = "macos")]
 pub use macos::{application_dirs, clipboard_sequence, scan_apps};
 #[cfg(windows)]
-pub use windows::{application_dirs, clipboard_sequence, scan_apps, store_icon_png};
+pub use windows::{application_dirs, clipboard_sequence, icon_png, scan_apps};
 
 use crate::apps::AppEntry;
 use crate::error::{APP_LAUNCH_FAILED, HostError, HostResult};

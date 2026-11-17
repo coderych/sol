@@ -1,5 +1,259 @@
 [
   {
+    "name": "剪贴板历史默认容量与期限",
+    "input": {},
+    "expected": {
+      "clipboardHistory": {
+        "maxItems": 1000,
+        "retentionDays": 30,
+        "maxFileBytes": 104857600,
+        "maxTotalFileBytes": 1073741824
+      }
+    },
+    "issues": []
+  },
+  {
+    "name": "剪贴板历史可设置完整限制",
+    "input": {
+      "clipboardHistory": {
+        "maxItems": 1,
+        "retentionDays": 3650,
+        "maxFileBytes": 1,
+        "maxTotalFileBytes": 8589934592
+      }
+    },
+    "expected": {
+      "clipboardHistory": {
+        "maxItems": 1,
+        "retentionDays": 3650,
+        "maxFileBytes": 1,
+        "maxTotalFileBytes": 8589934592
+      }
+    },
+    "issues": []
+  },
+  {
+    "name": "剪贴板历史拒绝单文件大于总量",
+    "input": {
+      "clipboardHistory": {
+        "maxItems": 1000,
+        "retentionDays": 30,
+        "maxFileBytes": 100,
+        "maxTotalFileBytes": 99
+      }
+    },
+    "expected": {
+      "clipboardHistory": {
+        "maxItems": 1000,
+        "retentionDays": 30,
+        "maxFileBytes": 104857600,
+        "maxTotalFileBytes": 1073741824
+      }
+    },
+    "issues": ["clipboardHistory"]
+  },
+  {
+    "name": "剪贴板历史拒绝未知字段和非整数",
+    "input": {
+      "clipboardHistory": {
+        "maxItems": 1.5,
+        "retentionDays": 30,
+        "maxFileBytes": 100,
+        "maxTotalFileBytes": 100,
+        "enabled": true
+      }
+    },
+    "expected": {
+      "clipboardHistory": {
+        "maxItems": 1000,
+        "retentionDays": 30,
+        "maxFileBytes": 104857600,
+        "maxTotalFileBytes": 1073741824
+      }
+    },
+    "issues": ["clipboardHistory"]
+  },
+  {
+    "name": "多个市场来源保留身份、类型、启用值和 Git 引用",
+    "input": {
+      "pluginSources": [
+        {
+          "id": "main",
+          "name": "公共源",
+          "kind": "index",
+          "url": "https://example.com/index.json",
+          "enabled": true
+        },
+        {
+          "id": "local",
+          "name": "本地",
+          "kind": "directory",
+          "url": "C:\\plugins",
+          "enabled": false
+        },
+        {
+          "id": "git",
+          "name": "Git",
+          "kind": "git",
+          "url": "https://example.com/market.git",
+          "reference": "release/v1",
+          "enabled": true
+        }
+      ]
+    },
+    "expected": {
+      "pluginSources": [
+        {
+          "id": "main",
+          "name": "公共源",
+          "kind": "index",
+          "url": "https://example.com/index.json",
+          "enabled": true
+        },
+        {
+          "id": "local",
+          "name": "本地",
+          "kind": "directory",
+          "url": "C:\\plugins",
+          "enabled": false
+        },
+        {
+          "id": "git",
+          "name": "Git",
+          "kind": "git",
+          "url": "https://example.com/market.git",
+          "reference": "release/v1",
+          "enabled": true
+        }
+      ]
+    },
+    "issues": []
+  },
+  {
+    "name": "市场来源不接受重复 ID",
+    "input": {
+      "pluginSources": [
+        {
+          "id": "same",
+          "name": "一",
+          "kind": "index",
+          "url": "https://example.com/a",
+          "enabled": true
+        },
+        {
+          "id": "same",
+          "name": "二",
+          "kind": "index",
+          "url": "https://example.com/b",
+          "enabled": true
+        }
+      ]
+    },
+    "expected": { "pluginSources": [] },
+    "issues": ["pluginSources"]
+  },
+  {
+    "name": "市场来源不接受重复地址",
+    "input": {
+      "pluginSources": [
+        {
+          "id": "one",
+          "name": "一",
+          "kind": "index",
+          "url": "https://example.com/a",
+          "enabled": true
+        },
+        {
+          "id": "two",
+          "name": "二",
+          "kind": "directory",
+          "url": "https://example.com/a",
+          "enabled": true
+        }
+      ]
+    },
+    "expected": { "pluginSources": [] },
+    "issues": ["pluginSources"]
+  },
+  {
+    "name": "市场来源不把地址内嵌凭据写进普通设置",
+    "input": {
+      "pluginSources": [
+        {
+          "id": "one",
+          "name": "一",
+          "kind": "index",
+          "url": "https://user:password@example.com/index.json",
+          "enabled": true
+        }
+      ]
+    },
+    "expected": { "pluginSources": [] },
+    "issues": ["pluginSources"]
+  },
+  {
+    "name": "市场来源拒绝不稳定的相对机器路径",
+    "input": {
+      "pluginSources": [
+        { "id": "one", "name": "一", "kind": "directory", "url": "./plugins", "enabled": true }
+      ]
+    },
+    "expected": { "pluginSources": [] },
+    "issues": ["pluginSources"]
+  },
+  {
+    "name": "非 Git 来源不能带分支字段",
+    "input": {
+      "pluginSources": [
+        {
+          "id": "one",
+          "name": "一",
+          "kind": "index",
+          "url": "https://example.com/index.json",
+          "reference": "main",
+          "enabled": true
+        }
+      ]
+    },
+    "expected": { "pluginSources": [] },
+    "issues": ["pluginSources"]
+  },
+  {
+    "name": "Git 来源拒绝空或选项形式引用",
+    "input": {
+      "pluginSources": [
+        {
+          "id": "one",
+          "name": "一",
+          "kind": "git",
+          "url": "https://example.com/market.git",
+          "reference": "--upload-pack=command",
+          "enabled": true
+        }
+      ]
+    },
+    "expected": { "pluginSources": [] },
+    "issues": ["pluginSources"]
+  },
+  {
+    "name": "市场来源拒绝 null 引用与未知字段",
+    "input": {
+      "pluginSources": [
+        {
+          "id": "one",
+          "name": "一",
+          "kind": "git",
+          "url": "https://example.com/market.git",
+          "reference": null,
+          "token": "sample",
+          "enabled": true
+        }
+      ]
+    },
+    "expected": { "pluginSources": [] },
+    "issues": ["pluginSources"]
+  },
+  {
     "name": "缺失字段保留文档默认",
     "input": { "theme": "dark" },
     "expected": {
@@ -7,11 +261,130 @@
       "spaceToOpen": false,
       "clearSearchIdle": "3m",
       "returnToSearch": "3m",
+      "pluginSessionIdleMinutes": 10,
+      "returnToSearchAfterExecute": true,
+      "pluginEscapeBehavior": "returnToSearch",
+      "pluginPreferences": {},
+      "pluginSources": [],
       "maxResults": 20,
       "fileSearchDirectories": [],
       "alwaysOnTop": false
     },
     "issues": []
+  },
+  {
+    "name": "空闲回收可关闭或设为一天",
+    "input": { "pluginSessionIdleMinutes": 0 },
+    "expected": { "pluginSessionIdleMinutes": 0 },
+    "issues": []
+  },
+  {
+    "name": "插件偏好保留布尔开关和继承",
+    "input": {
+      "pluginPreferences": {
+        "org.sol.test": {
+          "terminateOnBackground": true,
+          "autoDetach": true,
+          "launchAtStartup": false,
+          "sessionIdleMinutes": "inherit"
+        }
+      }
+    },
+    "expected": {
+      "pluginPreferences": {
+        "org.sol.test": {
+          "terminateOnBackground": true,
+          "autoDetach": true,
+          "launchAtStartup": false,
+          "sessionIdleMinutes": "inherit"
+        }
+      }
+    },
+    "issues": []
+  },
+  {
+    "name": "插件偏好拒绝小数分钟",
+    "input": {
+      "pluginPreferences": {
+        "org.sol.test": {
+          "terminateOnBackground": false,
+          "autoDetach": false,
+          "launchAtStartup": false,
+          "sessionIdleMinutes": 0.5
+        }
+      }
+    },
+    "expected": { "pluginPreferences": {} },
+    "issues": ["pluginPreferences"]
+  },
+  {
+    "name": "插件偏好拒绝缺失开关",
+    "input": {
+      "pluginPreferences": { "org.sol.test": { "autoDetach": true, "sessionIdleMinutes": 1 } }
+    },
+    "expected": { "pluginPreferences": {} },
+    "issues": ["pluginPreferences"]
+  },
+  {
+    "name": "插件偏好拒绝多余字段",
+    "input": {
+      "pluginPreferences": {
+        "org.sol.test": {
+          "terminateOnBackground": false,
+          "autoDetach": false,
+          "launchAtStartup": false,
+          "sessionIdleMinutes": 0,
+          "extra": true
+        }
+      }
+    },
+    "expected": { "pluginPreferences": {} },
+    "issues": ["pluginPreferences"]
+  },
+  {
+    "name": "插件偏好拒绝无效插件 ID",
+    "input": {
+      "pluginPreferences": {
+        "test": {
+          "terminateOnBackground": false,
+          "autoDetach": false,
+          "launchAtStartup": false,
+          "sessionIdleMinutes": 0
+        }
+      }
+    },
+    "expected": { "pluginPreferences": {} },
+    "issues": ["pluginPreferences"]
+  },
+  {
+    "name": "完成返回策略和 Esc 可修改",
+    "input": { "returnToSearchAfterExecute": false, "pluginEscapeBehavior": "hide" },
+    "expected": { "returnToSearchAfterExecute": false, "pluginEscapeBehavior": "hide" },
+    "issues": []
+  },
+  {
+    "name": "空闲回收最大值",
+    "input": { "pluginSessionIdleMinutes": 1440 },
+    "expected": { "pluginSessionIdleMinutes": 1440 },
+    "issues": []
+  },
+  {
+    "name": "空闲回收拒绝负数",
+    "input": { "pluginSessionIdleMinutes": -1 },
+    "expected": { "pluginSessionIdleMinutes": 10 },
+    "issues": ["pluginSessionIdleMinutes"]
+  },
+  {
+    "name": "空闲回收拒绝超出一天",
+    "input": { "pluginSessionIdleMinutes": 1441 },
+    "expected": { "pluginSessionIdleMinutes": 10 },
+    "issues": ["pluginSessionIdleMinutes"]
+  },
+  {
+    "name": "空闲回收拒绝小数",
+    "input": { "pluginSessionIdleMinutes": 0.5 },
+    "expected": { "pluginSessionIdleMinutes": 10 },
+    "issues": ["pluginSessionIdleMinutes"]
   },
   {
     "name": "启用空格打开",
@@ -93,5 +466,40 @@
       "showHostCommands": false
     },
     "issues": []
+  },
+  {
+    "name": "命令偏好默认空且不自动选择首选",
+    "input": {},
+    "expected": { "commandPreferences": {}, "preferredTextSearchCommandId": null },
+    "issues": []
+  },
+  {
+    "name": "稳定动态指令偏好与未安装首选保留",
+    "input": {
+      "commandPreferences": { "com.example.tools:search:my_1": { "enabled": false } },
+      "preferredTextSearchCommandId": "com.example.tools:search:my_1"
+    },
+    "expected": {
+      "commandPreferences": { "com.example.tools:search:my_1": { "enabled": false } },
+      "preferredTextSearchCommandId": "com.example.tools:search:my_1"
+    },
+    "issues": []
+  },
+  {
+    "name": "凭空路径不能成为指令偏好或首选",
+    "input": {
+      "commandPreferences": { "com.example.tools:../run": { "enabled": false } },
+      "preferredTextSearchCommandId": "sol:open-url"
+    },
+    "expected": { "commandPreferences": {}, "preferredTextSearchCommandId": null },
+    "issues": ["commandPreferences", "preferredTextSearchCommandId"]
+  },
+  {
+    "name": "偏好不接受非布尔启用项或未知字段",
+    "input": {
+      "commandPreferences": { "com.example.tools:run": { "enabled": "false", "url": "secret" } }
+    },
+    "expected": { "commandPreferences": {} },
+    "issues": ["commandPreferences"]
   }
 ]

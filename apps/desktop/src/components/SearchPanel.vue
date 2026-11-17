@@ -1,23 +1,24 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import {
-  ChevronDown,
-  ChevronRight,
-  Copy,
-  FolderSearch,
-  LoaderCircle,
-  Pin,
-  PinOff,
-  Play,
-  RefreshCw,
-  Search,
-  Settings,
-  Trash2,
-} from "@lucide/vue";
+  PhCaretDown as ChevronDown,
+  PhCaretRight as ChevronRight,
+  PhCopy as Copy,
+  PhFolderOpen as FolderSearch,
+  PhSpinnerGap as LoaderCircle,
+  PhPushPin as Pin,
+  PhPushPinSlash as PinOff,
+  PhPlay as Play,
+  PhArrowClockwise as RefreshCw,
+  PhMagnifyingGlass as Search,
+  PhGearSix as Settings,
+  PhTrash as Trash2,
+} from "@phosphor-icons/vue";
 import type { Event, UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
 import {
   DEFAULT_SETTINGS,
+  isPluginCommandId,
   bestMatches,
   groupResults,
   matchCommandContents,
@@ -37,6 +38,8 @@ import {
   type SearchResult,
   type UsageRecord,
   type PinnedEntry,
+  type PluginCommand,
+  type PluginLauncherInput,
 } from "@sol/core";
 import { ScrollArea } from "@sol/ui";
 import AggregateResults from "@/components/AggregateResults.vue";
@@ -74,6 +77,7 @@ const searchPending = ref(false);
 const inputElement = ref<HTMLInputElement | null>(null);
 const apps = shallowRef<AppEntry[]>([]);
 const files = shallowRef<FileSearchHit[]>([]);
+const pluginCommands = shallowRef<PluginCommand[]>([]);
 const appsCount = ref(0);
 const filesCount = ref(0);
 const indexLoaded = ref(false);
@@ -163,6 +167,19 @@ const WINDOW_WIDTH = 720;
 
 const aggregate = computed(() => settings.value.displayMode === "aggregate");
 const columns = computed(() => aggregateColumns(panelWidth.value || WINDOW_WIDTH));
+const visiblePinnedResults = computed(() =>
+  pinnedResults.value.filter(
+    (result) =>
+      result.kind !== "command" ||
+      (!isPluginCommandId(result.target)
+        ? settings.value.showHostCommands
+        : commandDescriptors.value.some(
+            (command) =>
+              command.id === result.target &&
+              settings.value.commandPreferences[result.target]?.enabled !== false,
+          )),
+  ),
+);
 const displayGroups = computed<Array<{ id: string; results: SearchResult[] }>>(() => {
   if (resultsQuery.value.trim()) {
     if (!aggregate.value) return groups.value;
@@ -171,9 +188,7 @@ const displayGroups = computed<Array<{ id: string; results: SearchResult[] }>>((
   }
   if (capsuleItems.value.length > 0) return groups.value;
   const normal = groups.value.filter((group) => group.results.length > 0);
-  const pinned = pinnedEntries.value
-    .map(pinnedToResult)
-    .filter((result) => settings.value.showHostCommands || result.kind !== "command");
+  const pinned = visiblePinnedResults.value;
   return pinned.length > 0 ? [...normal, { id: "pinned", results: pinned }] : normal;
 });
 /** 聚合模式的下标按可见分组顺序排列，保证键盘导航与卡片位置一致。 */
@@ -186,12 +201,34 @@ const expanded = computed(
     resultsQuery.value.length > 0 ||
     capsuleItems.value.length > 0 ||
     settings.value.showRecent ||
-    (aggregate.value && pinnedResults.value.length > 0),
+    (aggregate.value && visiblePinnedResults.value.length > 0),
 );
 
-const commandDescriptors = computed<CommandDescriptor[]>(() =>
-  hostCommandDescriptors(t, language.value),
-);
+const commandDescriptors = computed<CommandDescriptor[]>(() => [
+  ...hostCommandDescriptors(t, language.value),
+  ...pluginCommands.value,
+]);
+const preferredWarning = computed(() => {
+  const id = settings.value.preferredTextSearchCommandId;
+  return id &&
+    !commandDescriptors.value.some(
+      (command) =>
+        command.id === id &&
+        command.role === "text-search" &&
+        settings.value.commandPreferences[id]?.enabled !== false,
+    )
+    ? t("plugins.preferredUnavailable")
+    : null;
+});
+
+async function loadPlugins(): Promise<void> {
+  try {
+    pluginCommands.value = await host.pluginsCommands();
+    scheduleSearch();
+  } catch (cause) {
+    actionError.value = asHostError(cause).message;
+  }
+}
 
 const completionCandidates = computed(() =>
   commandDescriptors.value.flatMap(
@@ -300,10 +337,15 @@ function syncWindowSize(): void {
   if (rect.width > 0) {
     panelWidth.value = element.clientWidth;
   }
-  const measured = Math.ceil(rect.height);
-  const expected = 58 + (expanded.value ? resultsHeight.value + 1 : 0);
-  const height = Math.max(measured, expected);
-  if (height <= 0 || Math.abs(height - appliedHeight) < 1) {
+  const scale = window.devicePixelRatio;
+  const style = getComputedStyle(element);
+  const borders =
+    (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0);
+  const divider = element.querySelector("#sol-search-results")?.parentElement;
+  const dividerHeight = divider ? parseFloat(getComputedStyle(divider).borderTopWidth) || 0 : 0;
+  const expected = 56 + borders + (expanded.value ? resultsHeight.value + dividerHeight : 0);
+  const height = Math.round(Math.max(rect.height, expected) * scale) / scale;
+  if (height <= 0 || Math.round(height * scale) === Math.round(appliedHeight * scale)) {
     return;
   }
   appliedHeight = height;
@@ -468,6 +510,8 @@ function searchSnapshot(
     capsule: capsule.value,
     showHostCommands: settings.value.showHostCommands,
     showRecent: settings.value.showRecent,
+    commandPreferences: settings.value.commandPreferences,
+    preferredTextSearchCommandId: settings.value.preferredTextSearchCommandId,
     limit: settings.value.maxResults,
     requestId,
     signal: searchController?.signal,
@@ -546,7 +590,10 @@ function scheduleSearch(keepResults = false): void {
       selectedIndex.value = -1;
     }
 
-    if (!settings.value.showRecent && (!aggregate.value || pinnedResults.value.length === 0)) {
+    if (
+      !settings.value.showRecent &&
+      (!aggregate.value || visiblePinnedResults.value.length === 0)
+    ) {
       resultsQuery.value = "";
       results.value = [];
       groups.value = [];
@@ -799,6 +846,7 @@ function itemFromSnapshot(target: ClipboardSnapshot): CapsuleItem | null {
       kind: "image",
       id,
       path: target.imagePath,
+      token: target.imageToken ?? undefined,
       thumbPath: target.imageThumbPath,
       width: target.imageWidth ?? 0,
       height: target.imageHeight ?? 0,
@@ -1053,7 +1101,7 @@ function hideAfterCommand(id: string): boolean {
 }
 
 async function execute(index: number): Promise<void> {
-  if (searchPending.value || status.value !== "ready") {
+  if (searchPending.value || status.value !== "ready" || executingId.value !== null) {
     return;
   }
   const result = currentResults.value[index];
@@ -1070,6 +1118,42 @@ async function execute(index: number): Promise<void> {
     return;
   }
   try {
+    if (
+      result.kind === "command" &&
+      pluginCommands.value.some((command) => command.id === result.commandId)
+    ) {
+      const text = capsuleItems.value.find((item) => item.kind === "text");
+      const image = capsuleItems.value.find((item) => item.kind === "image");
+      const paths = capsuleItems.value.filter((item) => item.kind === "files");
+      if (image && !image.token) throw new Error("图片输入已失效，请重新粘贴");
+      const input: PluginLauncherInput | undefined = image
+        ? { kind: "image", pathToken: image.token! }
+        : text
+          ? {
+              kind: "text",
+              text: text.text,
+              html: text.html ?? undefined,
+              rtf: text.rtf ?? undefined,
+            }
+          : paths.length
+            ? {
+                kind: "paths",
+                items: paths.flatMap((item) =>
+                  item.paths.map((path, index) => ({
+                    kind: item.kinds?.[index] ?? "file",
+                    pathToken: item.tokens[index]!,
+                    name: path.split(/[\\/]/).at(-1)!,
+                    displayPath: path,
+                    availability: "available" as const,
+                  })),
+                ),
+              }
+            : undefined;
+      const outcome = await host.pluginsRun(result.commandId!, query.value, input);
+      await loadUsage();
+      if (outcome.type === "script" && outcome.afterSuccess === "hide") await host.windowHide();
+      return;
+    }
     if (result.kind === "app") {
       await host.appsLaunch(result.appId!);
     } else if (result.kind === "file" || result.kind === "directory") {
@@ -1344,6 +1428,7 @@ watch(query, () => {
   scheduleSearch(true);
   armClearTimer();
 });
+watch(language, () => scheduleSearch());
 watch(capsuleItems, () => scheduleSearch(), { deep: true });
 watch(resultsQuery, () => {
   expandedGroups.value = [];
@@ -1375,6 +1460,8 @@ watch(
     settings.value.showHostCommands,
     settings.value.fileSearchEnabled,
     settings.value.fileSearchDirectories,
+    settings.value.commandPreferences,
+    settings.value.preferredTextSearchCommandId,
   ],
   () => scheduleSearch(),
 );
@@ -1414,6 +1501,7 @@ onMounted(async () => {
   unlisteners.push(await listenHost<AppIndexSnapshot>("apps:indexed", applyIndex));
   unlisteners.push(await listenHost("files:indexed", () => void loadFiles()));
   unlisteners.push(await listenHost("pins:changed", () => void loadPinned()));
+  unlisteners.push(await listenHost("plugins:changed", () => void loadPlugins()));
   unlisteners.push(
     await listenHost<string>("quick:search", (text) => {
       query.value = text;
@@ -1435,7 +1523,7 @@ onMounted(async () => {
   unlisteners.push(await listenHost("window:hidden", handleHidden));
   unlisteners.push(await listenHost<number>("clipboard:cleared", handleClipboardCleared));
   unlisteners.push(await getCurrentWebview().onDragDropEvent(handleDragDrop));
-  await Promise.all([loadIndex(), loadFiles(), loadPinned()]);
+  await Promise.all([loadIndex(), loadFiles(), loadPinned(), loadPlugins()]);
   scheduleSearch();
   await nextTick();
   observePanel();
@@ -1549,6 +1637,13 @@ onBeforeUnmount(() => {
         >
           <ScrollArea class="sol-results-scroll h-full" type="auto">
             <div class="p-2">
+              <p
+                v-if="preferredWarning"
+                role="status"
+                class="px-2 py-2 text-xs text-muted-foreground"
+              >
+                {{ preferredWarning }}
+              </p>
               <div
                 v-if="status === 'loading'"
                 class="flex h-24 items-center justify-center gap-2 text-sm text-muted-foreground"

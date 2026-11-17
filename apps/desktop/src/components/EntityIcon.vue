@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { useTheme } from "@/composables/use-theme";
-import { AppWindow, FileText, Image as ImageIcon } from "@lucide/vue";
+import {
+  PhAppWindow as AppWindow,
+  PhFileText as FileText,
+  PhImage as ImageIcon,
+} from "@phosphor-icons/vue";
 import { computed, ref, watch } from "vue";
 import { commandIcon } from "@/lib/command-icons";
 import { assetUrl, host } from "@/lib/host";
@@ -142,7 +146,7 @@ watch(
       v-if="icon && !resolved"
       :size="size * 0.6"
       :color="icon.color"
-      :stroke-width="1.8"
+      weight="regular"
       :role="alt ? 'img' : undefined"
       :aria-label="alt || undefined"
       :aria-hidden="alt ? undefined : true"
@@ -162,7 +166,7 @@ watch(
       :is="fallback"
       v-else
       :size="size * 0.6"
-      :stroke-width="1.7"
+      weight="regular"
       class="sol-entity-icon__fallback text-muted-foreground"
       :role="alt ? 'img' : undefined"
       :aria-label="alt || undefined"
@@ -184,9 +188,6 @@ watch(
 .sol-entity-icon--tile {
   border-radius: 23%;
   background: var(--icon-background, #f2f2f2);
-  box-shadow:
-    0 calc(var(--icon-size) * 0.025) calc(var(--icon-size) * 0.045) #0f172a1a,
-    0 calc(var(--icon-size) * 0.06) calc(var(--icon-size) * 0.12) #0f172a12;
 }
 
 .sol-entity-icon--tile::after {
@@ -209,11 +210,5 @@ watch(
 
 .sol-entity-icon--tile .sol-entity-icon__fallback {
   color: #64748b;
-}
-
-:global(.dark) .sol-entity-icon--tile {
-  box-shadow:
-    0 calc(var(--icon-size) * 0.025) calc(var(--icon-size) * 0.045) #00000040,
-    0 calc(var(--icon-size) * 0.06) calc(var(--icon-size) * 0.12) #00000026;
 }
 </style>

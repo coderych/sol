@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 1,
+  "apiVersion": 1,
+  "id": "com.sol.test-toolbox",
+  "name": "插件测试工具箱",
+  "version": "0.1.0",
+  "description": "验证复制输入、页面状态、分离与独立配置",
+  "icon": "assets/icon.svg",
+  "settingsVersion": 1,
+  "settingsSchema": {
+    "type": "object",
+    "properties": { "prefix": { "type": "string", "title": "复制前缀" } },
+    "required": ["prefix"],
+    "additionalProperties": false
+  },
+  "settingsDefaults": { "prefix": "" },
+  "settingsEntry": "dist/settings.html",
+  "commands": [
+    {
+      "code": "copy-input",
+      "name": "复制输入",
+      "type": "script",
+      "runtime": "dist/actions.js",
+      "handler": "copyInput",
+      "matches": [
+        { "type": "keyword", "value": "copy", "mode": "prefix" },
+        { "type": "text", "minLength": 1 }
+      ],
+      "afterSuccess": "keep"
+    },
+    {
+      "code": "inspect",
+      "name": "查看输入",
+      "type": "ui",
+      "entry": "dist/index.html",
+      "presentation": "embedded",
+      "detachable": true,
+      "matches": [
+        { "type": "keyword", "value": "inspect" },
+        { "type": "text", "minLength": 1 },
+        { "type": "image" },
+        { "type": "paths" }
+      ]
+    }
+  ],
+  "permissions": ["clipboard:write"]
+}

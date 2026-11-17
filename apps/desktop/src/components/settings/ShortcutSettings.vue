@@ -44,15 +44,15 @@ const mainConflict = computed(() =>
 </script>
 
 <template>
-  <section class="space-y-4">
+  <section class="space-y-8">
     <div>
-      <h2 class="text-sm font-semibold">{{ t("shortcuts.title") }}</h2>
-      <div class="mt-3 space-y-2 rounded-lg border border-border px-3 py-3">
+      <h2 class="border-b border-border pb-2 text-sm font-semibold">{{ t("shortcuts.title") }}</h2>
+      <div class="mt-1 space-y-2 py-3">
         <div class="flex items-center justify-between gap-4">
           <span class="text-sm">{{ t("shortcuts.main") }}</span>
           <div class="flex items-center gap-2">
             <span
-              class="rounded-full border border-border px-2 py-0.5 text-[11px]"
+              class="text-[11px]"
               :class="
                 status?.registered && status.accelerator === draft.hotkey
                   ? 'text-foreground'

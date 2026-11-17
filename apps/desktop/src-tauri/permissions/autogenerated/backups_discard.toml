@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-backups-discard"
+description = "Enables the backups_discard command without any pre-configured scope."
+commands.allow = ["backups_discard"]
+
+[[permission]]
+identifier = "deny-backups-discard"
+description = "Denies the backups_discard command without any pre-configured scope."
+commands.deny = ["backups_discard"]

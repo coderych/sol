@@ -18,6 +18,7 @@ export function hostCommandDescriptors(
 ): CommandDescriptor[] {
   return [
     ...[
+      ["sol:plugins", "plugins.title", "插件管理", "plugins"],
       ["sol:show", "command.show", "显示 Sol", "show Sol"],
       ["sol:quick-center", "shortcuts.quickCenter", "快捷中心", "quick center"],
       ["sol:toggle-top", "general.alwaysOnTop", "置顶", "always on top"],

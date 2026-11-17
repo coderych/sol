@@ -3,6 +3,8 @@ import type {
   AutoPasteSeconds,
   BlurPolicy,
   ClearSearchIdle,
+  CommandPreference,
+  PluginHostPreferences,
   DisplayMode,
   Language,
   LogLevel,
@@ -13,7 +15,14 @@ import type {
   WindowPosition,
 } from "../contracts";
 
-export const SETTINGS_VERSION = 4;
+export const SETTINGS_VERSION = 9;
+
+export const DEFAULT_PLUGIN_PREFERENCES: PluginHostPreferences = {
+  terminateOnBackground: false,
+  autoDetach: false,
+  launchAtStartup: false,
+  sessionIdleMinutes: "inherit",
+};
 
 export const DEFAULT_SETTINGS: SolSettings = {
   theme: "system",
@@ -26,6 +35,17 @@ export const DEFAULT_SETTINGS: SolSettings = {
   spaceToOpen: false,
   clearSearchIdle: "3m",
   returnToSearch: "3m",
+  returnToSearchAfterExecute: true,
+  pluginEscapeBehavior: "returnToSearch",
+  pluginSessionIdleMinutes: 10,
+  pluginPreferences: {},
+  pluginSources: [],
+  clipboardHistory: {
+    maxItems: 1000,
+    retentionDays: 30,
+    maxFileBytes: 100 * 1024 * 1024,
+    maxTotalFileBytes: 1024 * 1024 * 1024,
+  },
   showHotkeyHint: false,
   showResultPath: true,
   showHostCommands: true,
@@ -46,6 +66,8 @@ export const DEFAULT_SETTINGS: SolSettings = {
       enabled: true,
     },
   ],
+  commandPreferences: {},
+  preferredTextSearchCommandId: null,
   maxResults: 20,
   animationsEnabled: true,
   placeholder: "",
@@ -102,6 +124,9 @@ export type SettingsValidation =
   | { ok: false; value: SolSettings; issues: SettingsIssue[] };
 
 /** 普通设置的 JSON Schema 投影，默认值只作注解，不自动填充用户值。 */
+const PLUGIN_COMMAND_PATTERN =
+  "^(?=[^:]{1,128}:)[a-z][a-z0-9-]*(?:\\.[a-z][a-z0-9-]*)+:[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}(?::[a-zA-Z0-9_-]{1,64})?$";
+const PLUGIN_ID_PATTERN = "^(?=.{1,128}$)[a-z][a-z0-9-]*(?:\\.[a-z][a-z0-9-]*)+$";
 export const SETTINGS_SCHEMA = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
   $id: "sol://schemas/settings.json",
@@ -119,6 +144,12 @@ export const SETTINGS_SCHEMA = {
     "spaceToOpen",
     "clearSearchIdle",
     "returnToSearch",
+    "returnToSearchAfterExecute",
+    "pluginEscapeBehavior",
+    "pluginSessionIdleMinutes",
+    "pluginPreferences",
+    "pluginSources",
+    "clipboardHistory",
     "showHotkeyHint",
     "showResultPath",
     "showHostCommands",
@@ -128,6 +159,8 @@ export const SETTINGS_SCHEMA = {
     "fileSearchEnabled",
     "fileSearchDirectories",
     "quickActions",
+    "commandPreferences",
+    "preferredTextSearchCommandId",
     "maxResults",
     "animationsEnabled",
     "placeholder",
@@ -170,7 +203,68 @@ export const SETTINGS_SCHEMA = {
       enum: RETURN_TO_SEARCH,
       default: DEFAULT_SETTINGS.returnToSearch,
     },
+    returnToSearchAfterExecute: { type: "boolean", default: true },
+    pluginEscapeBehavior: {
+      type: "string",
+      enum: ["returnToSearch", "hide"],
+      default: "returnToSearch",
+    },
+    pluginPreferences: {
+      type: "object",
+      maxProperties: 4096,
+      propertyNames: { pattern: PLUGIN_ID_PATTERN },
+      additionalProperties: {
+        type: "object",
+        additionalProperties: false,
+        required: ["terminateOnBackground", "autoDetach", "launchAtStartup", "sessionIdleMinutes"],
+        properties: {
+          terminateOnBackground: { type: "boolean" },
+          autoDetach: { type: "boolean" },
+          launchAtStartup: { type: "boolean" },
+          sessionIdleMinutes: {
+            anyOf: [{ const: "inherit" }, { type: "integer", minimum: 0, maximum: 1440 }],
+          },
+        },
+      },
+      default: DEFAULT_SETTINGS.pluginPreferences,
+    },
+    pluginSources: {
+      type: "array",
+      maxItems: 16,
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["id", "name", "kind", "url", "enabled"],
+        properties: {
+          id: { type: "string", pattern: "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$" },
+          name: { type: "string", minLength: 1, maxLength: 128 },
+          kind: { enum: ["index", "directory", "git"] },
+          url: { type: "string", minLength: 1, maxLength: 2048 },
+          reference: { type: "string", minLength: 1, maxLength: 256 },
+          enabled: { type: "boolean" },
+        },
+      },
+      default: DEFAULT_SETTINGS.pluginSources,
+    },
+    clipboardHistory: {
+      type: "object",
+      additionalProperties: false,
+      required: ["maxItems", "retentionDays", "maxFileBytes", "maxTotalFileBytes"],
+      properties: {
+        maxItems: { type: "integer", minimum: 1, maximum: 10000 },
+        retentionDays: { type: "integer", minimum: 1, maximum: 3650 },
+        maxFileBytes: { type: "integer", minimum: 1, maximum: 128 * 1024 * 1024 },
+        maxTotalFileBytes: { type: "integer", minimum: 1, maximum: 8 * 1024 * 1024 * 1024 },
+      },
+      default: DEFAULT_SETTINGS.clipboardHistory,
+    },
     showHotkeyHint: { type: "boolean", default: DEFAULT_SETTINGS.showHotkeyHint },
+    pluginSessionIdleMinutes: {
+      type: "integer",
+      minimum: 0,
+      maximum: 1440,
+      default: DEFAULT_SETTINGS.pluginSessionIdleMinutes,
+    },
     showResultPath: { type: "boolean", default: DEFAULT_SETTINGS.showResultPath },
     showHostCommands: { type: "boolean", default: DEFAULT_SETTINGS.showHostCommands },
     showRecent: { type: "boolean", default: DEFAULT_SETTINGS.showRecent },
@@ -195,6 +289,24 @@ export const SETTINGS_SCHEMA = {
       maxItems: 12,
       default: DEFAULT_SETTINGS.quickActions,
     },
+    commandPreferences: {
+      type: "object",
+      maxProperties: 4096,
+      propertyNames: { pattern: PLUGIN_COMMAND_PATTERN },
+      additionalProperties: {
+        type: "object",
+        required: ["enabled"],
+        additionalProperties: false,
+        properties: { enabled: { type: "boolean" } },
+      },
+      default: DEFAULT_SETTINGS.commandPreferences,
+    },
+    preferredTextSearchCommandId: {
+      type: ["string", "null"],
+      pattern: PLUGIN_COMMAND_PATTERN,
+      maxLength: 258,
+      default: null,
+    },
     maxResults: {
       type: "integer",
       minimum: 1,
@@ -215,6 +327,124 @@ export const SETTINGS_SCHEMA = {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function readClipboardHistory(
+  value: unknown,
+  issues: SettingsIssue[],
+): SolSettings["clipboardHistory"] {
+  if (
+    isRecord(value) &&
+    Object.keys(value).length === 4 &&
+    Number.isInteger(value.maxItems) &&
+    Number(value.maxItems) >= 1 &&
+    Number(value.maxItems) <= 10000 &&
+    Number.isInteger(value.retentionDays) &&
+    Number(value.retentionDays) >= 1 &&
+    Number(value.retentionDays) <= 3650 &&
+    Number.isInteger(value.maxFileBytes) &&
+    Number(value.maxFileBytes) >= 1 &&
+    Number(value.maxFileBytes) <= 128 * 1024 * 1024 &&
+    Number.isInteger(value.maxTotalFileBytes) &&
+    Number(value.maxTotalFileBytes) >= Number(value.maxFileBytes) &&
+    Number(value.maxTotalFileBytes) <= 8 * 1024 * 1024 * 1024
+  ) {
+    return value as unknown as SolSettings["clipboardHistory"];
+  }
+  issues.push({ field: "clipboardHistory", message: "历史数量、期限和文件容量限制无效" });
+  return { ...DEFAULT_SETTINGS.clipboardHistory };
+}
+
+function readPluginSources(value: unknown, issues: SettingsIssue[]): SolSettings["pluginSources"] {
+  const ids = new Set<string>();
+  const urls = new Set<string>();
+  const validLocation = (location: unknown): location is string => {
+    if (
+      typeof location !== "string" ||
+      location.length > 2048 ||
+      Array.from(location).some((character) => character.charCodeAt(0) < 32)
+    )
+      return false;
+    if (/^(?:[a-zA-Z]:[\\/]|\\\\|\/)/.test(location)) return true;
+    try {
+      const url = new URL(location);
+      return ["http:", "https:", "file:"].includes(url.protocol) && !url.username && !url.password;
+    } catch {
+      return false;
+    }
+  };
+  if (
+    !Array.isArray(value) ||
+    value.length > 16 ||
+    value.some((source) => {
+      if (
+        !isRecord(source) ||
+        Object.keys(source).some(
+          (key) => !["id", "name", "kind", "url", "reference", "enabled"].includes(key),
+        ) ||
+        typeof source.id !== "string" ||
+        !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(source.id) ||
+        ids.has(source.id) ||
+        typeof source.name !== "string" ||
+        !source.name.trim() ||
+        source.name.length > 128 ||
+        !["index", "directory", "git"].includes(source.kind as string) ||
+        !validLocation(source.url) ||
+        urls.has(source.url) ||
+        typeof source.enabled !== "boolean" ||
+        (source.reference !== undefined &&
+          (source.kind !== "git" ||
+            typeof source.reference !== "string" ||
+            !/^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,255}$/.test(source.reference) ||
+            source.reference.includes("..")))
+      )
+        return true;
+      ids.add(source.id);
+      urls.add(source.url);
+      return false;
+    })
+  ) {
+    issues.push({
+      field: "pluginSources",
+      message:
+        "市场源最多 16 个，ID 与地址须唯一；填写名称、类型和无内嵌凭据的 URL 或绝对路径，reference 仅用于 Git 分支或标签",
+    });
+    return [];
+  }
+  return value as SolSettings["pluginSources"];
+}
+
+function readPluginPreferences(
+  value: unknown,
+  issues: SettingsIssue[],
+): SolSettings["pluginPreferences"] {
+  if (
+    !isRecord(value) ||
+    Object.keys(value).length > 4096 ||
+    Object.entries(value).some(
+      ([id, pref]) =>
+        !new RegExp(PLUGIN_ID_PATTERN).test(id) ||
+        !isRecord(pref) ||
+        Object.keys(pref).length !== 4 ||
+        typeof pref.terminateOnBackground !== "boolean" ||
+        typeof pref.autoDetach !== "boolean" ||
+        typeof pref.launchAtStartup !== "boolean" ||
+        !(
+          pref.sessionIdleMinutes === "inherit" ||
+          (typeof pref.sessionIdleMinutes === "number" &&
+            Number.isInteger(pref.sessionIdleMinutes) &&
+            pref.sessionIdleMinutes >= 0 &&
+            pref.sessionIdleMinutes <= 1440)
+        ),
+    )
+  ) {
+    issues.push({
+      field: "pluginPreferences",
+      message: "插件偏好须使用有效插件 ID、三个布尔开关及 inherit 或 0–1440 整数分钟，最多 4096 项",
+    });
+    return {};
+  }
+  return value as SolSettings["pluginPreferences"];
 }
 
 function readEnum<T extends string>(
@@ -299,6 +529,58 @@ export function isValidHotkey(value: string): boolean {
   const modifiers = new Set(["alt", "ctrl", "control", "shift", "super", "meta", "cmd"]);
   const modifiersUsed = parts.slice(0, -1).filter((part) => modifiers.has(part.toLowerCase()));
   return modifiersUsed.length === parts.length - 1;
+}
+
+/** 插件指令标识可以在插件尚未安装时保存，执行时仍由宿主复核。 */
+export function isPluginCommandId(value: string): boolean {
+  const [plugin, code, variant, extra] = value.split(":");
+  return Boolean(
+    plugin &&
+    plugin.length <= 128 &&
+    /^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+$/.test(plugin) &&
+    code &&
+    /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(code) &&
+    (variant === undefined || /^[a-zA-Z0-9_-]{1,64}$/.test(variant)) &&
+    extra === undefined,
+  );
+}
+
+function readCommandPreferences(
+  value: unknown,
+  issues: SettingsIssue[],
+): Record<string, CommandPreference> {
+  if (
+    !isRecord(value) ||
+    Object.keys(value).length > 4096 ||
+    Object.entries(value).some(
+      ([id, pref]) =>
+        !isPluginCommandId(id) ||
+        !isRecord(pref) ||
+        Object.keys(pref).length !== 1 ||
+        typeof pref.enabled !== "boolean",
+    )
+  ) {
+    issues.push({
+      field: "commandPreferences",
+      message: "指令偏好须使用有效插件指令 ID 和 enabled 布尔值，最多 4096 项",
+    });
+    return {};
+  }
+  return Object.fromEntries(
+    Object.entries(value).map(([id, pref]) => [
+      id,
+      { enabled: (pref as Record<string, boolean>).enabled! },
+    ]),
+  );
+}
+
+function readPreferredCommand(value: unknown, issues: SettingsIssue[]): string | null {
+  if (value === null || (typeof value === "string" && isPluginCommandId(value))) return value;
+  issues.push({
+    field: "preferredTextSearchCommandId",
+    message: "首选文本搜索必须是插件指令 ID 或 null",
+  });
+  return null;
 }
 
 function readStringList(
@@ -405,9 +687,10 @@ export function quickActionConflicts(
     if (action.enabled) seen.add(key);
     if (
       action.kind === "command" &&
-      (!action.commandId || !HOST_COMMAND_IDS.includes(action.commandId))
+      (!action.commandId ||
+        (!HOST_COMMAND_IDS.includes(action.commandId) && !isPluginCommandId(action.commandId)))
     ) {
-      issues.push({ field: `quickActions.${index}.commandId`, message: "宿主命令目标无效" });
+      issues.push({ field: `quickActions.${index}.commandId`, message: "命令目标无效" });
     }
     if (
       (action.kind === "app" || action.kind === "file" || action.kind === "directory") &&
@@ -488,10 +771,34 @@ export function validateSettings(value: unknown): SettingsValidation {
       DEFAULT_SETTINGS.returnToSearch,
       issues,
     ),
+    returnToSearchAfterExecute: readBoolean(
+      value.returnToSearchAfterExecute,
+      "returnToSearchAfterExecute",
+      true,
+      issues,
+    ),
+    pluginEscapeBehavior: readChoice(
+      value.pluginEscapeBehavior,
+      ["returnToSearch", "hide"] as const,
+      "pluginEscapeBehavior",
+      "returnToSearch",
+      issues,
+    ),
+    pluginPreferences: readPluginPreferences(value.pluginPreferences, issues),
+    pluginSources: readPluginSources(value.pluginSources, issues),
+    clipboardHistory: readClipboardHistory(value.clipboardHistory, issues),
     showHotkeyHint: readBoolean(
       value.showHotkeyHint,
       "showHotkeyHint",
       DEFAULT_SETTINGS.showHotkeyHint,
+      issues,
+    ),
+    pluginSessionIdleMinutes: readInteger(
+      value.pluginSessionIdleMinutes,
+      "pluginSessionIdleMinutes",
+      0,
+      1440,
+      DEFAULT_SETTINGS.pluginSessionIdleMinutes,
       issues,
     ),
     showResultPath: readBoolean(
@@ -528,6 +835,8 @@ export function validateSettings(value: unknown): SettingsValidation {
       issues,
     ),
     quickActions: readQuickActions(value.quickActions, issues),
+    commandPreferences: readCommandPreferences(value.commandPreferences, issues),
+    preferredTextSearchCommandId: readPreferredCommand(value.preferredTextSearchCommandId, issues),
     maxResults: readInteger(
       value.maxResults,
       "maxResults",

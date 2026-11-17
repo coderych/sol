@@ -75,6 +75,28 @@ describe("searchColumnar", () => {
     expect(outcome.groups[0]?.id).toBe("recent");
   });
 
+  it.each(["--profile Work", "--profile work"])("最近使用保留启动参数大小写：%s", (args) => {
+    const apps = [
+      { ...APPS[0]!, id: "upper", args: "--profile Work" },
+      { ...APPS[0]!, id: "lower", args: "--profile work" },
+    ];
+    const outcome = searchColumnar(
+      baseInput({
+        query: "",
+        apps,
+        files: [],
+        usage: [
+          {
+            ...USAGE[0]!,
+            target: apps[0]!.target,
+            key: `app:${apps[0]!.target.toLowerCase()}\u0000${args}`,
+          },
+        ],
+      }),
+    );
+    expect(outcome.results[0]?.appId).toBe(args === "--profile Work" ? "upper" : "lower");
+  });
+
   it("使用记录影响同分排序但不会压过更强的文本命中", () => {
     const outcome = searchColumnar(baseInput());
     expect(outcome.results.map((item) => item.title)).toEqual([

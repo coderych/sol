@@ -5,6 +5,26 @@ import { HOST_COMMAND_IDS } from "../../contracts";
 import { DEFAULT_SETTINGS, isValidHotkey, normalizeSettings, validateSettings } from "../index";
 
 describe("validateSettings", () => {
+  it("市场来源允许 16 项，超过上限时整次保存失败", () => {
+    const sources = Array.from({ length: 16 }, (_, index) => ({
+      id: `source-${index}`,
+      name: `来源 ${index}`,
+      kind: "index" as const,
+      url: `https://example.com/${index}/index.json`,
+      enabled: true,
+    }));
+    expect(validateSettings({ ...DEFAULT_SETTINGS, pluginSources: sources }).ok).toBe(true);
+    const invalid = validateSettings({
+      ...DEFAULT_SETTINGS,
+      pluginSources: [
+        ...sources,
+        { ...sources[0]!, id: "extra", url: "https://example.com/extra" },
+      ],
+    });
+    expect(invalid.ok).toBe(false);
+    expect(invalid.issues.map((issue) => issue.field)).toContain("pluginSources");
+  });
+
   it("宿主命令标识与原生共用夹具一致", () => {
     expect(HOST_COMMAND_IDS).toEqual(hostCommands);
     const value = {

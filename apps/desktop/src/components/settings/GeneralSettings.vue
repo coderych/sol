@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-import { RefreshCw, FolderOpen, X } from "@lucide/vue";
+import {
+  PhArrowClockwise as RefreshCw,
+  PhFolderOpen as FolderOpen,
+  PhX as X,
+} from "@phosphor-icons/vue";
 import type {
   AppIndexSnapshot,
   AutoPasteSeconds,
@@ -33,6 +37,8 @@ import {
 import { useI18n } from "@/composables/use-i18n";
 import { asHostError, host, listenHost } from "@/lib/host";
 import { matchesGeneralGroup } from "@/lib/settings-search";
+import BackupSettings from "./BackupSettings.vue";
+import ClipboardHistoryPreferences from "./ClipboardHistoryPreferences.vue";
 
 const props = defineProps<{ draft: SolSettings; search: string }>();
 const emit = defineEmits<{ reset: [] }>();
@@ -171,8 +177,18 @@ function removeFileRoot(path: string): void {
   );
 }
 
-function updateNumber(field: "blurDelayMs", value: string | number): void {
-  const parsed = typeof value === "number" ? value : Number.parseInt(value, 10);
+function updateNumber(
+  field: "blurDelayMs" | "pluginSessionIdleMinutes",
+  value: string | number,
+): void {
+  const parsed =
+    typeof value === "number"
+      ? value
+      : field === "pluginSessionIdleMinutes"
+        ? value.trim()
+          ? Number(value)
+          : Number.NaN
+        : Number.parseInt(value, 10);
   if (Number.isFinite(parsed)) {
     props.draft[field] = parsed;
   }
@@ -205,11 +221,13 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="space-y-6">
+  <section class="space-y-8">
     <div v-show="matchesGeneralGroup('appearance', search)">
-      <h2 class="text-sm font-semibold">{{ t("general.appearance") }}</h2>
-      <div class="mt-3 divide-y divide-border rounded-lg border border-border">
-        <div class="flex items-center justify-between gap-4 px-3 py-2.5">
+      <h2 class="border-b border-border pb-2 text-sm font-semibold">
+        {{ t("general.appearance") }}
+      </h2>
+      <div class="mt-1">
+        <div class="flex items-center justify-between gap-4 py-3">
           <p class="text-sm">{{ t("general.theme") }}</p>
           <Select v-model="draft.theme">
             <SelectTrigger class="h-8 w-36">
@@ -223,7 +241,7 @@ onBeforeUnmount(() => {
           </Select>
         </div>
 
-        <div class="flex items-center justify-between gap-4 px-3 py-2.5">
+        <div class="flex items-center justify-between gap-4 py-3">
           <p class="text-sm">{{ t("general.language") }}</p>
           <Select v-model="draft.language">
             <SelectTrigger class="h-8 w-36">
@@ -236,7 +254,7 @@ onBeforeUnmount(() => {
           </Select>
         </div>
 
-        <div class="flex items-center justify-between gap-4 px-3 py-2.5">
+        <div class="flex items-center justify-between gap-4 py-3">
           <div>
             <p class="text-sm">{{ t("general.animations") }}</p>
             <p class="mt-0.5 text-xs text-muted-foreground">{{ t("general.animationsHint") }}</p>
@@ -244,7 +262,7 @@ onBeforeUnmount(() => {
           <Switch v-model="draft.animationsEnabled" />
         </div>
 
-        <div class="flex items-center justify-between gap-4 px-3 py-2.5">
+        <div class="flex items-center justify-between gap-4 py-3">
           <div>
             <p class="text-sm">{{ t("general.displayMode") }}</p>
             <p class="mt-0.5 text-xs text-muted-foreground">
@@ -265,9 +283,9 @@ onBeforeUnmount(() => {
     </div>
 
     <div v-show="matchesGeneralGroup('behavior', search)">
-      <h2 class="text-sm font-semibold">{{ t("general.behavior") }}</h2>
-      <div class="mt-3 divide-y divide-border rounded-lg border border-border">
-        <div class="flex items-center justify-between gap-4 px-3 py-2.5">
+      <h2 class="border-b border-border pb-2 text-sm font-semibold">{{ t("general.behavior") }}</h2>
+      <div class="mt-1">
+        <div class="flex items-center justify-between gap-4 py-3">
           <div>
             <p class="text-sm">{{ t("general.autostart") }}</p>
             <p class="mt-0.5 text-xs text-muted-foreground">{{ t("general.autostartHint") }}</p>
@@ -275,7 +293,7 @@ onBeforeUnmount(() => {
           <Switch v-model="draft.autostart" />
         </div>
 
-        <div class="flex items-center justify-between gap-4 px-3 py-2.5">
+        <div class="flex items-center justify-between gap-4 py-3">
           <div>
             <p class="text-sm">{{ t("general.showHotkeyHint") }}</p>
             <p class="mt-0.5 text-xs text-muted-foreground">
@@ -285,7 +303,7 @@ onBeforeUnmount(() => {
           <Switch v-model="draft.showHotkeyHint" />
         </div>
 
-        <div class="flex items-center justify-between gap-4 px-3 py-2.5">
+        <div class="flex items-center justify-between gap-4 py-3">
           <div>
             <p class="text-sm">{{ t("general.showResultPath") }}</p>
             <p class="mt-0.5 text-xs text-muted-foreground">
@@ -295,7 +313,7 @@ onBeforeUnmount(() => {
           <Switch v-model="draft.showResultPath" />
         </div>
 
-        <div class="flex items-center justify-between gap-4 px-3 py-2.5">
+        <div class="flex items-center justify-between gap-4 py-3">
           <div>
             <p class="text-sm">{{ t("general.showHostCommands") }}</p>
             <p class="mt-0.5 text-xs text-muted-foreground">
@@ -305,7 +323,7 @@ onBeforeUnmount(() => {
           <Switch v-model="draft.showHostCommands" />
         </div>
 
-        <div class="flex items-center justify-between gap-4 px-3 py-2.5">
+        <div class="flex items-center justify-between gap-4 py-3">
           <div>
             <p class="text-sm">{{ t("general.showRecent") }}</p>
             <p class="mt-0.5 text-xs text-muted-foreground">
@@ -315,7 +333,7 @@ onBeforeUnmount(() => {
           <Switch v-model="draft.showRecent" />
         </div>
 
-        <div class="flex items-center justify-between gap-4 px-3 py-2.5">
+        <div class="flex items-center justify-between gap-4 py-3">
           <div>
             <p class="text-sm">{{ t("general.maxResults") }}</p>
             <p class="mt-0.5 text-xs text-muted-foreground">{{ t("general.maxResultsHint") }}</p>
@@ -333,9 +351,9 @@ onBeforeUnmount(() => {
     </div>
 
     <div v-show="matchesGeneralGroup('search', search)">
-      <h2 class="text-sm font-semibold">{{ t("general.search") }}</h2>
-      <div class="mt-3 divide-y divide-border rounded-lg border border-border">
-        <div class="flex items-center justify-between gap-4 px-3 py-2.5">
+      <h2 class="border-b border-border pb-2 text-sm font-semibold">{{ t("general.search") }}</h2>
+      <div class="mt-1">
+        <div class="flex items-center justify-between gap-4 py-3">
           <div>
             <p class="text-sm">{{ t("general.autoPaste") }}</p>
             <p class="mt-0.5 text-xs text-muted-foreground">{{ t("general.autoPasteHint") }}</p>
@@ -352,12 +370,12 @@ onBeforeUnmount(() => {
           </Select>
         </div>
 
-        <div class="flex items-center justify-between gap-4 px-3 py-2.5">
+        <div class="flex items-center justify-between gap-4 py-3">
           <p class="text-sm">{{ t("general.clearAfterLaunch") }}</p>
           <Switch v-model="draft.clearQueryAfterLaunch" />
         </div>
 
-        <div class="flex items-center justify-between gap-4 px-3 py-2.5">
+        <div class="flex items-center justify-between gap-4 py-3">
           <div>
             <p class="text-sm">{{ t("general.spaceToOpen") }}</p>
             <p class="mt-0.5 text-xs text-muted-foreground">{{ t("general.spaceToOpenHint") }}</p>
@@ -365,7 +383,7 @@ onBeforeUnmount(() => {
           <Switch v-model="draft.spaceToOpen" :aria-label="t('general.spaceToOpen')" />
         </div>
 
-        <div class="flex items-center justify-between gap-4 px-3 py-2.5">
+        <div class="flex items-center justify-between gap-4 py-3">
           <div>
             <p class="text-sm">{{ t("general.clearSearchIdle") }}</p>
             <p class="mt-0.5 text-xs text-muted-foreground">
@@ -384,7 +402,7 @@ onBeforeUnmount(() => {
           </Select>
         </div>
 
-        <div class="flex items-center justify-between gap-4 px-3 py-2.5">
+        <div class="flex items-center justify-between gap-4 py-3">
           <div>
             <p class="text-sm">{{ t("general.returnToSearch") }}</p>
             <p class="mt-0.5 text-xs text-muted-foreground">
@@ -403,7 +421,34 @@ onBeforeUnmount(() => {
           </Select>
         </div>
 
-        <div class="flex items-center justify-between gap-4 px-3 py-2.5">
+        <div class="flex items-center justify-between gap-4 py-3">
+          <div>
+            <p class="text-sm">{{ t("general.returnAfterExecute") }}</p>
+            <p class="mt-0.5 text-xs text-muted-foreground">
+              {{ t("general.returnAfterExecuteHint") }}
+            </p>
+          </div>
+          <Switch
+            v-model="draft.returnToSearchAfterExecute"
+            :aria-label="t('general.returnAfterExecute')"
+          />
+        </div>
+        <div class="flex items-center justify-between gap-4 py-3">
+          <p class="text-sm">{{ t("general.pluginEscape") }}</p>
+          <Select v-model="draft.pluginEscapeBehavior"
+            ><SelectTrigger class="h-8 w-36" :aria-label="t('general.pluginEscape')"
+              ><SelectValue /></SelectTrigger
+            ><SelectContent
+              ><SelectItem value="returnToSearch">{{
+                t("general.pluginEscape.returnToSearch")
+              }}</SelectItem
+              ><SelectItem value="hide">{{
+                t("general.pluginEscape.hide")
+              }}</SelectItem></SelectContent
+            ></Select
+          >
+        </div>
+        <div class="flex items-center justify-between gap-4 py-3">
           <p class="text-sm">{{ t("general.placeholder") }}</p>
           <Input
             v-model="draft.placeholder"
@@ -412,17 +457,43 @@ onBeforeUnmount(() => {
             :placeholder="t('search.placeholder')"
           />
         </div>
+
+        <div class="flex items-center justify-between gap-4 py-3">
+          <div>
+            <p class="text-sm">{{ t("general.pluginSessionIdle") }}</p>
+            <p class="mt-0.5 text-xs text-muted-foreground">
+              {{ t("general.pluginSessionIdleHint") }}
+            </p>
+          </div>
+          <Input
+            type="number"
+            min="0"
+            max="1440"
+            step="1"
+            class="h-8 w-24 text-right"
+            :aria-label="t('general.pluginSessionIdle')"
+            :model-value="draft.pluginSessionIdleMinutes"
+            @update:model-value="
+              (value: string | number) => updateNumber('pluginSessionIdleMinutes', value)
+            "
+          />
+        </div>
       </div>
     </div>
 
+    <ClipboardHistoryPreferences
+      v-show="matchesGeneralGroup('clipboardHistory', search)"
+      :draft="draft.clipboardHistory"
+    />
+
     <div v-show="matchesGeneralGroup('window', search)">
-      <h2 class="text-sm font-semibold">{{ t("general.window") }}</h2>
-      <div class="mt-3 divide-y divide-border rounded-lg border border-border">
-        <div class="flex items-center justify-between gap-4 px-3 py-2.5">
+      <h2 class="border-b border-border pb-2 text-sm font-semibold">{{ t("general.window") }}</h2>
+      <div class="mt-1">
+        <div class="flex items-center justify-between gap-4 py-3">
           <p class="text-sm">{{ t("general.alwaysOnTop") }}</p>
           <Switch v-model="draft.alwaysOnTop" :aria-label="t('general.alwaysOnTop')" />
         </div>
-        <div class="flex items-center justify-between gap-4 px-3 py-2.5">
+        <div class="flex items-center justify-between gap-4 py-3">
           <p class="text-sm">{{ t("general.blur") }}</p>
           <Select v-model="draft.blurPolicy">
             <SelectTrigger class="h-8 w-36">
@@ -436,7 +507,7 @@ onBeforeUnmount(() => {
           </Select>
         </div>
 
-        <div class="flex items-center justify-between gap-4 px-3 py-2.5">
+        <div class="flex items-center justify-between gap-4 py-3">
           <p class="text-sm" :class="delayDisabled ? 'text-muted-foreground' : ''">
             {{ t("general.blurDelay") }}
           </p>
@@ -452,7 +523,7 @@ onBeforeUnmount(() => {
           />
         </div>
 
-        <div class="flex items-center justify-between gap-4 px-3 py-2.5">
+        <div class="flex items-center justify-between gap-4 py-3">
           <p class="text-sm">{{ t("general.windowPosition") }}</p>
           <Select v-model="draft.windowPosition">
             <SelectTrigger class="h-8 w-44">
@@ -467,7 +538,7 @@ onBeforeUnmount(() => {
           </Select>
         </div>
 
-        <div class="flex items-center justify-between gap-4 px-3 py-2.5">
+        <div class="flex items-center justify-between gap-4 py-3">
           <p class="text-sm">{{ t("general.logLevel") }}</p>
           <Select v-model="draft.logLevel">
             <SelectTrigger class="h-8 w-36">
@@ -485,9 +556,9 @@ onBeforeUnmount(() => {
     </div>
 
     <div v-show="matchesGeneralGroup('index', search)">
-      <h2 class="text-sm font-semibold">{{ t("general.index") }}</h2>
-      <div class="mt-3 divide-y divide-border rounded-lg border border-border">
-        <div class="flex items-center justify-between gap-4 px-3 py-2.5">
+      <h2 class="border-b border-border pb-2 text-sm font-semibold">{{ t("general.index") }}</h2>
+      <div class="mt-1">
+        <div class="flex items-center justify-between gap-4 py-3">
           <div>
             <p class="text-sm">
               {{ indexing ? t("general.indexing") : t("general.indexCount", { count: appsCount }) }}
@@ -502,7 +573,7 @@ onBeforeUnmount(() => {
           </Button>
         </div>
 
-        <div class="flex items-center justify-between gap-4 px-3 py-2.5">
+        <div class="flex items-center justify-between gap-4 py-3">
           <div>
             <p class="text-sm">{{ t("general.fileSearch") }}</p>
             <p class="mt-0.5 text-xs text-muted-foreground">
@@ -512,7 +583,7 @@ onBeforeUnmount(() => {
           <Switch v-model="draft.fileSearchEnabled" />
         </div>
 
-        <div class="px-3 py-2.5">
+        <div class="py-3">
           <template v-if="draft.fileSearchEnabled">
             <div class="flex items-center justify-between gap-3">
               <p class="text-sm">
@@ -536,7 +607,7 @@ onBeforeUnmount(() => {
               <div
                 v-for="root in draft.fileSearchDirectories"
                 :key="root"
-                class="flex items-center gap-2 rounded-md border border-border px-2 py-1"
+                class="flex items-center gap-2 py-1.5"
               >
                 <span class="min-w-0 flex-1 truncate text-xs" :title="root">{{ root }}</span>
                 <button
@@ -565,7 +636,7 @@ onBeforeUnmount(() => {
           <p v-else class="text-sm text-muted-foreground">{{ t("general.fileSearchDisabled") }}</p>
         </div>
 
-        <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2 py-3">
           <div>
             <p class="text-sm">{{ t("general.maintenance") }}</p>
             <p class="mt-0.5 text-xs text-muted-foreground">
@@ -600,6 +671,8 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </div>
+
+    <BackupSettings v-show="matchesGeneralGroup('backup', search)" />
 
     <div v-show="matchesGeneralGroup('reset', search)" class="flex justify-end">
       <AlertDialog>

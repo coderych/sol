@@ -1,0 +1,351 @@
+use super::super::{
+    Encoder, Format, io,
+    mix::{Mixer, Track as Kind},
+    timeline::Timeline,
+};
+use super::{Action, Command, Options, Status, Tracks, unix_sources::Sources};
+use crate::{
+    error::{HostError, HostResult},
+    plugins::screen::{Selected, Stream, now},
+};
+use image::{Pixel, RgbaImage};
+use std::{
+    borrow::Cow,
+    collections::VecDeque,
+    path::Path,
+    sync::mpsc::{Receiver, TryRecvError},
+    time::{Duration, Instant},
+};
+
+fn audio(
+    encoder: &mut Encoder,
+    mixer: &mut Mixer,
+    clock: &mut Timeline,
+    tracks: &Tracks,
+    drain: bool,
+) -> HostResult<()> {
+    let (start, end) = clock.audio_range(drain);
+    if end > start {
+        let samples = mixer.render(end, tracks.enabled(), tracks.volumes())?;
+        encoder.audio(&samples, start * 10_000_000 / 48000)?;
+        clock.audio_written(end);
+    }
+    Ok(())
+}
+fn first(
+    stream: &mut Stream<'_>,
+    origin: u64,
+    active: &impl Fn() -> HostResult<()>,
+) -> HostResult<(RgbaImage, u64)> {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if let Some(frame) = stream.next(deadline, active)?
+            && frame.1 >= origin
+        {
+            return Ok(frame);
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+fn stop(
+    stream: &mut Option<Stream<'_>>,
+    sources: &mut Option<Sources>,
+    active: &impl Fn() -> HostResult<()>,
+) -> HostResult<()> {
+    let audio = sources.take().map(Sources::stop).transpose();
+    let video = stream.take().map(|stream| stream.stop(active)).transpose();
+    audio?;
+    video?;
+    Ok(())
+}
+fn status(path: &Path, clock: &Timeline, tracks: &Tracks, paused: bool) -> HostResult<Status> {
+    Ok(Status {
+        paused,
+        elapsed_ms: clock.end() / 10_000,
+        byte_size: std::fs::metadata(path).map_err(io)?.len(),
+        tracks: tracks.clone(),
+        limit_reached: false,
+    })
+}
+
+pub(super) fn run(
+    selected: Selected,
+    path: &Path,
+    options: Options,
+    commands: Receiver<Command>,
+    active: impl Fn() -> HostResult<()>,
+    ready: impl FnOnce() -> HostResult<()>,
+    progress: impl Fn(Status) -> HostResult<()>,
+) -> HostResult<Status> {
+    options.tracks.validate(options.format)?;
+    Sources::authorize(&options.tracks)?;
+    let size = (selected.rect.width, selected.rect.height);
+    let origin = now()?;
+    let mut stream = Some(selected.record_stream(options.include_cursor, options.fps)?);
+    let (mut image, mut last_timestamp) = first(stream.as_mut().unwrap(), origin, &active)?;
+    let mut encoder = Encoder::new(
+        path,
+        options.format,
+        size,
+        options.fps,
+        options.format == Format::Mp4,
+    )?;
+    Sources::new(&options.tracks, &active)?.stop()?;
+    // SCK 只保留最新帧，X11 按需读取；提交等待期间不积压帧，也不重启静止画面的流。
+    ready()?;
+    selected.verify()?;
+    active()?;
+    let mut sources = Some(Sources::new(&options.tracks, &active)?);
+    let origin = now()?;
+    let mut clock = Timeline::new(options.fps, origin)?;
+    let mut mixer = Mixer::new(origin);
+    let mut current_tracks = options.tracks;
+    let mut paused = false;
+    let mut layer: Option<RgbaImage> = None;
+    let mut last_annotation: Option<Instant> = None;
+    let mut published = Instant::now();
+    let mut verified = Instant::now();
+    let mut pending: Option<Command> = None;
+    let mut queued = VecDeque::new();
+    loop {
+        active()?;
+        if verified.elapsed() >= Duration::from_secs(1) {
+            selected.verify()?;
+            active()?;
+            verified = Instant::now();
+        }
+        if !paused {
+            sources.as_mut().unwrap().read(&mut mixer)?;
+        }
+        if !paused && clock.next(now()?)?.is_some() {
+            if let Some((frame, timestamp)) = stream
+                .as_mut()
+                .unwrap()
+                .next(Instant::now() + Duration::from_secs(2), &active)?
+            {
+                if timestamp < last_timestamp || timestamp > now()?.saturating_add(100_000) {
+                    return Err(HostError::new("PROVIDER_ERROR", "视频帧时间戳无效"));
+                }
+                image = frame;
+                last_timestamp = timestamp;
+            }
+            let mut frame = Cow::Borrowed(&image);
+            if let Some(layer) = &layer {
+                for (base, annotation) in frame.to_mut().pixels_mut().zip(layer.pixels()) {
+                    base.blend(annotation);
+                }
+            }
+            while let Some((start, duration)) = clock.next(now()?)? {
+                active()?;
+                if !encoder.video(Cow::Borrowed(frame.as_ref()), start, duration)? {
+                    stop(&mut stream, &mut sources, &active)?;
+                    if options.format == Format::Mp4 {
+                        audio(&mut encoder, &mut mixer, &mut clock, &current_tracks, true)?;
+                    }
+                    let mut completed = status(path, &clock, &current_tracks, paused)?;
+                    completed.limit_reached = true;
+                    progress(completed)?;
+                    let end = encoder.finish(path, &active)?;
+                    let mut completed = status(path, &clock, &current_tracks, paused)?;
+                    completed.limit_reached = true;
+                    if let Some(end) = end {
+                        completed.elapsed_ms = end / 10_000;
+                    }
+                    return Ok(completed);
+                }
+                clock.video_written();
+                if options.format == Format::Mp4 {
+                    audio(&mut encoder, &mut mixer, &mut clock, &current_tracks, false)?;
+                }
+            }
+        }
+        if let Some(command) = &pending {
+            let prepared = sources.as_ref().unwrap().ready();
+            if command.reply.is_closed() || !matches!(prepared, Ok(false)) {
+                let command = pending.take().unwrap();
+                if command.reply.is_closed() {
+                    sources.as_mut().unwrap().abort();
+                } else {
+                    let mut fatal = false;
+                    let result: HostResult<Status> = (|| {
+                        prepared?;
+                        active()?;
+                        if let Some(authorize) = &command.authorize {
+                            authorize()?;
+                        }
+                        let Action::Audio(next) = command.action else {
+                            unreachable!()
+                        };
+                        let sources = sources.as_mut().unwrap();
+                        fatal = true;
+                        sources.read(&mut mixer)?;
+                        audio(&mut encoder, &mut mixer, &mut clock, &current_tracks, true)?;
+                        fatal = false;
+                        let replaced = sources.commit()?;
+                        for (index, kind) in
+                            [Kind::System, Kind::Microphone].into_iter().enumerate()
+                        {
+                            if replaced[index] {
+                                mixer.clear(kind);
+                            }
+                        }
+                        current_tracks = next;
+                        fatal = true;
+                        let changed = status(path, &clock, &current_tracks, paused)?;
+                        progress(changed.clone())?;
+                        Ok(changed)
+                    })();
+                    if result.is_err() {
+                        sources.as_mut().unwrap().abort();
+                    }
+                    if fatal && let Err(error) = &result {
+                        let error = error.clone();
+                        let _ = command.reply.send(result);
+                        return Err(error);
+                    }
+                    let _ = command.reply.send(result);
+                }
+            }
+        }
+        // Keep other controls ordered while preparation runs. Stop bypasses that queue;
+        // cancellation is checked on every loop and Sources joins all owners on exit.
+        let next_command = match commands.try_recv() {
+            Ok(command) if matches!(command.action, Action::Stop) => Ok(command),
+            Ok(command) => {
+                queued.push_back(command);
+                if pending.is_none() {
+                    Ok(queued.pop_front().unwrap())
+                } else {
+                    Err(TryRecvError::Empty)
+                }
+            }
+            Err(TryRecvError::Empty) if pending.is_none() && !queued.is_empty() => {
+                Ok(queued.pop_front().unwrap())
+            }
+            other => other,
+        };
+        match next_command {
+            Ok(command) => {
+                if command.reply.is_closed() && !matches!(command.action, Action::Stop) {
+                    continue;
+                }
+                if let Some(authorize) = &command.authorize
+                    && let Err(error) = authorize()
+                {
+                    let _ = command.reply.send(Err(error));
+                    continue;
+                }
+                if matches!(command.action, Action::Stop) {
+                    sources.as_mut().map(Sources::abort);
+                    if let Some(sources) = &mut sources {
+                        sources.read(&mut mixer)?;
+                    }
+                    stop(&mut stream, &mut sources, &active)?;
+                    if options.format == Format::Mp4 {
+                        audio(&mut encoder, &mut mixer, &mut clock, &current_tracks, true)?;
+                    }
+                    let end = encoder.finish(path, &active)?;
+                    let mut completed = status(path, &clock, &current_tracks, paused)?;
+                    if let Some(end) = end {
+                        completed.elapsed_ms = end / 10_000;
+                        completed.limit_reached = true;
+                    }
+                    let _ = command.reply.send(Ok(completed.clone()));
+                    return Ok(completed);
+                }
+                if !paused && let Action::Audio(next) = &command.action {
+                    if let Err(error) = next.validate(options.format) {
+                        let _ = command.reply.send(Err(error));
+                        continue;
+                    }
+                    let sources = sources.as_mut().unwrap();
+                    if sources.busy() {
+                        queued.push_front(command);
+                    } else {
+                        sources.prepare(next, Some(&current_tracks));
+                        pending = Some(command);
+                    }
+                    if published.elapsed() >= Duration::from_millis(100) {
+                        progress(status(path, &clock, &current_tracks, paused)?)?;
+                        published = Instant::now();
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                    continue;
+                }
+                if !paused && matches!(command.action, Action::Pause) {
+                    sources.as_mut().unwrap().read(&mut mixer)?;
+                    if options.format == Format::Mp4 {
+                        audio(&mut encoder, &mut mixer, &mut clock, &current_tracks, true)?;
+                    }
+                }
+                let result = (|| {
+                    match command.action {
+                        Action::Pause if !paused => {
+                            stop(&mut stream, &mut sources, &active)?;
+                            paused = true;
+                        }
+                        Action::Resume if paused => {
+                            let origin = now()?;
+                            let mut candidate =
+                                selected.record_stream(options.include_cursor, options.fps)?;
+                            let (candidate_image, candidate_timestamp) =
+                                first(&mut candidate, origin, &active)?;
+                            let candidate_sources = Sources::new(&current_tracks, &active)?;
+                            let origin = now()?;
+                            clock.resume(origin);
+                            mixer.reset(origin);
+                            sources = Some(candidate_sources);
+                            image = candidate_image;
+                            last_timestamp = candidate_timestamp;
+                            stream = Some(candidate);
+                            paused = false;
+                        }
+                        Action::Audio(next) => {
+                            next.validate(options.format)?;
+                            Sources::authorize(&next)?;
+                            Sources::new(&next, &active)?.stop()?;
+                            current_tracks = next;
+                        }
+                        Action::Annotations(value) => {
+                            if last_annotation
+                                .is_some_and(|time| time.elapsed() < Duration::from_millis(33))
+                            {
+                                return Err(HostError::new(
+                                    "QUOTA_EXCEEDED",
+                                    "标注更新超过每秒 30 次",
+                                ));
+                            }
+                            let candidate = super::annotations(value, size)?;
+                            layer = Some(candidate);
+                            last_annotation = Some(Instant::now());
+                        }
+                        Action::Pause | Action::Resume => {}
+                        Action::Stop => unreachable!(),
+                    }
+                    let changed = status(path, &clock, &current_tracks, paused)?;
+                    progress(changed.clone())?;
+                    Ok(changed)
+                })();
+                // 停流失败已经释放原流，不能保持“录制中”并继续使用空句柄。
+                if (stream.is_none() && !paused
+                    || sources.as_ref().is_some_and(|sources| !sources.healthy))
+                    && let Err(error) = &result
+                {
+                    let error = error.clone();
+                    let _ = command.reply.send(result);
+                    return Err(error);
+                }
+                let _ = command.reply.send(result);
+            }
+            Err(TryRecvError::Disconnected) => {
+                return Err(HostError::new("CANCELLED", "录制任务已释放"));
+            }
+            Err(TryRecvError::Empty) => {}
+        }
+        if published.elapsed() >= Duration::from_millis(100) {
+            progress(status(path, &clock, &current_tracks, paused)?)?;
+            published = Instant::now();
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}

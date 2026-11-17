@@ -304,18 +304,15 @@ mod tests {
         );
         for label in ["main", "settings"] {
             assert!(
-                capability["windows"]
-                    .as_array()
-                    .unwrap()
-                    .contains(&json!(label))
-            );
-            assert!(
                 capability["webviews"]
                     .as_array()
                     .unwrap()
                     .contains(&json!(label))
             );
         }
+        // 窗口级授权会同时放行宿主窗口内的第三方插件子 WebView。
+        assert!(capability.get("windows").is_none());
+        assert_eq!(capability["webviews"], json!(["main", "settings"]));
     }
 
     fn entry(id: &str, name: &str, target: &str) -> Value {

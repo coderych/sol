@@ -2,7 +2,8 @@
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watchEffect } from "vue";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { DEFAULT_SETTINGS } from "@sol/core";
+import { DEFAULT_SETTINGS, type PluginSessionInfo } from "@sol/core";
+import PluginPanel from "@/components/PluginPanel.vue";
 import SearchPanel from "@/components/SearchPanel.vue";
 import { useSettings } from "@/composables/use-settings";
 import { useWindowViewport } from "@/composables/use-window-viewport";
@@ -15,9 +16,28 @@ const SettingsPanel = defineAsyncComponent(() =>
 useWindowViewport();
 const params = new URLSearchParams(window.location.hash.replace(/^#/, ""));
 const detached = params.get("detached") === "1";
-const view = ref<"search" | "settings">(detached ? "settings" : "search");
+const pluginWindow = params.get("view") === "plugin";
+const pluginSession = ref<PluginSessionInfo | null>(
+  pluginWindow
+    ? {
+        sessionId: params.get("sessionId")!,
+        pluginId: "",
+        name: "",
+        iconUrl: "",
+        presentation: "detached",
+        detachable: false,
+        behaviorAvailability: { autoDetach: false, launchAtStartup: false },
+        subInput: null,
+      }
+    : null,
+);
+const view = ref<"search" | "settings" | "plugin">(
+  pluginWindow ? "plugin" : detached ? "settings" : "search",
+);
 const settingsMounted = ref(false);
-const sectionRequest = ref<{ section: "general" | "shortcuts" | "about" }>();
+const pluginSettingsId = ref<string | null>(null);
+const pluginManagerKey = ref(0);
+const sectionRequest = ref<{ section: "general" | "shortcuts" | "plugins" | "about" }>();
 const { snapshot, ensureLoaded } = useSettings();
 const settings = computed(() => snapshot.value?.value ?? DEFAULT_SETTINGS);
 const unlisteners: UnlistenFn[] = [];
@@ -39,23 +59,43 @@ function openSettings(): void {
 }
 
 function handleHidden(): void {
-  if (detached || view.value !== "settings") return;
+  if (detached || !["settings", "plugin"].includes(view.value)) return;
   const delay = returnToSearchDelay(settings.value.returnToSearch);
   if (delay === null) return;
   clearTimeout(returnTimer);
-  if (delay === 0) backToSearch();
-  else returnTimer = setTimeout(backToSearch, delay);
+  const finish = () => {
+    if (view.value === "plugin" && pluginSession.value)
+      void host.pluginControl(pluginSession.value.sessionId, "close").catch(() => {});
+    backToSearch();
+  };
+  if (delay === 0) finish();
+  else returnTimer = setTimeout(finish, delay);
 }
 
 onMounted(async () => {
   await ensureLoaded();
+  if (pluginWindow) return;
   let receivedSection = false;
   unlisteners.push(
-    await listenHost<"general" | "shortcuts" | "about">("nav:settings-section", (section) => {
-      receivedSection = true;
-      sectionRequest.value = { section };
+    await listenHost<{ pluginId?: string }>("nav:plugins", (request) => {
+      pluginSettingsId.value = request?.pluginId ?? null;
+      if (pluginSettingsId.value) pluginManagerKey.value++;
+      sectionRequest.value = { section: "plugins" };
       openSettings();
     }),
+    await listenHost<PluginSessionInfo>("nav:plugin", (session) => {
+      clearTimeout(returnTimer);
+      pluginSession.value = session;
+      view.value = "plugin";
+    }),
+    await listenHost<"general" | "shortcuts" | "plugins" | "about">(
+      "nav:settings-section",
+      (section) => {
+        receivedSection = true;
+        sectionRequest.value = { section };
+        openSettings();
+      },
+    ),
   );
   const section = await host.settingsSectionGet();
   if (section && !receivedSection) {
@@ -91,6 +131,11 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="h-full min-w-0 w-full overflow-hidden">
+    <PluginPanel
+      v-if="view === 'plugin' && pluginSession"
+      :key="pluginSession.sessionId"
+      :session="pluginSession"
+    />
     <SearchPanel
       v-if="!detached"
       v-show="view === 'search'"
@@ -103,6 +148,8 @@ onBeforeUnmount(() => {
       :active="view === 'settings'"
       :detached="detached"
       :section-request="sectionRequest"
+      :plugin-settings-id="pluginSettingsId"
+      :plugin-manager-key="pluginManagerKey"
       @back="backToSearch"
     />
   </div>

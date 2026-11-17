@@ -1,0 +1,1011 @@
+use super::sessions::{self, Session};
+use crate::error::{HostError, HostResult};
+use crate::state::AppState;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tauri::{AppHandle, Emitter, Manager};
+
+#[derive(Default)]
+pub struct PendingCalls(std::collections::HashMap<String, std::collections::HashMap<String, bool>>);
+
+impl PendingCalls {
+    pub fn begin(&mut self, session: &str, request: &str) -> HostResult<()> {
+        if request.is_empty() || request.len() > 128 {
+            return Err(HostError::new("INVALID_ARGUMENT", "请求 ID 无效"));
+        }
+        let calls = self.0.entry(session.into()).or_default();
+        if calls.contains_key(request) {
+            return Err(HostError::new("CONFLICT", "请求 ID 已在执行"));
+        }
+        if calls.len() >= 128 {
+            return Err(HostError::new("QUOTA_EXCEEDED", "会话待处理请求过多"));
+        }
+        calls.insert(request.into(), false);
+        Ok(())
+    }
+    pub fn cancel(&mut self, session: &str, request: &str) {
+        if let Some(cancelled) = self
+            .0
+            .get_mut(session)
+            .and_then(|calls| calls.get_mut(request))
+        {
+            *cancelled = true;
+        }
+    }
+    pub fn check(&self, session: &str, request: &str) -> HostResult<()> {
+        if self.0.get(session).and_then(|calls| calls.get(request)) == Some(&false) {
+            Ok(())
+        } else {
+            Err(HostError::new("CANCELLED", "请求已取消或结束"))
+        }
+    }
+    fn finish(&mut self, session: &str, request: &str) {
+        if let Some(calls) = self.0.get_mut(session) {
+            calls.remove(request);
+            if calls.is_empty() {
+                self.0.remove(session);
+            }
+        }
+    }
+}
+
+pub(super) struct PendingGuard {
+    app: AppHandle,
+    session: String,
+    request: String,
+}
+
+pub(super) fn track(app: &AppHandle, session: &str, request: &str) -> HostResult<PendingGuard> {
+    app.state::<AppState>()
+        .plugins
+        .calls
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .begin(session, request)?;
+    Ok(PendingGuard {
+        app: app.clone(),
+        session: session.into(),
+        request: request.into(),
+    })
+}
+impl Drop for PendingGuard {
+    fn drop(&mut self) {
+        self.app
+            .state::<AppState>()
+            .plugins
+            .calls
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .finish(&self.session, &self.request);
+    }
+}
+
+pub fn ensure_active(app: &AppHandle, session_id: &str, request: &Request) -> HostResult<()> {
+    let session = sessions::get(app, session_id)?;
+    if let Some(parent) = &session.parent {
+        super::command_calls::check_parent(app, parent)?;
+    }
+    let plugin = super::installed(app, &session.plugin_id)?;
+    if !plugin.enabled {
+        return Err(HostError::new("INVALID_CONTEXT", "插件已禁用"));
+    }
+    authorize(&session, &plugin.permissions, request)?;
+    app.state::<AppState>()
+        .plugins
+        .calls
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .check(session_id, &request.request_id)
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Request {
+    pub request_id: String,
+    pub timeout_ms: Option<u64>,
+    pub invocation_id: Option<String>,
+    pub method: String,
+    #[serde(default)]
+    pub params: Value,
+}
+
+fn string<'a>(params: &'a Value, key: &str) -> HostResult<&'a str> {
+    params[key]
+        .as_str()
+        .ok_or_else(|| HostError::new("INVALID_ARGUMENT", format!("{key}: 必须是字符串")))
+}
+
+pub fn authorize(session: &Session, permissions: &[String], request: &Request) -> HostResult<()> {
+    if session.idle.disposing {
+        return Err(HostError::new("INVALID_CONTEXT", "会话正在销毁"));
+    }
+    // UTF-8 文本经 JSON 转义后可能膨胀六倍；文本本身仍由 files 校验 4 MiB 上限。
+    let parameter_limit = if matches!(
+        request.method.as_str(),
+        "files.writeText" | "clipboard.write" | "clipboard.writeText"
+    ) {
+        4 * 1024 * 1024 * 6 + 4096
+    } else {
+        256 * 1024
+    };
+    if request.request_id.is_empty()
+        || request.request_id.len() > 128
+        || request.method.is_empty()
+        || request.method.len() > 80
+        || serde_json::to_vec(&request.params).map_or(true, |params| params.len() > parameter_limit)
+    {
+        return Err(HostError::new("INVALID_ARGUMENT", "桥请求超出限额"));
+    }
+    if (!session.ready || session.precreated)
+        && !matches!(
+            request.method.as_str(),
+            "commands.ready" | "host.getInfo" | "settings.get"
+        )
+    {
+        return Err(HostError::new("INVALID_CONTEXT", "会话尚未就绪"));
+    }
+    let method = request.method.as_str();
+    if request
+        .invocation_id
+        .as_deref()
+        .is_some_and(|id| Some(id) != session.context["invocationId"].as_str())
+    {
+        return Err(HostError::new("INVALID_CONTEXT", "调用已被替换"));
+    }
+    let business = method.starts_with("files.")
+        || method.starts_with("developer.")
+        || matches!(
+            method,
+            "notification.show"
+                | "commands.open"
+                | "commands.call"
+                | "browser.open"
+                | "http.request"
+                | "host.requestOsPermission"
+                | "network.getLocalIp"
+                | "process.terminate"
+                | "system.run"
+                | "ocr.recognize"
+                | "screen.select"
+                | "screen.createSelection"
+                | "screen.capture"
+                | "screen.scroll.start"
+                | "screen.record.start"
+                | "commands.complete"
+                | "commands.fail"
+        )
+        || method.starts_with("clipboard.write")
+        || method == "clipboard.paste";
+    if business
+        && !(matches!(method, "http.request" | "host.requestOsPermission")
+            && session.presentation == "settings")
+        && (request.invocation_id.is_none()
+            || request.invocation_id.as_deref() != session.context["invocationId"].as_str()
+            || (session.terminal.is_some()
+                && !matches!(method, "commands.complete" | "commands.fail")))
+    {
+        return Err(HostError::new(
+            "INVALID_CONTEXT",
+            "调用已替换、结束或未绑定 invocation",
+        ));
+    }
+    if session.presentation == "script"
+        && (method.starts_with("window.")
+            || matches!(
+                method,
+                "ui.setSubInput"
+                    | "assets.getUrl"
+                    | "commands.complete"
+                    | "commands.fail"
+                    | "screen.select"
+                    | "screen.createSelection"
+            ))
+    {
+        return Err(HostError::new("INVALID_CONTEXT", "此 API 需要页面会话"));
+    }
+    let required = if method == "system.run" {
+        Some(super::system::permission(string(
+            &request.params,
+            "action",
+        )?)?)
+    } else if method == "host.requestOsPermission" {
+        Some(capability_permission(string(&request.params, "feature")?))
+    } else {
+        permission(method)
+    };
+    if required.is_some_and(|required| !permissions.iter().any(|granted| granted == required))
+        && !(matches!(
+            method,
+            "screen.sources" | "screen.select" | "screen.createSelection"
+        ) && permissions.iter().any(|granted| granted == "screen:record"))
+    {
+        return Err(HostError::new("PERMISSION_DENIED", "插件未获此能力授权"));
+    }
+    if (method == "clipboard.paste"
+        || (method == "host.requestOsPermission" && request.params["feature"] == "clipboard:paste"))
+        && !permissions
+            .iter()
+            .any(|permission| permission == "clipboard:history")
+    {
+        return Err(HostError::new(
+            "PERMISSION_DENIED",
+            "回贴需要剪贴板历史授权",
+        ));
+    }
+    Ok(())
+}
+
+pub fn plugin_error(value: &Value) -> HostError {
+    let code = value["code"]
+        .as_str()
+        .filter(|code| {
+            matches!(
+                *code,
+                "PERMISSION_DENIED"
+                    | "OS_PERMISSION_DENIED"
+                    | "INVALID_ARGUMENT"
+                    | "INVALID_CONTEXT"
+                    | "NOT_FOUND"
+                    | "CONFLICT"
+                    | "CANCELLED"
+                    | "TIMEOUT"
+                    | "UNSUPPORTED_PLATFORM"
+                    | "UNSUPPORTED_FORMAT"
+                    | "NETWORK_ERROR"
+                    | "PROVIDER_ERROR"
+                    | "QUOTA_EXCEEDED"
+                    | "IO_ERROR"
+                    | "TARGET_CHANGED"
+                    | "TARGET_UNAVAILABLE"
+            )
+        })
+        .unwrap_or("PROVIDER_ERROR");
+    HostError::new(code, "插件执行失败")
+}
+
+/// 在会话锁内调用，防止重复提交或迟到回调重新发布旧会话。
+pub fn commit_terminal(session: &mut Session, request: &Request) -> HostResult<bool> {
+    if request.invocation_id.as_deref() != session.context["invocationId"].as_str() {
+        return Err(HostError::new("INVALID_CONTEXT", "调用已被替换"));
+    }
+    let ended = || HostError::new("INVALID_CONTEXT", "调用已提交不同的终结结果");
+    if session
+        .terminal
+        .as_ref()
+        .is_some_and(|previous| previous["method"] != request.method)
+    {
+        return Err(ended());
+    }
+    let payload = if request.method == "commands.complete" {
+        let result = completion_result(&request.params).map_err(|error| {
+            if session.terminal.is_some() {
+                ended()
+            } else {
+                error
+            }
+        })?;
+        json!({"result":result})
+    } else {
+        if request
+            .params
+            .as_object()
+            .is_none_or(|params| params.len() != 1 || !params.contains_key("error"))
+            || !request.params["error"]["code"].is_string()
+            || !request.params["error"]["message"].is_string()
+        {
+            return Err(if session.terminal.is_some() {
+                ended()
+            } else {
+                HostError::new("INVALID_ARGUMENT", "失败结果须包含 SolError")
+            });
+        }
+        request.params.clone()
+    };
+    let result = json!({"method":request.method,"payload":payload});
+    if let Some(previous) = &session.terminal {
+        return if previous == &result {
+            Ok(false)
+        } else {
+            Err(HostError::new(
+                "INVALID_CONTEXT",
+                "调用已提交不同的终结结果",
+            ))
+        };
+    }
+    session.terminal = Some(result);
+    Ok(true)
+}
+
+pub fn completion_result(params: &Value) -> HostResult<Value> {
+    if !params.is_null()
+        && params
+            .as_object()
+            .is_none_or(|params| params.keys().any(|key| key != "result"))
+    {
+        return Err(HostError::new("INVALID_ARGUMENT", "完成参数只允许 result"));
+    }
+    let result = params.get("result").cloned().unwrap_or(json!({}));
+    if result
+        .as_object()
+        .is_none_or(|result| result.keys().any(|key| key != "data"))
+    {
+        return Err(HostError::new("INVALID_ARGUMENT", "结果须为 ActionResult"));
+    }
+    Ok(result)
+}
+
+pub(super) struct DialogGuard {
+    app: AppHandle,
+    window: String,
+    restore_focus: bool,
+}
+impl DialogGuard {
+    pub(super) fn new(app: &AppHandle, window: &str) -> Self {
+        let state = app.state::<AppState>();
+        let mut sessions = state
+            .plugins
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *sessions.dialogs.entry(window.into()).or_default() += 1;
+        for session in sessions
+            .entries
+            .values_mut()
+            .filter(|session| session.window == window)
+        {
+            session.idle.reset();
+        }
+        app.state::<AppState>()
+            .active_dialogs
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self {
+            app: app.clone(),
+            window: window.into(),
+            restore_focus: true,
+        }
+    }
+
+    pub(super) fn without_focus(mut self) -> Self {
+        self.restore_focus = false;
+        self
+    }
+}
+impl Drop for DialogGuard {
+    fn drop(&mut self) {
+        {
+            let state = self.app.state::<AppState>();
+            let mut sessions = state
+                .plugins
+                .sessions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(count) = sessions.dialogs.get_mut(&self.window) {
+                *count -= 1;
+                if *count == 0 {
+                    sessions.dialogs.remove(&self.window);
+                }
+            }
+            for session in sessions
+                .entries
+                .values_mut()
+                .filter(|session| session.window == self.window)
+            {
+                session.idle.reset();
+            }
+        }
+        self.app
+            .state::<AppState>()
+            .active_dialogs
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        if self.restore_focus
+            && let Some(window) = self.app.get_window(&self.window)
+            && window.is_visible().unwrap_or(false)
+        {
+            let _ = window.set_focus();
+        }
+    }
+}
+
+fn permission(method: &str) -> Option<&'static str> {
+    if method.starts_with("clipboard.history.") {
+        return Some("clipboard:history");
+    }
+    if method.starts_with("clipboard.write") {
+        return Some("clipboard:write");
+    }
+    if method.starts_with("developer.") {
+        return Some("developer:manage");
+    }
+    if method.starts_with("screen.record.") {
+        return Some("screen:record");
+    }
+    if method.starts_with("screen.") && method != "screen.pickColor" {
+        return Some("screen:capture");
+    }
+    match method {
+        "clipboard.read" => Some("clipboard:read"),
+        "clipboard.paste" => Some("clipboard:paste"),
+        "browser.open" => Some("browser:open"),
+        "http.request" => Some("http"),
+        "settings.getSecret" => Some("secrets:read"),
+        "notification.show" => Some("notifications:show"),
+        "files.readText" | "files.reveal" => Some("files:read"),
+        "files.writeText" => Some("files:write"),
+        "icons.resolve" => Some("icons:read"),
+        "window.pinImage" => Some("screen:capture"),
+        "assets.export" => Some("assets:export"),
+        "network.interfaces" | "network.getLocalIp" => Some("network:interfaces"),
+        "process.list" => Some("process:list"),
+        "process.terminate" => Some("process:terminate"),
+        "ocr.recognize" => Some("ocr:recognize"),
+        "commands.open" | "commands.call" => Some("commands:call"),
+        _ => None,
+    }
+}
+
+pub(super) fn capability_permission(feature: &str) -> &str {
+    match feature {
+        "screen:scroll-auto" | "screen:scroll-manual" => "screen:capture",
+        "record:mp4"
+        | "record:gif"
+        | "record:system-audio"
+        | "record:microphone"
+        | "record:pause" => "screen:record",
+        _ => feature,
+    }
+}
+
+pub async fn dispatch(app: &AppHandle, session_id: &str, request: Request) -> Value {
+    let request_id = request.request_id.clone();
+    let pending = if request.method == "bridge.cancel" {
+        Ok(None)
+    } else {
+        app.state::<AppState>()
+            .plugins
+            .calls
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .begin(session_id, &request_id)
+            .map(|()| {
+                Some(PendingGuard {
+                    app: app.clone(),
+                    session: session_id.into(),
+                    request: request_id.clone(),
+                })
+            })
+    };
+    let result = match pending {
+        Ok(_guard) => execute(app, session_id, request).await,
+        Err(error) => Err(error),
+    };
+    match result {
+        Ok(result) => json!({"requestId":request_id,"ok":true,"result":result}),
+        Err(error) => {
+            json!({"requestId":request_id,"ok":false,"error":{"code":error.code,"message":error.message}})
+        }
+    }
+}
+
+async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostResult<Value> {
+    let session = sessions::get(app, session_id)?;
+    if let Some(parent) = &session.parent {
+        super::command_calls::check_parent(app, parent)?;
+    }
+    let plugin = super::installed(app, &session.plugin_id)?;
+    if !plugin.enabled {
+        return Err(HostError::new("INVALID_CONTEXT", "插件已禁用"));
+    }
+    authorize(&session, &plugin.permissions, &request)?;
+    if request.method.starts_with("developer.") && !plugin.official {
+        return Err(HostError::new(
+            "PERMISSION_DENIED",
+            "仅随应用分发的官方开发工具可管理工程",
+        ));
+    }
+    let params = &request.params;
+    match request.method.as_str() {
+        "notification.show" => super::notification::execute(app, &session, &request),
+        "system.run" => super::system::execute(app, &session, &request).await,
+        "commands.open" | "commands.call" => {
+            super::command_calls::execute(app, &session, &request).await
+        }
+        "process.list" | "process.terminate" => {
+            super::process::execute(app, &session, &request).await
+        }
+        "http.request" => super::http::execute(app, &session, &request).await,
+        "window.pinImage" => super::image_pin::create(app, &session, &request).await,
+        "ocr.recognize" => super::ocr::execute(app, &session, &request).await,
+        "screen.record.devices" => super::audio::execute(app, &session, &request).await,
+        "screen.record.start"
+        | "screen.record.getCurrent"
+        | "screen.record.get"
+        | "screen.record.setAudio"
+        | "screen.record.setAnnotations"
+        | "screen.record.pause"
+        | "screen.record.resume"
+        | "screen.record.stop"
+        | "screen.record.cancel" => super::record::execute(app, &session, &request).await,
+        "screen.scroll.start"
+        | "screen.scroll.get"
+        | "screen.scroll.finish"
+        | "screen.scroll.cancel" => super::scroll::execute(app, &session, &request).await,
+        "screen.sources" | "screen.select" | "screen.createSelection" | "screen.capture" => {
+            super::screen::execute(app, &session, &request).await
+        }
+        "network.interfaces" | "network.getLocalIp" => {
+            super::network::execute(app, &session, &request).await
+        }
+        "assets.info" | "assets.retain" | "assets.release" | "assets.getUrl"
+        | "assets.releaseUrl" | "assets.export" | "assets.editImage" | "screen.pickColor" => {
+            super::assets::execute(app, &session, &request).await
+        }
+        "files.select" => super::files::select(app, &session, &request).await,
+        "files.readText" | "files.writeText" | "files.reveal" => {
+            let token = string(params, "pathToken")?;
+            let write = request.method == "files.writeText";
+            let path = {
+                let state = app.state::<AppState>();
+                let grants = state
+                    .plugins
+                    .files
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                if request.method == "files.reveal" {
+                    grants.selected(&session.plugin_id, &session.id, token)?
+                } else {
+                    grants.resolve(
+                        &session.plugin_id,
+                        &session.id,
+                        token,
+                        string(params, "relativePath")?,
+                        write,
+                    )?
+                }
+            };
+            if write {
+                let overwrite = params["overwrite"].as_bool().ok_or_else(|| {
+                    HostError::new("INVALID_ARGUMENT", "overwrite 必须为 boolean")
+                })?;
+                super::files::write_text(&path, string(params, "text")?, overwrite)?;
+                Ok(Value::Null)
+            } else if request.method == "files.reveal" {
+                crate::platform::reveal_path(&path)
+                    .map_err(|_| HostError::new("IO_ERROR", "无法定位获准文件"))?;
+                Ok(Value::Null)
+            } else {
+                Ok(json!(super::files::read_text(&path)?))
+            }
+        }
+        "developer.package"
+        | "developer.createProject"
+        | "developer.validate"
+        | "developer.register"
+        | "developer.reload" => super::developer::execute(app, &session, &request).await,
+        "commands.ready" => {
+            if params["apiVersion"] != 1 {
+                return Err(HostError::new("INVALID_CONTEXT", "SDK API 版本不兼容"));
+            }
+            let ready = {
+                let state = app.state::<AppState>();
+                let mut sessions = state
+                    .plugins
+                    .sessions
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                let current = sessions
+                    .entries
+                    .get_mut(session_id)
+                    .ok_or_else(|| HostError::new("INVALID_CONTEXT", "会话已销毁"))?;
+                if current.ready {
+                    return Ok(Value::Null);
+                }
+                current.ready = true;
+                current.clone()
+            };
+            if ready.presentation == "settings" || ready.precreated {
+                ready.entered.send_replace(Some(true));
+            } else if ready.webview.is_some() {
+                sessions::event(app, &ready, "enter", &ready.context);
+            }
+            Ok(Value::Null)
+        }
+        "commands.entered" => {
+            if session.webview.is_none() || request.invocation_id.is_none() {
+                return Err(HostError::new("INVALID_CONTEXT", "缺少页面调用"));
+            }
+            session.entered.send_replace(Some(true));
+            Ok(Value::Null)
+        }
+        "host.getInfo" => {
+            let state = app.state::<AppState>();
+            let settings = state
+                .settings
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .value
+                .clone();
+            Ok(
+                json!({"platform":std::env::consts::OS,"apiVersion":1,"hostVersion":app.package_info().version.to_string(),"locale":settings.language,"presentation":session.presentation,"theme":super::theme::current(app, None).snapshot}),
+            )
+        }
+        "host.getCapabilities" | "host.requestOsPermission" => {
+            let requested = if request.method == "host.requestOsPermission" {
+                Some(vec![json!(
+                    super::os_permissions::request(app, &session, &plugin, &request).await?
+                )])
+            } else {
+                None
+            };
+            let features = requested
+                .as_ref()
+                .or_else(|| params["features"].as_array())
+                .ok_or_else(|| HostError::new("INVALID_ARGUMENT", "features 必须为数组"))?;
+            let ocr = if features.iter().any(|feature| feature == "ocr:recognize") {
+                let job = super::images::job()?;
+                Some(
+                    tauri::async_runtime::spawn_blocking(move || {
+                        let _job = job;
+                        super::ocr::probe()
+                    })
+                    .await
+                    .map_err(|_| HostError::new("IO_ERROR", "OCR 能力探测失败"))?,
+                )
+            } else {
+                None
+            };
+            let paste = if features
+                .iter()
+                .any(|feature| feature.as_str() == Some("clipboard:paste"))
+            {
+                Some(
+                    tauri::async_runtime::spawn_blocking(
+                        crate::clipboard::native::paste_capability,
+                    )
+                    .await
+                    .map_err(|_| HostError::new("IO_ERROR", "回贴能力查询失败"))?,
+                )
+            } else {
+                None
+            };
+            let clipboard = if features.iter().any(|feature| {
+                matches!(
+                    feature.as_str(),
+                    Some("clipboard:read" | "clipboard:write" | "clipboard:history")
+                )
+            }) {
+                Some(
+                    tauri::async_runtime::spawn_blocking(crate::clipboard::context::probe)
+                        .await
+                        .map_err(|_| HostError::new("IO_ERROR", "剪贴板能力查询失败"))?,
+                )
+            } else {
+                None
+            };
+            let media_features: Vec<_> = features
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|feature| super::media_capabilities::is_media(feature))
+                .map(str::to_owned)
+                .collect();
+            let media = if media_features.is_empty() {
+                std::collections::HashMap::new()
+            } else {
+                let job = super::images::job()?;
+                tauri::async_runtime::spawn_blocking(move || {
+                    let _job = job;
+                    super::media_capabilities::probe(&media_features)
+                })
+                .await
+                .map_err(|_| HostError::new("IO_ERROR", "媒体能力探测失败"))?
+            };
+            ensure_active(app, session_id, &request)?;
+            let statuses = json!(features.iter().filter_map(Value::as_str).map(|feature| {
+                let supported=matches!(feature,"http"|"browser:open"|"files:read"|"files:write"|"developer:manage"|"assets:export"|"commands:call"|"notifications:show"|"icons:read") || (cfg!(windows) && matches!(feature,"clipboard:paste"|"secrets:read"|"network:interfaces"|"process:list"|"process:terminate"|"system:lock"|"system:sleep"|"system:empty-recycle-bin"));
+                let supported = supported || (matches!(std::env::consts::OS, "macos" | "linux") && matches!(feature, "network:interfaces" | "secrets:read" | "process:list" | "process:terminate" | "system:lock" | "system:sleep" | "system:empty-recycle-bin")) || (feature == "ocr:recognize" && ocr.as_ref().is_some_and(Result::is_ok));
+                let media_result = if feature == "clipboard:paste" { paste.as_ref() } else if matches!(feature, "clipboard:read" | "clipboard:write" | "clipboard:history") { clipboard.as_ref() } else { media.get(feature) };
+                let os_denied = media_result.is_some_and(|result| result.as_ref().is_err_and(|error| error.code == "OS_PERMISSION_DENIED"));
+                let supported = supported || os_denied || media_result.is_some_and(Result::is_ok);
+                let permission = capability_permission(feature);
+                let authorized=plugin.permissions.iter().any(|granted|granted==permission) && (feature != "developer:manage" || plugin.official) && (feature != "clipboard:paste" || plugin.permissions.iter().any(|permission| permission == "clipboard:history"));
+                let reason = if let Some(Err(error)) = media_result { Some(error.message.as_str()) } else if supported { None } else if feature == "ocr:recognize" {
+                    ocr.as_ref().and_then(|result| result.as_ref().err()).map(|error| error.message.as_str())
+                } else { Some("此版本尚未提供该原生能力") };
+                let os_permission = if os_denied { "denied" } else if (feature == "record:microphone" || (feature == "clipboard:paste" && cfg!(target_os = "macos"))) && supported { "granted" } else { "not-required" };
+                let mut status = json!({"feature":feature,"supported":supported,"authorized":authorized,"osPermission":os_permission});
+                if let Some(reason) = reason {
+                    status["reason"] = json!(reason);
+                }
+                status
+            }).collect::<Vec<_>>());
+            Ok(if requested.is_some() {
+                statuses[0].clone()
+            } else {
+                statuses
+            })
+        }
+        "settings.get" => {
+            Ok(json!({"revision":plugin.document.revision,"values":plugin.document.values}))
+        }
+        "settings.set" | "settings.reset" => {
+            let values = if request.method == "settings.reset" {
+                &plugin.package.manifest.settings_defaults
+            } else {
+                &params["values"]
+            };
+            let expected = params["expectedRevision"]
+                .as_u64()
+                .ok_or_else(|| HostError::new("INVALID_ARGUMENT", "缺少 expectedRevision"))?;
+            super::save_settings(app, &session.plugin_id, values, expected)
+        }
+        "settings.hasSecret" | "settings.getSecret" => super::secrets::read(
+            app,
+            &session.plugin_id,
+            string(params, "field")?,
+            request.method == "settings.getSecret",
+        ),
+        "settings.setSecret" | "settings.removeSecret" => {
+            ensure_active(app, session_id, &request)?;
+            let value = if request.method == "settings.setSecret" {
+                Some(string(params, "value")?)
+            } else {
+                None
+            };
+            super::secrets::change(app, &session.plugin_id, string(params, "field")?, value)?;
+            Ok(Value::Null)
+        }
+        method if method.starts_with("storage.") => {
+            let key = if method == "storage.keys" {
+                params["prefix"].as_str().unwrap_or("")
+            } else {
+                string(params, "key")?
+            };
+            let state = app.state::<AppState>();
+            let store = state
+                .usage
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            store
+                .as_ref()
+                .ok_or_else(|| HostError::new("IO_ERROR", "数据存储不可用"))?
+                .plugin_storage(&session.plugin_id, method, key, &params["value"])
+        }
+        method if method.starts_with("clipboard.") => {
+            crate::clipboard::api::dispatch(app, &session, &request).await
+        }
+        "icons.resolve" => super::icons::execute(app, &session, &request).await,
+        "browser.open" => {
+            crate::files::open_url(string(params, "url")?.into())
+                .map_err(|_| HostError::new("IO_ERROR", "浏览器打开失败"))?;
+            Ok(Value::Null)
+        }
+        "ui.toast" => {
+            app.emit_to(&session.window, "plugin:toast", &params["options"])
+                .map_err(|_| HostError::new("IO_ERROR", "提示无法显示"))?;
+            Ok(Value::Null)
+        }
+        "ui.confirm" => {
+            use tauri_plugin_dialog::DialogExt;
+            let title = string(&params["options"], "title")?;
+            let message = string(&params["options"], "message")?;
+            let owner = app
+                .get_window(&session.window)
+                .ok_or_else(|| HostError::new("INVALID_CONTEXT", "确认框所属窗口不存在"))?;
+            let _guard = DialogGuard::new(app, &session.window);
+            let (sender, receiver) = tokio::sync::oneshot::channel();
+            app.dialog()
+                .message(message)
+                .title(title)
+                .parent(&owner)
+                .buttons(tauri_plugin_dialog::MessageDialogButtons::OkCancel)
+                .show(move |answer| {
+                    let _ = sender.send(answer);
+                });
+            let answer = receiver.await;
+            ensure_active(app, session_id, &request)?;
+            Ok(json!(answer.map_err(|_| HostError::new(
+                "CANCELLED",
+                "确认框已关闭"
+            ))?))
+        }
+        "ui.setSubInput" => {
+            if matches!(session.presentation.as_str(), "script" | "overlay") {
+                return Err(HostError::new("INVALID_CONTEXT", "当前会话没有普通 Header"));
+            }
+            let mut updated = session.clone();
+            updated.sub_input = params["options"].clone();
+            app.state::<AppState>()
+                .plugins
+                .sessions
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .entries
+                .insert(session.id.clone(), updated.clone());
+            app.emit_to(
+                &session.window,
+                "plugin:header",
+                sessions::info(app, &updated)?,
+            )
+            .map_err(|_| HostError::new("IO_ERROR", "Header 更新失败"))?;
+            Ok(Value::Null)
+        }
+        "window.setEscapeEnabled" => {
+            let value = params["value"]
+                .as_bool()
+                .ok_or_else(|| HostError::new("INVALID_ARGUMENT", "value 必须为布尔值"))?;
+            if let Some(view) = session
+                .webview
+                .as_ref()
+                .and_then(|label| app.get_webview(label))
+            {
+                view.eval(format!("globalThis.__SOL_SET_ESCAPE_ENABLED__({value});"))
+                    .map_err(|_| HostError::new("IO_ERROR", "无法更新页面 Esc 行为"))?;
+            }
+            let updated = {
+                let state = app.state::<AppState>();
+                let mut sessions = state
+                    .plugins
+                    .sessions
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let current = sessions
+                    .entries
+                    .get_mut(&session.id)
+                    .ok_or_else(|| HostError::new("INVALID_CONTEXT", "会话已关闭"))?;
+                current.escape_enabled = value;
+                current.clone()
+            };
+            app.emit_to(
+                &updated.window,
+                "plugin:header",
+                sessions::info(app, &updated)?,
+            )
+            .map_err(|_| HostError::new("IO_ERROR", "Header 更新失败"))?;
+            Ok(Value::Null)
+        }
+        "window.menu" => {
+            super::menus::show_at(app, &session, params)?;
+            Ok(Value::Null)
+        }
+        "window.detach" => {
+            sessions::detach(app, &session)?;
+            Ok(Value::Null)
+        }
+        "window.toggleDetached" => {
+            super::menus::dismiss(app, &session)?;
+            if session.presentation == "embedded" {
+                sessions::detach(app, &session)?;
+            } else if sessions::info(app, &session)?.attachable {
+                sessions::attach(app, &session)?;
+            }
+            Ok(Value::Null)
+        }
+        "window.close" => {
+            sessions::request_close(app, &session, Some(&request), false, "closed").await?;
+            Ok(Value::Null)
+        }
+        "window.escape" => {
+            sessions::request_close(app, &session, Some(&request), true, "returned").await?;
+            Ok(Value::Null)
+        }
+        "window.hide" | "window.show" => {
+            let state = app.state::<AppState>();
+            let _mutation = state.plugins.mutation.lock().await;
+            let session = sessions::get(app, &session.id)?;
+            if session.presentation == "overlay" {
+                return Err(HostError::new("INVALID_CONTEXT", "覆盖层只允许关闭自身"));
+            }
+            let owner = app
+                .get_window(&session.window)
+                .ok_or_else(|| HostError::new("INVALID_CONTEXT", "窗口不存在"))?;
+            if request.method == "window.hide" {
+                super::screen::window_hidden(app, &session.window);
+                owner.hide()
+            } else {
+                sessions::show(app, &session)?;
+                return Ok(Value::Null);
+            }
+            .map_err(|_| HostError::new("IO_ERROR", "窗口操作失败"))?;
+            if session.window == "main" {
+                let _ = app.emit("window:hidden", ());
+            }
+            Ok(Value::Null)
+        }
+        "window.setAlwaysOnTop" => {
+            if session.presentation != "detached" {
+                return Err(HostError::new("INVALID_CONTEXT", "仅独立窗口可以设置置顶"));
+            }
+            let value = params["value"]
+                .as_bool()
+                .ok_or_else(|| HostError::new("INVALID_ARGUMENT", "value 必须为布尔值"))?;
+            app.get_window(&session.window)
+                .ok_or_else(|| HostError::new("INVALID_CONTEXT", "窗口不存在"))?
+                .set_always_on_top(value)
+                .map_err(|_| HostError::new("IO_ERROR", "窗口置顶失败"))?;
+            Ok(Value::Null)
+        }
+        "commands.complete" | "commands.fail" => {
+            let (_, command) = super::command(
+                app,
+                session
+                    .command_id
+                    .as_deref()
+                    .ok_or_else(|| HostError::new("INVALID_CONTEXT", "设置页没有指令调用"))?,
+            )?;
+            let validation = if request.method == "commands.complete"
+                && let Some(schema) = &command.command.result_schema
+            {
+                completion_result(params)
+                    .and_then(|result| super::manifest::validate_schema(schema, &result["data"]))
+            } else {
+                Ok(())
+            };
+            let state = app.state::<AppState>();
+            let mut sessions = state
+                .plugins
+                .sessions
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let current = sessions
+                .entries
+                .get_mut(&session.id)
+                .ok_or_else(|| HostError::new("INVALID_CONTEXT", "会话已销毁"))?;
+            if current.terminal.is_none()
+                && request.invocation_id.as_deref() == current.context["invocationId"].as_str()
+            {
+                validation?;
+            }
+            let first = commit_terminal(current, &request)?;
+            let show_error = first && request.method == "commands.fail" && current.parent.is_none();
+            let completed = current.clone();
+            drop(sessions);
+            if first && request.method == "commands.complete" {
+                sessions::return_after_complete(app, &completed);
+            }
+            if show_error {
+                let error = plugin_error(&params["error"]);
+                let _ = app.emit_to(
+                    &session.window,
+                    "plugin:error",
+                    json!({"sessionId":session.id,"message":error.message}),
+                );
+            }
+            Ok(Value::Null)
+        }
+        "bridge.cancel" => {
+            app.state::<AppState>()
+                .plugins
+                .calls
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .cancel(session_id, string(params, "requestId")?);
+            Ok(Value::Null)
+        }
+        "log.write" => super::logging::write(app, &session, &request),
+        _ => Err(HostError::new(
+            "UNSUPPORTED_PLATFORM",
+            "此版本尚未实现该能力",
+        )),
+    }
+}
+
+#[tauri::command]
+pub async fn plugin_bridge(app: AppHandle, webview: tauri::Webview, request: Request) -> Value {
+    let session = app
+        .state::<AppState>()
+        .plugins
+        .sessions
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .entries
+        .values()
+        .find(|session| session.webview.as_deref() == Some(webview.label()))
+        .cloned();
+    if let Some(session) = session
+        && webview
+            .url()
+            .is_ok_and(|url| sessions::valid_url(&url, &session.plugin_id))
+    {
+        return dispatch(&app, &session.id, request).await;
+    }
+    json!({"requestId":request.request_id,"ok":false,"error":{"code":"INVALID_CONTEXT","message":"实际 WebView 来源与会话不一致"}})
+}

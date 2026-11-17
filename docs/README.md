@@ -26,7 +26,7 @@ Sol 是桌面效率启动器，通过全局快捷键唤起，完成应用启动�
 - 每条指令声明 `type: script | ui`，一个插件可同时包含两类指令：script 在独立 QuickJS 进程执行无 UI 指令，ui 在受控 WebView 中支持 embedded/detached/overlay；关键词与内容规则只产生候选，确认后执行，query/input 保留原文。
 - 每插件有独立 schema/default/config 和设置入口；普通配置存 JSON，凭据独立保存。声明式动态指令与命令偏好由宿主管理。
 - 系统能力归 Rust，SDK 统一检查身份、权限与资源范围；session、invocation、task 和 asset 生命周期分别管理。
-- 搜索结果、胶囊与 Header 显示系统真实图标、缩略图或插件资产；窗口外壳与内部控件统一使用 1px 边框，面板为实色，无 blur/backdrop-filter、阴影、outline 或 ring，键盘焦点以边框颜色和底色区分。
+- 搜索结果、胶囊与 Header 显示系统真实图标、缩略图或插件资产；窗口外壳采用完整 1px 边框与自定义圆角，并关闭系统阴影；内部控件使用 1px 边框与实色背景，无 blur/backdrop-filter、CSS 阴影、outline 或 ring，键盘焦点以边框颜色和底色区分。
 - 窗口默认不置顶，显式配置才持续置顶；唤起保留文本与选区，不自动全选。Header 使用独立上下文模型，与设置页面状态解耦。
 - 插件开发工具以官方插件提供工程创建、开发注册、校验与打包。
 - 查询中、查询失败与无匹配分别显示，不能执行旧选中项。

@@ -65,6 +65,9 @@ vi.mock("@/components/AppHeader.vue", async () => {
   };
 });
 vi.mock("@/components/settings/GeneralSettings.vue", () => ({ default: { render: () => null } }));
+vi.mock("@/components/PluginsManager.vue", () => ({
+  default: { template: "<div data-plugins-manager />" },
+}));
 vi.mock("@/components/settings/ShortcutSettings.vue", () => ({
   default: {
     props: ["draft"],

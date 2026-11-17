@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { FileText, X } from "@lucide/vue";
+import { PhFileText as FileText, PhX as X } from "@phosphor-icons/vue";
 import type { CapsuleItem } from "@sol/core";
 import EntityIcon from "@/components/EntityIcon.vue";
 import { useI18n } from "@/composables/use-i18n";

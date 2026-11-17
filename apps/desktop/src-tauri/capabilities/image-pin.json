@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "image-pin",
+  "description": "宿主置顶图片窗口只能报告加载状态和关闭自身",
+  "webviews": ["image-pin-session-*"],
+  "local": true,
+  "remote": { "urls": ["sol-plugin://localhost/*", "http://sol-plugin.localhost/*"] },
+  "permissions": ["allow-image-pin"]
+}

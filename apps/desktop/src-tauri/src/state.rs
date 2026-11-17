@@ -20,14 +20,20 @@ pub struct Metrics {
 
 /// 宿主共享状态；Rust 是配置、索引、历史与剪贴板快照的事实源。
 pub struct AppState {
+    pub backup: crate::backup::State,
+    pub plugins: crate::plugins::Registry,
     pub apps: RwLock<AppIndex>,
     pub files: RwLock<FileIndex>,
     pub settings: Mutex<SettingsState>,
+    pub settings_mutation: Mutex<()>,
+    pub settings_source: Mutex<Option<serde_json::Value>>,
     pub settings_transfer: Mutex<Option<crate::window::SettingsTransfer>>,
     pub settings_section: Mutex<Option<(String, String)>>,
     pub hotkey: Mutex<HotkeyStatus>,
     pub clipboard: Mutex<ClipboardSnapshot>,
     pub clipboard_capture: Mutex<()>,
+    pub clipboard_history: Mutex<crate::clipboard::history::State>,
+    pub clipboard_target: Mutex<Option<crate::clipboard::native::Target>>,
     pub remembered_window: Mutex<Option<crate::window::geometry::RememberedWindow>>,
     pub last_monitor: Mutex<Option<String>>,
     pub blur_suppressed: AtomicBool,
@@ -45,6 +51,9 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(settings: SettingsState, clipboard: ClipboardSnapshot) -> Self {
+        let settings_source = crate::settings::read_external(&settings.file)
+            .ok()
+            .flatten();
         let hotkey = HotkeyStatus {
             accelerator: settings.value.hotkey.clone(),
             registered: false,
@@ -57,15 +66,21 @@ impl AppState {
             .as_ref()
             .and_then(|saved| saved.monitor.clone());
         Self {
+            backup: crate::backup::State::default(),
+            plugins: crate::plugins::Registry::default(),
             remembered_window: Mutex::new(remembered_window),
             apps: RwLock::new(AppIndex::default()),
             files: RwLock::new(FileIndex::default()),
             settings: Mutex::new(settings),
+            settings_mutation: Mutex::new(()),
+            settings_source: Mutex::new(settings_source),
             settings_transfer: Mutex::new(None),
             settings_section: Mutex::new(None),
             hotkey: Mutex::new(hotkey),
             clipboard: Mutex::new(clipboard),
             clipboard_capture: Mutex::new(()),
+            clipboard_history: Mutex::new(crate::clipboard::history::State::default()),
+            clipboard_target: Mutex::new(None),
             last_monitor: Mutex::new(last_monitor),
             blur_suppressed: AtomicBool::new(false),
             active_dialogs: AtomicUsize::new(0),
@@ -122,6 +137,15 @@ impl AppState {
     }
 
     pub fn usage_records(&self, limit: usize) -> Result<Vec<UsageRecord>, crate::error::HostError> {
+        // 禁用插件只是隐藏候选，仍需保留它的历史记录。
+        let plugin_commands = self
+            .plugins
+            .installed
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .values()
+            .flat_map(|plugin| plugin.commands.iter().map(|command| command.id.clone()))
+            .collect();
         let file_roots = {
             let settings = self
                 .settings
@@ -139,7 +163,7 @@ impl AppState {
         let guard = self.usage.lock().unwrap_or_else(|error| error.into_inner());
         match guard.as_ref() {
             Some(store) => {
-                store.prune_invalid(apps, &file_roots)?;
+                store.prune_invalid(apps, &file_roots, &plugin_commands)?;
                 store.list(limit)
             }
             None => Ok(Vec::new()),

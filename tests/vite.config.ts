@@ -7,7 +7,10 @@ export default defineConfig({
       "test:e2e:ui": { command: "playwright test --ui", cache: false },
       "test:e2e:native": {
         command: [
-          "vp -C ../apps/desktop run build-only",
+          "vp -C ../plugins/developer-tools run --no-cache build",
+          "vp -C ../plugins/test-toolbox run --no-cache build",
+          "vp -C ../plugins/sdk-demo run --no-cache build",
+          "vp -C ../apps/desktop run --no-cache build-only",
           "cargo build --manifest-path ../apps/desktop/src-tauri/Cargo.toml --profile e2e --features tauri/custom-protocol",
           "playwright test --config playwright.native.config.ts",
         ],

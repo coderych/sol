@@ -13,18 +13,21 @@ import AppHeader from "@/components/AppHeader.vue";
 import GeneralSettings from "@/components/settings/GeneralSettings.vue";
 import ShortcutSettings from "@/components/settings/ShortcutSettings.vue";
 import AboutSettings from "@/components/settings/AboutSettings.vue";
+import PluginsManager from "@/components/PluginsManager.vue";
 import { useI18n } from "@/composables/use-i18n";
 import { useSettings } from "@/composables/use-settings";
 import { setThemeMode } from "@/composables/use-theme";
 import { asHostError, host, listenHost } from "@/lib/host";
 import { matchesSettingsSection } from "@/lib/settings-search";
 
-type SectionId = "general" | "shortcuts" | "about";
+type SectionId = "general" | "shortcuts" | "plugins" | "about";
 
 const props = defineProps<{
   active: boolean;
   detached: boolean;
   sectionRequest?: { section: SectionId };
+  pluginSettingsId?: string | null;
+  pluginManagerKey?: number;
 }>();
 const emit = defineEmits<{ back: [] }>();
 const { t, setLanguage } = useI18n();
@@ -49,22 +52,14 @@ watch(
 );
 const headerContext = computed<HeaderContext>(() => ({
   name: t("nav.settingsTitle"),
-  contextLabel: t(`nav.${section.value}`),
+  contextLabel: t(section.value === "plugins" ? "plugins.title" : `nav.${section.value}`),
   iconUrl: "/app-icon.png",
   presentation: props.detached ? "detached" : "embedded",
   subInput: { value: navSearch.value, placeholder: t("settings.search") },
   actions: [
-    ...(props.detached
-      ? [
-          { id: "reload", label: t("more.reload"), group: "context" as const, icon: "reload" },
-          { id: "attach", label: t("more.close"), group: "window" as const, icon: "close" },
-        ]
-      : [
-          { id: "separate", label: t("more.separate"), group: "window" as const, icon: "separate" },
-        ]),
-    { id: "hide", label: t("more.hide"), group: "window", icon: "hide" },
-    { id: "about", label: t("more.about"), group: "app", icon: "about" },
-    { id: "quit", label: t("more.quit"), group: "app", icon: "quit" },
+    props.detached
+      ? { id: "attach", label: t("header.attach"), icon: "attach" }
+      : { id: "separate", label: t("more.separate"), icon: "separate" },
   ],
 }));
 registerHeaderContext({
@@ -78,11 +73,6 @@ function handleHeaderAction(id: string): void {
   if (id === "back") handleBack();
   else if (id === "separate") openSeparate();
   else if (id === "attach") void attachToMain();
-  else if (id === "reload") void reload();
-  else if (id === "about") openAbout();
-  else if (id === "quit") void host.appQuit();
-  else if (id === "hide")
-    void (props.detached ? host.windowControl("settings", "close") : host.windowHide());
   else if (id.startsWith("window:"))
     handleWindowAction(id.slice(7) as "close" | "minimize" | "maximize");
 }
@@ -114,6 +104,7 @@ const dirty = computed(() => {
 const navItems = computed<Array<{ id: SectionId; label: string }>>(() => [
   { id: "general", label: t("nav.general") },
   { id: "shortcuts", label: t("nav.shortcuts") },
+  { id: "plugins", label: t("plugins.title") },
   { id: "about", label: t("nav.about") },
 ]);
 const visibleNav = computed(() => {
@@ -409,11 +400,6 @@ function focusSearch(): void {
   header.value?.focusSearch();
 }
 
-function openAbout(): void {
-  navSearch.value = "";
-  section.value = "about";
-}
-
 function overlayOpen(): boolean {
   return (
     document.querySelector(
@@ -541,13 +527,19 @@ onBeforeUnmount(() => {
           </ScrollArea>
         </aside>
 
-        <div class="flex min-w-0 flex-1 flex-col bg-card">
+        <div class="flex min-w-0 flex-1 flex-col bg-background">
           <div ref="contentRoot" class="min-h-0 flex-1">
-            <ScrollArea class="h-full">
-              <div class="p-4">
+            <PluginsManager
+              v-if="section === 'plugins'"
+              :key="pluginManagerKey"
+              :active="active"
+              :settings-plugin-id="pluginSettingsId"
+            />
+            <ScrollArea v-else class="h-full">
+              <div class="px-6 py-5">
                 <div
                   v-if="conflict || saveError"
-                  class="mb-4 flex items-center justify-between gap-3 rounded-lg border border-border px-3 py-2 text-xs"
+                  class="mb-4 flex items-center justify-between gap-3 py-2 text-xs"
                 >
                   <span class="min-w-0 truncate text-destructive">
                     {{ conflict ? t("settings.conflict") : saveError }}
@@ -557,11 +549,10 @@ onBeforeUnmount(() => {
                   </Button>
                 </div>
 
-                <div
-                  v-if="snapshot?.diagnostics.length"
-                  class="mb-4 rounded-lg border border-border bg-muted px-3 py-2"
-                >
-                  <p class="text-xs font-medium">{{ t("settings.diagnostics") }}</p>
+                <div v-if="snapshot?.diagnostics.length" class="mb-4 space-y-2">
+                  <p class="border-b border-border pb-2 text-xs font-medium">
+                    {{ t("settings.diagnostics") }}
+                  </p>
                   <ul class="mt-1 space-y-1">
                     <li
                       v-for="(diagnostic, index) in snapshot.diagnostics"

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-backups-prepare"
+description = "Enables the backups_prepare command without any pre-configured scope."
+commands.allow = ["backups_prepare"]
+
+[[permission]]
+identifier = "deny-backups-prepare"
+description = "Denies the backups_prepare command without any pre-configured scope."
+commands.deny = ["backups_prepare"]

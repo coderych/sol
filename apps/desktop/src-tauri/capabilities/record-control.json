@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "record-control",
+  "description": "宿主录制控制器只能管理、预览和保存其所属原生任务",
+  "webviews": ["record-control-record-task-*"],
+  "local": true,
+  "remote": { "urls": ["sol-plugin://localhost/*", "http://sol-plugin.localhost/*"] },
+  "permissions": ["allow-record-control"]
+}

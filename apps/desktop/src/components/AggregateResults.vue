@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { SearchResult } from "@sol/core";
-import { ChevronDown, ChevronRight } from "@lucide/vue";
+import { PhCaretDown as ChevronDown, PhCaretRight as ChevronRight } from "@phosphor-icons/vue";
 import ResultCard from "@/components/ResultCard.vue";
 import { useI18n } from "@/composables/use-i18n";
 import { resultIndex } from "@/lib/result-navigation";

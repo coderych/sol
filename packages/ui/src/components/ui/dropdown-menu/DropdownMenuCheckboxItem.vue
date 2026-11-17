@@ -2,7 +2,7 @@
 import type { DropdownMenuCheckboxItemEmits, DropdownMenuCheckboxItemProps } from "reka-ui";
 
 import type { HTMLAttributes } from "vue";
-import { CheckIcon } from "@lucide/vue";
+import { PhCheck as CheckIcon } from "@phosphor-icons/vue";
 import { reactiveOmit } from "@vueuse/core";
 import { cn } from "cn";
 import { DropdownMenuCheckboxItem, DropdownMenuItemIndicator, useForwardPropsEmits } from "reka-ui";

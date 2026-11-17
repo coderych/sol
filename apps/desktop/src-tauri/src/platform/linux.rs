@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::apps::{AppEntry, stable_id};
 use crate::error::{APP_NOT_FOUND, HostError, HostResult};
 
-static CLIPBOARD_TICK: AtomicU64 = AtomicU64::new(1);
+pub(super) mod icons;
+pub(crate) mod x11;
 
 pub fn application_dirs() -> Vec<PathBuf> {
     let mut roots = vec![
@@ -91,6 +91,8 @@ pub fn launch_command(entry: &AppEntry) -> HostResult<std::process::Command> {
 }
 
 pub fn clipboard_sequence() -> u64 {
-    // Linux 无统一剪贴板序号；使用单调计数避免监控线程因相等值退出。
-    CLIPBOARD_TICK.fetch_add(1, Ordering::Relaxed)
+    if crate::clipboard::wayland::active() {
+        return crate::clipboard::wayland::current().unwrap_or(0);
+    }
+    crate::clipboard::sequence::current()
 }

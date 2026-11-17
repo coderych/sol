@@ -1,0 +1,8 @@
+{
+  "identifier": "plugin",
+  "description": "隔离的插件内容 WebView 只能进入细粒度插件桥",
+  "webviews": ["plugin-session-*"],
+  "local": true,
+  "remote": { "urls": ["sol-plugin://localhost/*", "http://sol-plugin.localhost/*"] },
+  "permissions": ["allow-plugin-bridge", "allow-plugin-binary"]
+}

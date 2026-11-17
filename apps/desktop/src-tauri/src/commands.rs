@@ -73,9 +73,12 @@ pub async fn window_show_settings(app: AppHandle) -> HostResult<()> {
 }
 
 #[tauri::command]
-pub fn app_quit(app: AppHandle) {
+pub fn app_quit(app: AppHandle) -> HostResult<()> {
+    crate::plugins::scroll::ensure_quiescent(&app, None)?;
+    crate::plugins::record::ensure_quiescent(&app, None)?;
     window::remember_main(&app);
     app.exit(0);
+    Ok(())
 }
 
 #[tauri::command]
@@ -158,7 +161,9 @@ pub async fn pinned_set(
                     }
                 }
                 "file" | "directory" => files::require_known(&state, &entry.target)?,
-                "command" if settings::is_host_command(&entry.target) => {}
+                "command"
+                    if settings::is_host_command(&entry.target)
+                        || crate::plugins::command(&app, &entry.target).is_ok() => {}
                 _ => return Err(HostError::new(SETTINGS_INVALID, "固定目标无效")),
             }
         }
@@ -195,11 +200,15 @@ pub async fn commands_run(
     title: Option<String>,
     path_tokens: Option<Vec<String>>,
 ) -> HostResult<()> {
-    crate::actions::run(
-        &app,
-        &command_id,
-        query.as_deref().unwrap_or(""),
-        title.as_deref(),
-        &path_tokens.unwrap_or_default(),
-    )
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::actions::run(
+            &app,
+            &command_id,
+            query.as_deref().unwrap_or(""),
+            title.as_deref(),
+            &path_tokens.unwrap_or_default(),
+        )
+    })
+    .await
+    .map_err(|error| HostError::with_detail("IO_ERROR", "宿主动作执行失败", error))?
 }

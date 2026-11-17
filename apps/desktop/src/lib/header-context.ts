@@ -6,7 +6,7 @@ export interface HeaderContext {
   contextLabel?: string;
   presentation: "embedded" | "detached";
   subInput: { value: string; placeholder: string } | null;
-  actions: Array<{ id: string; label: string; group: "window" | "context" | "app"; icon?: string }>;
+  actions: Array<{ id: string; label: string; icon: string }>;
 }
 
 interface HeaderController {

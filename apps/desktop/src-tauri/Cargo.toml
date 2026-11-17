@@ -23,6 +23,16 @@ tauri = { version = "2.12.5", features = ["test"] }
 
 [dependencies]
 serde_json = "1.0"
+semver = "1"
+regex = "1.13.1"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
+url = "2"
+percent-encoding = "2"
+jsonschema = { version = "0.60.2", default-features = false }
+rquickjs = "0.14.0"
+uuid = { version = "1", features = ["v4"] }
+tokio = { version = "1", features = ["sync", "time", "process", "io-util", "macros"] }
+zip = { version = "9.3.0", default-features = false, features = ["deflate"] }
 quick-xml = "0.42"
 serde = { version = "1.0", features = ["derive"] }
 log = "0.4"
@@ -36,18 +46,48 @@ tauri-plugin-log = "2"
 sha2 = "0.11.1"
 walkdir = "2.5.0"
 image = { version = "0.25.10", features = ["png", "jpeg", "gif", "webp", "bmp"] }
+gif = "0.14.2"
+resvg = { version = "0.49.0", default-features = false, features = ["text", "system-fonts"] }
+svgtypes = "0.16.2"
 clipboard-rs = "0.3.5"
-file_icon_provider = "1.0.2"
 dirs = "7.0.0"
 plist = "1.10.3"
 notify = "8.2.0"
-rusqlite = { version = "0.40.2", features = ["bundled"] }
+rusqlite = { version = "0.40.2", features = ["bundled", "backup"] }
 tauri-plugin-dialog = "2.8.3"
 tauri-plugin-notification = "2"
 
+[target.'cfg(not(any(windows, target_os = "linux")))'.dependencies]
+file_icon_provider = "1.0.2"
+
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+libc = "0.2"
+sysinfo = { version = "0.37.2", default-features = false, features = ["system"] }
+netstat2 = "0.11.2"
+
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.59", features = [
+  "Foundation",
+  "Foundation_Collections",
+  "Globalization",
+  "Graphics_Imaging",
+  "Media_Ocr",
+  "Storage_Streams",
+  "Graphics_Capture",
+  "Graphics_DirectX_Direct3D11",
+  "Win32_Graphics_Direct3D",
+  "Win32_Graphics_Direct3D11",
+  "Win32_Graphics_Dxgi_Common",
+  "Win32_System_WinRT_Direct3D11",
+  "Win32_System_WinRT_Graphics_Capture",
   "Win32_Graphics_Gdi",
+  "Win32_Devices_FunctionDiscovery",
+  "Win32_Media_Audio",
+  "Win32_Media_MediaFoundation",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_Performance",
+  "Win32_System_Variant",
+  "Win32_UI_Shell_PropertiesSystem",
   "Win32_Storage_Packaging_Appx",
   "Win32_Foundation",
   "Win32_System_Com",
@@ -56,15 +96,31 @@ windows = { version = "0.59", features = [
 ] }
 lnk = "0.6.4"
 windows-sys = { version = "0.61.2", features = [
+  "Win32_System_RemoteDesktop",
+  "Win32_System_LibraryLoader",
+  "Win32_System_StationsAndDesktops",
+  "Win32_UI_HiDpi",
   "Win32_Graphics_Gdi",
   "Win32_Graphics_Dwm",
   "Win32_System_DataExchange",
+  "Win32_System_Environment",
+  "Win32_System_Memory",
   "Win32_System_ProcessStatus",
+  "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_Threading",
+  "Win32_System_Power",
+  "Win32_System_Shutdown",
+  "Win32_Security",
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
+  "Win32_UI_Input_KeyboardAndMouse",
   "Win32_Foundation",
   "Win32_Security_Cryptography",
+  "Win32_Security_Credentials",
+  "Win32_Storage_FileSystem",
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_NetworkManagement_Ndis",
+  "Win32_Networking_WinSock",
 ] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
@@ -72,8 +128,145 @@ tauri-plugin-autostart = "2"
 tauri-plugin-global-shortcut = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+security-framework = { version = "3.7.0", default-features = false }
 objc2 = "0.6.3"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSPasteboard"] }
+block2 = "0.6.2"
+dispatch2 = "0.3.1"
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "AVAsset",
+  "AVAssetTrack",
+  "AVAssetReader",
+  "AVAssetReaderOutput",
+  "AVAssetWriter",
+  "AVAssetWriterInput",
+  "AVAsynchronousKeyValueLoading",
+  "AVMediaFormat",
+  "AVVideoSettings",
+  "AVCaptureDevice",
+  "AVCaptureInput",
+  "AVCaptureOutputBase",
+  "AVCaptureSession",
+  "AVCaptureAudioDataOutput",
+  "dispatch2",
+  "objc2-core-media",
+  "objc2-core-video",
+  "block2",
+] }
+objc2-avf-audio = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "AVAudioSettings",
+] }
+objc2-core-audio-types = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "CoreAudioBaseTypes",
+] }
+objc2-core-media = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "CMSampleBuffer",
+  "CMFormatDescription",
+  "CMBlockBuffer",
+  "CMTime",
+  "CMSync",
+  "objc2-core-video",
+  "objc2-core-audio-types",
+] }
+objc2-core-video = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "CVBase",
+  "CVBuffer",
+  "CVImageBuffer",
+  "CVPixelBuffer",
+  "CVPixelBufferPool",
+  "CVReturn",
+] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "CFString",
+  "CFUUID",
+  "CFNumber",
+  "CFMachPort",
+  "CFRunLoop",
+  "CFDate",
+] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "libc",
+  "CGEvent",
+  "CGEventSource",
+  "CGEventTypes",
+  "CGRemoteOperation",
+  "CGDirectDisplay",
+  "CGWindow",
+  "CGDataProvider",
+  "CGGeometry",
+  "CGColorSpace",
+] }
+objc2-application-services = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "libc",
+  "HIServices",
+  "AXUIElement",
+  "AXError",
+] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "NSArray",
+  "NSData",
+  "NSDictionary",
+  "NSEnumerator",
+  "NSString",
+  "NSURL",
+  "NSProcessInfo",
+] }
+objc2-vision = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "VNRecognizeTextRequest",
+  "VNObservation",
+  "VNRequest",
+  "VNRequestHandler",
+  "objc2-core-foundation",
+] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "libc",
+  "NSPasteboard",
+  "NSPasteboardItem",
+  "NSWorkspace",
+  "NSRunningApplication",
+  "NSImage",
+  "NSImageRep",
+  "NSBitmapImageRep",
+] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+tempfile = "3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+wayland-client = "0.31.11"
+wayland-protocols = { version = "0.32.9", features = ["client", "staging"] }
+wayland-protocols-wlr = { version = "0.3.9", features = ["client"] }
+base64 = "0.23.1"
+zbus = { version = "5.19.0", default-features = false, features = ["tokio"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+libpulse-binding = "2.30.1"
+gstreamer = { version = "0.24.5", features = ["v1_20"] }
+gstreamer-app = { version = "0.24.5", features = ["v1_20"] }
+gstreamer-video = { version = "0.24.5", features = ["v1_20"] }
+gio = "0.18.4"
+gtk = "0.18.2"
+x11rb = { version = "0.13.2", features = [
+  "xtest",
+  "randr",
+  "composite",
+  "xfixes",
+  "xinput",
+  "render",
+  "shape",
+  "res",
+] }
+dbus = { version = "0.9", features = ["vendored"] }
+dbus-secret-service = { version = "4.1.0", features = ["crypto-rust", "vendored"] }
 
 [profile.e2e]
 inherits = "dev"

@@ -1,7 +1,9 @@
 mod actions;
 mod apps;
+mod backup;
 mod clipboard;
 mod commands;
+mod config_write;
 mod diagnostics;
 mod error;
 mod files;
@@ -10,10 +12,12 @@ mod hotkey;
 mod maintenance;
 mod paths;
 mod platform;
+pub mod plugins;
 mod quick_actions;
 mod search_index;
 mod settings;
 mod settings_service;
+mod settings_watch;
 mod state;
 mod system_settings;
 mod tray;
@@ -43,6 +47,7 @@ pub fn run() {
         .build();
 
     let builder = tauri::Builder::default()
+        .register_uri_scheme_protocol("sol-plugin", plugins::protocol::response)
         .plugin(log_plugin)
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
@@ -71,6 +76,7 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             let handle = app.handle().clone();
+            backup::startup(&paths::root())?;
             let settings = settings::load(&handle)?;
             paths::allow_asset_scope(&handle);
             {
@@ -82,6 +88,27 @@ pub fn run() {
                 let state = app.state::<AppState>();
                 state.attach_usage(usage::open());
             }
+            plugins::load_all(&handle);
+            // 卸载恢复可能已清除偏好，启动预创建前读取最终确认的设置。
+            *app.state::<AppState>()
+                .settings
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = settings::load(&handle)?;
+            if let Err(error) = clipboard::history::recover(&handle) {
+                log::warn!("剪贴板历史恢复失败：{}", error.code);
+            }
+            if let Err(error) = plugins::assets::recover_startup(&handle) {
+                log::warn!("临时资产清理失败：{}", error.code);
+            }
+            if let Err(error) = plugins::record::recover_startup(&handle) {
+                log::warn!("录制任务恢复失败：{}", error.code);
+            }
+            if let Err(error) = plugins::developer::load_official(&handle) {
+                log::warn!("官方插件加载失败：{}", error.code);
+            }
+            if let Err(error) = plugins::secrets::recover(&paths::root()) {
+                log::warn!("孤立凭据清理失败：{}", error.code);
+            }
 
             let baseline = clipboard::capture_initial();
             let sequence = baseline.sequence;
@@ -92,6 +119,8 @@ pub fn run() {
                     .lock()
                     .unwrap_or_else(|error| error.into_inner()) = baseline;
             }
+            #[cfg(target_os = "linux")]
+            clipboard::start_monitor(handle.clone(), sequence);
 
             window::setup(&handle)?;
             let log_level = {
@@ -108,8 +137,13 @@ pub fn run() {
             tray::setup(&handle)?;
             apps::start_monitor(&handle);
             files::start_monitor(&handle);
+            plugins::config_watch::start(&handle);
+            plugins::idle::start(&handle);
+            plugins::preferences::start(&handle);
+            #[cfg(not(target_os = "linux"))]
             clipboard::start_monitor(handle.clone(), sequence);
             settings_service::reconcile_autostart(&handle);
+            settings_watch::start(&handle);
             let cold_start = started.elapsed().as_millis() as u64;
             app.state::<AppState>()
                 .metrics
@@ -121,6 +155,37 @@ pub fn run() {
         })
         .on_window_event(window::handle_window_event)
         .invoke_handler(tauri::generate_handler![
+            plugins::plugins_list,
+            backup::service::backups_export,
+            backup::service::backups_prepare,
+            backup::service::backups_discard,
+            backup::service::backups_schedule,
+            backup::service::backups_status,
+            backup::service::backups_pick,
+            plugins::plugins_commands,
+            plugins::plugins_settings_save,
+            plugins::secrets::plugins_secret,
+            plugins::http::plugins_http_authorize,
+            plugins::sessions::plugins_settings_open,
+            plugins::plugins_pick,
+            plugins::sessions::plugins_run,
+            plugins::sessions::plugin_session,
+            plugins::sessions::plugin_control,
+            plugins::menus::plugin_menu,
+            plugins::sessions::plugin_bounds,
+            plugins::bridge::plugin_bridge,
+            plugins::assets::plugin_binary,
+            plugins::screen::picker::screen_picker,
+            plugins::image_pin::image_pin,
+            plugins::scroll::control::scroll_control,
+            plugins::record::control::record_control,
+            plugins::distribution::plugins_prepare,
+            plugins::market::plugins_market,
+            plugins::market::plugins_market_prepare,
+            plugins::distribution::plugins_discard,
+            plugins::distribution::plugins_install,
+            plugins::distribution::plugins_enable,
+            plugins::distribution::plugins_uninstall,
             search_index::search_candidates,
             apps::apps_list,
             apps::apps_rescan,
@@ -173,6 +238,15 @@ pub fn run() {
             commands::usage_record,
             commands::commands_run,
         ])
-        .run(tauri::generate_context!())
-        .expect("无法启动 Sol");
+        .build(tauri::generate_context!())
+        .expect("无法启动 Sol")
+        .run(|app, event| {
+            if let tauri::RunEvent::ExitRequested { api, .. } = event
+                && let Err(error) = plugins::scroll::ensure_quiescent(app, None)
+                    .and_then(|_| plugins::record::ensure_quiescent(app, None))
+            {
+                api.prevent_exit();
+                log::warn!("退出被未处理的捕获任务阻止：{}", error.message);
+            }
+        });
 }

@@ -4,14 +4,25 @@ use crate::{files, settings_service, window};
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 
-fn copy_text(text: &str) -> HostResult<()> {
-    use clipboard_rs::{Clipboard, ClipboardContext};
+fn copy_text(state: &AppState, text: &str) -> HostResult<()> {
+    #[cfg(not(target_os = "linux"))]
+    use clipboard_rs::Clipboard;
     if text.is_empty() {
         return Err(HostError::new(SETTINGS_INVALID, "没有可复制的文本"));
     }
-    ClipboardContext::new()
+    let _capture = state
+        .clipboard_capture
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    crate::clipboard::context::get()
         .and_then(|clipboard| clipboard.set_text(text.to_owned()))
-        .map_err(|error| HostError::with_detail("clipboard_unavailable", "无法复制文本", error))
+        .map_err(|error| HostError::with_detail("clipboard_unavailable", "无法复制文本", error))?;
+    state
+        .clipboard_history
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .suppressed_sequence = Some(crate::clipboard::current_sequence());
+    Ok(())
 }
 
 fn action_paths(
@@ -66,6 +77,7 @@ fn run_path_action(state: &AppState, id: &str, text: &str, tokens: &[String]) ->
     }
     if id == "sol:copy-path" {
         return copy_text(
+            state,
             &targets
                 .iter()
                 .map(|path| path.to_string_lossy())
@@ -121,6 +133,7 @@ pub fn run(
     match id {
         "sol:show" => window::show_main(app),
         "sol:settings" => window::show_settings(app)?,
+        "sol:plugins" => window::show_settings_section(app, "plugins")?,
         "sol:settings-detached" => window::toggle_settings_detached(app)?,
         "sol:quick-center" => window::show_settings_section(app, "shortcuts")?,
         "sol:about" => window::show_settings_section(app, "about")?,
@@ -144,10 +157,12 @@ pub fn run(
         "sol:logs" => crate::platform::open_path(&crate::paths::log_dir())
             .map_err(|error| HostError::with_detail("open_failed", "无法打开日志目录", error))?,
         "sol:open-url" => files::open_url(text.to_owned())?,
-        "sol:copy-text" => copy_text(text)?,
+        "sol:copy-text" => copy_text(&app.state::<AppState>(), text)?,
         "sol:open-path" | "sol:open-file" | "sol:open-directory" | "sol:reveal-path"
         | "sol:copy-path" => run_path_action(&state, id, text, path_tokens)?,
         "sol:quit" => {
+            crate::plugins::scroll::ensure_quiescent(app, None)?;
+            crate::plugins::record::ensure_quiescent(app, None)?;
             window::remember_main(app);
             app.exit(0);
             return Ok(());

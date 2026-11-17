@@ -1,0 +1,250 @@
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vite-plus/test";
+import { sol, SolError } from "../index.js";
+import { call } from "../core/bridge.js";
+import type { Transport, BridgeRequest } from "../core/transport.js";
+import { encodeBase64, decodeBase64 } from "../utils/base64.js";
+
+let events: ((event: { type: string; payload: unknown }) => void)[];
+let invoke: Mock<Transport["invoke"]>;
+beforeEach(() => {
+  events = [];
+  invoke = vi.fn<Transport["invoke"]>((request: BridgeRequest) => ({
+    requestId: request.requestId,
+    ok: true,
+    result: null,
+  }));
+  const transport: Transport = {
+    kind: "ui",
+    invoke,
+    subscribe: (callback) => {
+      events.push(callback);
+      return () => {
+        events = events.filter((handler) => handler !== callback);
+      };
+    },
+  };
+  vi.stubGlobal("__SOL_TRANSPORT__", transport);
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+describe("SDK 桥", () => {
+  it("屏幕选择只显式传递光标模式，并将选择期限交给宿主", async () => {
+    await sol.screen.select("region", { invocationId: "captured" });
+    expect(invoke).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        method: "screen.select",
+        params: { mode: "region" },
+        timeoutMs: 30000,
+      }),
+    );
+    for (const includeCursor of [true, false]) {
+      await sol.screen.select("window", {
+        invocationId: "captured",
+        includeCursor,
+        timeoutMs: 60000,
+      });
+      expect(invoke).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          invocationId: "captured",
+          method: "screen.select",
+          params: { mode: "window", includeCursor },
+          timeoutMs: 60000,
+        }),
+      );
+    }
+  });
+  it("程序调用将期限交给宿主，同步 script 桥也能终止超时目标", async () => {
+    await sol.commands.call(
+      "com.example.target:run",
+      { args: { value: 1 } },
+      { invocationId: "captured", timeoutMs: 125.9 },
+    );
+    expect(invoke).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: "commands.call",
+        invocationId: "captured",
+        timeoutMs: 125,
+      }),
+    );
+    await sol.commands.open(
+      "com.example.target:view",
+      {},
+      { invocationId: "captured", timeoutMs: 999999 },
+    );
+    expect(invoke).toHaveBeenLastCalledWith(
+      expect.objectContaining({ method: "commands.open", timeoutMs: 120000 }),
+    );
+  });
+  it("公共入口不要求 DOM 或 Tauri，缺少会话调用返回明确错误", async () => {
+    vi.unstubAllGlobals();
+    await expect(sol.host.getInfo()).rejects.toMatchObject({ code: "INVALID_CONTEXT" });
+  });
+  it("重建宿主权限错误为 SolError", async () => {
+    invoke.mockImplementation((request: BridgeRequest) => ({
+      requestId: request.requestId,
+      ok: false,
+      error: { code: "PERMISSION_DENIED", message: "未授权" },
+    }));
+    const error = await sol.clipboard
+      .writeText("secret", { invocationId: "captured" })
+      .catch((error: unknown) => error);
+    expect(error).toBeInstanceOf(SolError);
+    expect(error).toMatchObject({ code: "PERMISSION_DENIED" });
+  });
+  it("业务请求只携带调用方捕获的 invocation，不借用全局最新上下文", async () => {
+    await sol.clipboard.writeText("original", { invocationId: "old" });
+    expect(invoke.mock.calls[0]![0]).toMatchObject({
+      invocationId: "old",
+      method: "clipboard.writeText",
+      params: { text: "original" },
+    });
+    await sol.clipboard.writeText("another");
+    expect(invoke.mock.calls[1]![0].invocationId).toBeUndefined();
+  });
+  it("拒绝串线响应，并在预取消时不发送请求", async () => {
+    invoke.mockReturnValue({ requestId: "different", ok: true, result: "wrong" });
+    await expect(call("test")).rejects.toMatchObject({ code: "INVALID_CONTEXT" });
+    invoke.mockClear();
+    const controller = new AbortController();
+    controller.abort();
+    await expect(call("test", {}, { signal: controller.signal })).rejects.toMatchObject({
+      code: "CANCELLED",
+    });
+    expect(invoke).not.toHaveBeenCalled();
+  });
+  it("取消和超时通知宿主，迟到响应不兑现已经结束的请求", async () => {
+    vi.useFakeTimers();
+    invoke.mockImplementation((request: BridgeRequest) =>
+      request.method === "bridge.cancel"
+        ? { requestId: request.requestId, ok: true, result: null }
+        : new Promise(() => {}),
+    );
+    const request = call("test", {}, { timeoutMs: 10 });
+    const rejected = expect(request).rejects.toMatchObject({ code: "TIMEOUT" });
+    await vi.advanceTimersByTimeAsync(10);
+    await rejected;
+    expect(invoke.mock.calls.at(-1)![0]).toMatchObject({ method: "bridge.cancel" });
+  });
+  it("取消通知同步失败时仍结束原调用", async () => {
+    invoke.mockImplementation((request: BridgeRequest) => {
+      if (request.method === "bridge.cancel") throw new Error("transport closed");
+      return new Promise(() => {});
+    });
+    const controller = new AbortController();
+    const pending = call("test", {}, { signal: controller.signal });
+    const cancelled = expect(pending).rejects.toMatchObject({ code: "CANCELLED" });
+    await Promise.resolve();
+    controller.abort();
+    await cancelled;
+  });
+  it("发送前取消不会再执行业务请求", async () => {
+    const controller = new AbortController();
+    const pending = call("test", {}, { signal: controller.signal });
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ code: "CANCELLED" });
+    expect(invoke.mock.calls.some(([request]) => request.method === "test")).toBe(false);
+  });
+  it.each(["ui.confirm", "files.select", "developer.register", "assets.export"])(
+    "%s 等待用户操作，显式超时仍有效",
+    async (method) => {
+      vi.useFakeTimers();
+      invoke.mockImplementation((request: BridgeRequest) =>
+        request.method === "bridge.cancel"
+          ? { requestId: request.requestId, ok: true, result: null }
+          : new Promise(() => {}),
+      );
+      const controller = new AbortController();
+      const pending = call(method, {}, { signal: controller.signal });
+      const cancelled = expect(pending).rejects.toMatchObject({ code: "CANCELLED" });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(invoke).toHaveBeenCalledTimes(1);
+      controller.abort();
+      await cancelled;
+      const timed = call(method, {}, { timeoutMs: 10 });
+      const rejected = expect(timed).rejects.toMatchObject({ code: "TIMEOUT" });
+      await vi.advanceTimersByTimeAsync(10);
+      await rejected;
+    },
+  );
+  it("复用的新输入取消旧 signal，同次 onEnter 多订阅共用 signal", () => {
+    const first = vi.fn(),
+      second = vi.fn();
+    const unsubscribe = sol.lifecycle.onEnter(first);
+    const unsubscribeSecond = sol.lifecycle.onEnter(second);
+    const enter = (id: string) => {
+      for (const event of events)
+        event({
+          type: "enter",
+          payload: {
+            invocationId: id,
+            sessionId: "session",
+            commandId: "command",
+            commandCode: "code",
+            query: " raw ",
+            trigger: "launcher",
+          },
+        });
+    };
+    enter("one");
+    expect(first.mock.calls[0]![0].signal).toBe(second.mock.calls[0]![0].signal);
+    expect(first.mock.calls[0]![0].signal.aborted).toBe(false);
+    enter("two");
+    expect(first.mock.calls[0]![0].signal.aborted).toBe(true);
+    expect(first.mock.calls[1]![0].query).toBe(" raw ");
+    unsubscribe();
+    unsubscribe();
+    unsubscribeSecond();
+    expect(events).toHaveLength(0);
+  });
+  it("script 下 UI 专属方法明确失败", async () => {
+    vi.stubGlobal("__SOL_TRANSPORT__", { kind: "script", invoke, subscribe: () => () => {} });
+    await expect(sol.window.detach()).rejects.toMatchObject({ code: "INVALID_CONTEXT" });
+    expect(invoke).not.toHaveBeenCalled();
+  });
+  it("base64 工具保留所有字节", () => {
+    const bytes = new Uint8Array([0, 1, 127, 128, 254, 255]);
+    expect(decodeBase64(encodeBase64(bytes))).toEqual(bytes);
+  });
+  it("资产读写通过 Uint8Array 通道传递，不序列化到普通 JSON 桥", async () => {
+    const bytes = new Uint8Array([0, 1, 128, 255]);
+    const invokeBinary = vi.fn((request: BridgeRequest, _body: Uint8Array) => ({
+      requestId: request.requestId,
+      ok: true as const,
+      result: request.method === "assets.read" ? bytes : { assetId: "image" },
+    }));
+    vi.stubGlobal("__SOL_TRANSPORT__", {
+      kind: "ui",
+      invoke,
+      invokeBinary,
+      subscribe: () => () => {},
+    });
+    expect(await sol.assets.read("asset")).toBe(bytes);
+    await sol.assets.createImage({ bytes, mimeType: "image/png" });
+    expect(invokeBinary.mock.calls[1]![0]).toMatchObject({
+      method: "assets.createImage",
+      params: { mimeType: "image/png" },
+    });
+    expect(invokeBinary.mock.calls[1]![1]).toBe(bytes);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+  it("释放媒体 URL 只回收对应租约且重复调用安全", async () => {
+    invoke.mockImplementation((request: BridgeRequest) => ({
+      requestId: request.requestId,
+      ok: true,
+      result: request.method === "assets.getUrl" ? { url: "controlled-url", token: "lease" } : null,
+    }));
+    const url = await sol.assets.getUrl("asset");
+    expect(url.url).toBe("controlled-url");
+    url.release();
+    url.release();
+    await Promise.resolve();
+    expect(invoke.mock.calls.map(([request]) => request.method)).toEqual([
+      "assets.getUrl",
+      "assets.releaseUrl",
+    ]);
+    expect(invoke.mock.calls[1]![0].params).toEqual({ token: "lease" });
+  });
+});

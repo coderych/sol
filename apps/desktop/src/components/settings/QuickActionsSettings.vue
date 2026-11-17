@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { Plus, Trash2 } from "@lucide/vue";
+import { PhPlus as Plus, PhTrash as Trash2 } from "@phosphor-icons/vue";
 import {
   canonicalAccelerator,
+  isPluginCommandId,
   quickActionConflicts,
   type QuickAction,
   type QuickActionKind,
@@ -103,7 +104,7 @@ function startRecording(action: QuickAction): void {
 
 <template>
   <section class="space-y-3">
-    <div class="flex items-center justify-between gap-3">
+    <div class="flex items-center justify-between gap-3 border-b border-border pb-3">
       <div>
         <h2 class="text-sm font-semibold">{{ t("shortcuts.quickCenter") }}</h2>
         <p class="mt-1 text-xs text-muted-foreground">{{ t("shortcuts.quickHint") }}</p>
@@ -120,7 +121,7 @@ function startRecording(action: QuickAction): void {
       {{ t("shortcuts.quick.conflict", { field: conflicts[0]!.field }) }}
     </p>
 
-    <div class="rounded-lg border border-border">
+    <div>
       <Table container-class="overflow-visible" class="w-full table-fixed border-collapse text-sm">
         <colgroup>
           <col class="w-44" />
@@ -128,8 +129,8 @@ function startRecording(action: QuickAction): void {
           <col class="w-16" />
           <col class="w-14" />
         </colgroup>
-        <TableHeader class="text-xs text-muted-foreground">
-          <TableRow>
+        <TableHeader class="text-xs text-muted-foreground [&_tr]:border-0">
+          <TableRow class="border-0">
             <TableHead scope="col" class="px-3 py-2 text-left font-medium">{{
               t("shortcuts.quick.accelerator")
             }}</TableHead>
@@ -145,11 +146,7 @@ function startRecording(action: QuickAction): void {
           </TableRow>
         </TableHeader>
         <TableBody>
-          <TableRow
-            v-for="action in draft.quickActions"
-            :key="action.id"
-            class="border-t border-border"
-          >
+          <TableRow v-for="action in draft.quickActions" :key="action.id" class="border-0">
             <TableCell class="px-3 py-2 align-middle">
               <button
                 type="button"
@@ -176,7 +173,10 @@ function startRecording(action: QuickAction): void {
                 @select="(option) => applySelection(action, option)"
               />
               <Input
-                v-if="action.kind === 'search'"
+                v-if="
+                  action.kind === 'search' ||
+                  (action.kind === 'command' && isPluginCommandId(action.commandId ?? ''))
+                "
                 :model-value="action.query ?? ''"
                 maxlength="200"
                 class="mt-2 h-8 w-full"
@@ -203,12 +203,10 @@ function startRecording(action: QuickAction): void {
               </button>
             </TableCell>
           </TableRow>
-          <TableRow v-if="draft.quickActions.length === 0">
-            <TableCell
-              colspan="4"
-              class="border-t border-border px-3 py-4 text-center text-xs text-muted-foreground"
-              >{{ t("shortcuts.quickEmpty") }}</TableCell
-            >
+          <TableRow v-if="draft.quickActions.length === 0" class="border-0">
+            <TableCell colspan="4" class="px-3 py-4 text-center text-xs text-muted-foreground">{{
+              t("shortcuts.quickEmpty")
+            }}</TableCell>
           </TableRow>
         </TableBody>
       </Table>

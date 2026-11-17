@@ -1,0 +1,103 @@
+{
+  "schemaVersion": 1,
+  "apiVersion": 1,
+  "id": "com.sol.sdk-demo",
+  "name": "SDK 能力演示",
+  "version": "0.1.0",
+  "description": "逐项演示 Sol SDK，展示权限、返回值、事件与资源释放",
+  "icon": "assets/icon.svg",
+  "settingsSchema": {
+    "type": "object",
+    "properties": {
+      "message": { "type": "string", "title": "演示文字" },
+      "demoSecret": {
+        "type": "string",
+        "title": "演示密钥",
+        "writeOnly": true,
+        "x-sol-secret": true
+      }
+    },
+    "additionalProperties": false
+  },
+  "settingsVersion": 1,
+  "settingsDefaults": { "message": "Hello from Sol SDK" },
+  "settingsEntry": "dist/settings.html",
+  "commands": [
+    {
+      "code": "demo",
+      "name": "SDK 能力演示",
+      "type": "ui",
+      "entry": "dist/index.html",
+      "detachable": true,
+      "matches": [
+        { "type": "keyword", "value": "sdk", "mode": "prefix" },
+        { "type": "keyword", "value": "能力演示", "mode": "fuzzy" },
+        { "type": "text", "minLength": 1 },
+        { "type": "image" },
+        { "type": "paths" }
+      ]
+    },
+    {
+      "code": "echo",
+      "name": "SDK 脚本演示",
+      "type": "script",
+      "runtime": "dist/actions.js",
+      "handler": "echo",
+      "afterSuccess": "keep",
+      "argsSchema": {
+        "type": "object",
+        "properties": { "message": { "type": "string" } },
+        "additionalProperties": false
+      },
+      "resultSchema": { "type": "object" },
+      "matches": [{ "type": "keyword", "value": "sdk-echo", "mode": "prefix" }]
+    },
+    {
+      "code": "child",
+      "name": "SDK 子调用演示",
+      "type": "ui",
+      "entry": "dist/index.html",
+      "presentation": "detached",
+      "instance": "multiple",
+      "matches": [{ "type": "keyword", "value": "sdk-child", "mode": "prefix" }]
+    },
+    {
+      "code": "overlay",
+      "name": "SDK 覆盖层演示",
+      "type": "ui",
+      "entry": "dist/index.html",
+      "presentation": "overlay",
+      "instance": "single",
+      "matches": [{ "type": "keyword", "value": "sdk-overlay", "mode": "prefix" }]
+    }
+  ],
+  "permissions": [
+    "files:read",
+    "files:write",
+    "notifications:show",
+    "developer:manage",
+    "secrets:read",
+    "icons:read",
+    "assets:export",
+    "clipboard:read",
+    "clipboard:write",
+    "clipboard:history",
+    "clipboard:paste",
+    "network:interfaces",
+    "browser:open",
+    "http",
+    "process:list",
+    "process:terminate",
+    "system:lock",
+    "system:sleep",
+    "system:empty-recycle-bin",
+    "screen:capture",
+    "screen:record",
+    "ocr:recognize",
+    "commands:call"
+  ],
+  "scopes": {
+    "commands": ["com.sol.sdk-demo:echo", "com.sol.sdk-demo:child", "com.sol.sdk-demo:overlay"],
+    "http": [{ "origin": "https://httpbin.org", "paths": ["/get", "/post", "/delay"] }]
+  }
+}

@@ -180,10 +180,9 @@ test("快捷中心录制的真实组合键唤起窗口并带入查询", async ({
 
 test("设置分离为真实窗口，编辑同步到主窗口并可收回", async ({ page, native }) => {
   await openSettings(page);
-  await page.getByRole("button", { name: "更多", exact: true }).click();
   const context = native.browser.contexts()[0]!;
   const newPage = context.waitForEvent("page");
-  await page.getByRole("menuitem", { name: "分离窗口", exact: true }).click();
+  await page.getByRole("button", { name: "分离窗口", exact: true }).click();
   const detached = await newPage;
   await expect(detached.getByRole("navigation", { name: "设置", exact: true })).toBeVisible();
   await settingRow(detached, "搜索提示文字").getByRole("textbox").fill("独立窗口同步");
@@ -191,8 +190,7 @@ test("设置分离为真实窗口，编辑同步到主窗口并可收回", async
     .poll(async () => (await nativeSettings(page)).value.placeholder)
     .toBe("独立窗口同步");
   await expect(searchInput(page)).toHaveAttribute("placeholder", "独立窗口同步");
-  await detached.getByRole("button", { name: "更多", exact: true }).click();
-  await detached.getByRole("menuitem", { name: "关闭独立窗口", exact: true }).click();
+  await detached.getByRole("button", { name: "取消分离", exact: true }).click();
   await expect(page.getByRole("navigation", { name: "设置", exact: true })).toBeVisible();
   await expect(settingRow(page, "搜索提示文字").getByRole("textbox")).toHaveValue("独立窗口同步");
 });

@@ -34,6 +34,12 @@ impl PathGrants {
             .unwrap_or_else(|error| error.into_inner())
             .remove(token);
     }
+    pub fn revoke_path(&self, path: &Path) {
+        self.grants
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|_, granted| granted != path);
+    }
 }
 
 #[cfg(test)]

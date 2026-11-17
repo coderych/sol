@@ -1,0 +1,22 @@
+{
+  "identifier": "plugin-shell",
+  "description": "插件窗口外壳仅管理本窗口所属会话",
+  "webviews": ["plugin-shell-*"],
+  "permissions": [
+    "core:window:allow-inner-size",
+    "core:window:allow-scale-factor",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-start-dragging",
+    "core:window:allow-is-maximized",
+    "core:window:allow-is-always-on-top",
+    "core:window:allow-set-always-on-top",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-settings-get",
+    "allow-settings-save",
+    "allow-plugin-session",
+    "allow-plugin-control",
+    "allow-plugin-bounds"
+  ]
+}

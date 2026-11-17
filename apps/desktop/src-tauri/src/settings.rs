@@ -1,5 +1,6 @@
+use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -9,7 +10,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::error::{HostError, HostResult, SETTINGS_CONFLICT, SETTINGS_INVALID, SETTINGS_IO};
 
-pub const SETTINGS_VERSION: u64 = 4;
+pub const SETTINGS_VERSION: u64 = 9;
 
 pub const DEFAULT_HOTKEY: &str = "Shift+Space";
 
@@ -23,6 +24,7 @@ pub const HOST_COMMANDS: &[&str] = &[
     "sol:logs",
     "sol:about",
     "sol:settings",
+    "sol:plugins",
     "sol:settings-detached",
     "sol:rescan",
     "sol:rescan-files",
@@ -56,6 +58,240 @@ pub struct QuickAction {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CommandPreference {
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginPreference {
+    pub terminate_on_background: bool,
+    pub auto_detach: bool,
+    pub launch_at_startup: bool,
+    pub session_idle_minutes: Value,
+}
+
+impl Default for PluginPreference {
+    fn default() -> Self {
+        Self {
+            terminate_on_background: false,
+            auto_detach: false,
+            launch_at_startup: false,
+            session_idle_minutes: json!("inherit"),
+        }
+    }
+}
+
+fn read_plugin_preferences(
+    value: Option<&Value>,
+    issues: &mut Vec<SettingsIssue>,
+) -> BTreeMap<String, PluginPreference> {
+    let parsed = value
+        .cloned()
+        .and_then(|value| serde_json::from_value::<BTreeMap<String, PluginPreference>>(value).ok());
+    if let Some(parsed) = parsed.filter(|prefs| {
+        prefs.len() <= 4096
+            && prefs.iter().all(|(id, pref)| {
+                is_plugin_command(&format!("{id}:check"))
+                    && (pref.session_idle_minutes == "inherit"
+                        || pref
+                            .session_idle_minutes
+                            .as_i64()
+                            .is_some_and(|minutes| (0..=1440).contains(&minutes)))
+            })
+    }) {
+        return parsed;
+    }
+    issues.push(issue(
+        "pluginPreferences",
+        "插件偏好须使用有效插件 ID、三个布尔开关及 inherit 或 0–1440 整数分钟，最多 4096 项",
+    ));
+    BTreeMap::new()
+}
+
+pub fn is_plugin_command(id: &str) -> bool {
+    let parts: Vec<_> = id.split(':').collect();
+    let valid_part = |part: &str| {
+        !part.is_empty()
+            && part.len() <= 64
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    };
+    matches!(parts.len(), 2 | 3)
+        && parts[0].len() <= 128
+        && parts[0].contains('.')
+        && parts[0].split('.').all(|part| {
+            part.starts_with(|c: char| c.is_ascii_lowercase())
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        })
+        && valid_part(parts[1])
+        && parts[1].starts_with(|c: char| c.is_ascii_alphanumeric())
+        && (parts.len() == 2 || valid_part(parts[2]))
+}
+
+fn read_command_preferences(
+    value: Option<&Value>,
+    issues: &mut Vec<SettingsIssue>,
+) -> BTreeMap<String, CommandPreference> {
+    let parsed = value.cloned().and_then(|value| {
+        serde_json::from_value::<BTreeMap<String, CommandPreference>>(value).ok()
+    });
+    if let Some(parsed) =
+        parsed.filter(|prefs| prefs.len() <= 4096 && prefs.keys().all(|id| is_plugin_command(id)))
+    {
+        return parsed;
+    }
+    issues.push(issue(
+        "commandPreferences",
+        "指令偏好须使用有效插件指令 ID 和 enabled 布尔值，最多 4096 项",
+    ));
+    BTreeMap::new()
+}
+
+fn read_preferred_command(
+    value: Option<&Value>,
+    issues: &mut Vec<SettingsIssue>,
+) -> Option<String> {
+    if value.is_some_and(Value::is_null) {
+        return None;
+    }
+    if let Some(id) = value
+        .and_then(Value::as_str)
+        .filter(|id| is_plugin_command(id))
+    {
+        return Some(id.into());
+    }
+    issues.push(issue(
+        "preferredTextSearchCommandId",
+        "首选文本搜索必须是插件指令 ID 或 null",
+    ));
+    None
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PluginMarketSource {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClipboardHistorySettings {
+    pub max_items: u64,
+    pub retention_days: u64,
+    pub max_file_bytes: u64,
+    pub max_total_file_bytes: u64,
+}
+
+impl Default for ClipboardHistorySettings {
+    fn default() -> Self {
+        Self {
+            max_items: 1000,
+            retention_days: 30,
+            max_file_bytes: 100 * 1024 * 1024,
+            max_total_file_bytes: 1024 * 1024 * 1024,
+        }
+    }
+}
+
+fn read_clipboard_history(
+    value: Option<&Value>,
+    issues: &mut Vec<SettingsIssue>,
+) -> ClipboardHistorySettings {
+    if let Some(settings) = value
+        .cloned()
+        .and_then(|value| serde_json::from_value::<ClipboardHistorySettings>(value).ok())
+        .filter(|settings| {
+            (1..=10000).contains(&settings.max_items)
+                && (1..=3650).contains(&settings.retention_days)
+                && (1..=128 * 1024 * 1024).contains(&settings.max_file_bytes)
+                && (1..=8 * 1024 * 1024 * 1024).contains(&settings.max_total_file_bytes)
+                && settings.max_file_bytes <= settings.max_total_file_bytes
+        })
+    {
+        return settings;
+    }
+    issues.push(issue("clipboardHistory", "历史数量须为 1–10000、期限 1–3650 天，单文件最多 128 MiB、总量最多 8 GiB，单文件不得超过总量"));
+    ClipboardHistorySettings::default()
+}
+
+fn read_plugin_sources(
+    value: Option<&Value>,
+    issues: &mut Vec<SettingsIssue>,
+) -> Vec<PluginMarketSource> {
+    let parsed = value
+        .cloned()
+        .and_then(|value| serde_json::from_value::<Vec<PluginMarketSource>>(value).ok());
+    let mut ids = std::collections::BTreeSet::new();
+    let mut urls = std::collections::BTreeSet::new();
+    let valid_location = |location: &str| {
+        if location.encode_utf16().count() > 2048 || location.chars().any(|c| (c as u32) < 32) {
+            return false;
+        }
+        let bytes = location.as_bytes();
+        let absolute = location.starts_with('/')
+            || location.starts_with("\\\\")
+            || (bytes.len() >= 3
+                && bytes[0].is_ascii_alphabetic()
+                && bytes[1] == b':'
+                && matches!(bytes[2], b'/' | b'\\'));
+        absolute
+            || tauri::Url::parse(location).is_ok_and(|url| {
+                matches!(url.scheme(), "http" | "https" | "file")
+                    && url.username().is_empty()
+                    && url.password().is_none()
+            })
+    };
+    if let Some(parsed) = parsed.filter(|sources| {
+        sources.len() <= 16
+            && value.and_then(Value::as_array).is_some_and(|items| {
+                items
+                    .iter()
+                    .all(|item| item.get("reference").is_none_or(Value::is_string))
+            })
+            && sources.iter().all(|source| {
+                !source.id.is_empty()
+                    && source.id.len() <= 64
+                    && source.id.as_bytes()[0].is_ascii_alphanumeric()
+                    && source
+                        .id
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+                    && ids.insert(source.id.clone())
+                    && !source.name.trim().is_empty()
+                    && source.name.encode_utf16().count() <= 128
+                    && matches!(source.kind.as_str(), "index" | "directory" | "git")
+                    && valid_location(&source.url)
+                    && urls.insert(source.url.clone())
+                    && source.reference.as_ref().is_none_or(|reference| {
+                        source.kind == "git"
+                            && !reference.is_empty()
+                            && reference.len() <= 256
+                            && reference.as_bytes()[0].is_ascii_alphanumeric()
+                            && reference.bytes().all(|c| {
+                                c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'/' | b'-')
+                            })
+                            && !reference.contains("..")
+                    })
+            })
+    }) {
+        return parsed;
+    }
+    issues.push(issue("pluginSources", "市场源最多 16 个，ID 与地址须唯一；填写名称、类型和无内嵌凭据的 URL 或绝对路径，reference 仅用于 Git 分支或标签"));
+    Vec::new()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
     pub theme: String,
@@ -68,6 +304,12 @@ pub struct Settings {
     pub space_to_open: bool,
     pub clear_search_idle: String,
     pub return_to_search: String,
+    pub return_to_search_after_execute: bool,
+    pub plugin_escape_behavior: String,
+    pub plugin_session_idle_minutes: i64,
+    pub plugin_preferences: BTreeMap<String, PluginPreference>,
+    pub plugin_sources: Vec<PluginMarketSource>,
+    pub clipboard_history: ClipboardHistorySettings,
     pub show_hotkey_hint: bool,
     pub show_result_path: bool,
     pub show_host_commands: bool,
@@ -77,6 +319,8 @@ pub struct Settings {
     pub file_search_enabled: bool,
     pub file_search_directories: Vec<String>,
     pub quick_actions: Vec<QuickAction>,
+    pub command_preferences: BTreeMap<String, CommandPreference>,
+    pub preferred_text_search_command_id: Option<String>,
     pub max_results: i64,
     pub animations_enabled: bool,
     pub placeholder: String,
@@ -98,6 +342,12 @@ impl Default for Settings {
             space_to_open: false,
             clear_search_idle: "3m".into(),
             return_to_search: "3m".into(),
+            return_to_search_after_execute: true,
+            plugin_escape_behavior: "returnToSearch".into(),
+            plugin_session_idle_minutes: 10,
+            plugin_preferences: BTreeMap::new(),
+            plugin_sources: Vec::new(),
+            clipboard_history: ClipboardHistorySettings::default(),
             show_hotkey_hint: false,
             show_result_path: true,
             show_host_commands: true,
@@ -116,6 +366,8 @@ impl Default for Settings {
                 title: None,
                 enabled: true,
             }],
+            command_preferences: BTreeMap::new(),
+            preferred_text_search_command_id: None,
             max_results: 20,
             animations_enabled: true,
             placeholder: String::new(),
@@ -355,9 +607,11 @@ fn read_quick_actions(
             .and_then(Value::as_str)
             .map(str::to_string);
         if kind == "command" {
-            let valid = command_id.as_deref().is_some_and(is_host_command);
+            let valid = command_id
+                .as_deref()
+                .is_some_and(|id| is_host_command(id) || is_plugin_command(id));
             if !valid {
-                issues.push(issue("quickActions", "宿主命令目标无效"));
+                issues.push(issue("quickActions", "命令目标无效"));
                 continue;
             }
         }
@@ -456,6 +710,30 @@ fn normalize(value: &Value) -> (Settings, Vec<SettingsIssue>) {
     let quick_actions = read_quick_actions(object.get("quickActions"), &hotkey, &mut issues);
 
     let settings = Settings {
+        plugin_preferences: read_plugin_preferences(object.get("pluginPreferences"), &mut issues),
+        plugin_sources: read_plugin_sources(object.get("pluginSources"), &mut issues),
+        clipboard_history: read_clipboard_history(object.get("clipboardHistory"), &mut issues),
+        return_to_search_after_execute: read_bool(
+            object.get("returnToSearchAfterExecute"),
+            "returnToSearchAfterExecute",
+            true,
+            &mut issues,
+        ),
+        plugin_escape_behavior: read_enum(
+            object.get("pluginEscapeBehavior"),
+            &["returnToSearch", "hide"],
+            "pluginEscapeBehavior",
+            "returnToSearch",
+            &mut issues,
+        ),
+        command_preferences: read_command_preferences(
+            object.get("commandPreferences"),
+            &mut issues,
+        ),
+        preferred_text_search_command_id: read_preferred_command(
+            object.get("preferredTextSearchCommandId"),
+            &mut issues,
+        ),
         theme: read_enum(
             object.get("theme"),
             &["system", "light", "dark"],
@@ -532,6 +810,14 @@ fn normalize(value: &Value) -> (Settings, Vec<SettingsIssue>) {
             object.get("showHotkeyHint"),
             "showHotkeyHint",
             defaults.show_hotkey_hint,
+            &mut issues,
+        ),
+        plugin_session_idle_minutes: read_integer(
+            object.get("pluginSessionIdleMinutes"),
+            "pluginSessionIdleMinutes",
+            0,
+            1440,
+            defaults.plugin_session_idle_minutes,
             &mut issues,
         ),
         show_result_path: read_bool(
@@ -708,7 +994,13 @@ fn read_value(path: &Path) -> HostResult<Option<(Value, u64, Option<SettingsDiag
 
 pub fn load(app: &AppHandle) -> HostResult<SettingsState> {
     let file = config_path()?;
-    if !file.exists()
+    let recovery = crate::config_write::recover(
+        file.parent().unwrap(),
+        crate::config_write::Item::Settings,
+        |value| checked_recovery_document(value).map(|_| ()),
+    );
+    if recovery.is_ok()
+        && !file.exists()
         && let Ok(legacy_dir) = app.path().app_config_dir()
     {
         let legacy = legacy_dir.join("settings.json");
@@ -716,7 +1008,21 @@ pub fn load(app: &AppHandle) -> HostResult<SettingsState> {
             log::info!("已将旧设置迁移到 {}", file.display());
         }
     }
-    match read_value(&file)? {
+    let loaded = read_value(&file)?;
+    let loaded = if recovery.is_err() {
+        let target_revision = crate::config_write::pending(
+            file.parent().unwrap(),
+            crate::config_write::Item::Settings,
+        )
+        .ok()
+        .flatten()
+        .and_then(|value| value["revision"].as_u64());
+        // 替换后的文件尚未确认，不能在启动时把它发布为已保存；更旧文件仍可作为最后有效快照。
+        loaded.filter(|(_, revision, _)| target_revision.is_some_and(|target| *revision < target))
+    } else {
+        loaded
+    };
+    let mut state = match loaded {
         None => Ok(SettingsState {
             value: Settings::default(),
             revision: 0,
@@ -743,26 +1049,191 @@ pub fn load(app: &AppHandle) -> HostResult<SettingsState> {
                 file,
             })
         }
+    }?;
+    if let Err(error) = recovery {
+        state.diagnostics.push(SettingsDiagnostic {
+            level: "error".into(),
+            code: "settings_recovery".into(),
+            message: error.message,
+        });
     }
+    Ok(state)
 }
 
-fn write_atomic(file: &Path, revision: u64, value: &Settings) -> HostResult<()> {
+fn write_atomic(
+    file: &Path,
+    revision: u64,
+    value: &Settings,
+    expected_revision: u64,
+    external: Option<&Value>,
+) -> HostResult<()> {
     let envelope =
         json!({ "schemaVersion": SETTINGS_VERSION, "revision": revision, "values": value });
-    let bytes = serde_json::to_vec_pretty(&envelope)
-        .map_err(|error| HostError::io(SETTINGS_IO, "无法序列化设置", error))?;
-    let temp = file.with_extension("json.tmp");
-    let write = || -> std::io::Result<()> {
-        let mut handle = fs::File::create(&temp)?;
-        handle.write_all(&bytes)?;
-        handle.sync_all()?;
-        drop(handle);
-        fs::rename(&temp, file)
-    };
-    write().map_err(|error| {
-        let _ = fs::remove_file(&temp);
-        HostError::io(SETTINGS_IO, "设置保存失败，旧文件保持不变", error)
+    crate::config_write::update_settings(file.parent().unwrap(), |current| {
+        if external.is_some_and(|expected| current.as_ref() != Some(expected))
+            || (external.is_none()
+                && current
+                    .as_ref()
+                    .and_then(|document| document["revision"].as_u64())
+                    .unwrap_or(0)
+                    != expected_revision)
+        {
+            return Err(HostError::new(
+                SETTINGS_CONFLICT,
+                "设置文件在保存期间改变，请重新读取后重试",
+            ));
+        }
+        Ok(Some(envelope))
     })
+    .map_err(|error| {
+        HostError::new(
+            if error.code == "CONFLICT" || error.code == SETTINGS_CONFLICT {
+                SETTINGS_CONFLICT
+            } else {
+                SETTINGS_IO
+            },
+            error.message,
+        )
+    })
+}
+
+pub(crate) fn clear_plugin_preferences(root: &Path, plugin_id: &str) -> HostResult<()> {
+    crate::config_write::recover(root, crate::config_write::Item::Settings, |value| {
+        checked_recovery_document(value).map(|_| ())
+    })?;
+    crate::config_write::update_settings(root, |document| {
+        let Some(document) = document else {
+            return Ok(None);
+        };
+        if document["values"]["pluginPreferences"]
+            .get(plugin_id)
+            .is_none()
+        {
+            return Ok(None);
+        }
+        let (mut settings, revision) = checked_recovery_document(&document)?;
+        if settings.plugin_preferences.remove(plugin_id).is_none() {
+            return Ok(None);
+        }
+        let revision = revision
+            .checked_add(1)
+            .ok_or_else(|| HostError::new(SETTINGS_CONFLICT, "设置 revision 超出范围"))?;
+        Ok(Some(
+            json!({"schemaVersion": SETTINGS_VERSION, "revision": revision, "values": settings}),
+        ))
+    })
+}
+
+pub(crate) fn checked_document(value: &Value) -> HostResult<(Settings, u64)> {
+    if value.as_object().is_none_or(|fields| fields.len() != 3)
+        || value["schemaVersion"] != SETTINGS_VERSION
+    {
+        return Err(HostError::new(
+            SETTINGS_INVALID,
+            "待恢复设置版本或文档字段无效",
+        ));
+    }
+    let revision = value["revision"]
+        .as_u64()
+        .ok_or_else(|| HostError::new(SETTINGS_INVALID, "待恢复设置 revision 无效"))?;
+    let settings = validated(&value["values"])?;
+    if serde_json::to_value(&settings)
+        .map_err(|_| HostError::new(SETTINGS_INVALID, "待恢复设置无效"))?
+        != value["values"]
+    {
+        return Err(HostError::new(
+            SETTINGS_INVALID,
+            "待恢复设置必须包含完整有效 values",
+        ));
+    }
+    Ok((settings, revision))
+}
+
+pub(crate) fn checked_recovery_document(value: &Value) -> HostResult<(Settings, u64)> {
+    // 只迁移已持久化的完整旧日志；运行中外部编辑仍须包含完整当前版本文档。
+    let mut migrated = value.clone();
+    if migrated["schemaVersion"] == 5
+        && migrated["values"].get("pluginSessionIdleMinutes").is_none()
+    {
+        migrated["schemaVersion"] = json!(6);
+        if let Some(values) = migrated["values"].as_object_mut() {
+            values.insert("pluginSessionIdleMinutes".into(), json!(10));
+        }
+    }
+    let added = [
+        "returnToSearchAfterExecute",
+        "pluginEscapeBehavior",
+        "pluginPreferences",
+    ];
+    if migrated["schemaVersion"] == 6
+        && added
+            .iter()
+            .all(|key| migrated["values"].get(key).is_none())
+    {
+        migrated["schemaVersion"] = json!(7);
+        if let Some(values) = migrated["values"].as_object_mut() {
+            values.insert("returnToSearchAfterExecute".into(), json!(true));
+            values.insert("pluginEscapeBehavior".into(), json!("returnToSearch"));
+            values.insert("pluginPreferences".into(), json!({}));
+        }
+    }
+    if migrated["schemaVersion"] == 7 && migrated["values"].get("pluginSources").is_none() {
+        migrated["schemaVersion"] = json!(8);
+        if let Some(values) = migrated["values"].as_object_mut() {
+            values.insert("pluginSources".into(), json!([]));
+        }
+    }
+    if migrated["schemaVersion"] == 8 && migrated["values"].get("clipboardHistory").is_none() {
+        migrated["schemaVersion"] = json!(9);
+        if let Some(values) = migrated["values"].as_object_mut() {
+            values.insert(
+                "clipboardHistory".into(),
+                json!(ClipboardHistorySettings::default()),
+            );
+        }
+    }
+    checked_document(&migrated)
+}
+
+// 手动编辑不创建备份或修改文件；无效文档由监听服务保留并报告。
+pub(crate) fn read_external(file: &Path) -> HostResult<Option<Value>> {
+    let handle = match fs::File::open(file) {
+        Ok(handle) => handle,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(HostError::new(SETTINGS_IO, "无法读取手动编辑的设置文件")),
+    };
+    let mut bytes = Vec::new();
+    handle
+        .take(1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| HostError::new(SETTINGS_IO, "无法读取手动编辑的设置文件"))?;
+    if bytes.len() > 1024 * 1024 {
+        return Err(HostError::new(SETTINGS_INVALID, "设置文件超过 1 MiB"));
+    }
+    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
+    serde_json::from_slice(bytes)
+        .map(Some)
+        .map_err(|_| HostError::new(SETTINGS_INVALID, "手动编辑的设置 JSON 无效"))
+}
+
+pub(crate) fn recover(state: &mut SettingsState, expected: &Value) -> HostResult<()> {
+    let recovered = crate::config_write::recover(
+        state.file.parent().unwrap(),
+        crate::config_write::Item::Settings,
+        |value| {
+            checked_recovery_document(value)?;
+            if value != expected {
+                return Err(HostError::new(SETTINGS_CONFLICT, "待恢复设置已改变"));
+            }
+            Ok(())
+        },
+    )?
+    .ok_or_else(|| HostError::new(SETTINGS_CONFLICT, "待恢复设置已改变"))?;
+    let (value, revision) = checked_recovery_document(&recovered)?;
+    state.value = value;
+    state.revision = revision;
+    state.diagnostics.clear();
+    Ok(())
 }
 
 /// 严格校验单个值，供保存前决定副作用；不写盘。
@@ -785,6 +1256,34 @@ pub fn validated(value: &Value) -> HostResult<Settings> {
 
 /// 严格校验后原子写入；调用方负责 hotkey/autostart 副作用及失败回滚。
 pub fn persist(state: &mut SettingsState, value: &Value, expected_revision: u64) -> HostResult<()> {
+    persist_inner(state, value, expected_revision, None)
+}
+
+pub(crate) fn persist_external(
+    state: &mut SettingsState,
+    document: &Value,
+    expected_revision: u64,
+) -> HostResult<()> {
+    checked_document(document)?;
+    persist_inner(
+        state,
+        &document["values"],
+        expected_revision,
+        Some(document),
+    )
+}
+
+fn persist_inner(
+    state: &mut SettingsState,
+    value: &Value,
+    expected_revision: u64,
+    external: Option<&Value>,
+) -> HostResult<()> {
+    crate::config_write::ensure_clear(
+        state.file.parent().unwrap(),
+        crate::config_write::Item::Settings,
+    )
+    .map_err(|error| HostError::new(SETTINGS_CONFLICT, error.message))?;
     if state.revision != expected_revision {
         return Err(HostError::with_detail(
             SETTINGS_CONFLICT,
@@ -805,8 +1304,28 @@ pub fn persist(state: &mut SettingsState, value: &Value, expected_revision: u64)
             detail,
         ));
     }
-    let next_revision = state.revision + 1;
-    write_atomic(&state.file, next_revision, &settings)?;
+    let base_revision = match external {
+        Some(document) => {
+            if read_external(&state.file)?.as_ref() != Some(document) {
+                return Err(HostError::new(
+                    SETTINGS_CONFLICT,
+                    "设置文件在应用期间再次改变",
+                ));
+            }
+            state.revision.max(document["revision"].as_u64().unwrap())
+        }
+        None => state.revision,
+    };
+    let next_revision = base_revision
+        .checked_add(1)
+        .ok_or_else(|| HostError::new(SETTINGS_CONFLICT, "设置 revision 超出范围"))?;
+    write_atomic(
+        &state.file,
+        next_revision,
+        &settings,
+        state.revision,
+        external,
+    )?;
     state.value = settings;
     state.revision = next_revision;
     state.diagnostics.clear();
@@ -851,6 +1370,115 @@ pub fn snapshot(state: &SettingsState, hotkey: HotkeyStatus) -> SettingsSnapshot
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn market_sources_enforce_the_limit_and_preserve_all_valid_sources() {
+        let mut value = serde_json::to_value(super::Settings::default()).unwrap();
+        let sources: Vec<_> = (0..16)
+            .map(|index| {
+                serde_json::json!({
+                    "id":format!("source-{index}"),"name":format!("来源 {index}"),"kind":"index",
+                    "url":format!("https://example.com/{index}/index.json"),"enabled":true
+                })
+            })
+            .collect();
+        value["pluginSources"] = serde_json::json!(sources);
+        assert_eq!(super::validated(&value).unwrap().plugin_sources.len(), 16);
+        value["pluginSources"].as_array_mut().unwrap().push(serde_json::json!({
+            "id":"extra","name":"额外","kind":"index","url":"https://example.com/extra","enabled":true
+        }));
+        assert_eq!(
+            super::validated(&value).unwrap_err().code,
+            crate::error::SETTINGS_INVALID
+        );
+    }
+
+    #[test]
+    fn v7_pending_settings_add_only_the_empty_sources_field_without_changing_revision() {
+        let mut document = serde_json::json!({"schemaVersion":7,"revision":12,"values":super::Settings::default()});
+        document["values"]
+            .as_object_mut()
+            .unwrap()
+            .remove("pluginSources");
+        document["values"]
+            .as_object_mut()
+            .unwrap()
+            .remove("clipboardHistory");
+        assert!(super::checked_document(&document).is_err());
+        let (settings, revision) = super::checked_recovery_document(&document).unwrap();
+        assert!(settings.plugin_sources.is_empty());
+        assert_eq!(revision, 12);
+        document["values"]["pluginSources"] = serde_json::json!([]);
+        assert!(super::checked_recovery_document(&document).is_err());
+        document["values"]
+            .as_object_mut()
+            .unwrap()
+            .remove("pluginSources");
+        document["values"]["unexpected"] = serde_json::json!(true);
+        assert!(super::checked_recovery_document(&document).is_err());
+    }
+
+    #[test]
+    fn v8_recovery_adds_history_defaults_but_external_edits_require_the_current_schema() {
+        let mut document = json!({"schemaVersion":8,"revision":42,"values":Settings::default()});
+        document["values"]
+            .as_object_mut()
+            .unwrap()
+            .remove("clipboardHistory");
+        assert!(checked_document(&document).is_err());
+        let (settings, revision) = checked_recovery_document(&document).unwrap();
+        assert_eq!(
+            settings.clipboard_history,
+            ClipboardHistorySettings::default()
+        );
+        assert_eq!(revision, 42);
+        document["values"]["clipboardHistory"] = json!(ClipboardHistorySettings::default());
+        assert!(checked_recovery_document(&document).is_err());
+    }
+
+    #[test]
+    fn old_pending_writes_migrate_only_new_fields_and_external_edits_stay_strict() {
+        let mut document =
+            serde_json::json!({"schemaVersion":5,"revision":9,"values":super::Settings::default()});
+        document["values"]
+            .as_object_mut()
+            .unwrap()
+            .remove("pluginSessionIdleMinutes");
+        for field in [
+            "returnToSearchAfterExecute",
+            "pluginEscapeBehavior",
+            "pluginPreferences",
+            "pluginSources",
+            "clipboardHistory",
+        ] {
+            document["values"].as_object_mut().unwrap().remove(field);
+        }
+        let (settings, revision) = super::checked_recovery_document(&document).unwrap();
+        assert_eq!(settings.plugin_session_idle_minutes, 10);
+        assert_eq!(revision, 9);
+        assert!(settings.return_to_search_after_execute);
+        assert_eq!(settings.plugin_escape_behavior, "returnToSearch");
+        assert!(settings.plugin_preferences.is_empty());
+        assert!(settings.plugin_sources.is_empty());
+        assert!(super::checked_document(&document).is_err());
+        document["values"]["arbitrary"] = serde_json::json!(true);
+        assert!(super::checked_recovery_document(&document).is_err());
+        document["values"]
+            .as_object_mut()
+            .unwrap()
+            .remove("arbitrary");
+        document["values"]["pluginSessionIdleMinutes"] = serde_json::json!(1);
+        assert!(super::checked_recovery_document(&document).is_err());
+        document["schemaVersion"] = serde_json::json!(6);
+        assert_eq!(
+            super::checked_recovery_document(&document)
+                .unwrap()
+                .0
+                .plugin_session_idle_minutes,
+            1
+        );
+        document["values"]["pluginPreferences"] = serde_json::json!({});
+        assert!(super::checked_recovery_document(&document).is_err());
+    }
     use super::*;
     #[test]
     fn host_commands_match_the_shared_contract() {
@@ -1173,6 +1801,91 @@ mod tests {
         assert_eq!(error.code, SETTINGS_INVALID);
         assert_eq!(state.revision, 1);
         assert_eq!(fs::read_to_string(&state.file).unwrap(), before);
+        cleanup(&state);
+    }
+
+    #[test]
+    fn external_edit_uses_monotonic_revision_and_rechecks_the_disk_document() {
+        let mut state = temp_state("external");
+        persist(&mut state, &defaults_value(), 0).unwrap();
+        let candidate = json!({"schemaVersion":SETTINGS_VERSION,"revision":8,"values":Settings { theme:"dark".into(), ..Settings::default() }});
+        fs::write(&state.file, format!("\u{feff}{candidate}")).unwrap();
+        persist_external(&mut state, &candidate, 1).unwrap();
+        assert_eq!(state.revision, 9);
+        assert_eq!(state.value.theme, "dark");
+        let mut next = candidate.clone();
+        next["revision"] = json!(2);
+        fs::write(&state.file, next.to_string()).unwrap();
+        persist_external(&mut state, &next, 9).unwrap();
+        assert_eq!(state.revision, 10);
+
+        let bytes = fs::read(&state.file).unwrap();
+        assert_eq!(
+            persist_external(&mut state, &candidate, 10)
+                .unwrap_err()
+                .code,
+            SETTINGS_CONFLICT
+        );
+        assert_eq!(fs::read(&state.file).unwrap(), bytes);
+        assert!(
+            crate::config_write::pending(
+                state.file.parent().unwrap(),
+                crate::config_write::Item::Settings
+            )
+            .unwrap()
+            .is_none()
+        );
+        cleanup(&state);
+    }
+
+    #[test]
+    fn invalid_external_edits_preserve_bytes_and_do_not_create_a_journal() {
+        let mut state = temp_state("external-invalid");
+        persist(&mut state, &defaults_value(), 0).unwrap();
+        let valid =
+            json!({"schemaVersion":SETTINGS_VERSION,"revision":1,"values":Settings::default()});
+        let mut invalid = valid.clone();
+        invalid["values"]["maxResults"] = json!(101);
+        fs::write(&state.file, invalid.to_string()).unwrap();
+        let bytes = fs::read(&state.file).unwrap();
+        assert_eq!(
+            persist_external(&mut state, &invalid, 1).unwrap_err().code,
+            SETTINGS_INVALID
+        );
+        assert_eq!(fs::read(&state.file).unwrap(), bytes);
+        assert_eq!(state.revision, 1);
+        assert!(
+            crate::config_write::pending(
+                state.file.parent().unwrap(),
+                crate::config_write::Item::Settings
+            )
+            .unwrap()
+            .is_none()
+        );
+        for bytes in [b"{invalid".to_vec(), vec![b' '; 1024 * 1024 + 1]] {
+            fs::write(&state.file, &bytes).unwrap();
+            assert_eq!(
+                read_external(&state.file).unwrap_err().code,
+                SETTINGS_INVALID
+            );
+            assert_eq!(fs::read(&state.file).unwrap(), bytes);
+        }
+        cleanup(&state);
+    }
+
+    #[test]
+    fn revision_overflow_does_not_create_a_journal_or_change_settings() {
+        let mut state = temp_state("revision-overflow");
+        state.revision = u64::MAX;
+        assert_eq!(
+            persist(&mut state, &defaults_value(), u64::MAX)
+                .unwrap_err()
+                .code,
+            SETTINGS_CONFLICT
+        );
+        assert!(!state.file.exists());
+        assert!(!state.file.with_file_name("sol.db").exists());
+        assert_eq!(state.revision, u64::MAX);
         cleanup(&state);
     }
 

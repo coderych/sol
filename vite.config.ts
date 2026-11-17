@@ -24,6 +24,7 @@ export default defineConfig({
       "apps/desktop/vite.config.ts",
       "packages/core/vite.config.ts",
       "packages/sdk/vite.config.ts",
+      "plugins/sdk-demo/vite.config.ts",
     ],
   },
 });

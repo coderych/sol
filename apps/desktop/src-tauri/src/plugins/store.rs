@@ -1,0 +1,254 @@
+use super::manifest::Manifest;
+use crate::error::{HostError, HostResult};
+use crate::usage::UsageStore;
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct InstalledRecord {
+    pub id: String,
+    pub version: String,
+    pub enabled: bool,
+    pub source: Option<String>,
+    pub permissions: Vec<String>,
+    pub scopes: Value,
+    pub development: Option<super::developer::Registration>,
+}
+
+fn io(_: impl std::fmt::Display) -> HostError {
+    HostError::new("IO_ERROR", "插件数据库操作失败")
+}
+
+impl UsageStore {
+    pub fn plugin_records(&self) -> HostResult<Vec<InstalledRecord>> {
+        let connection = self
+            .connection
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut statement = connection
+            .prepare("SELECT id,version,enabled,source_id FROM installed_plugin")
+            .map_err(io)?;
+        let records = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, bool>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            })
+            .map_err(io)?;
+        let mut result = Vec::new();
+        for record in records {
+            let (id, version, enabled, source) = record.map_err(io)?;
+            let mut statement = connection
+                .prepare("SELECT permission,scope_json FROM plugin_grant WHERE plugin_id=?1")
+                .map_err(io)?;
+            let grants = statement
+                .query_map([&id], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(io)?;
+            let mut permissions = Vec::new();
+            let mut scopes = Value::Null;
+            for grant in grants {
+                let (permission, scope) = grant.map_err(io)?;
+                permissions.push(permission);
+                scopes = serde_json::from_str(&scope).map_err(io)?;
+            }
+            result.push(InstalledRecord {
+                development: connection
+                    .query_row(
+                        "SELECT registration_json FROM development_plugin WHERE plugin_id=?1",
+                        [&id],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .optional()
+                    .map_err(io)?
+                    .map(|raw| serde_json::from_str(&raw).map_err(io))
+                    .transpose()?,
+                id,
+                version,
+                enabled,
+                source,
+                permissions,
+                scopes,
+            });
+        }
+        Ok(result)
+    }
+
+    pub fn plugin_activate(
+        &self,
+        manifest: &Manifest,
+        permissions: &[String],
+        scopes: &Value,
+        source: Option<&str>,
+        development: Option<&super::developer::Registration>,
+    ) -> HostResult<()> {
+        let mut connection = self
+            .connection
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let transaction = connection.transaction().map_err(io)?;
+        transaction.execute("INSERT INTO installed_plugin(id,version,enabled,installed_at,source_id,manifest_json) VALUES(?1,?2,1,?3,?4,?5) ON CONFLICT(id) DO UPDATE SET version=excluded.version,source_id=excluded.source_id,manifest_json=excluded.manifest_json", params![manifest.id, manifest.version, super::now() as i64, source, serde_json::to_string(manifest).map_err(io)?]).map_err(io)?;
+        transaction
+            .execute(
+                "DELETE FROM development_plugin WHERE plugin_id=?1",
+                [&manifest.id],
+            )
+            .map_err(io)?;
+        if let Some(registration) = development {
+            transaction
+                .execute(
+                    "INSERT INTO development_plugin(plugin_id,registration_json) VALUES(?1,?2)",
+                    params![
+                        manifest.id,
+                        serde_json::to_string(registration).map_err(io)?
+                    ],
+                )
+                .map_err(io)?;
+        }
+        transaction
+            .execute(
+                "DELETE FROM plugin_grant WHERE plugin_id=?1",
+                [&manifest.id],
+            )
+            .map_err(io)?;
+        for permission in permissions {
+            transaction.execute("INSERT INTO plugin_grant(plugin_id,permission,scope_json,granted_at) VALUES(?1,?2,?3,?4)", params![manifest.id, permission, serde_json::to_string(scopes).map_err(io)?, super::now() as i64]).map_err(io)?;
+        }
+        transaction.commit().map_err(io)
+    }
+
+    pub fn plugin_enable(&self, id: &str, enabled: bool) -> HostResult<()> {
+        self.connection
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .execute(
+                "UPDATE installed_plugin SET enabled=?2 WHERE id=?1",
+                params![id, enabled],
+            )
+            .map_err(io)?;
+        Ok(())
+    }
+
+    pub fn plugin_http_grant(&self, id: &str, scopes: &Value) -> HostResult<()> {
+        let mut connection = self
+            .connection
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let transaction = connection.transaction().map_err(io)?;
+        let scopes = serde_json::to_string(scopes).map_err(io)?;
+        transaction
+            .execute(
+                "UPDATE plugin_grant SET scope_json=?2 WHERE plugin_id=?1",
+                params![id, scopes],
+            )
+            .map_err(io)?;
+        transaction.execute("INSERT INTO plugin_grant(plugin_id,permission,scope_json,granted_at) VALUES(?1,'http',?2,?3) ON CONFLICT(plugin_id,permission) DO UPDATE SET scope_json=excluded.scope_json,granted_at=excluded.granted_at",params![id,scopes,super::now() as i64]).map_err(io)?;
+        transaction.commit().map_err(io)
+    }
+
+    pub fn plugin_remove(&self, id: &str, remove_data: bool) -> HostResult<()> {
+        let mut connection = self
+            .connection
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        connection
+            .pragma_update(None, "synchronous", "FULL")
+            .map_err(io)?;
+        let transaction = connection.transaction().map_err(io)?;
+        transaction
+            .execute("DELETE FROM installed_plugin WHERE id=?1", [id])
+            .map_err(io)?;
+        if remove_data {
+            transaction
+                .execute("DELETE FROM recording_task WHERE owner_plugin_id=?1", [id])
+                .map_err(io)?;
+            transaction
+                .execute("DELETE FROM plugin_storage WHERE plugin_id=?1", [id])
+                .map_err(io)?;
+        }
+        transaction.commit().map_err(io)
+    }
+
+    pub fn plugin_storage(
+        &self,
+        id: &str,
+        method: &str,
+        key: &str,
+        value: &Value,
+    ) -> HostResult<Value> {
+        if key.len() > 128 || key.contains('\0') {
+            return Err(HostError::new("INVALID_ARGUMENT", "KV 键无效"));
+        }
+        let mut connection = self
+            .connection
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        match method {
+            "storage.get" => {
+                let raw: Option<String> = connection
+                    .query_row(
+                        "SELECT value_json FROM plugin_storage WHERE plugin_id=?1 AND key=?2",
+                        params![id, key],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(io)?;
+                raw.map(|raw| serde_json::from_str(&raw).map_err(io))
+                    .unwrap_or(Ok(Value::Null))
+            }
+            "storage.set" => {
+                let raw = serde_json::to_string(value).map_err(io)?;
+                if raw.len() > 64 * 1024 {
+                    return Err(HostError::new("QUOTA_EXCEEDED", "单项 KV 超过 64 KiB"));
+                }
+                let transaction = connection.transaction().map_err(io)?;
+                let size: i64 = transaction.query_row("SELECT COALESCE(SUM(length(CAST(value_json AS BLOB))),0) FROM plugin_storage WHERE plugin_id=?1 AND key<>?2", params![id,key], |row| row.get(0)).map_err(io)?;
+                let count: i64 = transaction
+                    .query_row(
+                        "SELECT COUNT(*) FROM plugin_storage WHERE plugin_id=?1 AND key<>?2",
+                        params![id, key],
+                        |row| row.get(0),
+                    )
+                    .map_err(io)?;
+                if size + raw.len() as i64 > 1024 * 1024 || count >= 1000 {
+                    return Err(HostError::new("QUOTA_EXCEEDED", "插件 KV 超过存储限额"));
+                }
+                transaction.execute("INSERT INTO plugin_storage(plugin_id,key,value_json) VALUES(?1,?2,?3) ON CONFLICT(plugin_id,key) DO UPDATE SET value_json=excluded.value_json", params![id,key,raw]).map_err(io)?;
+                transaction.commit().map_err(io)?;
+                Ok(Value::Null)
+            }
+            "storage.remove" => {
+                connection
+                    .execute(
+                        "DELETE FROM plugin_storage WHERE plugin_id=?1 AND key=?2",
+                        params![id, key],
+                    )
+                    .map_err(io)?;
+                Ok(Value::Null)
+            }
+            "storage.keys" => {
+                let mut statement = connection
+                    .prepare(
+                        "SELECT key FROM plugin_storage WHERE plugin_id=?1 ORDER BY key LIMIT 1000",
+                    )
+                    .map_err(io)?;
+                let keys = statement
+                    .query_map([id], |row| row.get::<_, String>(0))
+                    .map_err(io)?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(io)?;
+                Ok(serde_json::json!(
+                    keys.into_iter()
+                        .filter(|value| value.starts_with(key))
+                        .collect::<Vec<_>>()
+                ))
+            }
+            _ => Err(HostError::new("INVALID_ARGUMENT", "KV 方法无效")),
+        }
+    }
+}

@@ -12,6 +12,7 @@ export const HOST_COMMAND_IDS: readonly string[] = [
   "sol:logs",
   "sol:about",
   "sol:settings",
+  "sol:plugins",
   "sol:settings-detached",
   "sol:rescan",
   "sol:rescan-files",

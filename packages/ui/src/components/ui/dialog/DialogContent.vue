@@ -2,7 +2,7 @@
 import type { DialogContentEmits, DialogContentProps } from "reka-ui";
 
 import type { HTMLAttributes } from "vue";
-import { XIcon } from "@lucide/vue";
+import { PhX as XIcon } from "@phosphor-icons/vue";
 import { reactiveOmit } from "@vueuse/core";
 import { cn } from "cn";
 import { DialogClose, DialogContent, DialogPortal, useForwardPropsEmits } from "reka-ui";

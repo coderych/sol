@@ -1,6 +1,6 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, rmdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -14,12 +14,14 @@ import {
 } from "@sol/core";
 
 export interface NativeSession {
+  readonly pid: number;
   page: Page;
   browser: Browser;
   root: string;
   files: string;
   marker: string;
   restart: () => Promise<Page>;
+  terminate: () => Promise<void>;
 }
 
 export function powershell(command: string): string {
@@ -37,6 +39,33 @@ export function powershell(command: string): string {
       timeout: 15_000,
     },
   ).trim();
+}
+
+let configurationLockSequence = 0;
+export async function lockConfiguration(root: string, file: string): Promise<() => Promise<void>> {
+  const directory = join(root, `configuration-lock-${++configurationLockSequence}`);
+  await mkdir(directory);
+  const helper = fileURLToPath(new URL("../../fixtures/config-lock.ps1", import.meta.url));
+  const child = spawn(
+    "powershell.exe",
+    ["-NoProfile", "-NonInteractive", "-File", helper, directory, file],
+    { windowsHide: true, stdio: "pipe" },
+  );
+  const exited = once(child, "exit");
+  const release = async () => {
+    await writeFile(join(directory, "config-unlock"), "unlock");
+    await exited;
+    expect(child.exitCode, "配置占用测试进程正常退出").toBe(0);
+  };
+  try {
+    await expect
+      .poll(() => readFile(join(directory, "config-locked"), "utf8").catch(() => null))
+      .toBe("ready");
+    return release;
+  } catch (error) {
+    await release();
+    throw error;
+  }
 }
 
 export async function invoke<T>(
@@ -82,7 +111,46 @@ async function freePort(): Promise<number> {
   return port;
 }
 
-export const test = base.extend<{ native: NativeSession; preserveClipboard: boolean }>({
+export const test = base.extend<
+  { native: NativeSession; preserveClipboard: boolean },
+  { desktopAwake: void }
+>({
+  desktopAwake: [
+    // eslint-disable-next-line no-empty-pattern -- Playwright requires destructuring fixture parameters.
+    async ({}, use) => {
+      if (process.platform !== "win32") {
+        await use();
+        return;
+      }
+      const directory = await mkdtemp(join(tmpdir(), "sol-e2e-awake-"));
+      const helper = fileURLToPath(new URL("../../fixtures/desktop-awake.ps1", import.meta.url));
+      const child = spawn(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-File", helper, directory, String(process.pid)],
+        { windowsHide: true, stdio: "pipe" },
+      );
+      const exited = once(child, "exit");
+      try {
+        await expect
+          .poll(() => {
+            if (child.exitCode !== null)
+              throw new Error(`桌面活动租约进程已退出：${child.exitCode}`);
+            return readFile(join(directory, "desktop-awake-ready"), "utf8").catch(() => null);
+          })
+          .toBe("ready");
+        await use();
+      } finally {
+        await writeFile(join(directory, "desktop-awake-stop"), "stop");
+        await Promise.race([exited, new Promise<void>((resolve) => setTimeout(resolve, 3000))]);
+        if (child.exitCode === null && child.signalCode === null) child.kill();
+        await exited;
+        await rm(join(directory, "desktop-awake-ready"), { force: true });
+        await rm(join(directory, "desktop-awake-stop"), { force: true });
+        await rmdir(directory);
+      }
+    },
+    { scope: "worker", auto: true },
+  ],
   preserveClipboard: [false, { option: true }],
   native: async ({ preserveClipboard }, use, testInfo) => {
     if (process.platform !== "win32")
@@ -99,18 +167,40 @@ export const test = base.extend<{ native: NativeSession; preserveClipboard: bool
     let child: ChildProcess | undefined;
     let browser: Browser | undefined;
     let clipboardGuard: ChildProcess | undefined;
+    let clipboardExited: Promise<unknown[]> | undefined;
+    let clipboardPreserved = false;
     let logs = "";
     const errors: string[] = [];
 
     async function stop(): Promise<void> {
-      if (browser) await browser.close().catch(() => undefined);
-      browser = undefined;
-      if (child?.pid && child.exitCode === null) {
-        execFileSync("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], {
-          windowsHide: true,
-          stdio: "ignore",
+      if (child?.pid && child.exitCode === null && child.signalCode === null) {
+        const exited = once(child, "exit");
+        let failure: unknown;
+        try {
+          execFileSync("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], {
+            windowsHide: true,
+            stdio: "ignore",
+          });
+        } catch (error) {
+          failure = error;
+        }
+        // WebView 子进程可能先结束，使 /T 返回非零；以本次 spawn 的退出事件确认宿主已终止。
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(() => reject(failure ?? new Error("测试宿主未退出")), 5000);
+          exited.then(
+            () => {
+              clearTimeout(timer);
+              resolve();
+            },
+            (error) => {
+              clearTimeout(timer);
+              reject(error);
+            },
+          );
         });
       }
+      if (browser) await browser.close().catch(() => undefined);
+      browser = undefined;
       child = undefined;
     }
 
@@ -122,6 +212,7 @@ export const test = base.extend<{ native: NativeSession; preserveClipboard: bool
         env: {
           ...process.env,
           SOL_E2E_DATA_DIR: root,
+          NO_PROXY: "127.0.0.1,localhost,::1",
           APPDATA: appData,
           ProgramData: join(root, "program-data"),
           WEBVIEW2_USER_DATA_FOLDER: join(root, "webview"),
@@ -159,7 +250,32 @@ export const test = base.extend<{ native: NativeSession; preserveClipboard: bool
       const context = browser!.contexts()[0]!;
       context.on("page", (page) => page.on("pageerror", (error) => errors.push(error.message)));
       await expect.poll(() => context.pages().length).toBeGreaterThan(0);
-      const page = context.pages()[0]!;
+      let hostPage: Page | undefined;
+      await expect
+        .poll(
+          async () => {
+            for (const candidate of context.pages()) {
+              const main = await candidate
+                .evaluate(
+                  () =>
+                    (
+                      globalThis as unknown as {
+                        __TAURI_INTERNALS__?: { metadata?: { currentWebview?: { label: string } } };
+                      }
+                    ).__TAURI_INTERNALS__?.metadata?.currentWebview?.label === "main",
+                )
+                .catch(() => false);
+              if (main) {
+                hostPage = candidate;
+                return true;
+              }
+            }
+            return false;
+          },
+          { message: "选择主宿主 WebView，排除启动预创建的页面" },
+        )
+        .toBe(true);
+      const page = hostPage!;
       page.on("pageerror", (error) => errors.push(error.message));
       await page.waitForFunction(() => Boolean(window.__TAURI_INTERNALS__?.invoke));
       const info = await invoke<AppInfo>(page, "app_info");
@@ -227,15 +343,60 @@ $shortcut.Save()
         await writeFile(
           guard,
           `param([string]$Directory)
+$ErrorActionPreference = 'Stop'
+try {
 Add-Type -AssemblyName System.Windows.Forms
-$data = [System.Windows.Forms.Clipboard]::GetDataObject()
-$original = New-Object System.Windows.Forms.DataObject
-if ($data) {
-  foreach ($format in $data.GetFormats($false)) { $original.SetData($format, $false, $data.GetData($format, $false)) }
+Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public class SolClipboardSequence { [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber(); }'
+for ($attempt = 0; $attempt -lt 30; $attempt++) {
+  if (Test-Path -LiteralPath (Join-Path $Directory 'clipboard-restore')) { exit 1 }
+  try {
+    $stage = 'data-object'
+    $sequence = [SolClipboardSequence]::GetClipboardSequenceNumber()
+    $data = [System.Windows.Forms.Clipboard]::GetDataObject()
+    $original = New-Object System.Windows.Forms.DataObject
+    if ($data) {
+      $stage = 'format-list'
+      $formats = $data.GetFormats($false)
+      $index = 0
+      foreach ($format in $formats) {
+        $stage = "format-data-$index"
+        $value = $data.GetData($format, $false)
+        $stage = "format-copy-$index"
+        $original.SetData($format, $false, $value)
+        $index++
+      }
+    }
+    $stage = 'sequence-check'
+    if ($sequence -ne [SolClipboardSequence]::GetClipboardSequenceNumber()) { throw 'System clipboard changed while being preserved' }
+    break
+  } catch {
+    $cause = $_.Exception
+    while ($cause.InnerException) { $cause = $cause.InnerException }
+    [System.IO.File]::WriteAllText((Join-Path $Directory 'clipboard-preserve-status'), "stage=$stage; attempt=$attempt; hresult=$($cause.HResult)")
+    if ($attempt -eq 29) { throw }
+    Start-Sleep -Milliseconds 100
+  }
 }
 [System.IO.File]::WriteAllText((Join-Path $Directory 'clipboard-ready'), 'ready')
 while (!(Test-Path -LiteralPath (Join-Path $Directory 'clipboard-restore'))) { Start-Sleep -Milliseconds 100 }
-if ($data) { [System.Windows.Forms.Clipboard]::SetDataObject($original, $true) } else { [System.Windows.Forms.Clipboard]::Clear() }
+while ($true) {
+  try {
+    foreach ($format in $original.GetFormats($false)) {
+      $value = $original.GetData($format, $false)
+      if ($value -is [System.IO.Stream] -and $value.CanSeek) { $value.Position = 0 }
+    }
+    if ($data) { [System.Windows.Forms.Clipboard]::SetDataObject($original, $true, 30, 100) } else { [System.Windows.Forms.Clipboard]::Clear() }
+    [System.IO.File]::WriteAllText((Join-Path $Directory 'clipboard-restored'), 'restored')
+    break
+  } catch {
+    [System.IO.File]::WriteAllText((Join-Path $Directory 'clipboard-restore-error'), 'System clipboard restore is waiting for access')
+    Start-Sleep -Milliseconds 250
+  }
+}
+} catch {
+  [System.IO.File]::WriteAllText((Join-Path $Directory 'clipboard-error'), 'System clipboard cannot be preserved')
+  exit 1
+}
 `,
         );
         clipboardGuard = spawn(
@@ -243,20 +404,43 @@ if ($data) { [System.Windows.Forms.Clipboard]::SetDataObject($original, $true) }
           ["-STA", "-NoProfile", "-NonInteractive", "-File", guard, root],
           { windowsHide: true, stdio: "pipe" },
         );
+        clipboardExited = once(clipboardGuard, "exit");
         clipboardGuard.stderr?.on("data", (data: Buffer) => {
           logs += data.toString();
         });
-        await expect
-          .poll(() => readFile(join(root, "clipboard-ready"), "utf8").catch(() => null))
-          .toBe("ready");
+        try {
+          await expect
+            .poll(async () => {
+              const error = await readFile(join(root, "clipboard-error"), "utf8").catch(() => null);
+              if (error) throw new Error(error);
+              return readFile(join(root, "clipboard-ready"), "utf8").catch(() => null);
+            })
+            .toBe("ready");
+        } catch (cause) {
+          const status = await readFile(join(root, "clipboard-preserve-status"), "utf8").catch(
+            () => "unknown stage",
+          );
+          throw new Error(`System clipboard cannot be preserved: ${status}`, { cause });
+        }
+        clipboardPreserved = true;
       }
       const page = await start();
       await use({
+        get pid() {
+          return child!.pid!;
+        },
         page,
-        browser: browser!,
+        get browser() {
+          return browser!;
+        },
         root,
         files,
         marker,
+        terminate: async () => {
+          expect(child?.exitCode, "中断前测试宿主必须仍在运行").toBeNull();
+          expect(child?.signalCode, "中断前测试宿主不能已被终止").toBeNull();
+          await stop();
+        },
         restart: async () => {
           await stop();
           return start();
@@ -275,10 +459,9 @@ if ($data) { [System.Windows.Forms.Clipboard]::SetDataObject($original, $true) }
       }
       await stop();
       if (clipboardGuard) {
-        const exited = once(clipboardGuard, "exit");
         await writeFile(join(root, "clipboard-restore"), "restore");
-        await exited;
-        expect(clipboardGuard.exitCode, "恢复原有系统剪贴板").toBe(0);
+        await clipboardExited;
+        if (clipboardPreserved) expect(clipboardGuard.exitCode, "恢复原有系统剪贴板").toBe(0);
       }
       expect(dirname(root), "只清理系统临时目录中的测试数据").toBe(resolve(tmpdir()));
       expect(basename(root), "只清理 e2e 创建的目录").toMatch(/^sol-e2e-/);

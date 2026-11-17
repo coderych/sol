@@ -102,6 +102,33 @@ export interface QuickAction {
   enabled: boolean;
 }
 
+export interface CommandPreference {
+  enabled: boolean;
+}
+
+export interface PluginHostPreferences {
+  terminateOnBackground: boolean;
+  autoDetach: boolean;
+  launchAtStartup: boolean;
+  sessionIdleMinutes: "inherit" | number;
+}
+
+export interface PluginMarketSource {
+  id: string;
+  name: string;
+  kind: "index" | "directory" | "git";
+  url: string;
+  reference?: string;
+  enabled: boolean;
+}
+
+export interface ClipboardHistorySettings {
+  maxItems: number;
+  retentionDays: number;
+  maxFileBytes: number;
+  maxTotalFileBytes: number;
+}
+
 /** 宿主设置，对应 ~/.sol/settings.json。 */
 export interface SolSettings {
   theme: ThemeMode;
@@ -114,6 +141,12 @@ export interface SolSettings {
   spaceToOpen: boolean;
   clearSearchIdle: ClearSearchIdle;
   returnToSearch: ReturnToSearch;
+  returnToSearchAfterExecute: boolean;
+  pluginEscapeBehavior: "returnToSearch" | "hide";
+  pluginSessionIdleMinutes: number;
+  pluginPreferences: Record<string, PluginHostPreferences>;
+  pluginSources: PluginMarketSource[];
+  clipboardHistory: ClipboardHistorySettings;
   showHotkeyHint: boolean;
   showResultPath: boolean;
   showHostCommands: boolean;
@@ -123,6 +156,8 @@ export interface SolSettings {
   fileSearchEnabled: boolean;
   fileSearchDirectories: string[];
   quickActions: QuickAction[];
+  commandPreferences: Record<string, CommandPreference>;
+  preferredTextSearchCommandId: string | null;
   maxResults: number;
   animationsEnabled: boolean;
   placeholder: string;
@@ -172,7 +207,7 @@ export interface SettingsResetRequest {
 export interface SettingsViewState {
   value: SolSettings;
   revision: number;
-  section: "general" | "shortcuts" | "about";
+  section: "general" | "shortcuts" | "plugins" | "about";
   search: string;
   scrolls: Record<string, number>;
   navigationScroll: number;
@@ -187,6 +222,7 @@ export interface ClipboardSnapshot {
   html: string | null;
   rtf: string | null;
   imagePath: string | null;
+  imageToken?: string | null;
   imageThumbPath: string | null;
   imageWidth: number | null;
   imageHeight: number | null;
@@ -208,9 +244,11 @@ export type CapsuleItem =
       kind: "image";
       id: string;
       path: string;
+      token?: string;
       thumbPath?: string | null;
       width: number;
       height: number;
+      mimeType?: string;
     }
   | {
       kind: "files";
@@ -236,9 +274,19 @@ export type CommandMatchRule =
       maxLength?: number;
       regexp?: string;
       regexpFlags?: string;
-      format?: "url" | "path" | "email" | "number";
+      format?: "url" | "path" | "email" | "number" | "ip";
     }
-  | { type: "file" | "folder" | "paths" };
+  | {
+      type: "image";
+      mimeTypes?: string[];
+      minWidth?: number;
+      maxWidth?: number;
+      minHeight?: number;
+      maxHeight?: number;
+    }
+  | { type: "file"; extensions?: string[]; minCount?: number; maxCount?: number }
+  | { type: "folder"; minCount?: number; maxCount?: number }
+  | { type: "paths"; itemTypes?: Array<"file" | "folder">; minCount?: number; maxCount?: number };
 
 /** 显式 matches 只匹配声明的规则；省略时保留名称与输入类型匹配。 */
 export interface CommandDescriptor {
@@ -247,6 +295,8 @@ export interface CommandDescriptor {
   accepts?: InputKind[];
   matches?: CommandMatchRule[];
   iconUrl?: string | null;
+  pluginId?: string;
+  role?: "text-search" | null;
 }
 
 export interface CommandCandidate {
@@ -331,6 +381,8 @@ export interface FileIndexSnapshot {
  * target 不作为命令执行参数直接透传。
  */
 export interface SearchResult {
+  /** 当前有效首选文本搜索候选，仅用于排序。 */
+  preferred?: boolean;
   id: string;
   kind: ResultKind;
   title: string;
@@ -386,3 +438,6 @@ export interface PerformanceMetrics {
 }
 
 export { HOST_COMMAND_IDS, SYSTEM_SETTINGS } from "./host-commands";
+export * from "./plugin";
+export * from "./plugin-host";
+export * from "./backup";

@@ -52,69 +52,68 @@ onMounted(loadInfo);
 </script>
 
 <template>
-  <section class="space-y-6">
+  <section class="space-y-8">
     <div>
-      <h2 class="text-sm font-semibold">{{ t("about.title") }}</h2>
+      <h2 class="border-b border-border pb-2 text-sm font-semibold">{{ t("about.title") }}</h2>
       <p class="mt-2 text-sm text-muted-foreground">{{ t("about.description") }}</p>
-    </div>
-
-    <div class="divide-y divide-border rounded-lg border border-border">
-      <div class="flex items-center justify-between gap-4 px-3 py-2.5">
+      <div class="mt-1 flex items-center justify-between gap-4 py-3">
         <span class="text-sm text-muted-foreground">{{ t("about.version") }}</span>
         <span class="text-sm">{{ info?.version ?? "—" }}</span>
       </div>
-      <div class="flex items-center justify-between gap-4 px-3 py-2.5">
+      <div class="flex items-center justify-between gap-4 py-3">
         <span class="text-sm text-muted-foreground">{{ t("about.platform") }}</span>
         <span class="text-sm">{{ info?.platform ?? "—" }}</span>
       </div>
-      <div class="flex items-center justify-between gap-4 px-3 py-2.5">
+      <div class="flex items-center justify-between gap-4 py-3">
         <span class="shrink-0 text-sm text-muted-foreground">{{ t("about.configDir") }}</span>
         <span class="truncate text-xs" :title="info?.configDir">{{ info?.configDir || "—" }}</span>
       </div>
-      <div class="flex items-center justify-between gap-4 px-3 py-2.5">
+      <div class="flex items-center justify-between gap-4 py-3">
         <span class="shrink-0 text-sm text-muted-foreground">{{ t("about.logDir") }}</span>
         <span class="truncate text-xs" :title="info?.logDir">{{ info?.logDir || "—" }}</span>
       </div>
-      <div class="flex items-center justify-between gap-4 px-3 py-2.5">
+      <div class="flex items-center justify-between gap-4 py-3">
         <span class="text-sm text-muted-foreground">{{ t("about.license") }}</span>
         <span class="text-sm">{{ t("about.licenseValue") }}</span>
       </div>
     </div>
 
     <div>
-      <h2 class="text-sm font-semibold">{{ t("about.performance") }}</h2>
+      <h2 class="border-b border-border pb-2 text-sm font-semibold">
+        {{ t("about.performance") }}
+      </h2>
       <p class="mt-1 text-xs text-muted-foreground">{{ t("about.performanceHint") }}</p>
-      <div class="mt-3 grid grid-cols-2 gap-2">
-        <div class="rounded-lg border border-border px-3 py-2">
-          <p class="text-xs text-muted-foreground">{{ t("about.coldStart") }}</p>
-          <p class="mt-0.5 text-sm">{{ milliseconds(metrics?.coldStartMs) }}</p>
+      <div class="mt-1">
+        <div class="flex items-center justify-between gap-4 py-3">
+          <p class="text-sm text-muted-foreground">{{ t("about.coldStart") }}</p>
+          <p class="text-sm">{{ milliseconds(metrics?.coldStartMs) }}</p>
         </div>
-        <div class="rounded-lg border border-border px-3 py-2">
-          <p class="text-xs text-muted-foreground">{{ t("about.showLatency") }}</p>
-          <p class="mt-0.5 text-sm">{{ milliseconds(metrics?.lastShowMs) }}</p>
+        <div class="flex items-center justify-between gap-4 py-3">
+          <p class="text-sm text-muted-foreground">{{ t("about.showLatency") }}</p>
+          <p class="text-sm">{{ milliseconds(metrics?.lastShowMs) }}</p>
         </div>
-        <div class="rounded-lg border border-border px-3 py-2">
-          <p class="text-xs text-muted-foreground">{{ t("about.appIndexTime") }}</p>
-          <p class="mt-0.5 text-sm">{{ milliseconds(metrics?.appIndexMs) }}</p>
+        <div class="flex items-center justify-between gap-4 py-3">
+          <p class="text-sm text-muted-foreground">{{ t("about.appIndexTime") }}</p>
+          <p class="text-sm">{{ milliseconds(metrics?.appIndexMs) }}</p>
         </div>
-        <div class="rounded-lg border border-border px-3 py-2">
-          <p class="text-xs text-muted-foreground">{{ t("about.fileIndexTime") }}</p>
-          <p class="mt-0.5 text-sm">{{ milliseconds(metrics?.fileIndexMs) }}</p>
+        <div class="flex items-center justify-between gap-4 py-3">
+          <p class="text-sm text-muted-foreground">{{ t("about.fileIndexTime") }}</p>
+          <p class="text-sm">{{ milliseconds(metrics?.fileIndexMs) }}</p>
         </div>
-        <div class="rounded-lg border border-border px-3 py-2">
-          <p class="text-xs text-muted-foreground">{{ t("about.memory") }}</p>
-          <p class="mt-0.5 text-sm">{{ megabytes(metrics?.residentMemoryBytes) }}</p>
+        <div class="flex items-center justify-between gap-4 py-3">
+          <p class="text-sm text-muted-foreground">{{ t("about.memory") }}</p>
+          <p class="text-sm">{{ megabytes(metrics?.residentMemoryBytes) }}</p>
         </div>
-        <div class="rounded-lg border border-border px-3 py-2">
-          <p class="text-xs text-muted-foreground">{{ t("about.usageCount") }}</p>
-          <p class="mt-0.5 text-sm">{{ metrics?.usageCount ?? "—" }}</p>
+        <div class="flex items-center justify-between gap-4 py-3">
+          <p class="text-sm text-muted-foreground">{{ t("about.usageCount") }}</p>
+          <p class="text-sm">{{ metrics?.usageCount ?? "—" }}</p>
         </div>
       </div>
     </div>
 
     <div class="space-y-2">
       <div class="flex items-center justify-between gap-4">
-        <p class="text-xs text-muted-foreground">{{ t("about.privacy") }}</p>
+        <p class="text-sm text-muted-foreground">{{ t("about.privacy") }}</p>
         <Button variant="outline" size="sm" :disabled="exporting" @click="exportLogs">
           {{ exporting ? t("about.exporting") : t("about.exportLogs") }}
         </Button>

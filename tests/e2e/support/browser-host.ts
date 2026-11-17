@@ -159,6 +159,9 @@ async function installHost(page: Page, settings: SolSettings): Promise<void> {
           if (failure) throw failure;
           let result: unknown = null;
           switch (command) {
+            case "backups_status":
+              result = { queued: false, outcome: null, message: null, snapshotPath: null };
+              break;
             case "plugin:event|listen": {
               const event = String(args.event);
               if (!listeners.has(event)) listeners.set(event, new Set());
@@ -255,7 +258,8 @@ async function installHost(page: Page, settings: SolSettings): Promise<void> {
               };
               break;
             case "usage_list":
-              result = state.usage;
+            case "plugins_commands":
+              result = command === "plugins_commands" ? [] : state.usage;
               break;
             case "usage_remove":
               state.usage = state.usage.filter((record) => record.key !== args.key);

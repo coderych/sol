@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
+#[cfg(any(not(any(windows, target_os = "linux")), test))]
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -291,7 +292,7 @@ pub fn start_scan<R: tauri::Runtime>(app: &AppHandle<R>) {
     }
 }
 
-fn find_entry(state: &AppState, id: &str) -> Option<AppEntry> {
+pub(crate) fn find_entry(state: &AppState, id: &str) -> Option<AppEntry> {
     let index = state.apps.read().unwrap_or_else(|error| error.into_inner());
     index.apps.get(id).ok().flatten()
 }
@@ -384,21 +385,28 @@ fn ensure_icon_index<'a>(slot: &'a mut Option<IconIndex>, dir: &Path) -> &'a mut
 
 fn render_icon_png(target: &Path, size: u32, _dark: bool) -> HostResult<Vec<u8>> {
     #[cfg(windows)]
-    if let Some(target) = target
-        .to_str()
-        .filter(|target| target.starts_with("shell:AppsFolder\\"))
     {
-        return crate::platform::store_icon_png(target, size, _dark);
+        let target = target
+            .to_str()
+            .ok_or_else(|| HostError::new("icon_failed", "图标来源路径无效"))?;
+        crate::platform::icon_png(target, size, _dark)
     }
-    let icon = file_icon_provider::get_file_icon(target, size.clamp(16, 128) as u16)
-        .map_err(|error| HostError::with_detail("icon_failed", "无法提取系统图标", error))?;
-    let image = image::RgbaImage::from_raw(icon.width, icon.height, icon.pixels)
-        .ok_or_else(|| HostError::new("icon_failed", "图标像素数据无效"))?;
-    let mut output = Cursor::new(Vec::new());
-    image
-        .write_to(&mut output, image::ImageFormat::Png)
-        .map_err(|error| HostError::with_detail("icon_failed", "无法编码图标", error))?;
-    Ok(output.into_inner())
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::icon_png(target, size, _dark)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let icon = file_icon_provider::get_file_icon(target, size.clamp(16, 1024) as u16)
+            .map_err(|error| HostError::with_detail("icon_failed", "无法提取系统图标", error))?;
+        let image = image::RgbaImage::from_raw(icon.width, icon.height, icon.pixels)
+            .ok_or_else(|| HostError::new("icon_failed", "图标像素数据无效"))?;
+        let mut output = Cursor::new(Vec::new());
+        image
+            .write_to(&mut output, image::ImageFormat::Png)
+            .map_err(|error| HostError::with_detail("icon_failed", "无法编码图标", error))?;
+        Ok(output.into_inner())
+    }
 }
 
 /// 内容寻址：相同图标字节只保留一个文件，不同来源复用同一缓存。
@@ -422,6 +430,19 @@ fn store_icon_bytes(dir: &Path, bytes: &[u8]) -> HostResult<(String, PathBuf)> {
     Ok((hash, path))
 }
 
+pub(crate) fn derived_icon(bytes: &[u8]) -> HostResult<(String, PathBuf)> {
+    let dir = icons_dir()?;
+    let (hash, path) = store_icon_bytes(&dir, bytes)?;
+    let mut guard = ICON_INDEX
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let index = ensure_icon_index(&mut guard, &dir);
+    index.map.insert(format!("derived:{hash}"), hash.clone());
+    save_icon_index(&dir, &index.map)?;
+    Ok((hash, path))
+}
+
 pub(crate) fn cached_icon(
     key: &str,
     target: &Path,
@@ -429,7 +450,7 @@ pub(crate) fn cached_icon(
     dark: bool,
 ) -> HostResult<Option<String>> {
     let dir = icons_dir()?;
-    let source = format!("{key}\u{0}{size}");
+    let source = format!("{key}\u{0}{size}\u{0}render-v3");
     {
         let mut guard = ICON_INDEX
             .get_or_init(|| Mutex::new(None))

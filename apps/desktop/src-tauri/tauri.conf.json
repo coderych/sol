@@ -6,8 +6,8 @@
   "build": {
     "frontendDist": "../dist",
     "devUrl": "http://127.0.0.1:1420",
-    "beforeDevCommand": "vp dev",
-    "beforeBuildCommand": "vp run build-only"
+    "beforeDevCommand": "vp -C ../../plugins/developer-tools run build && vp -C ../../plugins/sdk-demo run build && vp dev",
+    "beforeBuildCommand": "vp -C ../../plugins/developer-tools run build && vp -C ../../plugins/sdk-demo run build && vp run build-only"
   },
   "app": {
     "macOSPrivateApi": true,
@@ -47,18 +47,35 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src ipc: http://ipc.localhost; font-src 'self' data:",
-      "devCsp": "default-src 'self'; img-src 'self' asset: http://asset.localhost data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-eval'; connect-src ipc: http://ipc.localhost ws://127.0.0.1:1420 http://127.0.0.1:1420; font-src 'self' data:",
+      "csp": "default-src 'self'; img-src 'self' sol-plugin: http://sol-plugin.localhost asset: http://asset.localhost data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src ipc: http://ipc.localhost; font-src 'self' data:",
+      "devCsp": "default-src 'self'; img-src 'self' sol-plugin: http://sol-plugin.localhost asset: http://asset.localhost data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-eval'; connect-src ipc: http://ipc.localhost ws://127.0.0.1:1420 http://127.0.0.1:1420; font-src 'self' data:",
       "assetProtocol": {
         "enable": true,
         "scope": ["$HOME/.sol/cache/**", "$HOME/.sol/assets/clipboard/**"]
       },
-      "capabilities": ["host"]
+      "capabilities": [
+        "host",
+        "plugin",
+        "plugin-shell",
+        "header-menu",
+        "screen-picker",
+        "image-pin",
+        "scroll-control",
+        "record-control"
+      ]
     }
   },
   "bundle": {
     "active": true,
     "targets": "all",
+    "resources": {
+      "../../../plugins/developer-tools/dist/": "plugins/developer-tools/dist/",
+      "../../../plugins/developer-tools/assets/": "plugins/developer-tools/assets/",
+      "../../../plugins/developer-tools/sol.plugin.json": "plugins/developer-tools/sol.plugin.json",
+      "../../../plugins/sdk-demo/dist/": "plugins/sdk-demo/dist/",
+      "../../../plugins/sdk-demo/assets/": "plugins/sdk-demo/assets/",
+      "../../../plugins/sdk-demo/sol.plugin.json": "plugins/sdk-demo/sol.plugin.json"
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -68,6 +85,28 @@
     ],
     "android": {
       "debugApplicationIdSuffix": ".debug"
+    },
+    "macOS": {
+      "infoPlist": "Info.plist",
+      "minimumSystemVersion": "12.0"
+    },
+    "linux": {
+      "deb": {
+        "depends": [
+          "libgstreamer1.0-0 (>= 1.20)",
+          "libgstreamer-plugins-base1.0-0 (>= 1.20)",
+          "libpulse0",
+          "gstreamer1.0-plugins-base",
+          "gstreamer1.0-plugins-good",
+          "gstreamer1.0-plugins-bad",
+          "gstreamer1.0-plugins-ugly",
+          "gstreamer1.0-libav",
+          "gstreamer1.0-pipewire",
+          "xdg-desktop-portal",
+          "tesseract-ocr (>= 5)",
+          "tesseract-ocr-eng"
+        ]
+      }
     }
   }
 }

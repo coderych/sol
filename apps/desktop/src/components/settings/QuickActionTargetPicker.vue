@@ -4,6 +4,8 @@ import {
   searchColumnar,
   normalizeQuery,
   compactQuery,
+  isPluginCommandId,
+  type PluginCommand,
   type AppEntry,
   type FileSearchHit,
   type QuickAction,
@@ -36,6 +38,15 @@ const resultsQuery = ref("");
 const searchPending = ref(false);
 const apps = shallowRef<AppEntry[]>([]);
 const files = shallowRef<FileSearchHit[]>([]);
+const plugins = shallowRef<PluginCommand[]>([]);
+const pluginsLoaded = ref(false);
+const unavailable = computed(
+  () =>
+    pluginsLoaded.value &&
+    props.action.kind === "command" &&
+    isPluginCommandId(props.action.commandId ?? "") &&
+    !plugins.value.some((command) => command.id === props.action.commandId),
+);
 const usage = ref<UsageRecord[]>([]);
 const filesLoading = ref(false);
 const loadError = ref<string | null>(null);
@@ -64,10 +75,15 @@ const selectedLabel = computed(() => {
 });
 const options = computed<ActionOption[]>(() => {
   const text = resultsQuery.value.trim();
-  const commandDescriptors = hostCommandDescriptors(t, language.value).map((command) => ({
-    ...command,
-    matches: command.matches?.filter((match) => match.type === "keyword"),
-  }));
+  const commandDescriptors = [...hostCommandDescriptors(t, language.value), ...plugins.value].map(
+    (command) => ({
+      ...command,
+      matches: [
+        { type: "keyword" as const, value: command.name, mode: "fuzzy" as const },
+        ...(command.matches?.filter((match) => match.type === "keyword") ?? []),
+      ],
+    }),
+  );
   const builtins: ActionOption[] = text
     ? []
     : BUILTINS.map((kind) => ({
@@ -127,7 +143,15 @@ const options = computed<ActionOption[]>(() => {
     );
   }
   const seen = new Set<string>();
-  return [...builtins, ...results]
+  const pluginOptions: ActionOption[] = text
+    ? []
+    : plugins.value.slice(0, 10).map((command) => ({
+        kind: "command",
+        target: command.id,
+        title: command.name,
+        subtitle: null,
+      }));
+  return [...builtins, ...results, ...pluginOptions]
     .filter((option) => {
       const key = `${option.kind}:${option.target ?? ""}`;
       if (seen.has(key)) {
@@ -205,6 +229,18 @@ async function loadApps(): Promise<void> {
   }
 }
 
+async function loadPlugins(): Promise<void> {
+  try {
+    const commands = await host.pluginsCommands();
+    if (!disposed) {
+      plugins.value = commands;
+      pluginsLoaded.value = true;
+    }
+  } catch (cause) {
+    if (!disposed) loadError.value = asHostError(cause).message;
+  }
+}
+
 function onKeydown(event: KeyboardEvent): void {
   if (event.isComposing || event.keyCode === 229) return;
   if (event.key === "Escape") {
@@ -277,6 +313,7 @@ onMounted(async () => {
   for (const [event, load] of [
     ["files:indexed", loadFiles],
     ["apps:indexed", loadApps],
+    ["plugins:changed", loadPlugins],
   ] as const) {
     const unlisten = await listenHost(event, () => void load());
     if (disposed) {
@@ -288,6 +325,7 @@ onMounted(async () => {
   await Promise.all([
     loadApps(),
     loadFiles(),
+    loadPlugins(),
     host
       .usageList(80)
       .then((records) => {
@@ -312,6 +350,9 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="relative w-full min-w-0">
+    <p v-if="unavailable" role="status" class="mb-1 text-xs text-muted-foreground">
+      {{ t("plugins.shortcutUnavailable") }}
+    </p>
     <Input
       ref="input"
       v-model="query"
@@ -339,12 +380,19 @@ onBeforeUnmount(() => {
       @mousedown.prevent
     >
       <ScrollArea type="auto" :style="{ height: `${optionsHeight}px` }">
-        <div :id="optionsId" class="p-2" role="listbox" data-slot="quick-action-options">
+        <div
+          :id="optionsId"
+          class="p-2"
+          role="listbox"
+          :aria-busy="searchPending"
+          data-slot="quick-action-options"
+        >
           <button
             v-for="(option, index) in options"
             :key="`${option.kind}:${option.target ?? ''}`"
             type="button"
             role="option"
+            :disabled="searchPending && query !== resultsQuery"
             :id="`${optionsId}-${index}`"
             :aria-selected="index === selectedIndex"
             :class="

@@ -13,6 +13,7 @@ fn menu_items(
     let mut items = vec![
         ("sol:show", label("显示 Sol", "Show Sol"), None),
         ("sol:settings", label("设置", "Settings"), None),
+        ("sol:plugins", label("插件管理", "Plugins"), None),
         ("sol:quick-center", label("快捷中心", "Quick Center"), None),
     ];
     if detached {
@@ -64,6 +65,45 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     );
     drop(settings);
     let menu = Menu::new(app)?;
+    for (id, title, stop) in crate::plugins::record::tray_entries(app) {
+        let english = state
+            .settings
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .value
+            .language
+            == "en-US";
+        menu.append(&MenuItem::with_id(
+            app,
+            format!("record:restore:{id}"),
+            format!(
+                "{} · {title}",
+                if english {
+                    "Restore recording"
+                } else {
+                    "恢复录制"
+                }
+            ),
+            true,
+            None::<&str>,
+        )?)?;
+        if stop {
+            menu.append(&MenuItem::with_id(
+                app,
+                format!("record:stop:{id}"),
+                format!(
+                    "{} · {title}",
+                    if english {
+                        "Stop and preview"
+                    } else {
+                        "停止并预览"
+                    }
+                ),
+                true,
+                None::<&str>,
+            )?)?;
+        }
+    }
     for (id, label, checked) in items {
         if id == "separator" {
             menu.append(&PredefinedMenuItem::separator(app)?)?;
@@ -110,6 +150,20 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, event| {
             let app = app.clone();
             let id = event.id().as_ref().to_string();
+            if let Some((action, id)) = id.strip_prefix("record:").and_then(|id| id.split_once(':'))
+            {
+                let stop = action == "stop";
+                let id = id.to_owned();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(error) = crate::plugins::record::tray_action(&app, &id, stop).await {
+                        log::warn!("托盘录制操作失败：{}", error.message);
+                    }
+                });
+                return;
+            }
+            if id.starts_with("plugin:") {
+                return;
+            }
             tauri::async_runtime::spawn_blocking(move || {
                 if let Err(error) = crate::actions::run(&app, &id, "", None, &[]) {
                     log::warn!("托盘动作失败：{error}");

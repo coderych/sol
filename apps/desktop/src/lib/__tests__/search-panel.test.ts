@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import { createApp, nextTick, type App } from "vue";
 import { DEFAULT_SETTINGS, type ClipboardSnapshot } from "@sol/core";
 import SearchPanel from "../../components/SearchPanel.vue";
+import { setLanguage } from "../../composables/use-i18n.js";
 
 const mocks = vi.hoisted(() => ({
   launch: vi.fn(),
@@ -13,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   candidates: vi.fn(),
   appRows: [] as any[],
   fileRows: [] as any[],
+  pluginRows: [] as any[],
   appRevision: -1,
   fileRevision: -1,
   files: vi.fn(),
@@ -56,6 +58,7 @@ vi.mock("@/lib/host", () => ({
     return () => mocks.listeners.delete(event);
   },
   host: {
+    pluginsCommands: async () => mocks.pluginRows,
     searchCandidates: mocks.candidates,
     appsList: async () => {
       const snapshot = await mocks.list();
@@ -122,6 +125,29 @@ async function input(value: string, settle = true): Promise<void> {
 }
 const results = () => root.querySelector<HTMLElement>("#sol-search-results");
 const firstRow = () => root.querySelector<HTMLElement>('[role="option"]');
+
+it("disabled pinned plugin commands collapse the panel and restore with their stable ID", async () => {
+  app.unmount();
+  const id = "com.example.tools:search:a";
+  mocks.pluginRows = [{ id, pluginId: "com.example.tools", name: "A 搜索", role: "text-search" }];
+  mocks.pins = [{ key: `command:${id}`, kind: "command", title: "A 搜索", target: id, args: "" }];
+  mocks.settings.value.value = { ...DEFAULT_SETTINGS, displayMode: "aggregate", showRecent: false };
+  app = createApp(SearchPanel, { active: true });
+  app.mount(root);
+  await vi.advanceTimersByTimeAsync(150);
+  expect(firstRow()?.textContent).toContain("A 搜索");
+  mocks.settings.value.value.commandPreferences = { [id]: { enabled: false } };
+  await vi.advanceTimersByTimeAsync(150);
+  expect(results()).toBeNull();
+  expect(mocks.pins).toHaveLength(1);
+  mocks.settings.value.value.commandPreferences = { [id]: { enabled: true } };
+  await vi.advanceTimersByTimeAsync(150);
+  expect(firstRow()?.textContent).toContain("A 搜索");
+  mocks.pluginRows = [];
+  mocks.listeners.get("plugins:changed")!({});
+  await vi.advanceTimersByTimeAsync(150);
+  expect(results()).toBeNull();
+});
 const callsFor = (needle: string) =>
   mocks.search.mock.calls.filter(
     (call) => (call[0] as { query?: string } | undefined)?.query === needle,
@@ -181,6 +207,7 @@ beforeEach(async () => {
   mocks.fileRevision = -1;
   mocks.appRows = [];
   mocks.fileRows = [];
+  mocks.pluginRows = [];
   mocks.candidates
     .mockReset()
     .mockImplementation(async () => ({ apps: mocks.appRows, files: mocks.fileRows }));
@@ -238,9 +265,46 @@ afterEach(() => {
   localStorage.removeItem("sol.pinned-results");
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  setLanguage("zh-CN");
 });
 
 describe("搜索快照与输入", () => {
+  it("语言切换重新计算当前查询的宿主指令名称", async () => {
+    await input("original input");
+    const copyRow = () =>
+      [...root.querySelectorAll<HTMLElement>('[role="option"]')].find(
+        (row) => row.title === "sol:copy-text",
+      );
+    expect(copyRow()?.textContent).toContain("复制文本");
+    setLanguage("en-US");
+    await vi.advanceTimersByTimeAsync(150);
+    expect(copyRow()?.textContent).toContain("Copy text");
+    expect(root.querySelector("input")!.value).toBe("original input");
+    setLanguage("zh-CN");
+    await vi.advanceTimersByTimeAsync(150);
+    expect(copyRow()?.textContent).toContain("复制文本");
+  });
+  it("执行期间重复点击和 Enter 只启动一次，结束后可以再次执行", async () => {
+    app.unmount();
+    app = createApp(SearchPanel, { active: true });
+    app.mount(root);
+    await vi.advanceTimersByTimeAsync(0);
+    await input("chrome");
+    let finish!: () => void;
+    mocks.launch.mockImplementationOnce(() => new Promise<void>((resolve) => (finish = resolve)));
+    firstRow()!.click();
+    firstRow()!.click();
+    root
+      .querySelector("input")!
+      .dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(mocks.launch).toHaveBeenCalledExactlyOnceWith("Chrome");
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+    await input("chrome");
+    firstRow()!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.launch).toHaveBeenCalledTimes(2);
+  });
   it.each(["list", "aggregate"])("%s 模式空格打开选中结果并清空查询", async (displayMode) => {
     app.unmount();
     mocks.settings.value.value.displayMode = displayMode;

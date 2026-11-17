@@ -16,6 +16,14 @@ export default defineConfig({
     options: { typeAware: true, typeCheck: true },
   },
   plugins: lazyPlugins(() => [vue(), tailwindcss()]),
+  run: {
+    tasks: {
+      "build-only": {
+        command: "vp build",
+        cache: false,
+      },
+    },
+  },
   resolve: {
     alias: [
       { find: "@", replacement: fileURLToPath(new URL("./src", import.meta.url)) },
@@ -36,6 +44,13 @@ export default defineConfig({
   build: {
     outDir: "dist",
     emptyOutDir: true,
+    rolldownOptions: {
+      input: {
+        main: fileURLToPath(new URL("./index.html", import.meta.url)),
+        capture: fileURLToPath(new URL("./capture.html", import.meta.url)),
+        "header-menu": fileURLToPath(new URL("./header-menu.html", import.meta.url)),
+      },
+    },
   },
   test: {
     include: ["src/**/__tests__/**/*.test.ts"],

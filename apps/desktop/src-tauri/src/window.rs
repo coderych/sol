@@ -36,7 +36,10 @@ fn transfer_settings<R: tauri::Runtime>(
     view: SettingsViewState,
 ) -> HostResult<()> {
     if !matches!(target, MAIN_LABEL | SETTINGS_LABEL)
-        || !matches!(view.section.as_str(), "general" | "shortcuts" | "about")
+        || !matches!(
+            view.section.as_str(),
+            "general" | "shortcuts" | "plugins" | "about"
+        )
     {
         return Err(HostError::new(WINDOW_FAILED, "设置迁移目标无效"));
     }
@@ -272,6 +275,7 @@ fn position_main<R: tauri::Runtime>(app: &AppHandle<R>, window: &tauri::Window<R
 }
 
 pub fn show_main<R: tauri::Runtime>(app: &AppHandle<R>) {
+    crate::clipboard::native::remember_target(app);
     let started = Instant::now();
     let Ok(window) = main_window(app) else {
         return;
@@ -422,6 +426,12 @@ pub(crate) fn schedule_blur_hide<R: tauri::Runtime>(app: &AppHandle<R>, label: &
 pub fn handle_window_event<R: tauri::Runtime>(window: &Window<R>, event: &WindowEvent) {
     let app = window.app_handle().clone();
     match event {
+        WindowEvent::ThemeChanged(theme) if window.label() == MAIN_LABEL => {
+            let theme = *theme;
+            tauri::async_runtime::spawn_blocking(move || {
+                crate::plugins::theme::refresh(&app, Some(theme));
+            });
+        }
         WindowEvent::Resized(_) => {
             // WebView 创建/销毁期间也会重入窗口事件，不能在回调里取 WebView 管理锁。
             // 使用实际客户区尺寸，避免旧 resize 事件把宿主裁窄或按旧比例缩放。
@@ -515,6 +525,7 @@ fn open_settings<R: tauri::Runtime>(app: &AppHandle<R>) -> HostResult<()> {
             .store(false, Ordering::SeqCst);
         created?
     };
+    crate::plugins::record::protect_window(&window)?;
     let was_detached = state.settings_detached.swap(true, Ordering::SeqCst);
     let _ = app.emit("settings:window-state", ());
     state.blur_suppressed.store(false, Ordering::SeqCst);

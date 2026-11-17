@@ -382,12 +382,16 @@ fn window_controls_keep_their_required_native_permissions() {
         serde_json::from_str(include_str!("../../capabilities/host.json")).unwrap();
     for label in [MAIN_LABEL, SETTINGS_LABEL] {
         assert!(
-            capability["windows"]
+            capability["webviews"]
                 .as_array()
                 .unwrap()
                 .contains(&serde_json::json!(label))
         );
     }
+    assert!(
+        capability.get("windows").is_none(),
+        "插件子 WebView 不继承宿主窗口权限"
+    );
     for permission in [
         "core:window:allow-start-dragging",
         "core:window:allow-is-maximized",

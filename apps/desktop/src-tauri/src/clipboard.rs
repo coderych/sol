@@ -4,13 +4,27 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[cfg(not(target_os = "linux"))]
+use clipboard_rs::Clipboard;
+use clipboard_rs::ContentFormat;
 use clipboard_rs::common::RustImage;
-use clipboard_rs::{Clipboard, ClipboardContext, ContentFormat};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::error::{HostError, HostResult};
 use crate::state::AppState;
+
+pub mod api;
+pub(crate) mod context;
+pub mod history;
+pub mod native;
+#[cfg(target_os = "linux")]
+pub(crate) mod sequence;
+#[cfg(target_os = "linux")]
+pub(crate) mod wayland;
+#[cfg(all(test, not(target_os = "linux")))]
+#[path = "clipboard/wayland/formats.rs"]
+mod wayland_formats;
 
 #[derive(Debug, Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -24,12 +38,17 @@ pub struct ClipboardSnapshot {
     pub html: Option<String>,
     pub rtf: Option<String>,
     pub image_path: Option<String>,
+    pub image_token: Option<String>,
     pub image_thumb_path: Option<String>,
     pub image_width: Option<u32>,
     pub image_height: Option<u32>,
     pub files: Vec<String>,
     pub file_tokens: Vec<String>,
     pub file_kinds: Vec<String>,
+    #[serde(skip)]
+    pub original_files: Vec<String>,
+    #[serde(skip)]
+    pub native_image: bool,
 }
 
 fn now_millis() -> u64 {
@@ -125,78 +144,69 @@ fn copied_image(files: &[String]) -> Option<clipboard_rs::RustImageData> {
     clipboard_rs::RustImageData::from_path(&files[0]).ok()
 }
 
+fn read_format<T>(
+    context: &context::Context,
+    format: ContentFormat,
+    read: impl FnOnce() -> clipboard_rs::common::Result<T>,
+) -> HostResult<Option<T>> {
+    context
+        .has(format)
+        .then(read)
+        .transpose()
+        .map_err(history::io)
+}
+
 fn read_snapshot(
     app: &AppHandle,
     sequence: u64,
     revision: u64,
     baseline: bool,
-) -> ClipboardSnapshot {
-    let context = match ClipboardContext::new() {
-        Ok(context) => context,
-        Err(error) => {
-            log::warn!("剪贴板不可用：{error}");
-            return ClipboardSnapshot {
-                sequence,
-                revision,
-                captured_at: 0,
-                baseline,
-                ..Default::default()
-            };
-        }
-    };
+) -> HostResult<ClipboardSnapshot> {
+    let context = context::get().map_err(history::io)?;
 
     // 先查询格式，避免读取不存在的格式触发 Windows 剪贴板重试等待。
-    let text = context
-        .has(ContentFormat::Text)
-        .then(|| context.get_text().ok())
-        .flatten()
+    let text = read_format(&context, ContentFormat::Text, || context.get_text())?
+        .map(|value| value.trim_end_matches('\0').to_owned())
         .filter(|value| !value.is_empty());
-    let html = context
-        .has(ContentFormat::Html)
-        .then(|| context.get_html().ok())
-        .flatten()
+    let html = read_format(&context, ContentFormat::Html, || context.get_html())?
+        .map(|value| value.trim_end_matches('\0').to_owned())
         .filter(|value| !value.is_empty());
-    let rtf = context
-        .has(ContentFormat::Rtf)
-        .then(|| context.get_rich_text().ok())
-        .flatten()
+    let rtf = read_format(&context, ContentFormat::Rtf, || context.get_rich_text())?
+        .map(|value| value.trim_end_matches('\0').to_owned())
         .filter(|value| !value.is_empty());
-    let mut files: Vec<String> = if context.has(ContentFormat::Files) {
-        context.get_files().unwrap_or_default()
-    } else {
-        Vec::new()
+    let mut files: Vec<String> =
+        read_format(&context, ContentFormat::Files, || context.get_files())?
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|path| !path.trim().is_empty())
+            .collect();
+    let png = read_format(&context, ContentFormat::Other("PNG".into()), || {
+        context.get_buffer("PNG")
+    })?;
+    let mut native = png
+        .as_deref()
+        .and_then(|bytes| clipboard_rs::RustImageData::from_bytes(bytes).ok());
+    if native.is_none() {
+        native = read_format(&context, ContentFormat::Image, || context.get_image())?
+            .filter(|image| !image.is_empty());
     }
-    .into_iter()
-    .filter(|path| !path.trim().is_empty())
-    .collect();
-    let png = if files.is_empty() && context.has(ContentFormat::Other("PNG".into())) {
-        context.get_buffer("PNG").ok()
-    } else {
-        None
-    };
-    let image = if files.is_empty() {
-        png.as_deref()
-            .and_then(|bytes| clipboard_rs::RustImageData::from_bytes(bytes).ok())
-            .or_else(|| {
-                context
-                    .has(ContentFormat::Image)
-                    .then(|| context.get_image().ok())
-                    .flatten()
-                    .filter(|image| !image.is_empty())
-            })
-    } else {
-        copied_image(&files)
-    };
+    let native_image = native.is_some();
+    let image = native.or_else(|| copied_image(&files));
     let (image_path, image_thumb_path, image_width, image_height) = image
         .map(|image| {
             write_image(
                 revision,
                 image,
-                files.first().map(Path::new),
+                if native_image {
+                    None
+                } else {
+                    files.first().map(Path::new)
+                },
                 png.as_deref(),
             )
         })
         .unwrap_or((None, None, None, None));
+    let original_files = files.clone();
     if image_path.is_some() {
         files.clear();
     }
@@ -209,7 +219,7 @@ fn read_snapshot(
             .collect()
     };
 
-    ClipboardSnapshot {
+    Ok(ClipboardSnapshot {
         sequence,
         revision,
         captured_at: now_millis(),
@@ -217,6 +227,9 @@ fn read_snapshot(
         text,
         html,
         rtf,
+        image_token: image_path
+            .as_ref()
+            .map(|path| app.state::<AppState>().grants.grant(Path::new(path))),
         image_path,
         image_thumb_path,
         image_width,
@@ -234,7 +247,9 @@ fn read_snapshot(
             .collect(),
         files,
         file_tokens,
-    }
+        original_files,
+        native_image,
+    })
 }
 
 pub fn capture_initial() -> ClipboardSnapshot {
@@ -242,6 +257,7 @@ pub fn capture_initial() -> ClipboardSnapshot {
         cleanup_dir(&dir);
     }
     ClipboardSnapshot {
+        #[cfg(not(target_os = "linux"))]
         sequence: current_sequence(),
         captured_at: now_millis(),
         baseline: true,
@@ -256,8 +272,12 @@ fn capture_current(app: &AppHandle, baseline: bool) -> ClipboardSnapshot {
         .clipboard_capture
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    loop {
+    for _ in 0..3 {
         let sequence = current_sequence();
+        #[cfg(target_os = "linux")]
+        if sequence == 0 {
+            break;
+        }
         let previous = state
             .clipboard
             .lock()
@@ -274,10 +294,18 @@ fn capture_current(app: &AppHandle, baseline: bool) -> ClipboardSnapshot {
             };
         }
         let started = std::time::Instant::now();
-        let next = read_snapshot(app, sequence, previous.revision + 1, baseline);
-        if next.captured_at == 0 {
-            return next;
-        }
+        // 已声明格式读取失败时不发布空项或部分项，也不推进监听序号；释放占用后重试。
+        let next = match read_snapshot(app, sequence, previous.revision + 1, baseline) {
+            Ok(next) => next,
+            Err(_) => {
+                return ClipboardSnapshot {
+                    sequence,
+                    baseline,
+                    captured_at: 0,
+                    ..Default::default()
+                };
+            }
+        };
         if current_sequence() != sequence {
             for path in [&next.image_path, &next.image_thumb_path]
                 .into_iter()
@@ -286,6 +314,9 @@ fn capture_current(app: &AppHandle, baseline: bool) -> ClipboardSnapshot {
                 let _ = std::fs::remove_file(path);
             }
             for token in &next.file_tokens {
+                state.grants.revoke(token);
+            }
+            if let Some(token) = &next.image_token {
                 state.grants.revoke(token);
             }
             continue;
@@ -300,6 +331,11 @@ fn capture_current(app: &AppHandle, baseline: bool) -> ClipboardSnapshot {
         );
         return next;
     }
+    ClipboardSnapshot {
+        baseline,
+        captured_at: 0,
+        ..Default::default()
+    }
 }
 
 fn empty(snapshot: &ClipboardSnapshot) -> bool {
@@ -312,11 +348,47 @@ fn empty(snapshot: &ClipboardSnapshot) -> bool {
 
 /// 监听线程独立于设置页，应用存活期间持续记录最近一次有效剪贴板内容。
 pub fn start_monitor(app: AppHandle, baseline_sequence: u64) {
+    let (sender, receiver) = std::sync::mpsc::sync_channel(16);
+    let worker_app = app.clone();
+    thread::spawn(move || {
+        for job in receiver {
+            history::finish(&worker_app, job, false);
+        }
+    });
     thread::spawn(move || {
         let mut last_sequence = baseline_sequence;
+        let mut maintained = std::time::Instant::now();
+        let mut delay = if cfg!(target_os = "linux") {
+            Duration::ZERO
+        } else {
+            Duration::from_millis(400)
+        };
         loop {
-            thread::sleep(Duration::from_millis(400));
+            thread::sleep(delay);
+            delay = Duration::from_millis(400);
+            if maintained.elapsed() >= Duration::from_secs(60) {
+                if let Err(error) = history::maintain(&app) {
+                    log::warn!("剪贴板历史清理失败：{error}");
+                }
+                maintained = std::time::Instant::now();
+            }
             let current = crate::platform::clipboard_sequence();
+            #[cfg(target_os = "linux")]
+            if last_sequence == 0 {
+                // 初次协议往返在后台立即开始；不可用时仍定期维护历史，不录入旧内容。
+                if current != 0 {
+                    last_sequence = current;
+                    let state = app.state::<AppState>();
+                    let mut snapshot = state
+                        .clipboard
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    if snapshot.baseline && snapshot.sequence == 0 {
+                        snapshot.sequence = last_sequence;
+                    }
+                }
+                continue;
+            }
             if current == last_sequence {
                 continue;
             }
@@ -325,6 +397,22 @@ pub fn start_monitor(app: AppHandle, baseline_sequence: u64) {
                 continue;
             }
             last_sequence = next.sequence;
+            match history::record(&app, &next) {
+                Ok(Some(job)) => {
+                    if let Err(
+                        std::sync::mpsc::TrySendError::Full(job)
+                        | std::sync::mpsc::TrySendError::Disconnected(job),
+                    ) = sender.try_send(job)
+                    {
+                        history::finish(&app, job, true);
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => log::warn!("剪贴板历史采集失败：{error}"),
+            }
+            if let Err(error) = history::maintain(&app) {
+                log::warn!("剪贴板历史清理失败：{error}");
+            }
             if empty(&next) {
                 let _ = app.emit("clipboard:cleared", next.revision);
             } else {
@@ -348,23 +436,48 @@ pub fn clipboard_latest(state: State<'_, AppState>) -> ClipboardSnapshot {
 }
 
 #[tauri::command]
-pub fn clipboard_write_text(text: String) -> HostResult<()> {
+pub async fn clipboard_write_text(app: AppHandle, text: String) -> HostResult<()> {
     if text.is_empty() {
         return Ok(());
     }
-    let context = ClipboardContext::new()
-        .map_err(|error| HostError::with_detail("clipboard_failed", "剪贴板不可用", error))?;
-    context
-        .set_text(text)
-        .map_err(|error| HostError::with_detail("clipboard_failed", "无法写入剪贴板", error))
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let _capture = state
+            .clipboard_capture
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let context = context::get()
+            .map_err(|error| HostError::with_detail("clipboard_failed", "剪贴板不可用", error))?;
+        context
+            .set_text(text)
+            .map_err(|error| HostError::with_detail("clipboard_failed", "无法写入剪贴板", error))?;
+        state
+            .clipboard_history
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .suppressed_sequence = Some(current_sequence());
+        Ok(())
+    })
+    .await
+    .map_err(|error| HostError::with_detail("clipboard_failed", "无法写入剪贴板", error))?
 }
 
 /// 手动粘贴在后台读取，复用当前剪贴板版本已完成的采集。
 #[tauri::command]
 pub async fn clipboard_read(app: AppHandle) -> HostResult<ClipboardSnapshot> {
-    tauri::async_runtime::spawn_blocking(move || capture_current(&app, false))
-        .await
-        .map_err(|error| HostError::with_detail("clipboard_failed", "无法读取剪贴板", error))
+    tauri::async_runtime::spawn_blocking(move || {
+        let snapshot = capture_current(&app, false);
+        if snapshot.captured_at == 0 {
+            Err(HostError::new(
+                "clipboard_failed",
+                "剪贴板暂时不可用，请稍后重试",
+            ))
+        } else {
+            Ok(snapshot)
+        }
+    })
+    .await
+    .map_err(|error| HostError::with_detail("clipboard_failed", "无法读取剪贴板", error))?
 }
 
 /// 释放页面不再持有的临时图片；只允许删除剪贴板资产目录内的文件。
@@ -380,6 +493,15 @@ pub fn release_cached_asset(state: State<'_, AppState>, path: String) -> HostRes
         return Ok(());
     }
     drop(current);
+    if state
+        .clipboard_history
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .pending_images
+        .contains(&path)
+    {
+        return Ok(());
+    }
     let Some(dir) = clipboard_dir() else {
         return Ok(());
     };
@@ -395,6 +517,7 @@ pub fn release_cached_asset(state: State<'_, AppState>, path: String) -> HostRes
         ));
     }
     let _ = std::fs::remove_file(canonical);
+    state.grants.revoke_path(target);
     Ok(())
 }
 

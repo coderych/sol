@@ -1,6 +1,8 @@
 import { matchesTranslations } from "../composables/use-i18n.js";
 
 const generalGroups = {
+  backup: ["backup"],
+  clipboardHistory: ["clipboardHistory"],
   appearance: ["appearance", "theme", "language", "animations", "displayMode"],
   behavior: [
     "behavior",
@@ -18,6 +20,9 @@ const generalGroups = {
     "spaceToOpen",
     "clearSearchIdle",
     "returnToSearch",
+    "pluginSessionIdle",
+    "returnAfterExecute",
+    "pluginEscape",
     "placeholder",
   ],
   window: ["window", "position", "blur", "alwaysOnTop", "logLevel"],
@@ -36,7 +41,7 @@ export function matchesGeneralGroup(
 }
 
 export function matchesSettingsSection(
-  section: "general" | "shortcuts" | "about",
+  section: "general" | "shortcuts" | "plugins" | "about",
   query: string,
 ): boolean {
   if (section === "general") {

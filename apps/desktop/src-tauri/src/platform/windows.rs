@@ -398,8 +398,8 @@ fn package_icon(target: &str, size: u32, dark: bool) -> Option<image::RgbaImage>
     None
 }
 
-/// AppsFolder 是 Shell 虚拟目标，不能交给普通文件图标提取器。
-pub fn store_icon_png(target: &str, size: u32, dark: bool) -> HostResult<Vec<u8>> {
+/// 文件、快捷方式与 AppsFolder 共用 Shell 图像工厂；以实际位图尺寸和 alpha 编码。
+pub fn icon_png(target: &str, size: u32, dark: bool) -> HostResult<Vec<u8>> {
     if let Some(image) = package_icon(target, size, dark) {
         let mut output = std::io::Cursor::new(Vec::new());
         image
@@ -412,11 +412,17 @@ pub fn store_icon_png(target: &str, size: u32, dark: bool) -> HostResult<Vec<u8>
     use windows::Win32::UI::Shell::{
         IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY,
     };
+    // Shell 的解析名不接受文件 I/O 使用的扩展长度前缀；验证后的路径仅转换表示。
+    let target = if let Some(path) = target.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{path}")
+    } else {
+        target.strip_prefix(r"\\?\").unwrap_or(target).to_string()
+    };
     let target: Vec<u16> = target.encode_utf16().chain(Some(0)).collect();
     let (width, height, mut pixels) = with_com(|| unsafe {
         let factory: IShellItemImageFactory =
             SHCreateItemFromParsingName(windows::core::PCWSTR(target.as_ptr()), None)?;
-        let size = size.clamp(16, 128) as i32;
+        let size = size.clamp(16, 1024) as i32;
         let bitmap = factory.GetImage(SIZE { cx: size, cy: size }, SIIGBF_ICONONLY)?;
         let result = (|| {
             let mut info = BITMAP::default();
@@ -456,7 +462,7 @@ pub fn store_icon_png(target: &str, size: u32, dark: bool) -> HostResult<Vec<u8>
         let _ = DeleteObject(bitmap.into());
         result
     })
-    .map_err(|error| HostError::with_detail("icon_failed", "无法提取商店应用图标", error))?;
+    .map_err(|error| HostError::with_detail("icon_failed", "无法提取系统实体图标", error))?;
     // Shell 的位图是预乘 BGRA；PNG 使用直通 RGBA。
     let opaque = pixels.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 0);
     for pixel in pixels.as_chunks_mut::<4>().0 {
@@ -470,11 +476,11 @@ pub fn store_icon_png(target: &str, size: u32, dark: bool) -> HostResult<Vec<u8>
         }
     }
     let image = image::RgbaImage::from_raw(width, height, pixels)
-        .ok_or_else(|| HostError::new("icon_failed", "商店应用图标像素无效"))?;
+        .ok_or_else(|| HostError::new("icon_failed", "系统实体图标像素无效"))?;
     let mut output = std::io::Cursor::new(Vec::new());
     image
         .write_to(&mut output, image::ImageFormat::Png)
-        .map_err(|error| HostError::with_detail("icon_failed", "无法编码商店应用图标", error))?;
+        .map_err(|error| HostError::with_detail("icon_failed", "无法编码系统实体图标", error))?;
     Ok(output.into_inner())
 }
 
@@ -605,9 +611,12 @@ mod tests {
             assert_eq!(entry.target, target.to_string_lossy());
             assert_eq!(entry.args, format!("--{name}"));
             assert_eq!(entry.icon_target.as_deref(), shortcut.to_str());
-            let icon = file_icon_provider::get_file_icon(&shortcut, 96).unwrap();
-            let center = ((icon.height / 2 * icon.width + icon.width / 2) * 4) as usize;
-            assert_eq!(&icon.pixels[center..center + 4], &color);
+            let bytes = icon_png(shortcut.to_str().unwrap(), 96, false).unwrap();
+            let image = image::load_from_memory(&bytes).unwrap().into_rgba8();
+            assert_eq!(
+                image.get_pixel(image.width() / 2, image.height() / 2).0,
+                color
+            );
         }
         assert!(root.is_absolute() && root.parent() == Some(temp.as_path()));
         std::fs::remove_dir_all(root).unwrap();
