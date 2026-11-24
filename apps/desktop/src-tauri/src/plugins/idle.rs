@@ -31,6 +31,36 @@ fn ordinary(session: &Session) -> bool {
         && session.context.get("imagePin").is_none()
 }
 
+/// 只有 script 会话需要等待 terminal 提交；UI 会话的空闲只受对话框阻塞影响。
+fn waiting_on_script(has_webview: bool, terminal: Option<&Value>) -> bool {
+    !has_webview && terminal.is_none()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IdlePolicy {
+    Never,
+    Immediate,
+    Minutes(i64),
+}
+
+fn minutes_policy(minutes: i64) -> IdlePolicy {
+    if minutes <= 0 {
+        IdlePolicy::Never
+    } else {
+        IdlePolicy::Minutes(minutes)
+    }
+}
+
+fn idle_policy(preference: &Value, global: i64) -> IdlePolicy {
+    match preference.as_str() {
+        Some("immediate") => IdlePolicy::Immediate,
+        Some(_) => minutes_policy(global),
+        None => preference
+            .as_i64()
+            .map_or_else(|| minutes_policy(global), minutes_policy),
+    }
+}
+
 pub fn start(app: &AppHandle) {
     let notify = std::sync::Arc::new(tokio::sync::Notify::new());
     for event in ["window:hidden", "settings:changed"] {
@@ -57,9 +87,6 @@ async fn collect(app: &AppHandle) {
         .unwrap_or_else(|e| e.into_inner())
         .value
         .clone();
-    let background = app.get_window("main").is_some_and(|window| {
-        !window.is_visible().unwrap_or(true) || window.is_minimized().unwrap_or(false)
-    });
     let entries: Vec<_> = state
         .plugins
         .sessions
@@ -79,13 +106,14 @@ async fn collect(app: &AppHandle) {
             .get(&session.plugin_id)
             .cloned()
             .unwrap_or_default();
-        let minutes = preference
-            .session_idle_minutes
-            .as_i64()
-            .unwrap_or(settings.plugin_session_idle_minutes);
+        let policy = idle_policy(
+            &preference.session_idle_minutes,
+            settings.plugin_session_idle_minutes,
+        );
         // 原生窗口查询不持有设置或会话锁，避免阻塞消息泵。
+        // 最小化仍视为用户保留的窗口，不计入空闲。
         let window_visible = app.get_window(&session.window).is_none_or(|window| {
-            window.is_visible().unwrap_or(true) && !window.is_minimized().unwrap_or(false)
+            window.is_visible().unwrap_or(true) || window.is_minimized().unwrap_or(false)
         });
         let visible = session.visible && window_visible;
         let dialog_open = state
@@ -129,10 +157,16 @@ async fn collect(app: &AppHandle) {
             }
             let changed = current.idle.visible != Some(visible);
             current.idle.visible = Some(visible);
-            let busy = blocked || current.terminal.is_none();
-            if (background && preference.terminate_on_background && !visible && !blocked)
-                || current.idle.expired(Instant::now(), visible, busy, minutes)
-            {
+            let busy =
+                blocked || waiting_on_script(current.webview.is_some(), current.terminal.as_ref());
+            let expire = match policy {
+                IdlePolicy::Never => false,
+                IdlePolicy::Immediate => !visible && !busy,
+                IdlePolicy::Minutes(minutes) => {
+                    current.idle.expired(Instant::now(), visible, busy, minutes)
+                }
+            };
+            if expire {
                 current.idle.disposing = true;
                 expired.push(current.clone());
             }
@@ -169,6 +203,31 @@ mod tests {
         assert!(!idle.expired(now + Duration::from_secs(122), false, false, 1));
         assert!(!idle.expired(now + Duration::from_secs(181), false, false, 1));
         assert!(idle.expired(now + Duration::from_secs(182), false, false, 1));
+    }
+
+    #[test]
+    fn idle_policy_handles_inherit_immediate_never_and_minutes() {
+        assert!(matches!(
+            idle_policy(&json!("inherit"), 10),
+            IdlePolicy::Minutes(10)
+        ));
+        assert!(matches!(
+            idle_policy(&json!("inherit"), 0),
+            IdlePolicy::Never
+        ));
+        assert!(matches!(
+            idle_policy(&json!("immediate"), 10),
+            IdlePolicy::Immediate
+        ));
+        assert!(matches!(idle_policy(&json!(0), 10), IdlePolicy::Never));
+        assert!(matches!(idle_policy(&json!(5), 10), IdlePolicy::Minutes(5)));
+    }
+
+    #[test]
+    fn ui_sessions_are_not_busy_while_scripts_wait_for_completion() {
+        assert!(!waiting_on_script(true, None));
+        assert!(waiting_on_script(false, None));
+        assert!(!waiting_on_script(false, Some(&json!({}))));
     }
 
     #[test]

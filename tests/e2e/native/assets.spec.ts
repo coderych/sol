@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import { test, expect, invoke } from "../support/native-host";
+import { pluginManifest } from "../support/plugin-manifest";
 
 const icon = fileURLToPath(
   new URL("../../../apps/desktop/src-tauri/icons/Square30x30Logo.png", import.meta.url),
@@ -292,27 +293,21 @@ test("QuickJS 通过长度帧往返二进制，进程结束后清理资产", asy
   const bytes = Array.from(await readFile(icon));
   await writeFile(
     join(root, "sol.plugin.json"),
-    JSON.stringify({
-      schemaVersion: 1,
-      apiVersion: 1,
-      id: "com.example.asset-script",
-      name: "资产脚本",
-      version: "0.1.0",
-      icon: "assets/icon.png",
-      settingsSchema: { type: "object", properties: {}, additionalProperties: false },
-      settingsVersion: 1,
-      settingsDefaults: {},
-      permissions: [],
-      commands: [
-        {
-          code: "roundtrip",
-          name: "资产往返",
-          type: "script",
-          runtime: "dist/actions.js",
-          handler: "roundtrip",
-        },
-      ],
-    }),
+    JSON.stringify(
+      pluginManifest({
+        id: "com.example.asset-script",
+        name: "资产脚本",
+        commands: [
+          {
+            code: "roundtrip",
+            name: "资产往返",
+            type: "script",
+            runtime: "dist/actions.js",
+            handler: "roundtrip",
+          },
+        ],
+      }),
+    ),
   );
   await writeFile(
     join(root, "dist/actions.js"),
@@ -330,7 +325,7 @@ transport.subscribe((event) => {
     transport.send({ type: 'complete', invocationId: ctx.invocationId, result: { data: { bytes: read.result.length, assetId: uploaded.result.assetId } } });
   } catch (error) { transport.send({ type: 'error', invocationId: ctx.invocationId, error: { code: 'PROVIDER_ERROR', message: String(error) } }); }
 });
-transport.invoke({ requestId: 'ready', method: 'commands.ready', params: { apiVersion: 1, handlers: ['roundtrip'] } });
+transport.invoke({ requestId: 'ready', method: 'commands.ready', params: { handlers: ['roundtrip'] } });
 `,
   );
   const draft = await invoke<{ token: string }>(page, "plugins_prepare", { path: root });

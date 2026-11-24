@@ -27,21 +27,32 @@ pub struct Info {
     pub height: Option<u32>,
 }
 
+const SESSION_ASSET_LIMIT: usize = 256;
+pub(super) const SESSION_HISTORY_LIMIT: usize = 4096;
+
 struct Access {
     plugin: String,
     holds: u32,
     input: bool,
+    history: bool,
+}
+struct UrlLease {
+    session: String,
+    asset: String,
+    history: bool,
 }
 #[derive(Default)]
 pub struct Grants {
     access: HashMap<(String, String), Access>,
-    urls: HashMap<String, (String, String)>,
+    urls: HashMap<String, UrlLease>,
 }
 impl Grants {
     pub(super) fn held_ids(&self, plugin: &str, session: &str) -> Vec<String> {
         self.access
             .iter()
-            .filter(|((owner, _), access)| owner == session && access.plugin == plugin)
+            .filter(|((owner, _), access)| {
+                owner == session && access.plugin == plugin && !access.history
+            })
             .map(|((_, id), _)| id.clone())
             .collect()
     }
@@ -52,16 +63,41 @@ impl Grants {
             self.grant(plugin, session, asset)
         }
     }
+    /// 宿主列表观察到的资产与插件主动持有的资产分开计量。
+    pub fn observe_history(&mut self, plugin: &str, session: &str, asset: &str) -> HostResult<()> {
+        if self.access.contains_key(&(session.into(), asset.into())) {
+            return self.check(plugin, session, asset);
+        }
+        if self
+            .access
+            .iter()
+            .filter(|((owner, _), access)| owner == session && access.history)
+            .count()
+            >= SESSION_HISTORY_LIMIT
+        {
+            return Err(HostError::new("QUOTA_EXCEEDED", "会话历史资产超过 4096 项"));
+        }
+        self.access.insert(
+            (session.into(), asset.into()),
+            Access {
+                plugin: plugin.into(),
+                holds: 1,
+                input: false,
+                history: true,
+            },
+        );
+        Ok(())
+    }
     pub fn grant(&mut self, plugin: &str, session: &str, asset: &str) -> HostResult<()> {
         if self.access.contains_key(&(session.into(), asset.into())) {
             return self.retain(plugin, session, asset);
         }
         if self
             .access
-            .keys()
-            .filter(|(owner, _)| owner == session)
+            .iter()
+            .filter(|((owner, _), access)| owner == session && !access.history)
             .count()
-            >= 256
+            >= SESSION_ASSET_LIMIT
         {
             return Err(HostError::new("QUOTA_EXCEEDED", "会话资产超过 256 项"));
         }
@@ -71,6 +107,7 @@ impl Grants {
                 plugin: plugin.into(),
                 holds: 1,
                 input: false,
+                history: false,
             },
         );
         Ok(())
@@ -141,37 +178,51 @@ impl Grants {
             .access
             .get(&key)
             .is_some_and(|access| access.holds == 0 && !access.input)
-            && !self.urls.values().any(|value| value == &key)
+            && !self
+                .urls
+                .values()
+                .any(|lease| lease.session == session && lease.asset == asset)
         {
             self.access.remove(&key);
         }
     }
     pub fn url(&mut self, plugin: &str, session: &str, asset: &str) -> HostResult<String> {
         self.check(plugin, session, asset)?;
-        if self
+        let history = self.access[&(session.into(), asset.into())].history;
+        let used = self
             .urls
             .values()
-            .filter(|(owner, _)| owner == session)
-            .count()
-            >= 256
-        {
-            return Err(HostError::new("QUOTA_EXCEEDED", "会话媒体 URL 超过 256 项"));
+            .filter(|lease| lease.session == session && lease.history == history)
+            .count();
+        let (limit, message) = if history {
+            (SESSION_HISTORY_LIMIT, "会话历史媒体 URL 超过 4096 项")
+        } else {
+            (SESSION_ASSET_LIMIT, "会话媒体 URL 超过 256 项")
+        };
+        if used >= limit {
+            return Err(HostError::new("QUOTA_EXCEEDED", message));
         }
         let token = super::id("asset-url");
-        self.urls
-            .insert(token.clone(), (session.into(), asset.into()));
+        self.urls.insert(
+            token.clone(),
+            UrlLease {
+                session: session.into(),
+                asset: asset.into(),
+                history,
+            },
+        );
         Ok(token)
     }
     pub fn resolve_url(&self, plugin: &str, session: &str, token: &str) -> HostResult<String> {
-        let (owner, asset) = self
+        let lease = self
             .urls
             .get(token)
-            .filter(|(owner, _)| owner == session)
+            .filter(|lease| lease.session == session)
             .ok_or_else(|| {
                 HostError::new("PERMISSION_DENIED", "媒体 URL 已失效或不属于当前会话")
             })?;
-        self.check(plugin, owner, asset)?;
-        Ok(asset.clone())
+        self.check(plugin, session, &lease.asset)?;
+        Ok(lease.asset.clone())
     }
     pub fn release_url(&mut self, plugin: &str, session: &str, token: &str) -> HostResult<String> {
         let asset = self.resolve_url(plugin, session, token)?;
@@ -187,7 +238,7 @@ impl Grants {
             .map(|(_, asset)| asset.clone())
             .collect();
         self.access.retain(|(owner, _), _| owner != session);
-        self.urls.retain(|_, (owner, _)| owner != session);
+        self.urls.retain(|_, lease| lease.session != session);
         ids
     }
     fn held(&self, asset: &str) -> bool {
@@ -611,6 +662,25 @@ pub fn image_dimensions(bytes: &[u8], mime: &str) -> HostResult<(u32, u32)> {
     Ok((image.width(), image.height()))
 }
 
+/// 未指定导出格式时按真实字节修正扩展名，兼容旧记录中错误的 MIME 元数据。
+pub(crate) fn detected_export_name(name: &str, bytes: &[u8]) -> String {
+    let Ok(format) = image::guess_format(bytes) else {
+        return name.to_owned();
+    };
+    let extension = match format {
+        image::ImageFormat::Png => "png",
+        image::ImageFormat::Jpeg => "jpg",
+        image::ImageFormat::Gif => "gif",
+        image::ImageFormat::WebP => "webp",
+        image::ImageFormat::Bmp => "bmp",
+        _ => return name.to_owned(),
+    };
+    std::path::Path::new(name)
+        .with_extension(extension)
+        .to_string_lossy()
+        .into_owned()
+}
+
 #[tauri::command]
 pub async fn plugin_binary(
     app: AppHandle,
@@ -906,6 +976,7 @@ pub async fn execute(
             if !params["options"]["format"].is_null() && format.is_none() {
                 return Err(HostError::new("INVALID_ARGUMENT", "导出格式无效"));
             }
+            let detect_extension = format.is_none();
             let job = super::images::job()?;
             let bytes = tauri::async_runtime::spawn_blocking(move || {
                 let _job = job;
@@ -913,6 +984,11 @@ pub async fn execute(
             })
             .await
             .map_err(|_| HostError::new("IO_ERROR", "图像转换失败"))??;
+            let name = if detect_extension {
+                detected_export_name(name, &bytes)
+            } else {
+                name.to_owned()
+            };
             bridge::ensure_active(app, &session.id, request)?;
             let owner = app
                 .get_window(&session.window)
@@ -922,7 +998,7 @@ pub async fn execute(
             app.dialog()
                 .file()
                 .set_parent(&owner)
-                .set_file_name(name)
+                .set_file_name(&name)
                 .save_file(move |path| {
                     let _ = sender.send(path);
                 });
@@ -940,5 +1016,35 @@ pub async fn execute(
             Ok(json!({"saved":true,"displayPath":path.to_string_lossy()}))
         }
         _ => Err(HostError::new("UNSUPPORTED_PLATFORM", "尚未提供该资产操作")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::detected_export_name;
+
+    #[test]
+    fn export_names_follow_detected_image_format() {
+        let image = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            2,
+            2,
+            image::Rgba([1, 2, 3, 255]),
+        ));
+        let mut png = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        assert_eq!(
+            detected_export_name("剪贴板图片.png", png.get_ref()),
+            "剪贴板图片.png"
+        );
+        let mut jpeg = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
+        assert_eq!(
+            detected_export_name("剪贴板图片.png", jpeg.get_ref()),
+            "剪贴板图片.jpg"
+        );
+        assert_eq!(
+            detected_export_name("其他.bin", b"not an image"),
+            "其他.bin"
+        );
     }
 }

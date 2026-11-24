@@ -38,8 +38,8 @@ const flush = async () => {
   await new Promise((resolve) => setTimeout(resolve, 0));
   await nextTick();
 };
-async function mount(): Promise<void> {
-  app = createApp(PluginMarketSources);
+async function mount(props: Record<string, unknown> = {}): Promise<void> {
+  app = createApp(PluginMarketSources, props);
   app.mount(root);
   await flush();
 }
@@ -128,6 +128,25 @@ describe("市场来源即时保存", () => {
       "旧请求",
     );
   });
+  it("Git 来源保存仓库内路径", async () => {
+    store.snapshot.value = {
+      revision: 0,
+      value: {
+        ...structuredClone(DEFAULT_SETTINGS),
+        pluginSources: [
+          { ...structuredClone(source), kind: "git", url: "https://example.com/repo.git" },
+        ],
+      },
+    };
+    await mount();
+    await input("仓库内路径（可选）", "plugins/market");
+    expect(store.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pluginSources: [expect.objectContaining({ path: "plugins/market" })],
+      }),
+      0,
+    );
+  });
   it("移除来源即时保存，不调用卸载", async () => {
     await mount();
     const button = root.querySelector<HTMLButtonElement>('button[aria-label="移除来源"]')!;
@@ -135,5 +154,17 @@ describe("市场来源即时保存", () => {
     await flush();
     expect(store.snapshot.value.value.pluginSources).toEqual([]);
     expect(store.save).toHaveBeenCalledTimes(1);
+  });
+  it("显示与当前 Sol SDK 不兼容的插件数量", async () => {
+    await mount({
+      statuses: [{ sourceId: "local", refreshedAt: 1, error: null, incompatible: 2 }],
+    });
+    expect(root.textContent).toContain("2 个插件与当前 Sol SDK 不兼容");
+  });
+  it("没有不兼容报价时不显示提示", async () => {
+    await mount({
+      statuses: [{ sourceId: "local", refreshedAt: 1, error: null, incompatible: 0 }],
+    });
+    expect(root.textContent).not.toContain("不兼容");
   });
 });

@@ -6,13 +6,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 
 use crate::error::{HostError, HostResult, SETTINGS_CONFLICT, SETTINGS_INVALID, SETTINGS_IO};
 
-pub const SETTINGS_VERSION: u64 = 9;
+pub const SETTINGS_VERSION: u64 = 1;
 
 pub const DEFAULT_HOTKEY: &str = "Shift+Space";
+
+pub const OFFICIAL_SOURCE_ID: &str = "sol-official-market";
+pub const OFFICIAL_SOURCE_URL: &str = "sol://official-market";
 
 /// 快捷中心可执行目标白名单；命令由宿主路由，不执行任意 shell。
 pub const HOST_COMMANDS: &[&str] = &[
@@ -66,6 +69,8 @@ pub struct CommandPreference {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PluginPreference {
+    /// 旧版「退出即结束」开关，仅用于读取旧配置，不再参与行为。
+    #[serde(default, skip_serializing)]
     pub terminate_on_background: bool,
     pub auto_detach: bool,
     pub launch_at_startup: bool,
@@ -94,18 +99,20 @@ fn read_plugin_preferences(
         prefs.len() <= 4096
             && prefs.iter().all(|(id, pref)| {
                 is_plugin_command(&format!("{id}:check"))
-                    && (pref.session_idle_minutes == "inherit"
-                        || pref
-                            .session_idle_minutes
-                            .as_i64()
-                            .is_some_and(|minutes| (0..=1440).contains(&minutes)))
+                    && (matches!(
+                        pref.session_idle_minutes.as_str(),
+                        Some("inherit" | "immediate")
+                    ) || pref
+                        .session_idle_minutes
+                        .as_i64()
+                        .is_some_and(|minutes| (0..=1440).contains(&minutes)))
             })
     }) {
         return parsed;
     }
     issues.push(issue(
         "pluginPreferences",
-        "插件偏好须使用有效插件 ID、三个布尔开关及 inherit 或 0–1440 整数分钟，最多 4096 项",
+        "插件偏好须使用有效插件 ID、两个布尔开关及 inherit、immediate 或 0–1440 整数分钟，最多 4096 项",
     ));
     BTreeMap::new()
 }
@@ -152,26 +159,6 @@ fn read_command_preferences(
     BTreeMap::new()
 }
 
-fn read_preferred_command(
-    value: Option<&Value>,
-    issues: &mut Vec<SettingsIssue>,
-) -> Option<String> {
-    if value.is_some_and(Value::is_null) {
-        return None;
-    }
-    if let Some(id) = value
-        .and_then(Value::as_str)
-        .filter(|id| is_plugin_command(id))
-    {
-        return Some(id.into());
-    }
-    issues.push(issue(
-        "preferredTextSearchCommandId",
-        "首选文本搜索必须是插件指令 ID 或 null",
-    ));
-    None
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct PluginMarketSource {
@@ -181,7 +168,18 @@ pub struct PluginMarketSource {
     pub url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reference: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     pub enabled: bool,
+}
+
+pub fn valid_relative_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= 512
+        && !path.contains(['\\', ':', '\0'])
+        && path
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -233,10 +231,13 @@ fn read_plugin_sources(
         .cloned()
         .and_then(|value| serde_json::from_value::<Vec<PluginMarketSource>>(value).ok());
     let mut ids = std::collections::BTreeSet::new();
-    let mut urls = std::collections::BTreeSet::new();
+    let mut locations = std::collections::BTreeSet::new();
     let valid_location = |location: &str| {
         if location.encode_utf16().count() > 2048 || location.chars().any(|c| (c as u32) < 32) {
             return false;
+        }
+        if location == OFFICIAL_SOURCE_URL {
+            return true;
         }
         let bytes = location.as_bytes();
         let absolute = location.starts_with('/')
@@ -255,9 +256,10 @@ fn read_plugin_sources(
     if let Some(parsed) = parsed.filter(|sources| {
         sources.len() <= 16
             && value.and_then(Value::as_array).is_some_and(|items| {
-                items
-                    .iter()
-                    .all(|item| item.get("reference").is_none_or(Value::is_string))
+                items.iter().all(|item| {
+                    item.get("reference").is_none_or(Value::is_string)
+                        && item.get("path").is_none_or(Value::is_string)
+                })
             })
             && sources.iter().all(|source| {
                 !source.id.is_empty()
@@ -272,7 +274,12 @@ fn read_plugin_sources(
                     && source.name.encode_utf16().count() <= 128
                     && matches!(source.kind.as_str(), "index" | "directory" | "git")
                     && valid_location(&source.url)
-                    && urls.insert(source.url.clone())
+                    && locations.insert(format!(
+                        "{}\n{}\n{}",
+                        source.url,
+                        source.reference.as_deref().unwrap_or(""),
+                        source.path.as_deref().unwrap_or("")
+                    ))
                     && source.reference.as_ref().is_none_or(|reference| {
                         source.kind == "git"
                             && !reference.is_empty()
@@ -283,11 +290,15 @@ fn read_plugin_sources(
                             })
                             && !reference.contains("..")
                     })
+                    && source
+                        .path
+                        .as_ref()
+                        .is_none_or(|path| source.kind == "git" && valid_relative_path(path))
             })
     }) {
         return parsed;
     }
-    issues.push(issue("pluginSources", "市场源最多 16 个，ID 与地址须唯一；填写名称、类型和无内嵌凭据的 URL 或绝对路径，reference 仅用于 Git 分支或标签"));
+    issues.push(issue("pluginSources", "市场源最多 16 个，ID 唯一，URL、分支与路径组合唯一；填写名称、类型和无内嵌凭据的 URL 或绝对路径，reference 与 path 仅用于 Git 来源"));
     Vec::new()
 }
 
@@ -309,6 +320,7 @@ pub struct Settings {
     pub plugin_session_idle_minutes: i64,
     pub plugin_preferences: BTreeMap<String, PluginPreference>,
     pub plugin_sources: Vec<PluginMarketSource>,
+    pub official_market_seeded: bool,
     pub clipboard_history: ClipboardHistorySettings,
     pub show_hotkey_hint: bool,
     pub show_result_path: bool,
@@ -320,11 +332,11 @@ pub struct Settings {
     pub file_search_directories: Vec<String>,
     pub quick_actions: Vec<QuickAction>,
     pub command_preferences: BTreeMap<String, CommandPreference>,
-    pub preferred_text_search_command_id: Option<String>,
     pub max_results: i64,
     pub animations_enabled: bool,
     pub placeholder: String,
     pub window_position: String,
+    pub window_top: i64,
     pub autostart: bool,
     pub always_on_top: bool,
 }
@@ -347,6 +359,7 @@ impl Default for Settings {
             plugin_session_idle_minutes: 10,
             plugin_preferences: BTreeMap::new(),
             plugin_sources: Vec::new(),
+            official_market_seeded: false,
             clipboard_history: ClipboardHistorySettings::default(),
             show_hotkey_hint: false,
             show_result_path: true,
@@ -367,11 +380,11 @@ impl Default for Settings {
                 enabled: true,
             }],
             command_preferences: BTreeMap::new(),
-            preferred_text_search_command_id: None,
             max_results: 20,
             animations_enabled: true,
             placeholder: String::new(),
             window_position: "cursor".into(),
+            window_top: 120,
             autostart: true,
             always_on_top: false,
         }
@@ -712,6 +725,12 @@ fn normalize(value: &Value) -> (Settings, Vec<SettingsIssue>) {
     let settings = Settings {
         plugin_preferences: read_plugin_preferences(object.get("pluginPreferences"), &mut issues),
         plugin_sources: read_plugin_sources(object.get("pluginSources"), &mut issues),
+        official_market_seeded: read_bool(
+            object.get("officialMarketSeeded"),
+            "officialMarketSeeded",
+            false,
+            &mut issues,
+        ),
         clipboard_history: read_clipboard_history(object.get("clipboardHistory"), &mut issues),
         return_to_search_after_execute: read_bool(
             object.get("returnToSearchAfterExecute"),
@@ -728,10 +747,6 @@ fn normalize(value: &Value) -> (Settings, Vec<SettingsIssue>) {
         ),
         command_preferences: read_command_preferences(
             object.get("commandPreferences"),
-            &mut issues,
-        ),
-        preferred_text_search_command_id: read_preferred_command(
-            object.get("preferredTextSearchCommandId"),
             &mut issues,
         ),
         theme: read_enum(
@@ -893,6 +908,14 @@ fn normalize(value: &Value) -> (Settings, Vec<SettingsIssue>) {
             &defaults.window_position,
             &mut issues,
         ),
+        window_top: read_integer(
+            object.get("windowTop"),
+            "windowTop",
+            0,
+            2000,
+            defaults.window_top,
+            &mut issues,
+        ),
         always_on_top: read_bool(
             object.get("alwaysOnTop"),
             "alwaysOnTop",
@@ -917,19 +940,6 @@ fn normalize(value: &Value) -> (Settings, Vec<SettingsIssue>) {
 fn merge_defaults(value: &Value) -> Value {
     let mut merged = serde_json::to_value(Settings::default()).unwrap_or_else(|_| json!({}));
     if let (Some(target), Some(source)) = (merged.as_object_mut(), value.as_object()) {
-        if !source.contains_key("clearSearchIdle")
-            && let Some(clear) = source.get("clearQueryOnShow").and_then(Value::as_bool)
-        {
-            target.insert(
-                "clearSearchIdle".into(),
-                json!(if clear { "onShow" } else { "never" }),
-            );
-        }
-        if !source.contains_key("fileSearchDirectories")
-            && let Some(directories) = source.get("fileSearchRoots")
-        {
-            target.insert("fileSearchDirectories".into(), directories.clone());
-        }
         for (key, item) in source {
             target.insert(key.clone(), item.clone());
         }
@@ -992,22 +1002,13 @@ fn read_value(path: &Path) -> HostResult<Option<(Value, u64, Option<SettingsDiag
     Ok(Some((value, revision, None)))
 }
 
-pub fn load(app: &AppHandle) -> HostResult<SettingsState> {
+pub fn load(_app: &AppHandle) -> HostResult<SettingsState> {
     let file = config_path()?;
     let recovery = crate::config_write::recover(
         file.parent().unwrap(),
         crate::config_write::Item::Settings,
         |value| checked_recovery_document(value).map(|_| ()),
     );
-    if recovery.is_ok()
-        && !file.exists()
-        && let Ok(legacy_dir) = app.path().app_config_dir()
-    {
-        let legacy = legacy_dir.join("settings.json");
-        if legacy.exists() && fs::copy(&legacy, &file).is_ok() {
-            log::info!("已将旧设置迁移到 {}", file.display());
-        }
-    }
     let loaded = read_value(&file)?;
     let loaded = if recovery.is_err() {
         let target_revision = crate::config_write::pending(
@@ -1124,6 +1125,22 @@ pub(crate) fn clear_plugin_preferences(root: &Path, plugin_id: &str) -> HostResu
     })
 }
 
+fn recovery_values(value: &Value) -> Value {
+    let mut values = merge_defaults(value);
+    if let Some(preferences) = values
+        .get_mut("pluginPreferences")
+        .and_then(Value::as_object_mut)
+    {
+        for preference in preferences.values_mut() {
+            if let Some(preference) = preference.as_object_mut() {
+                // 旧版开关已停用，读取时忽略且不再回写。
+                preference.remove("terminateOnBackground");
+            }
+        }
+    }
+    values
+}
+
 pub(crate) fn checked_document(value: &Value) -> HostResult<(Settings, u64)> {
     if value.as_object().is_none_or(|fields| fields.len() != 3)
         || value["schemaVersion"] != SETTINGS_VERSION
@@ -1136,10 +1153,11 @@ pub(crate) fn checked_document(value: &Value) -> HostResult<(Settings, u64)> {
     let revision = value["revision"]
         .as_u64()
         .ok_or_else(|| HostError::new(SETTINGS_INVALID, "待恢复设置 revision 无效"))?;
-    let settings = validated(&value["values"])?;
+    let values = recovery_values(&value["values"]);
+    let settings = validated(&values)?;
     if serde_json::to_value(&settings)
         .map_err(|_| HostError::new(SETTINGS_INVALID, "待恢复设置无效"))?
-        != value["values"]
+        != values
     {
         return Err(HostError::new(
             SETTINGS_INVALID,
@@ -1150,49 +1168,7 @@ pub(crate) fn checked_document(value: &Value) -> HostResult<(Settings, u64)> {
 }
 
 pub(crate) fn checked_recovery_document(value: &Value) -> HostResult<(Settings, u64)> {
-    // 只迁移已持久化的完整旧日志；运行中外部编辑仍须包含完整当前版本文档。
-    let mut migrated = value.clone();
-    if migrated["schemaVersion"] == 5
-        && migrated["values"].get("pluginSessionIdleMinutes").is_none()
-    {
-        migrated["schemaVersion"] = json!(6);
-        if let Some(values) = migrated["values"].as_object_mut() {
-            values.insert("pluginSessionIdleMinutes".into(), json!(10));
-        }
-    }
-    let added = [
-        "returnToSearchAfterExecute",
-        "pluginEscapeBehavior",
-        "pluginPreferences",
-    ];
-    if migrated["schemaVersion"] == 6
-        && added
-            .iter()
-            .all(|key| migrated["values"].get(key).is_none())
-    {
-        migrated["schemaVersion"] = json!(7);
-        if let Some(values) = migrated["values"].as_object_mut() {
-            values.insert("returnToSearchAfterExecute".into(), json!(true));
-            values.insert("pluginEscapeBehavior".into(), json!("returnToSearch"));
-            values.insert("pluginPreferences".into(), json!({}));
-        }
-    }
-    if migrated["schemaVersion"] == 7 && migrated["values"].get("pluginSources").is_none() {
-        migrated["schemaVersion"] = json!(8);
-        if let Some(values) = migrated["values"].as_object_mut() {
-            values.insert("pluginSources".into(), json!([]));
-        }
-    }
-    if migrated["schemaVersion"] == 8 && migrated["values"].get("clipboardHistory").is_none() {
-        migrated["schemaVersion"] = json!(9);
-        if let Some(values) = migrated["values"].as_object_mut() {
-            values.insert(
-                "clipboardHistory".into(),
-                json!(ClipboardHistorySettings::default()),
-            );
-        }
-    }
-    checked_document(&migrated)
+    checked_document(value)
 }
 
 // 手动编辑不创建备份或修改文件；无效文档由监听服务保留并报告。
@@ -1349,6 +1325,11 @@ pub fn reset_value(value: &Settings, scope: &str) -> Settings {
         },
         "general" => Settings {
             hotkey: value.hotkey.clone(),
+            quick_actions: value.quick_actions.clone(),
+            plugin_preferences: value.plugin_preferences.clone(),
+            plugin_sources: value.plugin_sources.clone(),
+            official_market_seeded: value.official_market_seeded,
+            command_preferences: value.command_preferences.clone(),
             ..defaults
         },
         _ => defaults,
@@ -1393,92 +1374,64 @@ mod tests {
     }
 
     #[test]
-    fn v7_pending_settings_add_only_the_empty_sources_field_without_changing_revision() {
-        let mut document = serde_json::json!({"schemaVersion":7,"revision":12,"values":super::Settings::default()});
-        document["values"]
-            .as_object_mut()
-            .unwrap()
-            .remove("pluginSources");
-        document["values"]
-            .as_object_mut()
-            .unwrap()
-            .remove("clipboardHistory");
-        assert!(super::checked_document(&document).is_err());
-        let (settings, revision) = super::checked_recovery_document(&document).unwrap();
-        assert!(settings.plugin_sources.is_empty());
-        assert_eq!(revision, 12);
-        document["values"]["pluginSources"] = serde_json::json!([]);
-        assert!(super::checked_recovery_document(&document).is_err());
-        document["values"]
-            .as_object_mut()
-            .unwrap()
-            .remove("pluginSources");
-        document["values"]["unexpected"] = serde_json::json!(true);
-        assert!(super::checked_recovery_document(&document).is_err());
-    }
-
-    #[test]
-    fn v8_recovery_adds_history_defaults_but_external_edits_require_the_current_schema() {
-        let mut document = json!({"schemaVersion":8,"revision":42,"values":Settings::default()});
-        document["values"]
-            .as_object_mut()
-            .unwrap()
-            .remove("clipboardHistory");
-        assert!(checked_document(&document).is_err());
-        let (settings, revision) = checked_recovery_document(&document).unwrap();
+    fn market_sources_combine_repository_branch_and_path_for_uniqueness() {
+        let mut value = serde_json::to_value(super::Settings::default()).unwrap();
+        value["pluginSources"] = serde_json::json!([
+            {"id":"a","name":"A","kind":"git","url":"https://example.com/repo.git","reference":"main","path":"plugins/a","enabled":true},
+            {"id":"b","name":"B","kind":"git","url":"https://example.com/repo.git","reference":"main","path":"plugins/b","enabled":true}
+        ]);
+        let settings = super::validated(&value).unwrap();
+        assert_eq!(settings.plugin_sources.len(), 2);
         assert_eq!(
-            settings.clipboard_history,
-            ClipboardHistorySettings::default()
+            settings.plugin_sources[0].path.as_deref(),
+            Some("plugins/a")
         );
-        assert_eq!(revision, 42);
-        document["values"]["clipboardHistory"] = json!(ClipboardHistorySettings::default());
-        assert!(checked_recovery_document(&document).is_err());
+        value["pluginSources"][1]["path"] = serde_json::json!("plugins/a");
+        assert_eq!(
+            super::validated(&value).unwrap_err().code,
+            crate::error::SETTINGS_INVALID
+        );
     }
 
     #[test]
-    fn old_pending_writes_migrate_only_new_fields_and_external_edits_stay_strict() {
-        let mut document =
-            serde_json::json!({"schemaVersion":5,"revision":9,"values":super::Settings::default()});
-        document["values"]
-            .as_object_mut()
-            .unwrap()
-            .remove("pluginSessionIdleMinutes");
-        for field in [
-            "returnToSearchAfterExecute",
-            "pluginEscapeBehavior",
-            "pluginPreferences",
-            "pluginSources",
-            "clipboardHistory",
+    fn git_source_paths_must_stay_relative_and_inside_the_repository() {
+        for path in [
+            "../escape",
+            "/absolute",
+            "a\\b",
+            "a//b",
+            "./a",
+            "a/./b",
+            "a/../b",
         ] {
-            document["values"].as_object_mut().unwrap().remove(field);
+            let mut value = serde_json::to_value(super::Settings::default()).unwrap();
+            value["pluginSources"] = serde_json::json!([
+                {"id":"a","name":"A","kind":"git","url":"https://example.com/repo.git","path":path,"enabled":true}
+            ]);
+            assert!(
+                super::validated(&value).is_err(),
+                "{path} should be rejected"
+            );
         }
-        let (settings, revision) = super::checked_recovery_document(&document).unwrap();
-        assert_eq!(settings.plugin_session_idle_minutes, 10);
-        assert_eq!(revision, 9);
-        assert!(settings.return_to_search_after_execute);
-        assert_eq!(settings.plugin_escape_behavior, "returnToSearch");
-        assert!(settings.plugin_preferences.is_empty());
-        assert!(settings.plugin_sources.is_empty());
-        assert!(super::checked_document(&document).is_err());
-        document["values"]["arbitrary"] = serde_json::json!(true);
-        assert!(super::checked_recovery_document(&document).is_err());
-        document["values"]
-            .as_object_mut()
-            .unwrap()
-            .remove("arbitrary");
-        document["values"]["pluginSessionIdleMinutes"] = serde_json::json!(1);
-        assert!(super::checked_recovery_document(&document).is_err());
-        document["schemaVersion"] = serde_json::json!(6);
-        assert_eq!(
-            super::checked_recovery_document(&document)
-                .unwrap()
-                .0
-                .plugin_session_idle_minutes,
-            1
-        );
-        document["values"]["pluginPreferences"] = serde_json::json!({});
-        assert!(super::checked_recovery_document(&document).is_err());
+        let mut value = serde_json::to_value(super::Settings::default()).unwrap();
+        value["pluginSources"] = serde_json::json!([
+            {"id":"a","name":"A","kind":"index","url":"https://example.com/index.json","path":"plugins/a","enabled":true}
+        ]);
+        assert!(super::validated(&value).is_err());
     }
+
+    #[test]
+    fn official_source_sentinel_is_valid_and_seeding_defaults_to_false() {
+        let mut value = serde_json::to_value(super::Settings::default()).unwrap();
+        assert_eq!(value["officialMarketSeeded"], serde_json::json!(false));
+        value["pluginSources"] = serde_json::json!([
+            {"id":super::OFFICIAL_SOURCE_ID,"name":"官方插件","kind":"directory","url":super::OFFICIAL_SOURCE_URL,"enabled":true}
+        ]);
+        assert_eq!(super::validated(&value).unwrap().plugin_sources.len(), 1);
+        value["pluginSources"][0]["url"] = serde_json::json!("sol://other");
+        assert!(super::validated(&value).is_err());
+    }
+
     use super::*;
     #[test]
     fn host_commands_match_the_shared_contract() {
@@ -1581,6 +1534,23 @@ mod tests {
         assert_eq!(
             settings.auto_paste_seconds,
             Settings::default().auto_paste_seconds
+        );
+    }
+
+    #[test]
+    fn legacy_terminate_switch_is_accepted_but_not_serialized() {
+        let value = json!({"pluginPreferences":{"org.sol.test":{"terminateOnBackground":true,"autoDetach":false,"launchAtStartup":false,"sessionIdleMinutes":"inherit"}}});
+        let (settings, issues) = normalize(&merge_defaults(&value));
+        assert!(issues.is_empty());
+        let serialized = serde_json::to_value(&settings).unwrap();
+        assert_eq!(
+            serialized["pluginPreferences"]["org.sol.test"]["autoDetach"],
+            json!(false)
+        );
+        assert!(
+            serialized["pluginPreferences"]["org.sol.test"]
+                .get("terminateOnBackground")
+                .is_none()
         );
     }
 
@@ -1712,6 +1682,93 @@ mod tests {
                 .get("nativeEffect")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn recovery_accepts_legacy_terminate_on_background_and_missing_defaults() {
+        let mut values = serde_json::to_value(Settings::default()).unwrap();
+        values
+            .as_object_mut()
+            .unwrap()
+            .remove("officialMarketSeeded");
+        values["pluginPreferences"] = json!({
+            "org.sol.test": {
+                "terminateOnBackground": true,
+                "autoDetach": false,
+                "launchAtStartup": false,
+                "sessionIdleMinutes": "inherit"
+            }
+        });
+        let document = json!({
+            "schemaVersion": SETTINGS_VERSION,
+            "revision": 7,
+            "values": values
+        });
+        let (settings, revision) = checked_document(&document).unwrap();
+        assert_eq!(revision, 7);
+        assert!(!settings.official_market_seeded);
+        assert!(!settings.plugin_preferences["org.sol.test"].auto_detach);
+    }
+
+    #[test]
+    fn general_reset_keeps_shortcut_and_plugin_configuration() {
+        let custom_actions = vec![QuickAction {
+            id: "custom".into(),
+            accelerator: "Ctrl+Alt+8".into(),
+            kind: "show".into(),
+            command_id: None,
+            query: None,
+            target: None,
+            title: None,
+            enabled: true,
+        }];
+        let custom_preferences = BTreeMap::from([(
+            "org.sol.test".into(),
+            PluginPreference {
+                terminate_on_background: false,
+                auto_detach: true,
+                launch_at_startup: true,
+                session_idle_minutes: json!(5),
+            },
+        )]);
+        let custom_sources = vec![PluginMarketSource {
+            id: "custom-source".into(),
+            name: "自定义来源".into(),
+            kind: "index".into(),
+            url: "https://example.com/index.json".into(),
+            reference: None,
+            path: None,
+            enabled: true,
+        }];
+        let custom_commands = BTreeMap::from([(
+            "org.sol.test:run".into(),
+            CommandPreference { enabled: false },
+        )]);
+        let value = Settings {
+            theme: "dark".into(),
+            language: "en-US".into(),
+            blur_policy: "never".into(),
+            log_level: "debug".into(),
+            hotkey: "Ctrl+Shift+Space".into(),
+            quick_actions: custom_actions.clone(),
+            plugin_preferences: custom_preferences.clone(),
+            plugin_sources: custom_sources.clone(),
+            official_market_seeded: true,
+            command_preferences: custom_commands.clone(),
+            ..Settings::default()
+        };
+
+        let reset = reset_value(&value, "general");
+        assert_eq!(reset.theme, Settings::default().theme);
+        assert_eq!(reset.language, Settings::default().language);
+        assert_eq!(reset.blur_policy, Settings::default().blur_policy);
+        assert_eq!(reset.log_level, Settings::default().log_level);
+        assert_eq!(reset.hotkey, "Ctrl+Shift+Space");
+        assert_eq!(reset.quick_actions, custom_actions);
+        assert_eq!(reset.plugin_preferences, custom_preferences);
+        assert_eq!(reset.plugin_sources, custom_sources);
+        assert!(reset.official_market_seeded);
+        assert_eq!(reset.command_preferences, custom_commands);
     }
 
     #[test]

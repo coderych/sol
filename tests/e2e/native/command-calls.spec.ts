@@ -55,7 +55,10 @@ async function install(
     const manifest = JSON.parse(await readFile(join(path, "sol.plugin.json"), "utf8"));
     manifest.id = id;
     manifest.name = source ? "调用方" : "目标方";
-    manifest.settingsDefaults.prefix = source ? "source-private" : "target-private";
+    const prefix = manifest.settingsSchema.fields.find(
+      (field: { key: string }) => field.key === "prefix",
+    );
+    prefix.value = source ? "source-private" : "target-private";
     manifest.permissions = source
       ? ["commands:call", "files:read"]
       : ["commands:call", "files:read", "files:write"];

@@ -107,10 +107,9 @@ export interface CommandPreference {
 }
 
 export interface PluginHostPreferences {
-  terminateOnBackground: boolean;
   autoDetach: boolean;
   launchAtStartup: boolean;
-  sessionIdleMinutes: "inherit" | number;
+  sessionIdleMinutes: "inherit" | "immediate" | number;
 }
 
 export interface PluginMarketSource {
@@ -119,6 +118,7 @@ export interface PluginMarketSource {
   kind: "index" | "directory" | "git";
   url: string;
   reference?: string;
+  path?: string;
   enabled: boolean;
 }
 
@@ -146,6 +146,7 @@ export interface SolSettings {
   pluginSessionIdleMinutes: number;
   pluginPreferences: Record<string, PluginHostPreferences>;
   pluginSources: PluginMarketSource[];
+  officialMarketSeeded: boolean;
   clipboardHistory: ClipboardHistorySettings;
   showHotkeyHint: boolean;
   showResultPath: boolean;
@@ -157,11 +158,11 @@ export interface SolSettings {
   fileSearchDirectories: string[];
   quickActions: QuickAction[];
   commandPreferences: Record<string, CommandPreference>;
-  preferredTextSearchCommandId: string | null;
   maxResults: number;
   animationsEnabled: boolean;
   placeholder: string;
   windowPosition: WindowPosition;
+  windowTop: number;
   autostart: boolean;
   /** 仅显式配置时让主窗口持续置顶。 */
   alwaysOnTop: boolean;
@@ -292,10 +293,13 @@ export type CommandMatchRule =
 export interface CommandDescriptor {
   id: string;
   name: string;
+  /** 插件指令类型；宿主命令不声明，按动作命令处理。 */
+  type?: "script" | "ui";
   accepts?: InputKind[];
   matches?: CommandMatchRule[];
   iconUrl?: string | null;
   pluginId?: string;
+  /** 兼容旧插件清单；已不参与任何匹配或排序逻辑。 */
   role?: "text-search" | null;
 }
 
@@ -381,8 +385,6 @@ export interface FileIndexSnapshot {
  * target 不作为命令执行参数直接透传。
  */
 export interface SearchResult {
-  /** 当前有效首选文本搜索候选，仅用于排序。 */
-  preferred?: boolean;
   id: string;
   kind: ResultKind;
   title: string;

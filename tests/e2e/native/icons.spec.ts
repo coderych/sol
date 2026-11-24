@@ -45,7 +45,7 @@ async function prepare(native: NativeSession, id = pluginId) {
       const metadata=icon.ok?bridge.invoke({requestId:"info",method:"assets.info",params:{assetId:icon.result.assetId}}):null;
       bridge.send({type:"complete",invocationId,result:{data:{icon,metadata}}});
     });
-    bridge.invoke({requestId:"ready",method:"commands.ready",params:{apiVersion:1,handlers:["copyInput"]}});
+    bridge.invoke({requestId:"ready",method:"commands.ready",params:{handlers:["copyInput"]}});
   })();`,
   );
   return path;
@@ -157,6 +157,8 @@ test("清单真实 SVG 像素、DPI、缓存持有和跨会话隔离", async ({ 
   for (const source of [
     { kind: "plugin", pluginId, path: "assets/private.json" },
     { kind: "path", path: path },
+    { kind: "file-type", name: "" },
+    { kind: "file-type", name: "a/b.txt" },
     { kind: "system", object: "unknown" },
   ])
     expect(await call(view, "icons.resolve", { request: { source, size: 32 } })).toMatchObject({
@@ -212,6 +214,7 @@ test("真实应用、默认浏览器与系统图标，进程权限和出生标�
   for (const source of [
     { kind: "application", appId: app.id },
     { kind: "default-browser" },
+    { kind: "file-type", name: "e2e-probe.pdf" },
     ...["file", "folder", "text"].map((object) => ({ kind: "system", object })),
   ] as IconRequest["source"][]) {
     const reply = await resolve(view, source);

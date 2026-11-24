@@ -27,6 +27,17 @@ const props = withDefaults(
 
 const { dark } = useTheme();
 const icon = computed(() => (props.kind === "command" ? commandIcon(props.commandId) : null));
+function isPluginAsset(src: string | null | undefined): boolean {
+  return Boolean(
+    src?.startsWith("http://sol-plugin.localhost/") || src?.startsWith("sol-plugin://"),
+  );
+}
+const pluginAsset = computed(() => {
+  if (!props.src) return false;
+  if (props.kind === "command") return !props.commandId?.startsWith("sol:system:");
+  if (props.kind === "asset") return props.src.startsWith("data:") || isPluginAsset(props.src);
+  return false;
+});
 const thumbnail = computed(() => props.kind === "image" || props.kind === "image-file");
 const fallback = computed(() =>
   thumbnail.value ? ImageIcon : props.kind === "file" ? FileText : AppWindow,
@@ -34,6 +45,7 @@ const fallback = computed(() =>
 const resolved = ref<string | null>(null);
 const failed = ref(false);
 const colors = ref<IconColors | null>(null);
+const commandBackground = computed(() => (icon.value ? icon.value.color : undefined));
 const imageStyle = computed(() => {
   const bounds = colors.value?.bounds;
   return bounds
@@ -49,7 +61,7 @@ let requestToken = 0;
 
 function adaptBackground(event: Event): void {
   const image = event.target as HTMLImageElement;
-  if (!thumbnail.value && image.getAttribute("src") === resolved.value) {
+  if (!thumbnail.value && !pluginAsset.value && image.getAttribute("src") === resolved.value) {
     colors.value = imageIconColors(image);
   }
 }
@@ -69,6 +81,8 @@ async function resolve(): Promise<void> {
 
   try {
     if (props.kind === "command" && !props.commandId?.startsWith("sol:system:")) {
+      resolved.value = props.src ?? null;
+      failed.value = !props.src;
       return;
     }
     if (props.kind === "host") {
@@ -133,19 +147,23 @@ watch(
 <template>
   <span
     class="sol-entity-icon inline-flex shrink-0 items-center justify-center overflow-hidden"
-    :class="{ 'sol-entity-icon--tile': !thumbnail, 'sol-entity-icon--square': colors?.bounds }"
+    :class="{
+      'sol-entity-icon--tile': !thumbnail && !pluginAsset,
+      'sol-entity-icon--plugin': pluginAsset,
+      'sol-entity-icon--square': colors?.bounds,
+    }"
     :style="{
       width: `${size}px`,
       height: `${size}px`,
       '--icon-size': `${size}px`,
-      '--icon-background': colors?.background,
+      '--icon-background': colors?.background ?? commandBackground,
     }"
   >
     <component
       :is="icon.component"
       v-if="icon && !resolved"
       :size="size * 0.6"
-      :color="icon.color"
+      color="#ffffff"
       weight="regular"
       :role="alt ? 'img' : undefined"
       :aria-label="alt || undefined"
@@ -155,7 +173,7 @@ watch(
       v-else-if="resolved && !failed"
       :src="resolved"
       :alt="alt"
-      :crossorigin="thumbnail ? undefined : 'anonymous'"
+      :crossorigin="thumbnail || pluginAsset ? undefined : 'anonymous'"
       :style="imageStyle"
       class="sol-entity-icon__image object-contain"
       draggable="false"
@@ -188,6 +206,10 @@ watch(
 .sol-entity-icon--tile {
   border-radius: 23%;
   background: var(--icon-background, #f2f2f2);
+}
+
+.sol-entity-icon--plugin {
+  border-radius: 23%;
 }
 
 .sol-entity-icon--tile::after {

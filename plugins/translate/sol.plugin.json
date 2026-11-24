@@ -1,0 +1,228 @@
+{
+  "id": "com.sol.translate",
+  "name": "t:name",
+  "version": "0.1.1",
+  "engines": {
+    "sol": "^0.1.0"
+  },
+  "description": "t:description",
+  "changelog": "t:changelog",
+  "icon": "assets/icon.png",
+  "languages": {
+    "zh-CN": {
+      "name": "翻译",
+      "description": "多供应商 AI 翻译，支持 OpenAI 兼容与 Anthropic 接口，可自定义 BaseURL、模型与密钥",
+      "changelog": "- 模式切换按钮只保留图标，移除下方的「翻译/解释」文字。\n- 首个正式版本：设置表单改为 fields DSL，供应商使用数组 + 稳定 ID 配置。\n- 旧版配置不兼容，请重新配置供应商。",
+      "command.translate": "翻译",
+      "window.title": "翻译",
+      "target.label": "目标语言",
+      "target.zh-CN": "简体中文",
+      "target.zh-TW": "繁體中文",
+      "target.en": "英语",
+      "target.ja": "日语",
+      "target.ko": "韩语",
+      "target.fr": "法语",
+      "target.de": "德语",
+      "target.es": "西班牙语",
+      "target.ru": "俄语",
+      "providers.label": "供应商",
+      "providers.add": "添加供应商",
+      "provider.title": "供应商",
+      "provider.name": "名称",
+      "provider.format": "接口格式",
+      "provider.baseUrl": "BaseURL",
+      "provider.model": "模型",
+      "provider.apiKey": "API Key",
+      "format.openai": "OpenAI 兼容",
+      "format.anthropic": "Anthropic"
+    },
+    "en-US": {
+      "name": "Translate",
+      "description": "Multi-provider AI translation with OpenAI-compatible and Anthropic APIs; customize the BaseURL, model, and key",
+      "changelog": "- The mode toggle now shows only the icon; the \"Translate/Explain\" label below it is removed.\n- First stable release: the settings form now uses the fields DSL and providers are configured as an array with stable IDs.\n- Old configurations are incompatible; please reconfigure your providers.",
+      "command.translate": "Translate",
+      "window.title": "Translate",
+      "target.label": "Target language",
+      "target.zh-CN": "Simplified Chinese",
+      "target.zh-TW": "Traditional Chinese",
+      "target.en": "English",
+      "target.ja": "Japanese",
+      "target.ko": "Korean",
+      "target.fr": "French",
+      "target.de": "German",
+      "target.es": "Spanish",
+      "target.ru": "Russian",
+      "providers.label": "Providers",
+      "providers.add": "Add provider",
+      "provider.title": "Provider",
+      "provider.name": "Name",
+      "provider.format": "API format",
+      "provider.baseUrl": "Base URL",
+      "provider.model": "Model",
+      "provider.apiKey": "API Key",
+      "format.openai": "OpenAI compatible",
+      "format.anthropic": "Anthropic"
+    }
+  },
+  "settingsSchema": {
+    "fields": [
+      {
+        "key": "target",
+        "type": "select",
+        "label": "t:target.label",
+        "value": "zh-CN",
+        "options": [
+          {
+            "label": "t:target.zh-CN",
+            "value": "zh-CN"
+          },
+          {
+            "label": "t:target.zh-TW",
+            "value": "zh-TW"
+          },
+          {
+            "label": "t:target.en",
+            "value": "en"
+          },
+          {
+            "label": "t:target.ja",
+            "value": "ja"
+          },
+          {
+            "label": "t:target.ko",
+            "value": "ko"
+          },
+          {
+            "label": "t:target.fr",
+            "value": "fr"
+          },
+          {
+            "label": "t:target.de",
+            "value": "de"
+          },
+          {
+            "label": "t:target.es",
+            "value": "es"
+          },
+          {
+            "label": "t:target.ru",
+            "value": "ru"
+          }
+        ]
+      },
+      {
+        "key": "activeProvider",
+        "type": "input",
+        "hidden": true,
+        "value": ""
+      },
+      {
+        "key": "providers",
+        "type": "list",
+        "label": "t:providers.label",
+        "addLabel": "t:providers.add",
+        "maxItems": 32,
+        "item": {
+          "title": "t:provider.title",
+          "fields": [
+            {
+              "key": "name",
+              "type": "input",
+              "label": "t:provider.name",
+              "maxLength": 40
+            },
+            {
+              "key": "format",
+              "type": "select",
+              "label": "t:provider.format",
+              "value": "openai",
+              "options": [
+                {
+                  "label": "t:format.openai",
+                  "value": "openai"
+                },
+                {
+                  "label": "t:format.anthropic",
+                  "value": "anthropic"
+                }
+              ]
+            },
+            {
+              "key": "baseUrl",
+              "type": "input",
+              "label": "t:provider.baseUrl",
+              "maxLength": 2048
+            },
+            {
+              "key": "model",
+              "type": "input",
+              "label": "t:provider.model",
+              "maxLength": 200
+            },
+            {
+              "key": "apiKey",
+              "type": "password",
+              "label": "t:provider.apiKey"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "commands": [
+    {
+      "code": "translate",
+      "name": "t:command.translate",
+      "type": "ui",
+      "entry": "dist/index.html",
+      "presentation": "embedded",
+      "detachable": true,
+      "instance": "single",
+      "matches": [
+        {
+          "type": "keyword",
+          "value": "翻译",
+          "mode": "prefix"
+        },
+        {
+          "type": "keyword",
+          "value": "翻译",
+          "mode": "fuzzy"
+        },
+        {
+          "type": "keyword",
+          "value": "fy",
+          "mode": "prefix"
+        },
+        {
+          "type": "keyword",
+          "value": "translate",
+          "mode": "prefix"
+        },
+        {
+          "type": "keyword",
+          "value": "translation",
+          "mode": "fuzzy"
+        },
+        {
+          "type": "text",
+          "minLength": 1
+        }
+      ],
+      "window": {
+        "width": 840,
+        "height": 560,
+        "title": "t:window.title"
+      }
+    }
+  ],
+  "permissions": ["http", "clipboard:write", "notifications:show"],
+  "scopes": {
+    "http": [
+      {
+        "originSetting": "providers[].baseUrl",
+        "paths": ["/*"]
+      }
+    ]
+  }
+}

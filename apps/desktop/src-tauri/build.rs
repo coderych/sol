@@ -2,6 +2,7 @@ fn main() {
     let attributes =
         tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(&[
             "plugins_list",
+            "plugins_stop",
             "backups_export",
             "backups_prepare",
             "backups_discard",
@@ -16,6 +17,7 @@ fn main() {
             "plugins_pick",
             "plugins_run",
             "plugin_session",
+            "plugin_shell_ready",
             "plugin_control",
             "plugin_menu",
             "plugin_bounds",
@@ -57,6 +59,8 @@ fn main() {
             "window_toggle",
             "window_set_size",
             "window_search_geometry",
+            "window_escape",
+            "window_search",
             "window_set_blur_suppressed",
             "window_open_settings",
             "window_control",

@@ -2,6 +2,8 @@
 import { onMounted, ref } from "vue";
 import type { AppInfo, PerformanceMetrics } from "@sol/core";
 import { Button } from "@sol/ui";
+import SettingsGroup from "@/components/settings/SettingsGroup.vue";
+import SettingsRow from "@/components/settings/SettingsRow.vue";
 import { useI18n } from "@/composables/use-i18n";
 import { asHostError, host } from "@/lib/host";
 
@@ -52,68 +54,82 @@ onMounted(loadInfo);
 </script>
 
 <template>
-  <section class="space-y-8">
-    <div>
-      <h2 class="border-b border-border pb-2 text-sm font-semibold">{{ t("about.title") }}</h2>
-      <p class="mt-2 text-sm text-muted-foreground">{{ t("about.description") }}</p>
-      <div class="mt-1 flex items-center justify-between gap-4 py-3">
-        <span class="text-sm text-muted-foreground">{{ t("about.version") }}</span>
+  <section class="flex flex-col gap-5">
+    <SettingsGroup :title="t('about.title')" :description="t('about.description')">
+      <SettingsRow>
+        <template #label>
+          <p class="text-sm text-muted-foreground">{{ t("about.version") }}</p>
+        </template>
         <span class="text-sm">{{ info?.version ?? "—" }}</span>
-      </div>
-      <div class="flex items-center justify-between gap-4 py-3">
-        <span class="text-sm text-muted-foreground">{{ t("about.platform") }}</span>
+      </SettingsRow>
+      <SettingsRow>
+        <template #label>
+          <p class="text-sm text-muted-foreground">{{ t("about.platform") }}</p>
+        </template>
         <span class="text-sm">{{ info?.platform ?? "—" }}</span>
-      </div>
-      <div class="flex items-center justify-between gap-4 py-3">
+      </SettingsRow>
+      <div class="sol-settings-row flex items-center justify-between gap-4">
         <span class="shrink-0 text-sm text-muted-foreground">{{ t("about.configDir") }}</span>
-        <span class="truncate text-xs" :title="info?.configDir">{{ info?.configDir || "—" }}</span>
+        <span class="min-w-0 truncate text-xs" :title="info?.configDir">{{
+          info?.configDir || "—"
+        }}</span>
       </div>
-      <div class="flex items-center justify-between gap-4 py-3">
+      <div class="sol-settings-row flex items-center justify-between gap-4">
         <span class="shrink-0 text-sm text-muted-foreground">{{ t("about.logDir") }}</span>
-        <span class="truncate text-xs" :title="info?.logDir">{{ info?.logDir || "—" }}</span>
+        <span class="min-w-0 truncate text-xs" :title="info?.logDir">{{
+          info?.logDir || "—"
+        }}</span>
       </div>
-      <div class="flex items-center justify-between gap-4 py-3">
-        <span class="text-sm text-muted-foreground">{{ t("about.license") }}</span>
+      <SettingsRow>
+        <template #label>
+          <p class="text-sm text-muted-foreground">{{ t("about.license") }}</p>
+        </template>
         <span class="text-sm">{{ t("about.licenseValue") }}</span>
-      </div>
-    </div>
+      </SettingsRow>
+    </SettingsGroup>
 
-    <div>
-      <h2 class="border-b border-border pb-2 text-sm font-semibold">
-        {{ t("about.performance") }}
-      </h2>
-      <p class="mt-1 text-xs text-muted-foreground">{{ t("about.performanceHint") }}</p>
-      <div class="mt-1">
-        <div class="flex items-center justify-between gap-4 py-3">
+    <SettingsGroup :title="t('about.performance')" :description="t('about.performanceHint')">
+      <SettingsRow>
+        <template #label>
           <p class="text-sm text-muted-foreground">{{ t("about.coldStart") }}</p>
-          <p class="text-sm">{{ milliseconds(metrics?.coldStartMs) }}</p>
-        </div>
-        <div class="flex items-center justify-between gap-4 py-3">
+        </template>
+        <span class="text-sm">{{ milliseconds(metrics?.coldStartMs) }}</span>
+      </SettingsRow>
+      <SettingsRow>
+        <template #label>
           <p class="text-sm text-muted-foreground">{{ t("about.showLatency") }}</p>
-          <p class="text-sm">{{ milliseconds(metrics?.lastShowMs) }}</p>
-        </div>
-        <div class="flex items-center justify-between gap-4 py-3">
+        </template>
+        <span class="text-sm">{{ milliseconds(metrics?.lastShowMs) }}</span>
+      </SettingsRow>
+      <SettingsRow>
+        <template #label>
           <p class="text-sm text-muted-foreground">{{ t("about.appIndexTime") }}</p>
-          <p class="text-sm">{{ milliseconds(metrics?.appIndexMs) }}</p>
-        </div>
-        <div class="flex items-center justify-between gap-4 py-3">
+        </template>
+        <span class="text-sm">{{ milliseconds(metrics?.appIndexMs) }}</span>
+      </SettingsRow>
+      <SettingsRow>
+        <template #label>
           <p class="text-sm text-muted-foreground">{{ t("about.fileIndexTime") }}</p>
-          <p class="text-sm">{{ milliseconds(metrics?.fileIndexMs) }}</p>
-        </div>
-        <div class="flex items-center justify-between gap-4 py-3">
+        </template>
+        <span class="text-sm">{{ milliseconds(metrics?.fileIndexMs) }}</span>
+      </SettingsRow>
+      <SettingsRow>
+        <template #label>
           <p class="text-sm text-muted-foreground">{{ t("about.memory") }}</p>
-          <p class="text-sm">{{ megabytes(metrics?.residentMemoryBytes) }}</p>
-        </div>
-        <div class="flex items-center justify-between gap-4 py-3">
+        </template>
+        <span class="text-sm">{{ megabytes(metrics?.residentMemoryBytes) }}</span>
+      </SettingsRow>
+      <SettingsRow>
+        <template #label>
           <p class="text-sm text-muted-foreground">{{ t("about.usageCount") }}</p>
-          <p class="text-sm">{{ metrics?.usageCount ?? "—" }}</p>
-        </div>
-      </div>
-    </div>
+        </template>
+        <span class="text-sm">{{ metrics?.usageCount ?? "—" }}</span>
+      </SettingsRow>
+    </SettingsGroup>
 
-    <div class="space-y-2">
+    <div class="space-y-2 px-1 pt-1">
       <div class="flex items-center justify-between gap-4">
-        <p class="text-sm text-muted-foreground">{{ t("about.privacy") }}</p>
+        <p class="text-xs text-muted-foreground">{{ t("about.privacy") }}</p>
         <Button variant="outline" size="sm" :disabled="exporting" @click="exportLogs">
           {{ exporting ? t("about.exporting") : t("about.exportLogs") }}
         </Button>

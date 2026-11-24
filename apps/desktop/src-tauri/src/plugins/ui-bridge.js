@@ -50,7 +50,37 @@
       return () => listeners.delete(callback);
     },
   };
+  const dispatchDefaultAction = ({ action, source }) => {
+    if (action === "escape" && !escapeEnabled) return;
+    const method =
+      action === "escape"
+        ? "window.escape"
+        : action === "toggleDetached"
+          ? "window.toggleDetached"
+          : null;
+    if (!method) return;
+    // 取消对象只在插件 WebView 内创建，Header 经 IPC 传来的数据也走同一次同步分发。
+    const payload = Object.assign(new Event("default-action", { cancelable: true }), {
+      action,
+      source,
+    });
+    for (const callback of listeners) {
+      try {
+        callback({ type: "default-action", payload });
+      } catch (error) {
+        console.error("插件默认动作监听器异常", error);
+      }
+    }
+    if (!payload.defaultPrevented)
+      void globalThis.__SOL_TRANSPORT__.invoke({
+        requestId: action === "escape" ? "escape" : crypto.randomUUID(),
+        method,
+        params: {},
+      });
+  };
   globalThis.__SOL_DELIVER__ = (event) => {
+    // 按键默认动作不能排队到 SDK 初始化后重放；没有监听器时直接执行默认行为。
+    if (event.type === "default-action") return dispatchDefaultAction(event.payload);
     if (!listeners.size) pending.push(event);
     else {
       for (const callback of listeners) callback(event);
@@ -102,36 +132,94 @@
       !event.repeat
     ) {
       event.preventDefault();
-      void globalThis.__SOL_TRANSPORT__.invoke({
-        requestId: crypto.randomUUID(),
-        method: "window.toggleDetached",
-        params: {},
-      });
+      dispatchDefaultAction({ action: "toggleDetached", source: "content" });
       return;
     }
-    if (
-      escapeEnabled &&
-      event.key === "Escape" &&
-      !event.isComposing &&
-      event.keyCode !== 229 &&
-      !event.defaultPrevented &&
-      !event.repeat
-    ) {
-      event.preventDefault();
-      void globalThis.__SOL_TRANSPORT__.invoke({
-        requestId: "escape",
-        method: "window.escape",
-        params: {},
-      });
-    }
   });
+  window.addEventListener(
+    "keydown",
+    (event) => {
+      if (
+        escapeEnabled &&
+        event.key === "Escape" &&
+        !event.isComposing &&
+        event.keyCode !== 229 &&
+        !event.defaultPrevented &&
+        !event.repeat
+      ) {
+        if (
+          document.querySelector(
+            '[data-slot="dropdown-menu-content"],[data-slot="dialog-content"],[data-slot="alert-dialog-content"],[data-slot="select-content"]',
+          )
+        )
+          return;
+        // 普通 keydown 的旧关闭回调仍被隔离；插件通过 default-action 明确取消宿主导航。
+        event.preventDefault();
+        event.stopPropagation();
+        dispatchDefaultAction({ action: "escape", source: "content" });
+      }
+    },
+    true,
+  );
   window.addEventListener("contextmenu", (event) => {
     if (event.defaultPrevented) return;
+    // 插件页不提供宿主右键菜单，同时阻止 WebView 默认菜单。
     event.preventDefault();
-    void globalThis.__SOL_TRANSPORT__.invoke({
-      requestId: crypto.randomUUID(),
-      method: "window.menu",
-      params: { x: event.clientX, y: event.clientY },
-    });
+  });
+  const resizeEdge = 6;
+  const resizeCursors = {
+    North: "n-resize",
+    South: "s-resize",
+    East: "e-resize",
+    West: "w-resize",
+    NorthEast: "ne-resize",
+    NorthWest: "nw-resize",
+    SouthEast: "se-resize",
+    SouthWest: "sw-resize",
+  };
+  const resizeDirection = (x, y) => {
+    const width = window.innerWidth;
+    const height = window.innerHeight;
+    const left = x <= resizeEdge;
+    const right = x >= width - resizeEdge;
+    const top = globalThis.__SOL_EDGE_RESIZE_TOP__ && y <= resizeEdge;
+    const bottom = y >= height - resizeEdge;
+    if (top && left) return "NorthWest";
+    if (top && right) return "NorthEast";
+    if (bottom && left) return "SouthWest";
+    if (bottom && right) return "SouthEast";
+    if (top) return "North";
+    if (bottom) return "South";
+    if (left) return "West";
+    if (right) return "East";
+    return null;
+  };
+  window.addEventListener(
+    "pointermove",
+    (event) => {
+      if (!globalThis.__SOL_EDGE_RESIZE__) return;
+      const direction = resizeDirection(event.clientX, event.clientY);
+      document.documentElement.style.cursor = direction ? (resizeCursors[direction] ?? "") : "";
+    },
+    true,
+  );
+  window.addEventListener(
+    "pointerdown",
+    (event) => {
+      if (!globalThis.__SOL_EDGE_RESIZE__ || event.button !== 0 || !event.isPrimary) return;
+      const direction = resizeDirection(event.clientX, event.clientY);
+      if (!direction) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void globalThis.__SOL_TRANSPORT__.invoke({
+        requestId: crypto.randomUUID(),
+        method: "window.startResize",
+        params: { direction },
+      });
+    },
+    true,
+  );
+  window.addEventListener("blur", () => {
+    document.documentElement.style.cursor = "";
   });
 })();

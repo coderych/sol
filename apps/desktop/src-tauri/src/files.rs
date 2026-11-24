@@ -435,6 +435,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn open_url_rejects_non_http_links() {
+        for url in [
+            "ftp://example.com/file",
+            "file:///C:/Windows",
+            "javascript:alert(1)",
+        ] {
+            assert!(super::open_url(url.into()).is_err());
+        }
+    }
+
+    #[test]
     fn ignored_directories_are_filtered() {
         assert!(ignored("node_modules"));
         assert!(ignored("Target"));

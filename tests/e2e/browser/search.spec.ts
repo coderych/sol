@@ -197,6 +197,33 @@ test("完整 URL 提供打开链接命令并保留原地址", async ({ page }) =
     ]);
 });
 
+test("执行命令后按设置清空查询", async ({ page }) => {
+  await searchInput(page).fill("https://example.com/sol-e2e");
+  await searchResults(page).getByRole("option", { name: "打开链接" }).first().click();
+  await expect.poll(() => calls(page, "commands_run")).toHaveLength(1);
+  await expect.poll(() => calls(page, "window_hide")).toHaveLength(1);
+  await emitHost(page, "window:shown");
+  await expect(searchInput(page)).toHaveValue("");
+});
+
+test("关闭执行后清空时保留查询", async ({ page }) => {
+  await page.evaluate(() => {
+    const state = window.__SOL_E2E__.state;
+    state.settings = {
+      ...state.settings,
+      revision: state.settings.revision + 1,
+      value: { ...state.settings.value, clearQueryAfterLaunch: false },
+    };
+    window.__SOL_E2E__.emit("settings:changed", state.settings);
+  });
+  await searchInput(page).fill("https://example.com/sol-e2e");
+  await searchResults(page).getByRole("option", { name: "打开链接" }).first().click();
+  await expect.poll(() => calls(page, "commands_run")).toHaveLength(1);
+  await expect.poll(() => calls(page, "window_hide")).toHaveLength(1);
+  await emitHost(page, "window:shown");
+  await expect(searchInput(page)).toHaveValue("https://example.com/sol-e2e");
+});
+
 test("内容操作不参与关键词搜索和 Tab 补全", async ({ page }) => {
   for (const query of ["打开文件", "打开链接", "open url", "复制路径", "定位文件"]) {
     await searchInput(page).fill(query);

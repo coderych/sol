@@ -1,0 +1,123 @@
+{
+  "id": "com.sol.ip",
+  "name": "t:name",
+  "version": "0.1.0",
+  "engines": {
+    "sol": "^0.1.0"
+  },
+  "description": "t:description",
+  "changelog": "t:changelog",
+  "icon": "assets/icon.png",
+  "languages": {
+    "zh-CN": {
+      "name": "本机 IP",
+      "description": "确认后复制本机 IP 到剪贴板并发送系统通知，成功后隐藏启动器",
+      "changelog": "- 图标改用 Iconify Phosphor 素材。\n- 更新插件图标为 PNG 资源。\n- 初始版本：确认后复制本机 IP、发送系统通知并隐藏启动器。\n- 支持 v4/v6 与公网/内网选择。",
+      "command.copy": "复制本机 IP",
+      "settings.family": "地址族",
+      "settings.scope": "地址范围",
+      "family.ipv4": "IPv4",
+      "family.ipv6": "IPv6",
+      "family.any": "任意",
+      "scope.global": "全球",
+      "scope.private": "私有",
+      "scope.any": "任意"
+    },
+    "en-US": {
+      "name": "Local IP",
+      "description": "Copy this machine's IP to the clipboard and send a system notification, then hide the launcher",
+      "changelog": "- Icons now use Iconify Phosphor assets.\n- Plugin icon updated to a PNG asset.\n- Initial release: copy the local IP on confirm, send a system notification, and hide the launcher.\n- Supports IPv4/IPv6 and public/private address selection.",
+      "command.copy": "Copy Local IP",
+      "settings.family": "Address family",
+      "settings.scope": "Address scope",
+      "family.ipv4": "IPv4",
+      "family.ipv6": "IPv6",
+      "family.any": "Any",
+      "scope.global": "Global",
+      "scope.private": "Private",
+      "scope.any": "Any"
+    }
+  },
+  "settingsSchema": {
+    "fields": [
+      {
+        "key": "family",
+        "type": "select",
+        "label": "t:settings.family",
+        "value": "ipv4",
+        "options": [
+          {
+            "label": "t:family.ipv4",
+            "value": "ipv4"
+          },
+          {
+            "label": "t:family.ipv6",
+            "value": "ipv6"
+          },
+          {
+            "label": "t:family.any",
+            "value": "any"
+          }
+        ]
+      },
+      {
+        "key": "scope",
+        "type": "select",
+        "label": "t:settings.scope",
+        "value": "any",
+        "options": [
+          {
+            "label": "t:scope.global",
+            "value": "global"
+          },
+          {
+            "label": "t:scope.private",
+            "value": "private"
+          },
+          {
+            "label": "t:scope.any",
+            "value": "any"
+          }
+        ]
+      }
+    ]
+  },
+  "commands": [
+    {
+      "code": "copy",
+      "name": "t:command.copy",
+      "type": "script",
+      "runtime": "dist/actions.js",
+      "handler": "copyIp",
+      "afterSuccess": "hide",
+      "matches": [
+        {
+          "type": "keyword",
+          "value": "ip",
+          "mode": "prefix"
+        },
+        {
+          "type": "keyword",
+          "value": "本机 IP",
+          "mode": "fuzzy"
+        },
+        {
+          "type": "keyword",
+          "value": "IP 地址",
+          "mode": "fuzzy"
+        },
+        {
+          "type": "keyword",
+          "value": "local ip",
+          "mode": "fuzzy"
+        },
+        {
+          "type": "keyword",
+          "value": "ip address",
+          "mode": "fuzzy"
+        }
+      ]
+    }
+  ],
+  "permissions": ["network:interfaces", "clipboard:write", "notifications:show"]
+}

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -9,12 +9,83 @@ use crate::error::{HostError, HostResult};
 pub const SCHEMA: &str =
     include_str!("../../../../../packages/core/src/contracts/plugin-manifest.schema.json");
 
+/// 宿主插件桥接协议版本；与 Tauri 应用版本及包元数据解耦。
+pub const HOST_SDK_VERSION: &str = "0.1.0";
+
+/// 清单 `engines` 使用 Node.js 范围语法，唯一兼容门禁是 `engines.sol`。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Engines {
+    pub sol: String,
+}
+
+pub type Languages = BTreeMap<String, BTreeMap<String, String>>;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum LocalizedText {
+    Plain(String),
+    Table(BTreeMap<String, String>),
+}
+
+impl Default for LocalizedText {
+    fn default() -> Self {
+        Self::Plain(String::new())
+    }
+}
+
+impl From<&str> for LocalizedText {
+    fn from(value: &str) -> Self {
+        Self::Plain(value.into())
+    }
+}
+
+impl From<String> for LocalizedText {
+    fn from(value: String) -> Self {
+        Self::Plain(value)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowInsets {
+    pub top: f64,
+    pub left: f64,
+    pub right: f64,
+    pub bottom: f64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowOptions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_height: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub center: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resizable: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub always_on_top: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chrome: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<LocalizedText>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Command {
     pub code: String,
     #[serde(default)]
-    pub name: String,
+    pub name: LocalizedText,
     #[serde(rename = "type")]
     pub kind: String,
     pub icon: Option<String>,
@@ -22,6 +93,8 @@ pub struct Command {
     pub handler: Option<String>,
     pub entry: Option<String>,
     pub presentation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<WindowOptions>,
     pub instance: Option<String>,
     pub detachable: Option<bool>,
     pub after_success: Option<String>,
@@ -35,16 +108,21 @@ pub struct Command {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Manifest {
-    pub schema_version: u32,
-    pub api_version: u32,
     pub id: String,
-    pub name: String,
+    pub name: LocalizedText,
     pub version: String,
-    pub description: Option<String>,
+    pub engines: Engines,
+    pub description: Option<LocalizedText>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changelog: Option<LocalizedText>,
     pub icon: String,
-    pub min_host_version: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub languages: Languages,
+    #[serde(default = "default_settings_schema")]
     pub settings_schema: Value,
-    pub settings_version: u32,
+    #[serde(default)]
+    pub settings_form: Value,
+    #[serde(default)]
     pub settings_defaults: Value,
     pub settings_entry: Option<String>,
     pub permissions: Vec<String>,
@@ -53,6 +131,45 @@ pub struct Manifest {
     pub commands: Vec<Command>,
     #[serde(default)]
     pub command_templates: Vec<Command>,
+}
+
+fn default_settings_schema() -> Value {
+    json!({"fields": []})
+}
+
+impl Manifest {
+    pub fn compile_settings(&mut self) -> HostResult<()> {
+        let compiled = super::settings_form::compile(&self.settings_schema)?;
+        self.settings_schema = compiled.schema;
+        self.settings_form = compiled.form;
+        self.settings_defaults = compiled.defaults;
+        Ok(())
+    }
+
+    /// 存储与分发使用作者面 DSL，运行时使用编译后的校验 schema。
+    pub fn stored(&self) -> Value {
+        let mut value = json!({
+            "id": self.id,
+            "name": self.name,
+            "version": self.version,
+            "engines": self.engines,
+            "description": self.description,
+            "icon": self.icon,
+            "settingsSchema": self.settings_form,
+            "settingsEntry": self.settings_entry,
+            "permissions": self.permissions,
+            "scopes": self.scopes,
+            "commands": self.commands,
+            "commandTemplates": self.command_templates
+        });
+        if let Some(changelog) = &self.changelog {
+            value["changelog"] = json!(changelog);
+        }
+        if !self.languages.is_empty() {
+            value["languages"] = json!(self.languages);
+        }
+        value
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -143,7 +260,250 @@ pub fn resolve(root: &Path, value: &str) -> HostResult<PathBuf> {
     Ok(canonical)
 }
 
-pub fn load(root: &Path, host_version: &str) -> HostResult<Package> {
+fn valid_locale(value: &str) -> bool {
+    let mut parts = value.split('-');
+    let Some(language) = parts.next() else {
+        return false;
+    };
+    (2..=8).contains(&language.len())
+        && language
+            .chars()
+            .all(|character| character.is_ascii_alphabetic())
+        && parts.all(|part| {
+            (1..=8).contains(&part.len())
+                && part
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric())
+        })
+}
+
+fn valid_translation_key(value: &str) -> bool {
+    (1..=128).contains(&value.len())
+        && value.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-')
+        })
+}
+
+fn validate_languages(languages: &Languages) -> HostResult<()> {
+    if languages.is_empty() {
+        return Ok(());
+    }
+    if languages.len() > 16 {
+        return Err(invalid("languages: 最多 16 种语言"));
+    }
+    for (locale, entries) in languages {
+        if !valid_locale(locale) {
+            return Err(invalid(format!("languages: 无效语言标记 {locale}")));
+        }
+        if entries.is_empty() || entries.len() > 1024 {
+            return Err(invalid(format!(
+                "languages.{locale}: 必须是 1–1024 条文案的对象"
+            )));
+        }
+        for (key, text) in entries {
+            if !valid_translation_key(key) {
+                return Err(invalid(format!("languages.{locale}: 键 {key} 无效")));
+            }
+            if text.trim().is_empty() || text.chars().count() > 20000 {
+                return Err(invalid(format!(
+                    "languages.{locale}.{key}: 必须非空且不超过 20000 字符"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_reference(text: &str, path: &str, languages: &Languages) -> HostResult<()> {
+    let Some(key) = text.strip_prefix("t:") else {
+        return Ok(());
+    };
+    if languages
+        .values()
+        .any(|entries| entries.get(key).is_some_and(|text| !text.trim().is_empty()))
+    {
+        Ok(())
+    } else {
+        Err(invalid(format!("{path}: 缺少翻译键 {key}")))
+    }
+}
+
+fn check_localized(value: &LocalizedText, path: &str, languages: &Languages) -> HostResult<()> {
+    match value {
+        LocalizedText::Plain(text) => check_reference(text, path, languages),
+        LocalizedText::Table(table) => {
+            for (locale, text) in table {
+                check_reference(text, &format!("{path}.{locale}"), languages)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+fn check_localized_value(value: &Value, path: &str, languages: &Languages) -> HostResult<()> {
+    match value {
+        Value::String(text) => check_reference(text, path, languages),
+        Value::Object(entries) => {
+            for (locale, text) in entries {
+                if let Value::String(text) = text {
+                    check_reference(text, &format!("{path}.{locale}"), languages)?;
+                }
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn validate_field_references(
+    fields: &[Value],
+    path: &str,
+    languages: &Languages,
+) -> HostResult<()> {
+    for (index, field) in fields.iter().enumerate() {
+        let base = format!("{path}[{index}]");
+        for name in ["label", "description", "addLabel"] {
+            if let Some(value) = field.get(name) {
+                check_localized_value(value, &format!("{base}.{name}"), languages)?;
+            }
+        }
+        if let Some(options) = field.get("options").and_then(Value::as_array) {
+            for (option_index, option) in options.iter().enumerate() {
+                if let Some(label) = option.get("label") {
+                    check_localized_value(
+                        label,
+                        &format!("{base}.options[{option_index}].label"),
+                        languages,
+                    )?;
+                }
+            }
+        }
+        if let Some(item) = field.get("item") {
+            if let Some(title) = item.get("title") {
+                check_localized_value(title, &format!("{base}.item.title"), languages)?;
+            }
+            if let Some(inner) = item.get("fields").and_then(Value::as_array) {
+                validate_field_references(inner, &format!("{base}.item.fields"), languages)?;
+            }
+        }
+        if let Some(inner) = field.get("fields").and_then(Value::as_array) {
+            validate_field_references(inner, &format!("{base}.fields"), languages)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_localized_references(manifest: &Manifest) -> HostResult<()> {
+    let languages = &manifest.languages;
+    check_localized(&manifest.name, "name", languages)?;
+    if let Some(description) = &manifest.description {
+        check_localized(description, "description", languages)?;
+    }
+    if let Some(changelog) = &manifest.changelog {
+        check_localized(changelog, "changelog", languages)?;
+    }
+    for (collection, commands) in [
+        ("commands", &manifest.commands),
+        ("commandTemplates", &manifest.command_templates),
+    ] {
+        for (index, command) in commands.iter().enumerate() {
+            check_localized(
+                &command.name,
+                &format!("{collection}[{index}].name"),
+                languages,
+            )?;
+            if let Some(title) = command
+                .window
+                .as_ref()
+                .and_then(|window| window.title.as_ref())
+            {
+                check_localized(
+                    title,
+                    &format!("{collection}[{index}].window.title"),
+                    languages,
+                )?;
+            }
+        }
+    }
+    if let Some(fields) = manifest.settings_form["fields"].as_array() {
+        validate_field_references(fields, "settingsSchema.fields", languages)?;
+    }
+    Ok(())
+}
+
+fn language_candidates(locale: &str) -> Vec<&str> {
+    let mut candidates = vec![locale];
+    if let Some(base) = locale.split('-').next()
+        && base != locale
+    {
+        candidates.push(base);
+    }
+    for fallback in ["zh-CN", "en-US"] {
+        if !candidates.contains(&fallback) {
+            candidates.push(fallback);
+        }
+    }
+    candidates
+}
+
+fn reference_text(languages: &Languages, locale: &str, key: &str) -> Option<String> {
+    for candidate in language_candidates(locale) {
+        if let Some(text) = languages
+            .get(candidate)
+            .and_then(|entries| entries.get(key))
+            .filter(|text| !text.trim().is_empty())
+        {
+            return Some(text.clone());
+        }
+    }
+    languages.values().find_map(|entries| {
+        entries
+            .get(key)
+            .filter(|text| !text.trim().is_empty())
+            .cloned()
+    })
+}
+
+pub fn localize(value: &LocalizedText, locale: &str, languages: &Languages) -> String {
+    let resolve = |text: &str| match text.strip_prefix("t:") {
+        Some(key) => reference_text(languages, locale, key).unwrap_or_else(|| key.to_string()),
+        None => text.to_string(),
+    };
+    match value {
+        LocalizedText::Plain(text) => resolve(text),
+        LocalizedText::Table(table) => {
+            for candidate in language_candidates(locale) {
+                if let Some(text) = table.get(candidate) {
+                    return resolve(text);
+                }
+            }
+            table
+                .values()
+                .find(|text| !text.trim().is_empty())
+                .map(|text| resolve(text))
+                .unwrap_or_default()
+        }
+    }
+}
+
+pub fn check_engines_spec(engines: &Engines) -> HostResult<()> {
+    let range = node_semver::Range::parse(&engines.sol)
+        .map_err(|_| invalid("engines.sol: 必须是有效的 Node.js 版本范围"))?;
+    let current = node_semver::Version::parse(HOST_SDK_VERSION).expect("内置宿主 SDK 版本必须有效");
+    if !range.satisfies(&current) {
+        return Err(HostError::new(
+            "INCOMPATIBLE_SDK",
+            format!("需要 Sol SDK {}，当前 {}", engines.sol, HOST_SDK_VERSION),
+        ));
+    }
+    Ok(())
+}
+
+pub fn check_engines(manifest: &Manifest) -> HostResult<()> {
+    check_engines_spec(&manifest.engines)
+}
+
+pub fn load(root: &Path) -> HostResult<Package> {
     let root = root.canonicalize().map_err(|_| invalid("插件目录不存在"))?;
     let raw = std::fs::read(resolve(&root, "sol.plugin.json")?)
         .map_err(|_| invalid("无法读取插件清单"))?;
@@ -152,20 +512,30 @@ pub fn load(root: &Path, host_version: &str) -> HostResult<Package> {
     }
     let value: Value =
         serde_json::from_slice(&raw).map_err(|_| invalid("sol.plugin.json: JSON 无效"))?;
+    for field in [
+        "schemaVersion",
+        "apiVersion",
+        "settingsVersion",
+        "minHostVersion",
+    ] {
+        if value.get(field).is_some() {
+            return Err(invalid(format!(
+                "sol.plugin.json 不再支持 {field}，请删除 schemaVersion/apiVersion/settingsVersion/minHostVersion 版本字段"
+            )));
+        }
+    }
     validate_schema(
         &serde_json::from_str(SCHEMA).expect("内置清单 schema"),
         &value,
     )?;
-    let manifest: Manifest = serde_json::from_value(value).map_err(|_| invalid("清单字段无效"))?;
+    let mut manifest: Manifest =
+        serde_json::from_value(value).map_err(|_| invalid("清单字段无效"))?;
+    manifest.compile_settings()?;
     semver::Version::parse(&manifest.version).map_err(|_| invalid("version: 必须是 SemVer"))?;
-    if let Some(minimum) = &manifest.min_host_version {
-        let minimum = semver::Version::parse(minimum)
-            .map_err(|_| invalid("minHostVersion: 必须是 SemVer"))?;
-        if semver::Version::parse(host_version).map_err(|_| invalid("宿主版本无效"))? < minimum
-        {
-            return Err(invalid("minHostVersion: 请升级 Sol"));
-        }
-    }
+    node_semver::Range::parse(&manifest.engines.sol)
+        .map_err(|_| invalid("engines.sol: 必须是有效的 Node.js 版本范围"))?;
+    validate_languages(&manifest.languages)?;
+    validate_localized_references(&manifest)?;
     validate_icon(&root, &manifest.icon)?;
     if let Some(entry) = &manifest.settings_entry {
         validate_entry(&root, entry, "html")?;
@@ -183,14 +553,78 @@ pub fn load(root: &Path, host_version: &str) -> HostResult<Package> {
         validate_command(&root, &manifest, command)?;
     }
     super::config::validate_secrets(&manifest.settings_schema)?;
+    super::config::validate_lists_schema(&manifest.settings_schema)?;
     super::http::validate(&manifest)?;
     super::command_calls::validate_scopes(&manifest)?;
     validate_schema(
         &super::config::ordinary_schema(&manifest.settings_schema),
         &manifest.settings_defaults,
     )?;
+    super::config::validate_lists(&manifest.settings_schema, &manifest.settings_defaults)?;
     scan(&root)?;
     Ok(Package { root, manifest })
+}
+
+fn validate_window(command: &Command, presentation: &str) -> HostResult<()> {
+    let Some(window) = &command.window else {
+        return Ok(());
+    };
+    if presentation == "embedded"
+        && (window
+            .header
+            .as_deref()
+            .is_some_and(|value| value != "host")
+            || window
+                .chrome
+                .as_deref()
+                .is_some_and(|value| value != "host"))
+    {
+        return Err(invalid(format!(
+            "{}: embedded 仅支持宿主 Header 和宿主窗口按钮",
+            command.code
+        )));
+    }
+    if presentation == "overlay"
+        && (window
+            .header
+            .as_deref()
+            .is_some_and(|value| value != "none")
+            || window
+                .chrome
+                .as_deref()
+                .is_some_and(|value| value != "none"))
+    {
+        return Err(invalid(format!(
+            "{}: overlay 必须使用 header=none、chrome=none",
+            command.code
+        )));
+    }
+    if presentation == "detached"
+        && window.chrome.as_deref() == Some("none")
+        && window.header.as_deref() != Some("none")
+    {
+        return Err(invalid(format!(
+            "{}: chrome=none 时必须同时使用 header=none",
+            command.code
+        )));
+    }
+    if let (Some(width), Some(minimum)) = (window.width, window.min_width)
+        && minimum > width
+    {
+        return Err(invalid(format!(
+            "{}: minWidth 不能大于 width",
+            command.code
+        )));
+    }
+    if let (Some(height), Some(minimum)) = (window.height, window.min_height)
+        && minimum > height
+    {
+        return Err(invalid(format!(
+            "{}: minHeight 不能大于 height",
+            command.code
+        )));
+    }
+    Ok(())
 }
 
 fn validate_entry(root: &Path, entry: &str, extension: &str) -> HostResult<()> {
@@ -220,6 +654,7 @@ fn validate_command(root: &Path, manifest: &Manifest, command: &Command) -> Host
     if command.kind == "script" {
         if command.entry.is_some()
             || command.presentation.is_some()
+            || command.window.is_some()
             || command.instance.is_some()
             || command.detachable.is_some()
         {
@@ -262,6 +697,7 @@ fn validate_command(root: &Path, manifest: &Manifest, command: &Command) -> Host
         {
             return Err(invalid("overlay: 需要捕获/录制权限且仅限 single"));
         }
+        validate_window(command, presentation)?;
     }
     if let Some(icon) = &command.icon {
         validate_icon(root, icon)?;

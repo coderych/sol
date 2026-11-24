@@ -15,10 +15,12 @@ import type {
   WindowPosition,
 } from "../contracts";
 
-export const SETTINGS_VERSION = 9;
+export const SETTINGS_VERSION = 1;
+
+export const OFFICIAL_SOURCE_ID = "sol-official-market";
+export const OFFICIAL_SOURCE_URL = "sol://official-market";
 
 export const DEFAULT_PLUGIN_PREFERENCES: PluginHostPreferences = {
-  terminateOnBackground: false,
   autoDetach: false,
   launchAtStartup: false,
   sessionIdleMinutes: "inherit",
@@ -40,6 +42,7 @@ export const DEFAULT_SETTINGS: SolSettings = {
   pluginSessionIdleMinutes: 10,
   pluginPreferences: {},
   pluginSources: [],
+  officialMarketSeeded: false,
   clipboardHistory: {
     maxItems: 1000,
     retentionDays: 30,
@@ -67,11 +70,11 @@ export const DEFAULT_SETTINGS: SolSettings = {
     },
   ],
   commandPreferences: {},
-  preferredTextSearchCommandId: null,
   maxResults: 20,
   animationsEnabled: true,
   placeholder: "",
   windowPosition: "cursor",
+  windowTop: 120,
   autostart: true,
   alwaysOnTop: false,
 };
@@ -149,6 +152,7 @@ export const SETTINGS_SCHEMA = {
     "pluginSessionIdleMinutes",
     "pluginPreferences",
     "pluginSources",
+    "officialMarketSeeded",
     "clipboardHistory",
     "showHotkeyHint",
     "showResultPath",
@@ -160,11 +164,11 @@ export const SETTINGS_SCHEMA = {
     "fileSearchDirectories",
     "quickActions",
     "commandPreferences",
-    "preferredTextSearchCommandId",
     "maxResults",
     "animationsEnabled",
     "placeholder",
     "windowPosition",
+    "windowTop",
     "autostart",
     "alwaysOnTop",
   ],
@@ -216,13 +220,16 @@ export const SETTINGS_SCHEMA = {
       additionalProperties: {
         type: "object",
         additionalProperties: false,
-        required: ["terminateOnBackground", "autoDetach", "launchAtStartup", "sessionIdleMinutes"],
+        required: ["autoDetach", "launchAtStartup", "sessionIdleMinutes"],
         properties: {
-          terminateOnBackground: { type: "boolean" },
           autoDetach: { type: "boolean" },
           launchAtStartup: { type: "boolean" },
           sessionIdleMinutes: {
-            anyOf: [{ const: "inherit" }, { type: "integer", minimum: 0, maximum: 1440 }],
+            anyOf: [
+              { const: "inherit" },
+              { const: "immediate" },
+              { type: "integer", minimum: 0, maximum: 1440 },
+            ],
           },
         },
       },
@@ -241,10 +248,15 @@ export const SETTINGS_SCHEMA = {
           kind: { enum: ["index", "directory", "git"] },
           url: { type: "string", minLength: 1, maxLength: 2048 },
           reference: { type: "string", minLength: 1, maxLength: 256 },
+          path: { type: "string", minLength: 1, maxLength: 512 },
           enabled: { type: "boolean" },
         },
       },
       default: DEFAULT_SETTINGS.pluginSources,
+    },
+    officialMarketSeeded: {
+      type: "boolean",
+      default: DEFAULT_SETTINGS.officialMarketSeeded,
     },
     clipboardHistory: {
       type: "object",
@@ -301,12 +313,6 @@ export const SETTINGS_SCHEMA = {
       },
       default: DEFAULT_SETTINGS.commandPreferences,
     },
-    preferredTextSearchCommandId: {
-      type: ["string", "null"],
-      pattern: PLUGIN_COMMAND_PATTERN,
-      maxLength: 258,
-      default: null,
-    },
     maxResults: {
       type: "integer",
       minimum: 1,
@@ -319,6 +325,12 @@ export const SETTINGS_SCHEMA = {
       type: "string",
       enum: WINDOW_POSITIONS,
       default: DEFAULT_SETTINGS.windowPosition,
+    },
+    windowTop: {
+      type: "integer",
+      minimum: 0,
+      maximum: 2000,
+      default: DEFAULT_SETTINGS.windowTop,
     },
     alwaysOnTop: { type: "boolean", default: DEFAULT_SETTINGS.alwaysOnTop },
     autostart: { type: "boolean", default: DEFAULT_SETTINGS.autostart },
@@ -357,7 +369,9 @@ function readClipboardHistory(
 
 function readPluginSources(value: unknown, issues: SettingsIssue[]): SolSettings["pluginSources"] {
   const ids = new Set<string>();
-  const urls = new Set<string>();
+  const locations = new Set<string>();
+  const locationKey = (url: unknown, reference: unknown, path: unknown): string =>
+    [url, reference, path].map((part) => (typeof part === "string" ? part : "")).join("\n");
   const validLocation = (location: unknown): location is string => {
     if (
       typeof location !== "string" ||
@@ -365,6 +379,7 @@ function readPluginSources(value: unknown, issues: SettingsIssue[]): SolSettings
       Array.from(location).some((character) => character.charCodeAt(0) < 32)
     )
       return false;
+    if (location === OFFICIAL_SOURCE_URL) return true;
     if (/^(?:[a-zA-Z]:[\\/]|\\\\|\/)/.test(location)) return true;
     try {
       const url = new URL(location);
@@ -373,6 +388,14 @@ function readPluginSources(value: unknown, issues: SettingsIssue[]): SolSettings
       return false;
     }
   };
+  const validPath = (path: unknown): path is string =>
+    typeof path === "string" &&
+    path.length > 0 &&
+    path.length <= 512 &&
+    !path.includes("\\") &&
+    !path.includes(":") &&
+    !path.includes("\u0000") &&
+    path.split("/").every((part) => part !== "" && part !== "." && part !== "..");
   if (
     !Array.isArray(value) ||
     value.length > 16 ||
@@ -380,7 +403,7 @@ function readPluginSources(value: unknown, issues: SettingsIssue[]): SolSettings
       if (
         !isRecord(source) ||
         Object.keys(source).some(
-          (key) => !["id", "name", "kind", "url", "reference", "enabled"].includes(key),
+          (key) => !["id", "name", "kind", "url", "reference", "path", "enabled"].includes(key),
         ) ||
         typeof source.id !== "string" ||
         !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(source.id) ||
@@ -390,24 +413,25 @@ function readPluginSources(value: unknown, issues: SettingsIssue[]): SolSettings
         source.name.length > 128 ||
         !["index", "directory", "git"].includes(source.kind as string) ||
         !validLocation(source.url) ||
-        urls.has(source.url) ||
+        locations.has(locationKey(source.url, source.reference, source.path)) ||
         typeof source.enabled !== "boolean" ||
         (source.reference !== undefined &&
           (source.kind !== "git" ||
             typeof source.reference !== "string" ||
             !/^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,255}$/.test(source.reference) ||
-            source.reference.includes("..")))
+            source.reference.includes(".."))) ||
+        (source.path !== undefined && (source.kind !== "git" || !validPath(source.path)))
       )
         return true;
       ids.add(source.id);
-      urls.add(source.url);
+      locations.add(locationKey(source.url, source.reference, source.path));
       return false;
     })
   ) {
     issues.push({
       field: "pluginSources",
       message:
-        "市场源最多 16 个，ID 与地址须唯一；填写名称、类型和无内嵌凭据的 URL 或绝对路径，reference 仅用于 Git 分支或标签",
+        "市场源最多 16 个，ID 唯一，URL、分支与路径组合唯一；填写名称、类型和无内嵌凭据的 URL 或绝对路径，reference 与 path 仅用于 Git 来源",
     });
     return [];
   }
@@ -425,12 +449,12 @@ function readPluginPreferences(
       ([id, pref]) =>
         !new RegExp(PLUGIN_ID_PATTERN).test(id) ||
         !isRecord(pref) ||
-        Object.keys(pref).length !== 4 ||
-        typeof pref.terminateOnBackground !== "boolean" ||
+        Object.keys(pref).length !== 3 ||
         typeof pref.autoDetach !== "boolean" ||
         typeof pref.launchAtStartup !== "boolean" ||
         !(
           pref.sessionIdleMinutes === "inherit" ||
+          pref.sessionIdleMinutes === "immediate" ||
           (typeof pref.sessionIdleMinutes === "number" &&
             Number.isInteger(pref.sessionIdleMinutes) &&
             pref.sessionIdleMinutes >= 0 &&
@@ -440,7 +464,8 @@ function readPluginPreferences(
   ) {
     issues.push({
       field: "pluginPreferences",
-      message: "插件偏好须使用有效插件 ID、三个布尔开关及 inherit 或 0–1440 整数分钟，最多 4096 项",
+      message:
+        "插件偏好须使用有效插件 ID、两个布尔开关及 inherit、immediate 或 0–1440 整数分钟，最多 4096 项",
     });
     return {};
   }
@@ -572,15 +597,6 @@ function readCommandPreferences(
       { enabled: (pref as Record<string, boolean>).enabled! },
     ]),
   );
-}
-
-function readPreferredCommand(value: unknown, issues: SettingsIssue[]): string | null {
-  if (value === null || (typeof value === "string" && isPluginCommandId(value))) return value;
-  issues.push({
-    field: "preferredTextSearchCommandId",
-    message: "首选文本搜索必须是插件指令 ID 或 null",
-  });
-  return null;
 }
 
 function readStringList(
@@ -786,6 +802,12 @@ export function validateSettings(value: unknown): SettingsValidation {
     ),
     pluginPreferences: readPluginPreferences(value.pluginPreferences, issues),
     pluginSources: readPluginSources(value.pluginSources, issues),
+    officialMarketSeeded: readBoolean(
+      value.officialMarketSeeded,
+      "officialMarketSeeded",
+      DEFAULT_SETTINGS.officialMarketSeeded,
+      issues,
+    ),
     clipboardHistory: readClipboardHistory(value.clipboardHistory, issues),
     showHotkeyHint: readBoolean(
       value.showHotkeyHint,
@@ -836,7 +858,6 @@ export function validateSettings(value: unknown): SettingsValidation {
     ),
     quickActions: readQuickActions(value.quickActions, issues),
     commandPreferences: readCommandPreferences(value.commandPreferences, issues),
-    preferredTextSearchCommandId: readPreferredCommand(value.preferredTextSearchCommandId, issues),
     maxResults: readInteger(
       value.maxResults,
       "maxResults",
@@ -863,6 +884,14 @@ export function validateSettings(value: unknown): SettingsValidation {
       WINDOW_POSITIONS,
       "windowPosition",
       DEFAULT_SETTINGS.windowPosition,
+      issues,
+    ),
+    windowTop: readInteger(
+      value.windowTop,
+      "windowTop",
+      0,
+      2000,
+      DEFAULT_SETTINGS.windowTop,
       issues,
     ),
     autostart: readBoolean(value.autostart, "autostart", DEFAULT_SETTINGS.autostart, issues),

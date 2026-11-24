@@ -35,6 +35,10 @@ pub struct StoredPath {
     pub snapshot_asset_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<Failure>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub byte_size: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -44,6 +48,8 @@ pub struct StoredImage {
     pub mime_type: String,
     pub width: u32,
     pub height: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 // 持久载荷不包含会话令牌，保留一次复制的所有原生格式。
@@ -103,6 +109,49 @@ fn failure(code: &str, message: &str) -> Failure {
         message: message.into(),
     }
 }
+/// 文件快照保留源扩展名；原生位图写入的是 PNG。历史资产按此记录真实 MIME。
+fn image_mime(path: &str) -> &'static str {
+    if let Some(mime) = sniff_image_mime(Path::new(path)) {
+        return mime;
+    }
+    let extension = Path::new(path)
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match extension.as_str() {
+        "jpg" | "jpeg" | "jfif" | "jpe" | "jf" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "tif" | "tiff" => "image/tiff",
+        "ico" => "image/x-icon",
+        _ => "image/png",
+    }
+}
+
+fn sniff_image_mime(path: &Path) -> Option<&'static str> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut header = [0u8; 32];
+    let read = file.read(&mut header).ok()?;
+    if read < 4 {
+        return None;
+    }
+    image::guess_format(&header[..read])
+        .ok()
+        .map(|format| format.to_mime_type())
+}
+/// 仅当剪贴板只带一个图片文件时沿用它作为图片名称；原始位图没有名称。
+fn source_image_name(snapshot: &super::ClipboardSnapshot) -> Option<String> {
+    if !snapshot.file_image || snapshot.original_files.len() != 1 {
+        return None;
+    }
+    Path::new(&snapshot.original_files[0])
+        .file_name()
+        .map(|name| name.to_string_lossy().chars().take(256).collect::<String>())
+        .filter(|name| !name.is_empty())
+}
 pub fn asset_root() -> PathBuf {
     crate::paths::root().join("assets")
 }
@@ -147,6 +196,26 @@ fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
 }
 const COLUMNS: &str =
     "id,payload_json,preview,created_at,last_used_at,pinned,snapshot_state,snapshot_error";
+
+/// 列表与筛选使用的展示类型必须与 `formats()` 的主载荷一致：
+/// 纯图片（含旧记录“单张图片文件 + 图片”）算图片，其余带路径按首个路径的 file/folder，
+/// 既没有图片也没有路径才算文本。仅按 payload 字段是否存在会把图片/文件混进文本分组。
+const DISPLAY_KIND_SQL: &str = r"CASE
+    WHEN json_extract(payload_json,'$.image') IS NOT NULL AND (
+        COALESCE(json_array_length(payload_json,'$.paths'),0)=0
+        OR (COALESCE(json_array_length(payload_json,'$.paths'),0)=1
+            AND json_extract(payload_json,'$.paths[0].kind')='file'
+            AND (lower(json_extract(payload_json,'$.paths[0].name')) GLOB '*.jpg'
+                OR lower(json_extract(payload_json,'$.paths[0].name')) GLOB '*.jpeg'
+                OR lower(json_extract(payload_json,'$.paths[0].name')) GLOB '*.png'
+                OR lower(json_extract(payload_json,'$.paths[0].name')) GLOB '*.gif'
+                OR lower(json_extract(payload_json,'$.paths[0].name')) GLOB '*.webp'
+                OR lower(json_extract(payload_json,'$.paths[0].name')) GLOB '*.bmp'))
+    ) THEN 'image'
+    WHEN COALESCE(json_array_length(payload_json,'$.paths'),0)>0
+        THEN json_extract(payload_json,'$.paths[0].kind')
+    ELSE 'text'
+END";
 pub fn get(connection: &Connection, id: &str) -> HostResult<Option<Item>> {
     connection
         .query_row(
@@ -198,10 +267,7 @@ pub fn list(connection: &Connection, query: &Query) -> HostResult<(Vec<Item>, Op
         .transpose()?;
     let mut statement = connection.prepare(&format!("SELECT {COLUMNS} FROM clipboard_item
         WHERE (?1=0 OR pinned=1) AND (?2='' OR instr(lower(preview),lower(?2))>0 OR instr(lower(COALESCE(json_extract(payload_json,'$.text'),'')),lower(?2))>0)
-        AND (?3='[]' OR EXISTS(SELECT 1 FROM json_each(?3) q WHERE
-            (q.value='text' AND json_extract(payload_json,'$.text') IS NOT NULL) OR
-            (q.value='image' AND json_extract(payload_json,'$.image') IS NOT NULL) OR
-            EXISTS(SELECT 1 FROM json_each(payload_json,'$.paths') p WHERE json_extract(p.value,'$.kind')=q.value)))
+        AND (?3='[]' OR ({DISPLAY_KIND_SQL}) IN (SELECT value FROM json_each(?3)))
         AND (?4=0 OR (pinned,created_at,id)<(?5,?6,?7))
         ORDER BY pinned DESC,created_at DESC,id DESC LIMIT ?8")).map_err(io)?;
     let rows = statement
@@ -269,6 +335,42 @@ pub fn prune(
     Ok(expired + excess > 0)
 }
 
+/// 旧版本会把回贴租约文件当作新复制内容入库；这些记录只指向宿主生成的文件。
+fn remove_paste_lease_items(connection: &Connection) -> HostResult<usize> {
+    let rows = {
+        let mut statement = connection
+            .prepare(
+                "SELECT id,payload_json FROM clipboard_item WHERE pinned=0 AND instr(payload_json,'.clipboard-paste')>0",
+            )
+            .map_err(io)?;
+        statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(io)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(io)?
+    };
+    let mut removed = 0;
+    for (id, payload) in rows {
+        let Ok(content) = serde_json::from_str::<Content>(&payload) else {
+            continue;
+        };
+        if content.paths.is_empty()
+            || !content
+                .paths
+                .iter()
+                .all(|path| super::api::is_paste_lease(Path::new(&path.path)))
+        {
+            continue;
+        }
+        removed += connection
+            .execute("DELETE FROM clipboard_item WHERE id=?1 AND pinned=0", [id])
+            .map_err(io)?;
+    }
+    Ok(removed)
+}
+
 fn save_item(connection: &Connection, item: &Item) -> HostResult<()> {
     connection.execute("UPDATE clipboard_item SET payload_json=?2,snapshot_state=?3,snapshot_error=?4 WHERE id=?1",params![item.id,serde_json::to_string(&item.content).map_err(io)?,item.snapshot_state,item.snapshot_error.as_ref().map(serde_json::to_string).transpose().map_err(io)?]).map_err(io)?;
     Ok(())
@@ -297,6 +399,18 @@ fn stamp(file: &std::fs::File) -> HostResult<Stamp> {
         identity: super::native::file_identity(file)?,
     })
 }
+fn file_metadata(path: &Path) -> (Option<u64>, Option<u64>) {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return (None, None);
+    };
+    let byte_size = metadata.is_file().then_some(metadata.len());
+    let modified_at = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|time| time.as_millis() as u64);
+    (byte_size, modified_at)
+}
 pub fn record(app: &AppHandle, snapshot: &super::ClipboardSnapshot) -> HostResult<Option<Job>> {
     let state = app.state::<AppState>();
     if state
@@ -308,26 +422,46 @@ pub fn record(app: &AppHandle, snapshot: &super::ClipboardSnapshot) -> HostResul
     {
         return Ok(None);
     }
+    // 回贴写入系统的租约文件由宿主生成，监听线程不应把它当作新的复制内容。
+    if snapshot
+        .original_files
+        .iter()
+        .any(|path| super::api::is_paste_lease(Path::new(path)))
+    {
+        return Ok(None);
+    }
     let mut content = Content {
         text: snapshot.text.clone(),
         html: snapshot.html.clone(),
         rtf: snapshot.rtf.clone(),
         ..Content::default()
     };
-    for path in &snapshot.original_files {
-        let folder = Path::new(path).is_dir();
-        content.paths.push(StoredPath {
-            path: path.clone(),
-            name: Path::new(path)
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
-            kind: if folder { "folder" } else { "file" }.into(),
-            availability: if folder { "available" } else { "saving" }.into(),
-            snapshot_asset_id: None,
-            error: None,
-        });
+    // 单个图片文件按图片入库：即使应用同时提供原生位图与文件路径（如微信），
+    // 也优先保留图片而不是可能随时失效的临时文件引用。
+    let image_only = snapshot.image_path.is_some() && snapshot.file_image;
+    if !image_only {
+        for path in &snapshot.original_files {
+            let folder = Path::new(path).is_dir();
+            let (byte_size, modified_at) = if folder {
+                (None, None)
+            } else {
+                file_metadata(Path::new(path))
+            };
+            content.paths.push(StoredPath {
+                path: path.clone(),
+                name: Path::new(path)
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                kind: if folder { "folder" } else { "file" }.into(),
+                availability: if folder { "available" } else { "saving" }.into(),
+                snapshot_asset_id: None,
+                error: None,
+                byte_size,
+                modified_at,
+            });
+        }
     }
     let image_path = (content.paths.is_empty() || snapshot.native_image)
         .then(|| snapshot.image_path.clone())
@@ -370,16 +504,18 @@ pub fn record(app: &AppHandle, snapshot: &super::ClipboardSnapshot) -> HostResul
         })
         .collect::<Vec<_>>();
     let digest = hash(&serde_json::to_vec(&json!([content, image_hash, file_stamps])).map_err(io)?);
-    if image_path.is_some() {
+    let image_file_name = image_only.then(|| source_image_name(snapshot)).flatten();
+    if let Some(path) = &image_path {
         let dimensions = snapshot
             .image_width
             .zip(snapshot.image_height)
             .ok_or_else(|| io("dimensions"))?;
         content.image = Some(StoredImage {
             asset_id: crate::plugins::id("asset"),
-            mime_type: "image/png".into(),
+            mime_type: image_mime(path).into(),
             width: dimensions.0,
             height: dimensions.1,
+            name: image_file_name.clone(),
         });
     }
     let pending = image_path.is_some() || content.paths.iter().any(|path| path.kind == "file");
@@ -391,7 +527,7 @@ pub fn record(app: &AppHandle, snapshot: &super::ClipboardSnapshot) -> HostResul
             .collect::<Vec<_>>()
             .join(", ")
     } else if image_path.is_some() {
-        "图片".into()
+        image_file_name.clone().unwrap_or_else(|| "图片".into())
     } else {
         content
             .text
@@ -629,18 +765,32 @@ pub fn finish(app: &AppHandle, mut job: Job, unavailable: bool) {
                 )
                 .and_then(|mut copied| {
                     let dimensions = job.dimensions.ok_or_else(|| io("dimensions"))?;
+                    let mime = job
+                        .item
+                        .content
+                        .image
+                        .as_ref()
+                        .map(|image| image.mime_type.clone())
+                        .unwrap_or_else(|| "image/png".into());
+                    let name = job
+                        .item
+                        .content
+                        .image
+                        .as_ref()
+                        .and_then(|image| image.name.clone());
                     job.item.content.image = Some(StoredImage {
                         asset_id: copied.id.clone(),
-                        mime_type: "image/png".into(),
+                        mime_type: mime.clone(),
                         width: dimensions.0,
                         height: dimensions.1,
+                        name,
                     });
                     attach(
                         app,
                         &job.item,
                         &mut copied,
                         "image",
-                        "image/png",
+                        &mime,
                         Some(dimensions),
                         &settings,
                     )
@@ -724,11 +874,9 @@ pub fn maintain(app: &AppHandle) -> HostResult<()> {
         .clipboard_history
         .clone();
     let removed = with_store(app, |store| {
-        prune(
-            &mut store.connection.lock().unwrap_or_else(|e| e.into_inner()),
-            &settings,
-            crate::plugins::now(),
-        )
+        let mut connection = store.connection.lock().unwrap_or_else(|e| e.into_inner());
+        let pruned = prune(&mut connection, &settings, crate::plugins::now())?;
+        Ok(pruned || remove_paste_lease_items(&connection)? > 0)
     })?;
     if removed {
         changed(app);
@@ -955,6 +1103,100 @@ mod tests {
         id
     }
     #[test]
+    fn captured_image_mime_follows_the_source_extension() {
+        assert_eq!(image_mime("C:/tmp/photo.JPG"), "image/jpeg");
+        assert_eq!(image_mime("C:/tmp/photo.jpeg"), "image/jpeg");
+        assert_eq!(image_mime("C:/tmp/photo.gif"), "image/gif");
+        assert_eq!(image_mime("C:/tmp/photo.webp"), "image/webp");
+        assert_eq!(image_mime("C:/tmp/photo.bmp"), "image/bmp");
+        assert_eq!(image_mime("C:/tmp/photo.jfif"), "image/jpeg");
+        assert_eq!(image_mime("C:/tmp/photo.tiff"), "image/tiff");
+        assert_eq!(image_mime("C:/tmp/photo.ico"), "image/x-icon");
+        assert_eq!(image_mime("C:/tmp/clip.png"), "image/png");
+        assert_eq!(image_mime("C:/tmp/noext"), "image/png");
+    }
+    #[test]
+    fn image_mime_prefers_file_content_over_extension() {
+        let directory = Directory::new();
+        let file = directory.0.join("photo.jfif");
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255]))
+            .save_with_format(&file, image::ImageFormat::Png)
+            .unwrap();
+        assert_eq!(image_mime(&file.to_string_lossy()), "image/png");
+    }
+    #[test]
+    fn image_name_requires_a_single_source_file() {
+        let mut snapshot = crate::clipboard::ClipboardSnapshot {
+            file_image: true,
+            original_files: vec!["C:/tmp/photo.JPG".into()],
+            ..Default::default()
+        };
+        assert_eq!(source_image_name(&snapshot).as_deref(), Some("photo.JPG"));
+        snapshot.original_files.push("C:/tmp/second.png".into());
+        assert_eq!(source_image_name(&snapshot), None);
+        snapshot.file_image = false;
+        assert_eq!(source_image_name(&snapshot), None);
+    }
+    #[test]
+    fn file_metadata_reports_size_and_modified_for_files_only() {
+        let directory = Directory::new();
+        let file = directory.0.join("note.txt");
+        std::fs::write(&file, b"hello").unwrap();
+        let (size, modified) = file_metadata(&file);
+        assert_eq!(size, Some(5));
+        assert!(modified.is_some_and(|value| value > 0));
+        assert_eq!(file_metadata(&directory.0).0, None);
+        assert_eq!(
+            file_metadata(&directory.0.join("missing.txt")),
+            (None, None)
+        );
+    }
+    #[test]
+    fn maintenance_removes_legacy_items_that_only_reference_paste_leases() {
+        let store = crate::usage::test_store(Path::new(":memory:"));
+        let connection = store.connection.lock().unwrap();
+        let lease = crate::clipboard::api::lease_root()
+            .join("lease-test")
+            .join("photo.jpg");
+        let normal = std::env::temp_dir().join("sol-history-source.txt");
+        let record = |id: &str, path: &Path| {
+            let content = Content {
+                paths: vec![StoredPath {
+                    path: path.to_string_lossy().into_owned(),
+                    name: path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                    kind: "file".into(),
+                    availability: "available".into(),
+                    snapshot_asset_id: None,
+                    error: None,
+                    byte_size: None,
+                    modified_at: None,
+                }],
+                ..Content::default()
+            };
+            connection
+                .execute(
+                    "INSERT INTO clipboard_item(id,primary_kind,payload_json,preview,content_hash,snapshot_state,created_at,pinned) VALUES(?1,'paths',?2,'preview','digest','ready',1,0)",
+                    params![id, serde_json::to_string(&content).unwrap()],
+                )
+                .unwrap();
+        };
+        record("clipboard-lease", &lease);
+        record("clipboard-normal", &normal);
+        assert_eq!(remove_paste_lease_items(&connection).unwrap(), 1);
+        let remaining: Vec<String> = connection
+            .prepare("SELECT id FROM clipboard_item")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(remaining, vec!["clipboard-normal".to_string()]);
+    }
+    #[test]
     fn keyset_pagination_orders_pins_and_timestamp_ties_and_binds_the_filter() {
         let store = crate::usage::test_store(Path::new(":memory:"));
         let connection = store.connection.lock().unwrap();
@@ -1035,6 +1277,104 @@ mod tests {
                 }
             )
             .is_err()
+        );
+    }
+    #[test]
+    fn kinds_filter_matches_the_displayed_primary_kind() {
+        let store = crate::usage::test_store(Path::new(":memory:"));
+        let connection = store.connection.lock().unwrap();
+        let record = |id: &str, primary_kind: &str, content: Content| {
+            connection
+                .execute(
+                    "INSERT INTO clipboard_item(id,primary_kind,payload_json,preview,content_hash,snapshot_state,created_at,pinned) VALUES(?1,?2,?3,'preview','digest','ready',100,0)",
+                    params![id, primary_kind, serde_json::to_string(&content).unwrap()],
+                )
+                .unwrap();
+        };
+        let path = |name: &str, kind: &str| StoredPath {
+            path: format!("C:/tmp/{name}"),
+            name: name.into(),
+            kind: kind.into(),
+            availability: "available".into(),
+            snapshot_asset_id: None,
+            error: None,
+            byte_size: None,
+            modified_at: None,
+        };
+        let image = || StoredImage {
+            asset_id: "asset-1".into(),
+            mime_type: "image/png".into(),
+            width: 10,
+            height: 10,
+            name: None,
+        };
+        record(
+            "text",
+            "text",
+            Content {
+                text: Some("plain".into()),
+                ..Content::default()
+            },
+        );
+        record(
+            "image-text",
+            "image",
+            Content {
+                text: Some("alt".into()),
+                image: Some(image()),
+                ..Content::default()
+            },
+        );
+        record(
+            "file-text",
+            "paths",
+            Content {
+                text: Some("C:/tmp/notes.txt".into()),
+                paths: vec![path("notes.txt", "file")],
+                ..Content::default()
+            },
+        );
+        record(
+            "folder",
+            "paths",
+            Content {
+                paths: vec![path("photos", "folder")],
+                ..Content::default()
+            },
+        );
+        // 旧记录：单张图片文件同时带 paths 与 image，展示为图片而不是文件。
+        record(
+            "image-file",
+            "paths",
+            Content {
+                image: Some(image()),
+                paths: vec![path("photo.png", "file")],
+                ..Content::default()
+            },
+        );
+        let ids = |kinds: &[&str]| {
+            let mut ids: Vec<String> = list(
+                &connection,
+                &Query {
+                    kinds: kinds.iter().map(|kind| (*kind).to_string()).collect(),
+                    ..Query::default()
+                },
+            )
+            .unwrap()
+            .0
+            .into_iter()
+            .map(|item| item.id)
+            .collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(ids(&["text"]), vec!["text"]);
+        assert_eq!(ids(&["image"]), vec!["image-file", "image-text"]);
+        assert_eq!(ids(&["file"]), vec!["file-text"]);
+        assert_eq!(ids(&["folder"]), vec!["folder"]);
+        assert_eq!(
+            ids(&["text", "image", "file", "folder"]),
+            vec!["file-text", "folder", "image-file", "image-text", "text"]
         );
     }
     #[test]
@@ -1164,6 +1504,8 @@ mod tests {
                     availability: "available".into(),
                     snapshot_asset_id: Some(asset.clone()),
                     error: None,
+                    byte_size: None,
+                    modified_at: None,
                 }],
                 ..Content::default()
             };

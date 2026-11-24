@@ -25,7 +25,7 @@ const generalGroups = {
     "pluginEscape",
     "placeholder",
   ],
-  window: ["window", "position", "blur", "alwaysOnTop", "logLevel"],
+  window: ["window", "position", "windowTop", "blur", "alwaysOnTop", "logLevel"],
   index: ["index", "reindex", "fileSearch", "maintenance", "clearCache"],
 };
 

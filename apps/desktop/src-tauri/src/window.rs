@@ -133,6 +133,18 @@ fn blur_action(
     }
 }
 
+pub(crate) fn is_focused<R: tauri::Runtime>(window: &tauri::Window<R>) -> bool {
+    #[cfg(windows)]
+    if let Ok(hwnd) = window.hwnd() {
+        // Taskbar activation can precede WebView2 focus events; use the native
+        // foreground window instead of the cached WebView focus state.
+        return unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() == hwnd.0
+        };
+    }
+    window.is_focused().unwrap_or(false)
+}
+
 fn main_window<R: tauri::Runtime>(app: &AppHandle<R>) -> HostResult<tauri::Window<R>> {
     app.get_window(MAIN_LABEL)
         .ok_or_else(|| HostError::new(WINDOW_FAILED, "主窗口不存在"))
@@ -223,20 +235,53 @@ fn apply_size<R: tauri::Runtime>(
     }
 }
 
+/// set_size 是异步投递到主线程的，命令线程里立刻读 outer_size 仍是旧值；
+/// 居中必须使用即将应用的目标尺寸。
+fn target_size<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    window: &tauri::Window<R>,
+    width: f64,
+    height: f64,
+) -> tauri::PhysicalSize<u32> {
+    if let Some(monitor) = monitor_for(app, window) {
+        WorkArea::from_monitor(&monitor).fit_size(width, height)
+    } else {
+        let scale = window.scale_factor().unwrap_or(1.0);
+        tauri::PhysicalSize::new(
+            (width * scale).round() as u32,
+            (height * scale).round() as u32,
+        )
+    }
+}
+
 /// Windows 下透明窗口偶尔会回落到白底，显式把原生背景设为全透明。
 fn ensure_transparent<R: tauri::Runtime>(window: &tauri::Window<R>) {
     let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
 }
 
-fn hide_window<R: tauri::Runtime>(app: &AppHandle<R>, window: &tauri::Window<R>) {
+pub(crate) fn hide_window_now<R: tauri::Runtime>(app: &AppHandle<R>, window: &tauri::Window<R>) {
     remember_main(app);
     let _ = window.hide();
     let _ = app.emit("window:hidden", ());
     crate::hotkey::resume(app);
 }
 
+pub(crate) fn hide_main_now<R: tauri::Runtime>(app: &AppHandle<R>) {
+    if let Ok(window) = main_window(app) {
+        hide_window_now(app, &window);
+    }
+}
+
 /// 以目标显示器可用区域定位；窗口越界时夹回可用范围。
 fn position_main<R: tauri::Runtime>(app: &AppHandle<R>, window: &tauri::Window<R>) {
+    position_main_with(app, window, None);
+}
+
+fn position_main_with<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    window: &tauri::Window<R>,
+    size: Option<tauri::PhysicalSize<u32>>,
+) {
     let Some(monitor) = monitor_for(app, window) else {
         return;
     };
@@ -248,30 +293,82 @@ fn position_main<R: tauri::Runtime>(app: &AppHandle<R>, window: &tauri::Window<R
             .unwrap_or_else(|error| error.into_inner()) = Some(name.clone());
     }
 
+    if window.label() == SETTINGS_LABEL {
+        let _ = position_default(app, window, &monitor);
+        return;
+    }
     let area = WorkArea::from_monitor(&monitor);
-    let size = window
-        .outer_size()
+    let size = size
+        .or_else(|| window.outer_size().ok())
         .unwrap_or(tauri::PhysicalSize::new(720, 58));
     let state = app.state::<AppState>();
-    let remember = window.label() == MAIN_LABEL
-        && state
+    let (remember, top) = {
+        let settings = state
             .settings
             .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .value
-            .window_position
-            == "remember";
+            .unwrap_or_else(|error| error.into_inner());
+        (
+            settings.value.window_position == "remember",
+            settings.value.window_top,
+        )
+    };
     let saved = state
         .remembered_window
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .clone();
-    let position = if window.label() == SETTINGS_LABEL {
-        area.center(size)
-    } else {
-        area.position(size, if remember { saved.as_ref() } else { None })
-    };
+    let position = area.position(size, if remember { saved.as_ref() } else { None }, top);
     let _ = window.set_position(position);
+}
+
+pub(crate) fn position_default<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    window: &tauri::Window<R>,
+    monitor: &Monitor,
+) -> tauri::Result<()> {
+    let top = app
+        .state::<AppState>()
+        .settings
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .value
+        .window_top;
+    let area = WorkArea::from_monitor(monitor);
+    window.set_position(area.position(window.outer_size()?, None, top))?;
+    // Moving across monitors may resize the window for the new DPI.
+    window.set_position(area.position(window.outer_size()?, None, top))
+}
+
+pub(crate) fn refresh_default_positions(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let mut labels = vec![MAIN_LABEL.to_owned(), SETTINGS_LABEL.to_owned()];
+    labels.extend(
+        state
+            .plugins
+            .sessions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .entries
+            .values()
+            .filter(|session| {
+                matches!(session.presentation.as_str(), "detached" | "settings")
+                    && session.context.get("imagePin").is_none()
+            })
+            .map(|session| session.window.clone()),
+    );
+    for label in labels {
+        if let Some(window) = app.get_window(&label)
+            && !window.is_minimized().unwrap_or(false)
+            && !window.is_maximized().unwrap_or(false)
+            && let Ok(Some(monitor)) = window.current_monitor()
+        {
+            if label == MAIN_LABEL {
+                position_main(app, &window);
+            } else {
+                let _ = position_default(app, &window, &monitor);
+            }
+        }
+    }
 }
 
 pub fn show_main<R: tauri::Runtime>(app: &AppHandle<R>) {
@@ -287,7 +384,7 @@ pub fn show_main<R: tauri::Runtime>(app: &AppHandle<R>) {
     ensure_transparent(&window);
     clamp_window_to_monitor(app, &window);
     let _ = window.show();
-    let _ = window.set_focus();
+    focus_window(app, MAIN_LABEL);
     let _ = window.emit_to(window.label(), "window:shown", ());
     let elapsed = started.elapsed().as_millis() as u64;
     state
@@ -298,10 +395,76 @@ pub fn show_main<R: tauri::Runtime>(app: &AppHandle<R>) {
     log::info!("唤起耗时：{elapsed} ms");
 }
 
-pub fn hide_main<R: tauri::Runtime>(app: &AppHandle<R>) {
+/// 已显式切换到独立插件窗口时隐藏启动器，不触发“隐藏后返回搜索”的清理流程。
+pub(crate) fn hide_main_silently<R: tauri::Runtime>(app: &AppHandle<R>) {
     if let Ok(window) = main_window(app) {
-        hide_window(app, &window);
+        let _ = window.hide();
     }
+}
+
+/// 收起分离设置窗口（若可见）；分离状态保留，快捷键仍可恢复。
+pub(crate) fn hide_settings_window<R: tauri::Runtime>(app: &AppHandle<R>) {
+    if let Some(window) = app.get_window(SETTINGS_LABEL)
+        && window.is_visible().unwrap_or(false)
+    {
+        hide_detached_settings(app, &window);
+    }
+}
+
+/// 把窗口带回前台并聚焦。Windows 前台锁可能拒绝首次 set_focus，
+/// 短暂重试只在窗口仍未获得焦点时执行，避免长时间抢走用户焦点。
+pub(crate) fn focus_window<R: tauri::Runtime>(app: &AppHandle<R>, label: &str) {
+    let Some(window) = app.get_window(label) else {
+        return;
+    };
+    bring_to_front(&window);
+    let handle = app.clone();
+    let label = label.to_owned();
+    thread::spawn(move || {
+        let mut delay = 40;
+        for _ in 0..3 {
+            thread::sleep(Duration::from_millis(delay));
+            delay *= 2;
+            let Some(window) = handle.get_window(&label) else {
+                return;
+            };
+            if !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
+                return;
+            }
+            if is_focused(&window) {
+                return;
+            }
+            bring_to_front(&window);
+        }
+    });
+}
+
+fn bring_to_front<R: tauri::Runtime>(window: &tauri::Window<R>) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
+        };
+        if let Ok(raw) = window.hwnd() {
+            let hwnd: windows_sys::Win32::Foundation::HWND = raw.0;
+            unsafe {
+                if GetForegroundWindow() != hwnd && SetForegroundWindow(hwnd) == 0 {
+                    // 系统拒绝前台切换时临时附加目标线程的输入队列，越过前台锁定限制。
+                    let mut process = 0;
+                    let thread = GetWindowThreadProcessId(hwnd, &mut process);
+                    let current = GetCurrentThreadId();
+                    let attached = AttachThreadInput(current, thread, 1) != 0;
+                    BringWindowToTop(hwnd);
+                    SetForegroundWindow(hwnd);
+                    if attached {
+                        AttachThreadInput(current, thread, 0);
+                    }
+                }
+            }
+        }
+    }
+    let _ = window.set_focus();
 }
 
 pub fn remember_main<R: tauri::Runtime>(app: &AppHandle<R>) {
@@ -338,26 +501,21 @@ pub fn remember_main<R: tauri::Runtime>(app: &AppHandle<R>) {
     }
 }
 
-pub fn toggle_main<R: tauri::Runtime>(app: &AppHandle<R>) {
-    let Ok(window) = main_window(app) else {
-        return;
-    };
-    if window_should_hide(
-        window.is_visible().unwrap_or(false),
-        window.is_focused().unwrap_or(false),
-        window.is_minimized().unwrap_or(false),
-    ) {
-        hide_main(app);
-    } else {
-        show_main(app);
-    }
-}
-
 pub(crate) fn window_should_hide(visible: bool, focused: bool, minimized: bool) -> bool {
     visible && focused && !minimized
 }
 
-pub(crate) fn schedule_blur_hide<R: tauri::Runtime>(app: &AppHandle<R>, label: &str) {
+/// 任意其他 Sol 窗口（主窗口、设置窗口或 `plugin-window-*`）获得焦点即为应用内切焦点。
+fn same_app_window_focused<'a>(
+    label: &str,
+    windows: impl IntoIterator<Item = (&'a str, bool)>,
+) -> bool {
+    windows
+        .into_iter()
+        .any(|(other, focused)| other != label && focused)
+}
+
+pub(crate) fn schedule_blur_hide<R: tauri::Runtime + 'static>(app: &AppHandle<R>, label: &str) {
     // 原生确认框的焦点转移不属于用户离开应用，不安排延时隐藏。
     if app
         .state::<AppState>()
@@ -391,29 +549,33 @@ pub(crate) fn schedule_blur_hide<R: tauri::Runtime>(app: &AppHandle<R>, label: &
         };
         thread::sleep(wait);
         let state = handle.state::<AppState>();
-        // 宿主两个窗口之间切焦点不隐藏或最小化，避免设置迁移丢失焦点。
-        let other_label = if label == SETTINGS_LABEL {
-            MAIN_LABEL
-        } else {
-            SETTINGS_LABEL
-        };
-        if handle
-            .get_window(other_label)
-            .is_some_and(|window| window.is_focused().unwrap_or(false))
-        {
+        // 焦点只在 Sol 窗口之间移动（主窗口、分离设置、分离插件窗口）时不隐藏也不最小化。
+        let same_app_focused = same_app_window_focused(
+            &label,
+            handle
+                .windows()
+                .iter()
+                .map(|(label, window)| (label.as_str(), is_focused(window))),
+        );
+        if same_app_focused {
             return;
         }
         if let Some(window) = handle.get_window(&label) {
+            if window.is_minimized().unwrap_or(false) {
+                return;
+            }
             match blur_action(
                 &label,
                 window.is_visible().unwrap_or(false),
-                window.is_focused().unwrap_or(false),
+                is_focused(&window),
                 window.is_always_on_top().unwrap_or(false),
                 state.blur_suppressed.load(Ordering::SeqCst)
                     || state.active_dialogs.load(Ordering::SeqCst) > 0
                     || state.native_menu_open.load(Ordering::SeqCst),
             ) {
-                Some(BlurAction::Hide) => hide_window(&handle, &window),
+                Some(BlurAction::Hide) => {
+                    crate::navigation::hide_main(&handle, crate::navigation::HideKind::Stashed);
+                }
                 Some(BlurAction::Minimize) => {
                     let _ = window.minimize();
                 }
@@ -423,7 +585,7 @@ pub(crate) fn schedule_blur_hide<R: tauri::Runtime>(app: &AppHandle<R>, label: &
     });
 }
 
-pub fn handle_window_event<R: tauri::Runtime>(window: &Window<R>, event: &WindowEvent) {
+pub fn handle_window_event<R: tauri::Runtime + 'static>(window: &Window<R>, event: &WindowEvent) {
     let app = window.app_handle().clone();
     match event {
         WindowEvent::ThemeChanged(theme) if window.label() == MAIN_LABEL => {
@@ -434,20 +596,23 @@ pub fn handle_window_event<R: tauri::Runtime>(window: &Window<R>, event: &Window
         }
         WindowEvent::Resized(_) => {
             // WebView 创建/销毁期间也会重入窗口事件，不能在回调里取 WebView 管理锁。
-            // 使用实际客户区尺寸，避免旧 resize 事件把宿主裁窄或按旧比例缩放。
+            // 读取客户区与应用 WebView 尺寸在同一主线程任务内完成，避免旧尺寸晚到覆盖。
             let label = window.label().to_string();
             tauri::async_runtime::spawn_blocking(move || {
-                if let (Some(window), Some(webview)) =
-                    (app.get_window(&label), app.get_webview(&label))
-                    && let Ok(size) = window.inner_size()
-                {
-                    let _ = webview.set_auto_resize(false);
-                    let _ = webview.set_bounds(tauri::Rect {
-                        position: tauri::Position::Physical(PhysicalPosition::new(0, 0)),
-                        size: tauri::Size::Physical(size),
-                    });
-                    let _ = window.emit_to(window.label(), "window:geometry-changed", ());
-                }
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    if let (Some(window), Some(webview)) =
+                        (handle.get_window(&label), handle.get_webview(&label))
+                        && let Ok(size) = window.inner_size()
+                    {
+                        let _ = webview.set_auto_resize(false);
+                        let _ = webview.set_bounds(tauri::Rect {
+                            position: tauri::Position::Physical(PhysicalPosition::new(0, 0)),
+                            size: tauri::Size::Physical(size),
+                        });
+                        let _ = window.emit_to(window.label(), "window:geometry-changed", ());
+                    }
+                });
             });
         }
         WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. }
@@ -457,9 +622,7 @@ pub fn handle_window_event<R: tauri::Runtime>(window: &Window<R>, event: &Window
         }
         WindowEvent::CloseRequested { api, .. } if window.label() == MAIN_LABEL => {
             api.prevent_close();
-            if let Some(main) = app.get_window(MAIN_LABEL) {
-                hide_window(&app, &main);
-            }
+            crate::navigation::hide_main(&app, crate::navigation::HideKind::Dismissed);
         }
         WindowEvent::CloseRequested { api, .. } if window.label() == SETTINGS_LABEL => {
             api.prevent_close();
@@ -495,7 +658,7 @@ fn clamp_window_to_monitor<R: tauri::Runtime>(app: &AppHandle<R>, window: &tauri
     position_main(app, window);
 }
 
-fn open_settings<R: tauri::Runtime>(app: &AppHandle<R>) -> HostResult<()> {
+pub(crate) fn open_settings<R: tauri::Runtime>(app: &AppHandle<R>) -> HostResult<()> {
     crate::hotkey::resume(app);
     let state = app.state::<AppState>();
     let window = if let Some(window) = app.get_window(SETTINGS_LABEL) {
@@ -531,11 +694,18 @@ fn open_settings<R: tauri::Runtime>(app: &AppHandle<R>) -> HostResult<()> {
     state.blur_suppressed.store(false, Ordering::SeqCst);
     let _ = window.unminimize();
     ensure_transparent(&window);
-    let _ = window.show();
     if !was_detached {
         clamp_window_to_monitor(app, &window);
     }
-    let _ = window.set_focus();
+    let _ = window.show();
+    // 分离设置接管前台后收起启动器：主窗口回到搜索，下次唤起不恢复旧插件。
+    crate::navigation::detached_settings_opened(app);
+    if let Ok(main) = main_window(app)
+        && main.is_visible().unwrap_or(false)
+    {
+        hide_window_now(app, &main);
+    }
+    focus_window(app, SETTINGS_LABEL);
     let _ = window.emit_to(window.label(), "window:shown", ());
     Ok(())
 }
@@ -548,30 +718,28 @@ pub fn show_settings<R: tauri::Runtime>(app: &AppHandle<R>) -> HostResult<()> {
     {
         open_settings(app)
     } else {
-        show_main(app);
-        app.emit_to(MAIN_LABEL, "nav:settings", ())
-            .map_err(|error| {
-                HostError::with_detail(WINDOW_FAILED, "无法打开设置", error.to_string())
-            })
+        crate::navigation::open_settings_embedded(app, None)
     }
 }
 
 pub fn show_settings_section(app: &AppHandle, section: &str) -> HostResult<()> {
-    let target = if app
+    if !app
         .state::<AppState>()
         .settings_detached
         .load(Ordering::SeqCst)
     {
-        SETTINGS_LABEL
-    } else {
-        MAIN_LABEL
-    };
+        *app.state::<AppState>()
+            .settings_section
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some((MAIN_LABEL.into(), section.into()));
+        return crate::navigation::open_settings_embedded(app, Some(section));
+    }
     *app.state::<AppState>()
         .settings_section
         .lock()
-        .unwrap_or_else(|error| error.into_inner()) = Some((target.into(), section.into()));
-    show_settings(app)?;
-    app.emit_to(target, "nav:settings-section", section)
+        .unwrap_or_else(|error| error.into_inner()) = Some((SETTINGS_LABEL.into(), section.into()));
+    open_settings(app)?;
+    app.emit_to(SETTINGS_LABEL, "nav:settings-section", section)
         .map_err(|error| HostError::with_detail(WINDOW_FAILED, "无法打开设置栏目", error))
 }
 
@@ -599,7 +767,7 @@ pub fn toggle_detached_settings<R: tauri::Runtime>(app: &AppHandle<R>) -> HostRe
         .ok_or_else(|| HostError::new(WINDOW_FAILED, "独立设置窗口不存在"))?;
     if window_should_hide(
         window.is_visible().unwrap_or(false),
-        window.is_focused().unwrap_or(false),
+        is_focused(&window),
         window.is_minimized().unwrap_or(false),
     ) {
         hide_detached_settings(app, &window);
@@ -638,17 +806,32 @@ pub fn setup<R: tauri::Runtime>(app: &AppHandle<R>) -> HostResult<()> {
 
 #[tauri::command]
 pub async fn window_show(app: AppHandle) {
-    show_main(&app);
+    crate::navigation::show_main_from_hotkey(&app);
 }
 
 #[tauri::command]
 pub async fn window_hide(app: AppHandle) {
-    hide_main(&app);
+    crate::navigation::hide_main(&app, crate::navigation::HideKind::Dismissed);
 }
 
 #[tauri::command]
 pub async fn window_toggle(app: AppHandle) {
-    toggle_main(&app);
+    crate::navigation::toggle_main(&app);
+}
+
+/// 透明窗口仅改尺寸时 WebView2 可能不提交新帧（录制/点击强制重绘后才恢复）。
+/// wry 只在父窗口 WM_MOVE 时通知 WebView2 合成器位置变化，因此尺寸生效后做一次
+/// 1 像素往返移动，强制所有子 WebView 重新合成。
+fn nudge_composition<R: tauri::Runtime>(window: tauri::Window<R>) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+        let Ok(position) = window.outer_position() else {
+            return;
+        };
+        let _ = window.set_position(tauri::PhysicalPosition::new(position.x + 1, position.y));
+        tokio::time::sleep(std::time::Duration::from_millis(16)).await;
+        let _ = window.set_position(position);
+    });
 }
 
 #[tauri::command]
@@ -658,11 +841,13 @@ pub async fn window_set_size(app: AppHandle, width: f64, height: f64, search: bo
     };
     if !search {
         position_main(&app, &window);
-        apply_size(&app, &window, width, height);
-        position_main(&app, &window);
+        let size = target_size(&app, &window, width, height);
+        let _ = window.set_size(size);
+        position_main_with(&app, &window, Some(size));
+        nudge_composition(window);
         return;
     }
-    // 输入引发的尺寸变化保留当前屏幕与锚点；唤起时才选择光标屏。
+    // 搜索保留当前屏幕与纵向锚点；从其他页面返回时按新宽度重新居中。
     if let Ok(Some(monitor)) = window.current_monitor()
         && let Ok(position) = window.outer_position()
     {
@@ -673,7 +858,23 @@ pub async fn window_set_size(app: AppHandle, width: f64, height: f64, search: bo
             (width.min(area.width as f64 / area.scale) * area.scale).round() as u32,
             (height.min(available) * area.scale).round() as u32,
         );
+        let recenter = window
+            .outer_size()
+            .is_ok_and(|current| current.width != size.width)
+            && app
+                .state::<AppState>()
+                .settings
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .value
+                .window_position
+                != "remember";
         let _ = window.set_size(size);
+        if recenter {
+            let x = area.x + area.width.saturating_sub(size.width) as i32 / 2;
+            let _ = window.set_position(PhysicalPosition::new(x, position.y));
+            nudge_composition(window);
+        }
     }
 }
 
@@ -731,7 +932,7 @@ pub async fn window_control(app: AppHandle, target: String, action: String) -> H
     control_window(&app, &target, &action)
 }
 
-fn control_window<R: tauri::Runtime>(
+fn control_window<R: tauri::Runtime + 'static>(
     app: &AppHandle<R>,
     target: &str,
     action: &str,
@@ -748,14 +949,26 @@ fn control_window<R: tauri::Runtime>(
         "attach" if label == SETTINGS_LABEL => {
             // 先检查主窗口可用，失败时保留独立设置。
             main_window(app)?;
+            let _ = window.set_always_on_top(false);
             let _ = window.hide();
             app.state::<AppState>()
                 .settings_detached
                 .store(false, Ordering::SeqCst);
             crate::hotkey::resume(app);
             let _ = app.emit("settings:window-state", ());
+            crate::navigation::settings_attached(app);
             show_main(app);
             let _ = app.emit_to(MAIN_LABEL, "nav:settings", ());
+        }
+        "pin" => {
+            window.set_always_on_top(true).map_err(|error| {
+                HostError::with_detail(WINDOW_FAILED, "无法固定窗口", error.to_string())
+            })?;
+        }
+        "unpin" => {
+            window.set_always_on_top(false).map_err(|error| {
+                HostError::with_detail(WINDOW_FAILED, "无法取消固定窗口", error.to_string())
+            })?;
         }
         "minimize" => {
             let _ = window.minimize();
@@ -772,7 +985,7 @@ fn control_window<R: tauri::Runtime>(
             if label == SETTINGS_LABEL {
                 hide_detached_settings(app, &window);
             } else {
-                hide_window(app, &window);
+                crate::navigation::hide_main(app, crate::navigation::HideKind::Dismissed);
             }
         }
         _ => {

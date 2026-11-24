@@ -11,7 +11,7 @@ import type {
 } from "../contracts";
 import { isPluginCommandId } from "../schemas";
 import { matchPrepared, prepareApp, prepareQuery } from "./matching";
-import { matchCommands } from "./commands";
+import { commandNeedsInput, matchCommands } from "./commands";
 import { appToResult, commandToResult, fileToResult, recentResults } from "./projection";
 
 /** 已加载的事实源快照；now 由宿主页面在查询开始时捕获。 */
@@ -24,7 +24,6 @@ export interface LocalSearchSnapshot {
   showRecent?: boolean;
   showHostCommands?: boolean;
   commandPreferences?: Readonly<Record<string, CommandPreference>>;
-  preferredTextSearchCommandId?: string | null;
   now: number;
 }
 
@@ -68,15 +67,7 @@ export function createLocalSearchProviders(snapshot: LocalSearchSnapshot): Searc
           if (snapshot.commandPreferences?.[candidate.command.id]?.enabled === false) continue;
           if (snapshot.showHostCommands === false && !candidate.command.pluginId) continue;
           if (request.signal.aborted) return;
-          const result = commandToResult(candidate, usage, snapshot.now);
-          if (
-            candidate.command.id === snapshot.preferredTextSearchCommandId &&
-            candidate.command.role === "text-search" &&
-            (request.query.trim() ||
-              request.input?.items.some((item) => item.kind === "text" && item.text.trim()))
-          )
-            result.preferred = true;
-          yield result;
+          yield commandToResult(candidate, usage, snapshot.now);
         }
       },
     },
@@ -90,15 +81,14 @@ export function createLocalSearchProviders(snapshot: LocalSearchSnapshot): Searc
           snapshot.showRecent === false
         )
           return;
-        const records = snapshot.usage.filter(
-          (record) =>
-            (record.kind !== "command" ||
-              !isPluginCommandId(record.target) ||
-              commands.some((command) => command.id === record.target)) &&
-            (snapshot.showHostCommands !== false ||
-              record.kind !== "command" ||
-              commands.some((command) => command.pluginId && command.id === record.target)),
-        );
+        const commandById = new Map(commands.map((command) => [command.id, command]));
+        const records = snapshot.usage.filter((record) => {
+          if (record.kind !== "command") return true;
+          const command = commandById.get(record.target);
+          if (isPluginCommandId(record.target) && !command) return false;
+          if (command && commandNeedsInput(command)) return false;
+          return snapshot.showHostCommands !== false || Boolean(command?.pluginId);
+        });
         for (const result of recentResults(records, Infinity, snapshot.apps, commands)) {
           if (request.signal.aborted) return;
           yield result;

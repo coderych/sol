@@ -64,10 +64,11 @@ async function install(native: NativeSession) {
   manifest.id = pluginId;
   manifest.name = "卸载恢复测试";
   manifest.permissions = [];
-  manifest.settingsSchema.properties.service = {
+  manifest.settingsSchema.fields.push({
+    key: "service",
     type: "object",
-    properties: { token: { type: "string", writeOnly: true, "x-sol-secret": true } },
-  };
+    fields: [{ key: "token", type: "password" }],
+  });
   await writeFile(manifestFile, JSON.stringify(manifest));
   const draft = await invoke<PluginInstallDraft>(native.page, "plugins_prepare", { path });
   await invoke(native.page, "plugins_install", { token: draft.token, permissions: [] });
@@ -135,6 +136,10 @@ test("数据库提交后配置占用保留待卸载项，管理页可继续清�
     );
     await expect(uninstall(page, false)).rejects.toMatchObject({ code: "CONFLICT" });
     await invoke(page, "commands_run", { commandId: "sol:plugins" });
+    await page
+      .getByRole("complementary", { name: "插件列表", exact: true })
+      .getByRole("button", { name: "卸载恢复测试", exact: true })
+      .click();
     await expect(page.getByRole("button", { name: "继续卸载", exact: true })).toBeVisible();
   } finally {
     await release();
@@ -164,16 +169,13 @@ test("损坏卸载日志阻止清理和安装，修复后重启完成原清除�
   const previous = JSON.parse(bytes.toString());
   const activationFile = join(native.root, "plugin-settings", `.${pluginId}.activation`);
   const activation = JSON.stringify({
-    version: "0.2.0",
     directory: "0.2.0",
     upgrade: {
       previous,
       document: {
         ...previous,
-        schemaVersion: previous.schemaVersion + 1,
         revision: previous.revision + 1,
       },
-      legacy: false,
     },
   });
   await writeFile(activationFile, activation);

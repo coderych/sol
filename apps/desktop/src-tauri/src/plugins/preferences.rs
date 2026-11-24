@@ -20,9 +20,6 @@ pub fn change(app: &AppHandle, plugin_id: &str, action: &str) -> HostResult<()> 
         .entry(plugin_id.into())
         .or_default();
     match action {
-        "terminateOnBackground" => {
-            preference.terminate_on_background = !preference.terminate_on_background
-        }
         "autoDetach" if available.auto_detach => preference.auto_detach = !preference.auto_detach,
         "launchAtStartup" if available.launch_at_startup => {
             preference.launch_at_startup = !preference.launch_at_startup

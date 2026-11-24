@@ -64,7 +64,6 @@ fn items(app: &AppHandle, session: &Session) -> HostResult<Vec<Value>> {
         let preference = super::preferences::get(app, &session.plugin_id);
         let children: Vec<_> = [
             ("autoDetach", label("自动分离为独立窗口", "Detach automatically"), preference.auto_detach, info.behavior_availability.auto_detach),
-            ("terminateOnBackground", label("退出到后台立即结束运行", "End when moved to background"), preference.terminate_on_background, true),
             ("launchAtStartup", label("跟随主程序同时启动运行", "Launch with Sol"), preference.launch_at_startup, info.behavior_availability.launch_at_startup),
             ("pushToSearch", label("允许推送内容到搜索框", "Allow pushing content to search"), false, false),
         ].into_iter().map(|(id, title, checked, enabled)| {
@@ -76,7 +75,12 @@ fn items(app: &AppHandle, session: &Session) -> HostResult<Vec<Value>> {
     items.push(item(
         "hide",
         label("退出到后台", "Move to background"),
-        "Esc",
+        // ESC 仅在 embedded 中隐藏到后台；分离窗口的 ESC 是最小化。
+        if session.presentation == "embedded" {
+            "Esc"
+        } else {
+            ""
+        },
     ));
     items.push(item("close", label("结束运行", "End session"), ""));
     Ok(items)

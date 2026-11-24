@@ -41,13 +41,6 @@ impl WorkArea {
         )
     }
 
-    pub fn center(&self, size: PhysicalSize<u32>) -> PhysicalPosition<i32> {
-        PhysicalPosition::new(
-            self.x + self.width.saturating_sub(size.width) as i32 / 2,
-            self.y + self.height.saturating_sub(size.height) as i32 / 2,
-        )
-    }
-
     /// 先保证搜索行可见，再按所在屏幕的逻辑像素计算结果区预算。
     pub fn search_layout(
         &self,
@@ -73,6 +66,7 @@ impl WorkArea {
         &self,
         size: PhysicalSize<u32>,
         remembered: Option<&RememberedWindow>,
+        top: i64,
     ) -> PhysicalPosition<i32> {
         let (x, y) = if let Some(saved) =
             remembered.filter(|saved| saved.scale.is_finite() && saved.scale > 0.0)
@@ -88,7 +82,7 @@ impl WorkArea {
         } else {
             (
                 self.x + (self.width as i32 - size.width as i32) / 2,
-                self.y + (self.height as f64 * 0.2).round() as i32,
+                self.y + (top as f64 * self.scale).round() as i32,
             )
         };
         PhysicalPosition::new(
@@ -161,8 +155,32 @@ mod tests {
         };
         let size = area.fit_size(720.0, 500.0);
         assert_eq!(size, PhysicalSize::new(1440, 1000));
-        assert_eq!(area.position(size, None), PhysicalPosition::new(-2000, 80));
-        assert_eq!(area.center(size), PhysicalPosition::new(-2000, 0));
+        assert_eq!(
+            area.position(size, None, 120),
+            PhysicalPosition::new(-2000, 40)
+        );
+    }
+
+    #[test]
+    fn default_positions_stay_centered_with_a_fixed_logical_top_offset() {
+        let area = WorkArea {
+            x: 1920,
+            y: 48,
+            width: 2560,
+            height: 1400,
+            scale: 1.5,
+        };
+        for height in [400, 620] {
+            let size = area.fit_size(720.0, height as f64);
+            assert_eq!(
+                area.position(size, None, 120),
+                PhysicalPosition::new(2660, 228)
+            );
+            assert_eq!(
+                area.position(size, None, 200),
+                PhysicalPosition::new(2660, 348)
+            );
+        }
     }
 
     #[test]
@@ -184,9 +202,12 @@ mod tests {
             origin_y: 0,
             scale: 1.0,
         };
-        let position = area.position(size, Some(&saved));
+        let position = area.position(size, Some(&saved), 120);
         assert!(position.x >= -320 && position.x + size.width as i32 <= 0);
         assert!(position.y >= 0 && position.y + size.height as i32 <= 240);
+        let position = area.position(size, None, 2000);
+        assert_eq!(position.x, -320 + (320 - size.width as i32) / 2);
+        assert_eq!(position.y + size.height as i32, 240);
     }
 
     #[test]
@@ -207,7 +228,7 @@ mod tests {
             scale: 1.0,
         };
         assert_eq!(
-            area.position(PhysicalSize::new(1440, 600), Some(&saved)),
+            area.position(PhysicalSize::new(1440, 600), Some(&saved), 120),
             PhysicalPosition::new(2160, 400)
         );
     }

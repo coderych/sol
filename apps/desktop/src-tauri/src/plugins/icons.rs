@@ -28,6 +28,7 @@ enum Source {
     Application { app_id: String },
     DefaultBrowser,
     Path { path_token: String },
+    FileType { name: String },
     Process { process: Value },
     Plugin { plugin_id: String },
     System { object: SystemObject },
@@ -49,6 +50,14 @@ struct Request {
 
 fn invalid() -> HostError {
     HostError::new("INVALID_ARGUMENT", "图标来源无效，大小须为 1–128 CSS 像素")
+}
+fn valid_file_type_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 256
+        && name != "."
+        && name != ".."
+        && !name.contains(['/', '\\', '\0'])
+        && !name.chars().any(char::is_control)
 }
 fn io(_: impl std::fmt::Display) -> HostError {
     HostError::new("IO_ERROR", "无法读取或编码实体图标")
@@ -154,6 +163,28 @@ fn resolve(
             }
             file_icon(&format!("file:{}", path.display()), &path, size, dark)?
         }
+        Source::FileType { name } => {
+            #[cfg(windows)]
+            {
+                windows::file_type(name, size)?
+            }
+            #[cfg(target_os = "macos")]
+            {
+                macos::file_type(name, size)?
+            }
+            #[cfg(target_os = "linux")]
+            {
+                crate::platform::file_type_icon(name, size)?
+            }
+            #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+            {
+                let _ = name;
+                return Err(HostError::new(
+                    "UNSUPPORTED_PLATFORM",
+                    "此平台尚未提供文件类型图标",
+                ));
+            }
+        }
         Source::Process { process: reference } => {
             let permissions = super::installed(app, &session.plugin_id)?.permissions;
             if !permissions
@@ -233,7 +264,9 @@ pub async fn execute(
 ) -> HostResult<Value> {
     let input: Request =
         serde_json::from_value(request.params["request"].clone()).map_err(|_| invalid())?;
-    if !(1..=128).contains(&input.size) {
+    if !(1..=128).contains(&input.size)
+        || matches!(&input.source, Source::FileType { name } if !valid_file_type_name(name))
+    {
         return Err(invalid());
     }
     let scale = app

@@ -29,6 +29,118 @@ textarea {
   font-size: 15px;
 }
 
+.sol-settings-header {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 12px;
+}
+
+.sol-settings-heading {
+  color: var(--foreground);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 24px;
+}
+
+.sol-settings-description {
+  margin-top: 6px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.sol-settings-fields {
+  margin-top: 8px;
+}
+
+.sol-settings-fields > div {
+  padding-block: 10px;
+}
+
+.sol-settings-fields > div + div {
+  border-top: 1px solid color-mix(in srgb, var(--border) 45%, transparent);
+}
+
+.sol-settings-group {
+  display: flex;
+  flex-direction: column;
+}
+
+.sol-settings-group-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  margin-bottom: 8px;
+}
+
+.sol-settings-group-header::before {
+  width: 3px;
+  height: 16px;
+  margin-top: 2px;
+  flex-shrink: 0;
+  border-radius: 2px;
+  background: var(--muted-foreground);
+  content: "";
+}
+
+.sol-settings-group-title {
+  flex-shrink: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.sol-settings-group-description {
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.sol-settings-group-card {
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+}
+
+.sol-settings-group-body > * + * {
+  position: relative;
+}
+
+.sol-settings-group-body > * + *::before {
+  position: absolute;
+  top: 0;
+  right: 12px;
+  left: 12px;
+  height: 1px;
+  background: var(--border);
+  content: "";
+}
+
+.sol-settings-row,
+.sol-settings-block {
+  padding: 12px;
+}
+
+.sol-settings-rows > * + * {
+  position: relative;
+}
+
+.sol-settings-rows > * + *::before {
+  position: absolute;
+  top: 0;
+  right: 12px;
+  left: 12px;
+  height: 1px;
+  background: var(--border);
+  content: "";
+}
+
+/* Reka 的滚动内容在检测到横向溢出后会改为 fit-content，设置内容必须撑满视口。 */
+.sol-settings-content [data-slot="scroll-area-viewport"] > div {
+  min-width: 0 !important;
+  width: 100%;
+}
+
 /* Reka 的滚动内容在检测到横向溢出后会改为 fit-content，网格必须保持在视口宽度内。 */
 .sol-results-scroll [data-reka-scroll-area-viewport] > div {
   min-width: 0 !important;

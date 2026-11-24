@@ -3,6 +3,7 @@ use crate::error::{HostError, HostResult};
 use std::path::PathBuf;
 use windows_sys::Win32::{
     Graphics::Gdi::*,
+    Storage::FileSystem::FILE_ATTRIBUTE_NORMAL,
     UI::{Shell::*, WindowsAndMessaging::*},
 };
 
@@ -192,6 +193,25 @@ fn associated_icon(extension: &str) -> HostResult<Icon> {
     }
     Ok(Icon(icon))
 }
+pub(super) fn file_type(name: &str, size: u32) -> HostResult<Vec<u8>> {
+    let mut info: SHFILEINFOW = unsafe { std::mem::zeroed() };
+    let path: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    let flags = SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES;
+    let result = unsafe {
+        SHGetFileInfoW(
+            path.as_ptr(),
+            FILE_ATTRIBUTE_NORMAL,
+            &mut info,
+            std::mem::size_of::<SHFILEINFOW>() as u32,
+            flags,
+        )
+    };
+    if result == 0 || info.hIcon.is_null() {
+        return Err(io("file-type"));
+    }
+    raster(Icon(info.hIcon), size)
+}
+
 pub(super) fn system(object: SystemObject, size: u32) -> HostResult<Vec<u8>> {
     let icon = match object {
         SystemObject::Text => associated_icon(".txt")?,

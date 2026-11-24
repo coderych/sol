@@ -10,6 +10,7 @@ const fixture = fileURLToPath(new URL("../../../plugins/test-toolbox/", import.m
 const pluginId = "com.sol.test-toolbox";
 const copyId = pluginId + ":copy-input";
 const inspectId = pluginId + ":inspect";
+const streamId = pluginId + ":stream";
 
 async function install(page: Page, permissions: string[], path = fixture) {
   const draft = await invoke<PluginInstallDraft>(page, "plugins_prepare", { path });
@@ -17,7 +18,7 @@ async function install(page: Page, permissions: string[], path = fixture) {
   await invoke(page, "plugins_install", { token: draft.token, permissions });
   const plugins = await invoke<PluginSummary[]>(page, "plugins_list");
   const toolbox = plugins.find((plugin) => plugin.id === pluginId)!;
-  expect(toolbox.commands.map((command) => command.id)).toEqual([copyId, inspectId]);
+  expect(toolbox.commands.map((command) => command.id)).toEqual([copyId, inspectId, streamId]);
   return toolbox;
 }
 
@@ -147,7 +148,7 @@ test("UI 就绪超时关闭子页面，保留可用启动器和空历史", async
   expect(await invoke(page, "usage_list", { limit: 80 })).toEqual([]);
 });
 
-test("取消草稿、拒绝篡改与降级，旧安装和配置继续可用", async ({ page, native }) => {
+test("取消草稿、拒绝篡改与降级安装保留配置", async ({ page, native }) => {
   const installed = await install(page, []);
   await invoke(page, "plugins_settings_save", {
     pluginId,
@@ -171,11 +172,12 @@ test("取消草稿、拒绝篡改与降级，旧安装和配置继续可用", as
   await expect(activate(changed.token)).rejects.toMatchObject({ code: "CONFLICT" });
   manifest.version = "0.0.9";
   await writeFile(manifestPath, JSON.stringify(manifest));
-  await expect(activate((await prepare()).token)).rejects.toMatchObject({ code: "CONFLICT" });
+  // 硬切后版本只用于安装目录与市场更新比较，安装入口不拒绝降级；配置跨版本保留。
+  await expect(activate((await prepare()).token)).resolves.toBeNull();
   expect(await readdir(staged)).toEqual([]);
   const plugins = await invoke<PluginSummary[]>(page, "plugins_list");
   expect(plugins.find((plugin) => plugin.id === pluginId)).toMatchObject({
-    version: installed.version,
+    version: "0.0.9",
     settings: { values: { prefix: "保留" } },
   });
   await expect(run(page, inspectId)).resolves.toMatchObject({ type: "ui" });

@@ -10,6 +10,7 @@ export default defineConfig({
           "vp -C ../plugins/developer-tools run --no-cache build",
           "vp -C ../plugins/test-toolbox run --no-cache build",
           "vp -C ../plugins/sdk-demo run --no-cache build",
+          "vp -C .. run market:package",
           "vp -C ../apps/desktop run --no-cache build-only",
           "cargo build --manifest-path ../apps/desktop/src-tauri/Cargo.toml --profile e2e --features tauri/custom-protocol",
           "playwright test --config playwright.native.config.ts",

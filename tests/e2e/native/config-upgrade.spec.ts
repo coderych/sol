@@ -29,8 +29,11 @@ async function packageFixture(native: NativeSession) {
   for (const name of ["dist", "assets", "sol.plugin.json"])
     await cp(join(fixture, name), join(path, name), { recursive: true });
   const manifest = JSON.parse(await readFile(join(path, "sol.plugin.json"), "utf8"));
-  manifest.settingsSchema.properties.entries = { type: "array" };
-  manifest.settingsDefaults.entries = [];
+  manifest.settingsSchema.fields.push({
+    key: "entries",
+    type: "list",
+    item: { fields: [{ key: "name", type: "input" }] },
+  });
   manifest.commandTemplates = [
     {
       code: "entry",
@@ -56,15 +59,12 @@ async function packageFixture(native: NativeSession) {
 async function upgraded(native: NativeSession) {
   const { path, manifest } = await packageFixture(native);
   manifest.version = "0.2.0";
-  manifest.settingsVersion = 3;
-  manifest.settingsSchema.properties.service = {
+  manifest.settingsSchema.fields.push({
+    key: "service",
     type: "object",
-    properties: { timeout: { type: "number" } },
-    required: ["timeout"],
-    additionalProperties: false,
-  };
-  manifest.settingsSchema.required.push("service");
-  manifest.settingsDefaults.service = { timeout: 10 };
+    required: true,
+    fields: [{ key: "timeout", type: "integer", required: true, value: 10 }],
+  });
   await writeFile(join(path, "sol.plugin.json"), JSON.stringify(manifest));
   return { path, manifest };
 }
@@ -114,7 +114,6 @@ test("升级预览和取消保持原文件，兼容升级保留 KV、动态 ID�
         ...settings.value,
         commandPreferences: preference,
         quickActions,
-        preferredTextSearchCommandId: dynamicId,
       },
       expectedRevision: settings.revision,
     },
@@ -129,7 +128,6 @@ test("升级预览和取消保持原文件，兼容升级保留 KV、动态 ID�
   await activate(page, next.token);
   const after = JSON.parse(await document(native.root));
   expect(after).toMatchObject({
-    schemaVersion: 3,
     revision: JSON.parse(before).revision + 1,
     values: { ...values, service: { timeout: 10 } },
   });
@@ -139,7 +137,6 @@ test("升级预览和取消保持原文件，兼容升级保留 KV、动态 ID�
   const host = await native.restart();
   expect(await document(native.root)).toBe(JSON.stringify(after, null, 2));
   expect((await summary(host)).version).toBe("0.2.0");
-  expect((await nativeSettings(host)).value.preferredTextSearchCommandId).toBe(dynamicId);
   expect((await nativeSettings(host)).value.quickActions).toEqual(quickActions);
   const reopened = await open(host, native);
   expect(await bridge(reopened, "storage.get", { key: "retained" })).toMatchObject({
@@ -147,6 +144,28 @@ test("升级预览和取消保持原文件，兼容升级保留 KV、动态 ID�
     result: { saved: true },
   });
   await expect(readFile(journalFile(native.root))).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+test("旧 5 字段配置在加载时按默认值重建为 4 字段并保留安装", async ({ native }) => {
+  await packageFixture(native);
+  const before = JSON.parse(await document(native.root));
+  await native.terminate();
+  // 硬切前的配置文档带 settingsVersion 第五个字段，严格读取失败后按默认值重建。
+  const legacy = {
+    pluginId,
+    revision: before.revision,
+    values: before.values,
+    secretRefs: {},
+    settingsVersion: 1,
+  };
+  await writeFile(configFile(native.root), JSON.stringify(legacy));
+  const host = await native.restart();
+  const defaults = { prefix: "", entries: [] };
+  expect((await summary(host)).settings).toMatchObject({ revision: 0, values: defaults });
+  const rebuilt = JSON.parse(await document(native.root));
+  expect(Object.keys(rebuilt).sort()).toEqual(["pluginId", "revision", "secretRefs", "values"]);
+  expect(rebuilt).toMatchObject({ pluginId, revision: 0, values: defaults, secretRefs: {} });
+  await open(host, native);
 });
 
 test("已提交激活的遗留日志阻止配置发布，重启只清理日志并保留新包", async ({ page, native }) => {
@@ -158,9 +177,8 @@ test("已提交激活的遗留日志阻止配置发布，重启只清理日志�
   await writeFile(
     journalFile(native.root),
     JSON.stringify({
-      version: "0.2.0",
       directory: "0.2.0",
-      upgrade: { previous, document: committed, legacy: false },
+      upgrade: { previous, document: committed },
     }),
   );
   await writeFile(
@@ -191,17 +209,19 @@ test("已提交激活的遗留日志阻止配置发布，重启只清理日志�
   await open(host, native);
 });
 
-test("不兼容类型、删除普通字段及配置降级均拒绝预览并保留旧包", async ({ page, native }) => {
+test("不兼容类型与删除普通字段拒绝预览并保留旧包", async ({ page, native }) => {
   const { path, manifest } = await upgraded(native);
   const before = await document(native.root);
   for (const kind of ["type", "removed"]) {
     const candidate = structuredClone(manifest);
     if (kind === "type") {
-      candidate.settingsSchema.properties.prefix.type = "number";
-      candidate.settingsDefaults.prefix = 0;
+      candidate.settingsSchema.fields.find(
+        (field: { key: string }) => field.key === "prefix",
+      ).type = "number";
     } else {
-      delete candidate.settingsSchema.properties.entries;
-      delete candidate.settingsDefaults.entries;
+      candidate.settingsSchema.fields = candidate.settingsSchema.fields.filter(
+        (field: { key: string }) => field.key !== "entries",
+      );
       candidate.commandTemplates = [];
     }
     await writeFile(join(path, "sol.plugin.json"), JSON.stringify(candidate));
@@ -211,12 +231,6 @@ test("不兼容类型、删除普通字段及配置降级均拒绝预览并保�
   }
   await writeFile(join(path, "sol.plugin.json"), JSON.stringify(manifest));
   await activate(page, (await prepare(page, path)).token);
-  const upgradedDocument = await document(native.root);
-  manifest.version = "0.3.0";
-  manifest.settingsVersion = 2;
-  await writeFile(join(path, "sol.plugin.json"), JSON.stringify(manifest));
-  await expect(prepare(page, path)).rejects.toMatchObject({ code: "CONFLICT" });
-  expect(await document(native.root)).toBe(upgradedDocument);
   const host = await native.restart();
   expect((await summary(host)).version).toBe("0.2.0");
   expect((await summary(host)).commands.map((command) => command.id)).toContain(dynamicId);
@@ -307,7 +321,7 @@ test("终止实际安装进程后启动回滚未提交激活，保留旧 revisio
   try {
     await expect.poll(() => document(native.root)).not.toBe(before);
     expect(JSON.parse(await readFile(journalFile(native.root), "utf8"))).toMatchObject({
-      version: "0.2.0",
+      directory: "0.2.0",
     });
     expect(await readdir(join(native.root, "plugins", pluginId))).toContain("0.2.0");
     await native.terminate();

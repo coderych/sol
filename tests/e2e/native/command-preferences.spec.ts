@@ -16,6 +16,7 @@ import {
 import { searchInput, searchResults } from "../support/ui";
 
 const fixture = fileURLToPath(new URL("../../../plugins/test-toolbox/", import.meta.url));
+const sdk = fileURLToPath(new URL("../../../packages/sdk/dist/index.mjs", import.meta.url));
 const pluginId = "com.sol.test-toolbox";
 const a = `${pluginId}:engine:a`;
 const b = `${pluginId}:engine:b`;
@@ -41,15 +42,23 @@ const usage = (page: Page, id: string) =>
     (rows) => rows.find((row) => row.target === id)?.useCount ?? 0,
   );
 
-async function install(page: Page, native: NativeSession) {
+async function install(
+  page: Page,
+  native: NativeSession,
+  options: { detachedInspect?: boolean } = {},
+) {
   const path = join(native.root, "package");
   await mkdir(path);
   for (const name of ["dist", "assets", "sol.plugin.json"])
     await cp(join(fixture, name), join(path, name), { recursive: true });
+  await cp(sdk, join(path, "dist/sdk.mjs"));
   const manifestPath = join(path, "sol.plugin.json");
   const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
-  manifest.settingsSchema.properties.engines = { type: "array" };
-  manifest.settingsDefaults.engines = engines;
+  manifest.settingsSchema.fields.push({
+    key: "engines",
+    type: "list",
+    item: { fields: [{ key: "name", type: "input", required: true }] },
+  });
   manifest.commandTemplates = [
     {
       code: "engine",
@@ -57,14 +66,22 @@ async function install(page: Page, native: NativeSession) {
       runtime: "dist/actions.js",
       handler: "copyInput",
       itemsSetting: "engines",
-      role: "text-search",
       matches: [{ type: "text" }],
       afterSuccess: "keep",
     },
   ];
+  if (options.detachedInspect) {
+    const command = manifest.commands.find(
+      (command: { code: string }) => command.code === "inspect",
+    );
+    command.presentation = "detached";
+    delete command.detachable;
+  }
   await writeFile(manifestPath, JSON.stringify(manifest));
   const draft = await invoke<PluginInstallDraft>(page, "plugins_prepare", { path });
   await invoke(page, "plugins_install", { token: draft.token, permissions: ["clipboard:write"] });
+  // 字段 DSL 的 list 没有默认值，安装后显式写入两条动态指令配置。
+  await configure(page, engines);
   await save(page, { displayMode: "list", showHostCommands: false, showRecent: false });
   return path;
 }
@@ -108,7 +125,7 @@ async function manager(page: Page) {
 }
 
 test.use({ preserveClipboard: true });
-test("管理指令启停、首选排序与动态改名删除恢复使用稳定 ID", async ({ page, native }) => {
+test("管理指令启停与动态改名删除恢复使用稳定 ID", async ({ page, native }) => {
   await install(page, native);
   await searchInput(page).fill("排序验证");
   await expect(
@@ -117,48 +134,32 @@ test("管理指令启停、首选排序与动态改名删除恢复使用稳定 I
       .and(page.locator(`[title^="${pluginId}:"]`)),
   ).toHaveCount(4);
   const ordinaryFirst = await searchResults(page).getByRole("option").first().getAttribute("title");
-  expect(ordinaryFirst).not.toBe(b);
   const card = await manager(page);
   const row = card.locator(`[data-command-id="${b}"]`);
-  await row.getByRole("button", { name: "设为首选文本搜索", exact: true }).click();
-  await expect
-    .poll(async () => (await nativeSettings(page)).value.preferredTextSearchCommandId)
-    .toBe(b);
   await row.getByRole("switch").click();
   await expect
     .poll(async () => (await nativeSettings(page)).value.commandPreferences[b]?.enabled)
     .toBe(false);
   await expect(run(page, b, "禁止调用")).rejects.toMatchObject({ code: "NOT_FOUND" });
-  await expect(
-    page.getByRole("region", { name: "插件管理", exact: true }).getByText(/首选文本搜索指令不可用/),
-  ).toBeVisible();
   await row.getByRole("switch").click();
   await expect
     .poll(async () => (await nativeSettings(page)).value.commandPreferences[b]?.enabled)
     .toBe(true);
-  await page.getByRole("button", { name: "退出设置", exact: true }).click();
-  await expect(searchResults(page).getByRole("option").first()).toHaveAttribute("title", b);
-  expect(await usage(page, b)).toBe(0);
-  await configure(page, [engines[0]!, { id: "b", name: "重命名 B" }]);
-  await expect(searchResults(page).getByRole("option").first()).toContainText("重命名 B");
-  expect((await nativeSettings(page)).value.preferredTextSearchCommandId).toBe(b);
-  await configure(page, [engines[0]!]);
+  await page.getByRole("button", { name: "返回上一页", exact: true }).click();
   await expect(searchResults(page).getByRole("option").first()).toHaveAttribute(
     "title",
     ordinaryFirst!,
   );
-  const warning = searchResults(page).getByText(/首选文本搜索指令不可用/);
-  await expect(warning).toBeVisible();
-  expect(
-    await warning.evaluate((el) => el.getBoundingClientRect().bottom <= window.innerHeight),
-  ).toBe(true);
-  expect((await nativeSettings(page)).value.preferredTextSearchCommandId).toBe(b);
+  expect(await usage(page, b)).toBe(0);
+  await configure(page, [engines[0]!, { id: "b", name: "重命名 B" }]);
+  await expect(searchResults(page).locator(`[title="${b}"]`)).toContainText("重命名 B");
+  await configure(page, [engines[0]!]);
+  await expect(searchResults(page).locator(`[title="${b}"]`)).toHaveCount(0);
   await configure(page, engines);
-  await expect(searchResults(page).getByRole("option").first()).toHaveAttribute("title", b);
-  await expect(warning).toHaveCount(0);
+  await expect(searchResults(page).locator(`[title="${b}"]`)).toBeVisible();
   const restarted = await native.restart();
   await searchInput(restarted).fill("重启验证");
-  await expect(searchResults(restarted).getByRole("option").first()).toHaveAttribute("title", b);
+  await expect(searchResults(restarted).locator(`[title="${b}"]`)).toBeVisible();
 });
 
 test("真实插件快捷键调用 script/ui，停用删除卸载后不注册并可恢复", async ({ page, native }) => {
@@ -208,6 +209,33 @@ test("真实插件快捷键调用 script/ui，停用删除卸载后不注册并�
   await expect.poll(() => usage(page, inspect)).toBe(1);
 });
 
+test("快捷动作再次按下隐藏已聚焦的分离窗口，第三次恢复", async ({ page, native }) => {
+  await install(page, native, { detachedInspect: true });
+  await save(page, { quickActions: [binding(inspect, "分离窗口")] });
+  const context = native.browser.contexts()[0]!;
+  sendKey();
+  let view: Page | undefined;
+  await expect
+    .poll(() => {
+      view = context.pages().find((tab) => tab.url().includes(`${pluginId}/dist/index.html`));
+      return Boolean(view);
+    })
+    .toBe(true);
+  await expect(view!.locator("pre")).toContainText('"trigger": "shortcut"');
+  const state = () =>
+    view!.evaluate(async () => {
+      const url = new URL("./sdk.mjs", location.href).href;
+      const sdk = await import(/* @vite-ignore */ url);
+      return sdk.sol.window.getState();
+    });
+  await expect.poll(async () => (await state()).visible).toBe(true);
+  await expect.poll(async () => (await state()).focused).toBe(true);
+  sendKey();
+  await expect.poll(async () => (await state()).visible).toBe(false);
+  sendKey();
+  await expect.poll(async () => (await state()).visible).toBe(true);
+});
+
 test("快捷中心通过名称选择插件命令并保存查询，失效绑定显示状态", async ({ page, native }) => {
   await install(page, native);
   await save(page, { quickActions: [binding(a)] });
@@ -232,7 +260,10 @@ test("快捷中心通过名称选择插件命令并保存查询，失效绑定�
     .poll(async () => (await nativeSettings(page)).value.quickActions[0]!.query)
     .toBe("选择器输入");
   await configure(page, [engines[0]!]);
-  await expect(page.getByText(/绑定的指令不可用/)).toBeVisible();
+  const unavailableBadge = page.getByRole("button", { name: /绑定的指令不可用/ });
+  await expect(unavailableBadge).toBeVisible();
+  await unavailableBadge.hover();
+  await expect(page.getByRole("tooltip")).toContainText("绑定的指令不可用");
   expect((await nativeSettings(page)).value.quickActions[0]!.commandId).toBe(b);
   expect(hotkeyState()).toBe("free");
 });

@@ -51,7 +51,11 @@ pub async fn execute(
             app.dialog()
                 .message(format!(
                     "插件 {} 请求永久删除所有回收站中的项目。此操作无法撤销，是否清空？",
-                    plugin.package.manifest.name
+                    super::manifest::localize(
+                        &plugin.package.manifest.name,
+                        &super::active_locale(app),
+                        &plugin.package.manifest.languages,
+                    )
                 ))
                 .title("清空回收站")
                 .parent(&owner)

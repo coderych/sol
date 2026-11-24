@@ -1,19 +1,39 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, toRaw, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, toRaw, watch } from "vue";
 import {
   PhAppWindow as AppWindow,
+  PhArrowCircleUp as UpdateIcon,
+  PhArrowClockwise,
+  PhCheckCircle,
   PhFolderOpen as FolderOpen,
+  PhGear,
+  PhProhibit,
   PhKeyboard as Keyboard,
   PhPackage as PackageOpen,
-  PhPlus as Plus,
+  PhMagnifyingGlass as Search,
   PhPlay as Play,
   PhTerminalWindow as Terminal,
 } from "@phosphor-icons/vue";
 import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
   Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
   ScrollArea,
   Switch,
@@ -22,15 +42,27 @@ import {
   TabsList,
   TabsTrigger,
 } from "@sol/ui";
-import type { PluginHttpScope, PluginInstallDraft, PluginSummary, PluginCommand } from "@sol/core";
+import type {
+  PluginCommand,
+  PluginHttpScope,
+  PluginInstallDraft,
+  PluginMarketOffer,
+  PluginSummary,
+} from "@sol/core";
 import PluginSettingsPanel from "@/components/PluginSettingsPanel.vue";
 import PluginHttpScopes from "@/components/PluginHttpScopes.vue";
 import PluginMarket from "@/components/PluginMarket.vue";
+import SettingsGroup from "@/components/settings/SettingsGroup.vue";
+import SettingsRow from "@/components/settings/SettingsRow.vue";
 import { asHostError, host, listenHost } from "@/lib/host";
+import { bulkEnableTargets } from "@/lib/plugins-manager";
+import { compareVersions, isNewerVersion } from "@/lib/plugin-version";
+import { uniqueCommandMatches } from "@/lib/command-tags";
 import { useI18n } from "@/composables/use-i18n";
 import { useSettings } from "@/composables/use-settings";
 
 const props = defineProps<{ settingsPluginId?: string | null; active: boolean }>();
+const market = ref<InstanceType<typeof PluginMarket> | null>(null);
 const { t } = useI18n();
 const settingsStore = useSettings();
 function sourceName(plugin: PluginSummary): string {
@@ -40,47 +72,67 @@ function sourceName(plugin: PluginSummary): string {
       )?.name ?? plugin.source)
     : t("plugins.market.local");
 }
-const preferred = computed(
-  () => settingsStore.snapshot.value?.value.preferredTextSearchCommandId ?? null,
-);
-const preferredUnavailable = computed(
-  () =>
-    preferred.value &&
-    !plugins.value.some(
-      (plugin) =>
-        plugin.enabled &&
-        plugin.commands.some(
-          (command) =>
-            command.id === preferred.value && command.role === "text-search" && enabled(command),
-        ),
-    ),
-);
-const plugins = ref<PluginSummary[]>([]);
+const plugins = shallowRef<PluginSummary[]>([]);
 const draft = ref<PluginInstallDraft | null>(null);
 const approved = ref<string[]>([]);
 const busy = ref(false);
-const error = ref("");
-const settingsEditorId = ref(props.settingsPluginId ?? null);
+type DetailTab = "description" | "changelog" | "commands" | "settings" | "permissions";
+const detailTab = ref<DetailTab>(props.settingsPluginId ? "settings" : "description");
+function setDetailTab(value: string | number): void {
+  detailTab.value = String(value) as DetailTab;
+}
 const uninstalling = ref<PluginSummary | null>(null);
 const removeData = ref(false);
+const updating = ref<{
+  id: string;
+  name: string;
+  currentVersion: string;
+  offers: PluginMarketOffer[];
+} | null>(null);
+const versionQuery = ref("");
+const versionIndex = ref(0);
+const versionSearch = ref<HTMLInputElement | null>(null);
+const visibleOffers = computed(() => {
+  const query = versionQuery.value.trim().toLowerCase();
+  return (updating.value?.offers ?? []).filter((offer) =>
+    query
+      ? `${offer.version} ${marketSourceName(offer.sourceId)}`.toLowerCase().includes(query)
+      : true,
+  );
+});
+watch(versionQuery, () => {
+  versionIndex.value = 0;
+});
 let unlisten: (() => void) | undefined;
+let unlistenHidden: (() => void) | undefined;
+let unlistenRunning: (() => void) | undefined;
+function reportError(cause: unknown): void {
+  const message = cause instanceof Error ? cause.message : String(cause);
+  if (message) void host.notifyError(message).catch(() => {});
+}
+
+function closeTransientDialogs(): void {
+  updating.value = null;
+  uninstalling.value = null;
+  if (draft.value) void discard();
+}
 async function refresh(): Promise<void> {
   plugins.value = await host.pluginsList();
 }
 watch(
   () => props.active,
   (active) => {
-    if (active) void refresh().catch((cause) => (error.value = asHostError(cause).message));
+    if (active) void refresh().catch(reportError);
+    else closeTransientDialogs();
   },
 );
 async function perform(action: () => Promise<void>): Promise<void> {
   busy.value = true;
-  error.value = "";
   try {
     await action();
     await refresh();
   } catch (cause) {
-    error.value = asHostError(cause).message;
+    reportError(asHostError(cause).message);
   } finally {
     busy.value = false;
   }
@@ -134,13 +186,169 @@ async function retryUninstall(plugin: PluginSummary): Promise<void> {
 async function toggle(plugin: PluginSummary): Promise<void> {
   await perform(() => host.pluginsEnable(plugin.id, !plugin.enabled));
 }
+function marketSourceName(id: string): string {
+  return (
+    settingsStore.snapshot.value?.value.pluginSources.find((source) => source.id === id)?.name ?? id
+  );
+}
+function changelogOffers(offers: PluginMarketOffer[]): PluginMarketOffer[] {
+  return [...offers]
+    .filter((offer) => Boolean(offer.changelog?.trim()))
+    .sort((left, right) => compareVersions(right.version, left.version));
+}
+function hasOtherVersion(plugin: PluginSummary, offers: PluginMarketOffer[]): boolean {
+  return offers.some((offer) => offer.version !== plugin.version);
+}
+function hasUpdate(plugin: PluginSummary, offers: PluginMarketOffer[]): boolean {
+  return offers.some((offer) => isNewerVersion(offer.version, plugin.version));
+}
+function updateLabel(plugin: PluginSummary, offers: PluginMarketOffer[]): string {
+  const target = offers.find((offer) => isNewerVersion(offer.version, plugin.version));
+  return target ? t("plugins.update.to", { version: target.version }) : t("plugins.update.choose");
+}
+function openUpdate(plugin: PluginSummary, offers: PluginMarketOffer[]): void {
+  if (!offers.length) return;
+  updating.value = {
+    id: plugin.id,
+    name: plugin.name,
+    currentVersion: plugin.version,
+    offers,
+  };
+  versionQuery.value = "";
+  versionIndex.value = 0;
+  void nextTick(() => versionSearch.value?.focus());
+}
+function closeVersions(): void {
+  updating.value = null;
+  versionQuery.value = "";
+}
+function onVersionKeydown(event: KeyboardEvent): void {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    closeVersions();
+    return;
+  }
+  if (!visibleOffers.value.length) return;
+  if (event.key === "ArrowDown") {
+    event.preventDefault();
+    versionIndex.value = (versionIndex.value + 1) % visibleOffers.value.length;
+  } else if (event.key === "ArrowUp") {
+    event.preventDefault();
+    versionIndex.value =
+      (versionIndex.value - 1 + visibleOffers.value.length) % visibleOffers.value.length;
+  } else if (event.key === "Enter") {
+    event.preventDefault();
+    const offer = visibleOffers.value[versionIndex.value];
+    if (offer) void selectVersion(offer);
+  }
+}
+function isLatest(offer: PluginMarketOffer): boolean {
+  const current = updating.value?.currentVersion;
+  return (
+    !!current &&
+    updating.value?.offers.find((item) => isNewerVersion(item.version, current))?.offerId ===
+      offer.offerId
+  );
+}
+async function selectVersion(offer: PluginMarketOffer): Promise<void> {
+  closeVersions();
+  await prepareOffer(offer.offerId);
+}
+async function prepareOffer(offerId: string): Promise<void> {
+  try {
+    const next = await host.pluginsMarketPrepare(offerId);
+    await marketPrepared(next);
+  } catch (cause) {
+    reportError(asHostError(cause).message);
+  }
+}
+async function reinstall(plugin: PluginSummary, offers: PluginMarketOffer[]): Promise<void> {
+  const latest = offers.reduce<PluginMarketOffer | null>(
+    (best, offer) => (!best || compareVersions(offer.version, best.version) > 0 ? offer : best),
+    null,
+  );
+  if (latest) await prepareOffer(latest.offerId);
+}
+async function approveAll(): Promise<void> {
+  if (!draft.value) return;
+  approved.value = [...draft.value.permissions];
+  await install();
+}
+async function refreshMarket(): Promise<void> {
+  await market.value?.refresh();
+}
+
+async function setAllEnabled(enabled: boolean): Promise<void> {
+  const targets = bulkEnableTargets(plugins.value, enabled);
+  if (!targets.length) return;
+  await perform(async () => {
+    for (const plugin of targets) await host.pluginsEnable(plugin.id, enabled);
+  });
+}
+
+async function updateAll(): Promise<void> {
+  busy.value = true;
+  const failures: string[] = [];
+  try {
+    const snapshot = await host.pluginsMarket(true);
+    for (const plugin of plugins.value) {
+      if (plugin.uninstallPending || !plugin.source) continue;
+      const offers =
+        snapshot.plugins
+          .find((entry) => entry.id === plugin.id)
+          ?.offers.filter((offer) => offer.sourceId === plugin.source) ?? [];
+      let newest: PluginMarketOffer | undefined;
+      for (const offer of offers) {
+        if (!newest || compareVersions(offer.version, newest.version) > 0) newest = offer;
+      }
+      if (!newest || !isNewerVersion(newest.version, plugin.version)) continue;
+      let token: string | undefined;
+      try {
+        const prepared = await host.pluginsMarketPrepare(newest.offerId);
+        token = prepared.token;
+        if (!prepared.permissions.every((permission) => plugin.permissions.includes(permission))) {
+          failures.push(t("plugins.updatePermissionRequired", { name: plugin.name }));
+          continue;
+        }
+        await host.pluginsInstall(prepared.token, prepared.permissions);
+        token = undefined;
+      } catch (cause) {
+        failures.push(`${plugin.name}: ${asHostError(cause).message}`);
+      } finally {
+        if (token) await host.pluginsDiscard(token).catch(() => {});
+      }
+    }
+    await refresh();
+    if (failures.length) reportError(t("plugins.updatePartial", { failures: failures.join("; ") }));
+  } catch (cause) {
+    reportError(asHostError(cause).message);
+  } finally {
+    busy.value = false;
+  }
+}
 async function openPlugin(plugin: PluginSummary): Promise<void> {
-  const commands = plugin.commands.filter(enabled);
-  const command = commands.find((command) => command.type === "ui") ?? commands[0];
+  const command = plugin.commands.find((command) => command.type === "ui" && enabled(command));
   if (command)
     await perform(async () => {
       await host.pluginsRun(command.id);
     });
+}
+async function stopPlugin(plugin: PluginSummary): Promise<void> {
+  await perform(() => host.pluginsStop(plugin.id));
+}
+const stopping = ref<PluginSummary | null>(null);
+/** 确认动作先于弹窗关闭触发；用独立引用保留待结束插件，避免被关闭回调清空。 */
+const pendingStop = shallowRef<PluginSummary | null>(null);
+function requestStop(plugin: PluginSummary): void {
+  if (!plugin.running) return;
+  pendingStop.value = plugin;
+  stopping.value = plugin;
+}
+async function confirmStop(): Promise<void> {
+  const plugin = pendingStop.value;
+  pendingStop.value = null;
+  stopping.value = null;
+  if (plugin) await stopPlugin(plugin);
 }
 async function authorizeHttp(plugin: PluginSummary): Promise<void> {
   await perform(() => host.pluginHttpAuthorize(plugin.id));
@@ -148,15 +356,13 @@ async function authorizeHttp(plugin: PluginSummary): Promise<void> {
 function enabled(command: PluginCommand): boolean {
   return settingsStore.snapshot.value?.value.commandPreferences[command.id]?.enabled !== false;
 }
-async function changeCommand(command: PluginCommand, prefer: boolean): Promise<void> {
+async function changeCommand(command: PluginCommand): Promise<void> {
   await perform(async () => {
     await settingsStore.ensureLoaded();
     const current = settingsStore.snapshot.value;
     if (!current) throw settingsStore.error.value ?? new Error(t("plugins.settingsChanged"));
     const value = structuredClone(toRaw(current.value));
-    if (prefer)
-      value.preferredTextSearchCommandId = preferred.value === command.id ? null : command.id;
-    else value.commandPreferences[command.id] = { enabled: !enabled(command) };
+    value.commandPreferences[command.id] = { enabled: !enabled(command) };
     await settingsStore.save(value, current.revision);
   });
 }
@@ -166,9 +372,19 @@ onMounted(async () => {
   unlisten = await listenHost("plugins:changed", () => {
     void refresh();
   });
+  unlistenRunning = await listenHost<string[]>("plugins:sessions", (ids) => {
+    const running = new Set(ids ?? []);
+    plugins.value = plugins.value.map((plugin) => ({
+      ...plugin,
+      running: running.has(plugin.id),
+    }));
+  });
+  unlistenHidden = await listenHost("window:hidden", closeTransientDialogs);
 });
 onBeforeUnmount(() => {
   unlisten?.();
+  unlistenHidden?.();
+  unlistenRunning?.();
   if (draft.value) void host.pluginsDiscard(draft.value.token);
 });
 </script>
@@ -177,24 +393,42 @@ onBeforeUnmount(() => {
   <section class="flex h-full min-w-0 flex-col bg-background" :aria-label="t('plugins.title')">
     <PluginMarket
       :installed="plugins"
+      ref="market"
       :installing="busy"
       :initial-plugin-id="settingsPluginId"
       @prepared="marketPrepared"
+      @stop-running="requestStop"
     >
       <template #actions>
         <DropdownMenu>
           <DropdownMenuTrigger as-child>
             <Button
-              variant="ghost"
+              variant="outline"
               size="icon-sm"
-              :aria-label="t('plugins.add')"
-              :title="t('plugins.add')"
+              :aria-label="t('plugins.settings')"
+              :title="t('plugins.settings')"
               :disabled="busy"
             >
-              <Plus class="size-4" />
+              <PhGear class="size-4" />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" class="min-w-52 border border-border">
+            <DropdownMenuItem :disabled="busy" @select="refreshMarket">
+              <PhArrowClockwise class="size-4 text-muted-foreground" />{{
+                t("plugins.market.refresh")
+              }}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem :disabled="busy || !plugins.length" @select="setAllEnabled(false)">
+              <PhProhibit class="size-4 text-muted-foreground" />{{ t("plugins.disableAll") }}
+            </DropdownMenuItem>
+            <DropdownMenuItem :disabled="busy || !plugins.length" @select="setAllEnabled(true)">
+              <PhCheckCircle class="size-4 text-muted-foreground" />{{ t("plugins.enableAll") }}
+            </DropdownMenuItem>
+            <DropdownMenuItem :disabled="busy || !plugins.length" @select="updateAll">
+              <UpdateIcon class="size-4 text-muted-foreground" />{{ t("plugins.updateAll") }}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
             <DropdownMenuItem :disabled="busy" @select="choose(false)">
               <PackageOpen class="size-4 text-muted-foreground" />{{ t("plugins.install") }}
             </DropdownMenuItem>
@@ -204,104 +438,92 @@ onBeforeUnmount(() => {
           </DropdownMenuContent>
         </DropdownMenu>
       </template>
-      <template #notices>
-        <p v-if="error" role="alert" class="text-sm text-destructive">{{ error }}</p>
-        <p v-if="preferredUnavailable" role="status" class="text-sm text-muted-foreground">
-          {{ t("plugins.preferredUnavailable") }}
-        </p>
-        <div v-if="draft" class="space-y-3 border-y border-border py-4">
-          <p class="font-medium">
-            {{ draft.name }} <span class="text-sm text-muted-foreground">{{ draft.version }}</span>
-          </p>
-          <p class="text-sm text-muted-foreground">{{ t("plugins.authorization") }}</p>
-          <div class="space-y-1 break-all text-xs text-muted-foreground">
-            <p>
-              {{ t("plugins.market.source") }}:
-              {{ draft.source?.name ?? t("plugins.market.local") }}
-            </p>
-            <p v-if="draft.source">{{ draft.source.url }}</p>
-            <p>SHA-256: {{ draft.digest }}</p>
-            <p v-if="draft.source">{{ t("plugins.market.trust") }}</p>
-          </div>
-          <PluginHttpScopes
-            v-if="draft.scopes?.http"
-            :scopes="draft.scopes.http as unknown as PluginHttpScope[]"
-          />
-          <div v-if="Array.isArray(draft.scopes?.commands)" class="space-y-2 text-sm">
-            <p class="font-medium">{{ t("plugins.commandScopes") }}</p>
-            <ScrollArea class="h-32" :aria-label="t('plugins.commandScopes')">
-              <ul class="space-y-1">
-                <li
-                  v-for="commandId in draft.scopes.commands as string[]"
-                  :key="commandId"
-                  class="break-all font-mono text-xs text-muted-foreground"
-                >
-                  {{ commandId }}
-                </li>
-              </ul>
-            </ScrollArea>
-          </div>
-          <label
-            v-for="permission in draft.permissions"
-            :key="permission"
-            class="flex items-center gap-2 text-sm"
-          >
-            <input
-              v-model="approved"
-              type="checkbox"
-              :value="permission"
-              :disabled="permission === 'developer:manage'"
-            />{{ permission }}
-          </label>
-          <div class="flex gap-2">
-            <Button :disabled="busy" @click="install">{{ t("plugins.confirmInstall") }}</Button
-            ><Button variant="outline" :disabled="busy" @click="perform(discard)">{{
-              t("plugins.cancel")
-            }}</Button>
-          </div>
-        </div>
-        <div v-if="uninstalling" class="space-y-3 py-4">
-          <p>{{ t("plugins.confirmUninstall", { name: uninstalling.name }) }}</p>
-          <label class="flex items-center gap-2 text-sm"
-            ><input v-model="removeData" type="checkbox" />{{ t("plugins.removeData") }}</label
-          >
-          <div class="flex gap-2">
-            <Button :disabled="busy" @click="uninstall">{{ t("plugins.uninstall") }}</Button
-            ><Button variant="outline" @click="uninstalling = null">{{
-              t("plugins.cancel")
-            }}</Button>
-          </div>
-        </div>
-      </template>
-      <template #installed="{ plugin }">
-        <article :key="plugin.id" :id="`plugin-card-${plugin.id}`" class="space-y-6">
-          <div class="space-y-4">
+      <template #installed="{ plugin, offers }">
+        <article
+          :key="plugin.id"
+          :id="`plugin-card-${plugin.id}`"
+          class="flex h-full min-h-0 flex-col"
+        >
+          <div class="mx-auto w-full max-w-5xl shrink-0 space-y-4 px-5 pt-5 @min-[760px]:px-6">
             <div class="flex items-center gap-3">
               <img :src="plugin.iconUrl" :alt="plugin.name" class="size-10 shrink-0 rounded-lg" />
               <div class="min-w-0 flex-1">
                 <div class="flex flex-wrap items-baseline gap-x-2 gap-y-1">
                   <h2 class="text-xl font-semibold tracking-tight">{{ plugin.name }}</h2>
-                  <span class="text-xs text-muted-foreground">{{ plugin.version }}</span>
+                  <button
+                    v-if="offers.length"
+                    type="button"
+                    class="inline-flex items-center gap-1 rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-hover-background hover:text-foreground"
+                    :aria-label="updateLabel(plugin, offers)"
+                    @click="openUpdate(plugin, offers)"
+                  >
+                    {{ plugin.version }}
+                    <UpdateIcon v-if="hasUpdate(plugin, offers)" class="size-3.5 text-primary" />
+                  </button>
+                  <span v-else class="text-xs text-muted-foreground">{{ plugin.version }}</span>
+                  <button
+                    v-if="plugin.running"
+                    type="button"
+                    class="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] leading-none text-emerald-600 transition-colors hover:border-emerald-500/60 dark:text-emerald-400"
+                    :title="t('plugins.stop')"
+                    :aria-label="t('plugins.running')"
+                    @click="requestStop(plugin)"
+                  >
+                    <span class="size-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+                    {{ t("plugins.running") }}
+                  </button>
+                  <span
+                    v-if="plugin.incompatible"
+                    class="rounded-full border border-destructive/40 bg-destructive/10 px-2 py-0.5 text-[11px] leading-none text-destructive"
+                    >{{ t("plugins.incompatible") }}</span
+                  >
+                  <span
+                    v-else-if="plugin.broken"
+                    class="rounded-full border border-destructive/40 bg-destructive/10 px-2 py-0.5 text-[11px] leading-none text-destructive"
+                    >{{ t("plugins.broken") }}</span
+                  >
                 </div>
-                <p class="mt-1 text-xs text-muted-foreground">
-                  {{ sourceName(plugin) }} · {{ plugin.commands.length }}
-                  {{ t("plugins.commands") }}
-                </p>
               </div>
             </div>
+            <p v-if="plugin.incompatible" role="alert" class="text-xs text-destructive">
+              {{
+                t("plugins.incompatibleReason", {
+                  required: plugin.incompatible.required,
+                  current: plugin.incompatible.current,
+                })
+              }}
+            </p>
+            <p v-else-if="plugin.broken" role="alert" class="text-xs text-destructive">
+              {{ plugin.broken.message || t("plugins.brokenReason") }}
+            </p>
             <div v-if="!plugin.uninstallPending" class="flex flex-wrap items-center gap-2">
               <Button
-                v-if="plugin.enabled && plugin.commands.some(enabled)"
+                v-if="
+                  plugin.enabled &&
+                  plugin.commands.some((item) => item.type === 'ui' && enabled(item))
+                "
                 size="xs"
                 :disabled="busy"
                 @click="openPlugin(plugin)"
                 ><Play class="size-3" />{{ t("plugins.market.open") }}</Button
               >
-              <Button variant="outline" size="xs" :disabled="busy" @click="toggle(plugin)">{{
-                t(plugin.enabled ? "plugins.disable" : "plugins.enable")
-              }}</Button>
               <Button
-                v-if="!plugin.official"
+                v-if="!plugin.broken"
+                variant="outline"
+                size="xs"
+                :disabled="busy"
+                @click="toggle(plugin)"
+                >{{ t(plugin.enabled ? "plugins.disable" : "plugins.enable") }}</Button
+              >
+              <Button
+                v-if="plugin.broken"
+                variant="outline"
+                size="xs"
+                :disabled="busy || !offers.length"
+                @click="reinstall(plugin, offers)"
+                ><UpdateIcon class="size-3" />{{ t("plugins.reinstall") }}</Button
+              >
+              <Button
                 variant="ghost"
                 size="xs"
                 @click="
@@ -314,193 +536,269 @@ onBeforeUnmount(() => {
           </div>
           <Tabs
             :key="plugin.id"
-            :default-value="settingsPluginId === plugin.id ? 'settings' : 'description'"
-            class="gap-5"
-            @update:model-value="(value) => value === 'settings' && (settingsEditorId = plugin.id)"
+            :model-value="detailTab"
+            class="mt-5 min-h-0 flex-1 gap-0"
+            @update:model-value="setDetailTab"
           >
-            <TabsList :aria-label="t('plugins.market.details')">
-              <TabsTrigger value="description">{{ t("plugins.market.description") }}</TabsTrigger>
-              <TabsTrigger value="commands" :disabled="!!plugin.uninstallPending">{{
-                t("plugins.detail.commands")
-              }}</TabsTrigger>
-              <TabsTrigger value="settings" :disabled="!!plugin.uninstallPending">{{
-                t("plugins.detail.settings")
-              }}</TabsTrigger>
-              <TabsTrigger value="permissions">{{ t("plugins.detail.permissions") }}</TabsTrigger>
-            </TabsList>
+            <div class="mx-auto w-full max-w-5xl shrink-0 px-5 @min-[760px]:px-6">
+              <TabsList :aria-label="t('plugins.market.details')">
+                <TabsTrigger value="description">{{ t("plugins.market.description") }}</TabsTrigger>
+                <TabsTrigger value="changelog">{{ t("plugins.market.changelog") }}</TabsTrigger>
+                <TabsTrigger value="commands" :disabled="!!plugin.uninstallPending">{{
+                  t("plugins.detail.commands")
+                }}</TabsTrigger>
+                <TabsTrigger
+                  v-if="!plugin.uninstallPending && !plugin.incompatible && !plugin.broken"
+                  value="settings"
+                  >{{ t("plugins.detail.settings") }}</TabsTrigger
+                >
+                <TabsTrigger value="permissions">{{ t("plugins.detail.permissions") }}</TabsTrigger>
+              </TabsList>
+            </div>
             <TabsContent
               value="description"
               force-mount
-              class="space-y-6 data-[state=inactive]:hidden"
+              class="min-h-0 flex-1 data-[state=inactive]:hidden"
             >
-              <section class="space-y-3" :aria-label="t('plugins.market.description')">
-                <h3 class="border-b border-border pb-2 text-sm font-semibold">
-                  {{ t("plugins.detail.introduction") }}
-                </h3>
-                <p class="whitespace-pre-line text-sm leading-7 text-muted-foreground">
-                  {{ plugin.description || t("plugins.detail.noDescription") }}
-                </p>
-              </section>
-              <section class="space-y-3" :aria-label="t('plugins.detail.info')">
-                <h3 class="border-b border-border pb-2 text-sm font-semibold">
-                  {{ t("plugins.detail.info") }}
-                </h3>
-                <dl class="text-xs">
-                  <div class="flex flex-wrap justify-between gap-x-4 gap-y-1 py-3">
-                    <dt class="text-muted-foreground">{{ t("plugins.market.pluginVersion") }}</dt>
-                    <dd>{{ plugin.version }}</dd>
-                  </div>
-                  <div class="flex flex-wrap justify-between gap-x-4 gap-y-1 py-3">
-                    <dt class="text-muted-foreground">{{ t("plugins.market.source") }}</dt>
-                    <dd class="break-all text-right">{{ sourceName(plugin) }}</dd>
-                  </div>
-                  <div class="flex flex-wrap justify-between gap-x-4 gap-y-1 py-3">
-                    <dt class="text-muted-foreground">{{ t("plugins.market.identifier") }}</dt>
-                    <dd class="break-all text-right text-muted-foreground">{{ plugin.id }}</dd>
-                  </div>
-                </dl>
-              </section>
+              <ScrollArea class="h-full">
+                <div class="mx-auto max-w-5xl space-y-5 px-5 pt-5 pb-5 @min-[760px]:px-6">
+                  <SettingsGroup
+                    :level="3"
+                    :title="t('plugins.detail.introduction')"
+                    :aria-label="t('plugins.market.description')"
+                  >
+                    <div class="sol-settings-block">
+                      <p class="whitespace-pre-line text-sm leading-7 text-muted-foreground">
+                        {{ plugin.description || t("plugins.detail.noDescription") }}
+                      </p>
+                    </div>
+                  </SettingsGroup>
+                  <SettingsGroup
+                    :level="3"
+                    :title="t('plugins.detail.info')"
+                    :aria-label="t('plugins.detail.info')"
+                  >
+                    <SettingsRow>
+                      <template #label>
+                        <p class="text-sm text-muted-foreground">
+                          {{ t("plugins.market.pluginVersion") }}
+                        </p>
+                      </template>
+                      <span class="text-sm">{{ plugin.version }}</span>
+                    </SettingsRow>
+                    <div class="sol-settings-row flex items-center justify-between gap-4">
+                      <span class="shrink-0 text-sm text-muted-foreground">{{
+                        t("plugins.market.source")
+                      }}</span>
+                      <span class="min-w-0 break-all text-right text-xs">{{
+                        sourceName(plugin)
+                      }}</span>
+                    </div>
+                    <div class="sol-settings-row flex items-center justify-between gap-4">
+                      <span class="shrink-0 text-sm text-muted-foreground">{{
+                        t("plugins.market.identifier")
+                      }}</span>
+                      <span class="min-w-0 break-all text-right text-xs text-muted-foreground">{{
+                        plugin.id
+                      }}</span>
+                    </div>
+                  </SettingsGroup>
+                </div>
+              </ScrollArea>
+            </TabsContent>
+            <TabsContent
+              value="changelog"
+              force-mount
+              class="min-h-0 flex-1 data-[state=inactive]:hidden"
+            >
+              <ScrollArea class="h-full">
+                <div class="mx-auto max-w-5xl space-y-5 px-5 pt-5 pb-5 @min-[760px]:px-6">
+                  <SettingsGroup :level="3" :title="plugin.version">
+                    <template #actions>
+                      <span
+                        class="mt-0.5 shrink-0 rounded-full border border-border px-1.5 py-0.5 text-[10px] leading-none text-muted-foreground"
+                        >{{ t("plugins.market.installed") }}</span
+                      >
+                    </template>
+                    <div class="sol-settings-block">
+                      <p class="whitespace-pre-line text-sm leading-7 text-muted-foreground">
+                        {{ plugin.changelog || t("plugins.market.noChangelog") }}
+                      </p>
+                    </div>
+                  </SettingsGroup>
+                  <SettingsGroup
+                    :level="3"
+                    v-for="offer in changelogOffers(offers).filter(
+                      (item) => item.version !== plugin.version,
+                    )"
+                    :key="offer.offerId"
+                    :title="offer.version"
+                    :description="marketSourceName(offer.sourceId)"
+                  >
+                    <div class="sol-settings-block">
+                      <p class="whitespace-pre-line text-sm leading-7 text-muted-foreground">
+                        {{ offer.changelog }}
+                      </p>
+                    </div>
+                  </SettingsGroup>
+                </div>
+              </ScrollArea>
             </TabsContent>
             <TabsContent
               value="commands"
               force-mount
-              class="space-y-6 data-[state=inactive]:hidden"
+              class="min-h-0 flex-1 data-[state=inactive]:hidden"
             >
-              <section class="space-y-4">
-                <div class="space-y-1 border-b border-border pb-3">
-                  <div class="flex items-center justify-between gap-3">
-                    <h3 class="text-sm font-semibold">{{ t("plugins.manageCommands") }}</h3>
-                    <span class="text-xs text-muted-foreground"
-                      >{{ plugin.commands.length }} {{ t("plugins.commands") }}</span
-                    >
-                  </div>
-                  <p class="text-xs leading-5 text-muted-foreground">
-                    {{ t("plugins.detail.commandsHint") }}
-                  </p>
-                </div>
-                <div>
-                  <div
-                    v-for="command in plugin.commands"
-                    :key="command.id"
-                    :data-command-id="command.id"
-                    class="space-y-2.5 py-4"
-                  >
-                    <div class="flex items-center gap-3">
-                      <span
-                        class="flex size-5 shrink-0 items-center justify-center text-muted-foreground"
-                      >
-                        <component
-                          :is="command.type === 'ui' ? AppWindow : Terminal"
-                          class="size-4"
-                        />
-                      </span>
-                      <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
-                        <span class="break-words text-sm font-medium">{{ command.name }}</span>
-                        <span class="text-[11px] text-muted-foreground">{{
-                          t(
-                            command.type === "ui"
-                              ? "plugins.detail.uiCommand"
-                              : "plugins.detail.scriptCommand",
-                          )
-                        }}</span>
-                      </div>
-                      <Switch
-                        :model-value="enabled(command)"
-                        :aria-label="t('plugins.detail.commandEnabled', { name: command.name })"
-                        :disabled="busy"
-                        @update:model-value="changeCommand(command, false)"
-                      />
-                    </div>
-                    <div class="flex flex-wrap items-center justify-between gap-2">
-                      <div class="flex flex-wrap gap-1.5">
-                        <span
-                          v-for="match in command.matches"
-                          :key="JSON.stringify(match)"
-                          class="rounded bg-muted/50 px-1.5 py-0.5 text-[11px] text-muted-foreground"
-                          :class="match.type === 'keyword' ? 'font-mono text-foreground' : ''"
+              <ScrollArea class="h-full">
+                <div class="mx-auto max-w-5xl px-5 pt-5 pb-5 @min-[760px]:px-6">
+                  <div class="sol-settings-group-card">
+                    <div class="sol-settings-group-body">
+                      <div class="sol-settings-rows">
+                        <div
+                          v-for="command in plugin.commands"
+                          :key="command.id"
+                          :data-command-id="command.id"
+                          class="space-y-2.5 px-3 py-3"
                         >
-                          {{
-                            match.type === "keyword"
-                              ? match.value
-                              : t("plugins.market.match." + match.type)
-                          }}
-                        </span>
+                          <div class="flex items-center gap-3">
+                            <span
+                              class="flex size-5 shrink-0 items-center justify-center text-muted-foreground"
+                            >
+                              <img
+                                v-if="command.iconUrl"
+                                :src="command.iconUrl"
+                                alt=""
+                                class="size-4 object-contain"
+                              />
+                              <component
+                                v-else
+                                :is="command.type === 'ui' ? AppWindow : Terminal"
+                                class="size-4"
+                              />
+                            </span>
+                            <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+                              <span class="break-words text-sm font-medium">{{
+                                command.name
+                              }}</span>
+                              <span class="text-[11px] text-muted-foreground">{{
+                                t(
+                                  command.type === "ui"
+                                    ? "plugins.detail.uiCommand"
+                                    : "plugins.detail.scriptCommand",
+                                )
+                              }}</span>
+                            </div>
+                            <Switch
+                              :model-value="enabled(command)"
+                              :aria-label="
+                                t('plugins.detail.commandEnabled', { name: command.name })
+                              "
+                              :disabled="busy"
+                              @update:model-value="changeCommand(command)"
+                            />
+                          </div>
+                          <div class="flex flex-wrap gap-1.5">
+                            <span
+                              v-for="match in uniqueCommandMatches(command.matches)"
+                              :key="
+                                match.type === 'keyword'
+                                  ? `keyword:${match.value}`
+                                  : `type:${match.type}`
+                              "
+                              class="rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground"
+                              :class="match.type === 'keyword' ? 'font-mono text-foreground' : ''"
+                            >
+                              {{
+                                match.type === "keyword"
+                                  ? match.value
+                                  : t("plugins.market.match." + match.type)
+                              }}
+                            </span>
+                          </div>
+                        </div>
                       </div>
-                      <Button
-                        v-if="command.role === 'text-search'"
-                        variant="outline"
-                        size="sm"
-                        class="h-7 text-xs"
-                        :disabled="busy || !plugin.enabled || !enabled(command)"
-                        :aria-pressed="preferred === command.id"
-                        @click="changeCommand(command, true)"
-                      >
-                        {{
-                          t(
-                            preferred === command.id
-                              ? "plugins.removePreferred"
-                              : "plugins.makePreferred",
-                          )
-                        }}
-                      </Button>
+                      <div class="sol-settings-block flex justify-end">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          @click="host.commandsRun('sol:quick-center')"
+                          ><Keyboard class="size-3.5" />{{ t("plugins.commandShortcuts") }}</Button
+                        >
+                      </div>
                     </div>
                   </div>
                 </div>
-                <Button variant="outline" size="sm" @click="host.commandsRun('sol:quick-center')"
-                  ><Keyboard class="size-3.5" />{{ t("plugins.commandShortcuts") }}</Button
-                >
-              </section>
+              </ScrollArea>
             </TabsContent>
             <TabsContent
+              v-if="!plugin.incompatible && !plugin.broken"
               value="settings"
               force-mount
-              class="space-y-6 data-[state=inactive]:hidden"
+              class="min-h-0 flex-1 data-[state=inactive]:hidden"
             >
-              <PluginSettingsPanel
-                v-if="settingsEditorId === plugin.id"
-                :plugin="plugin"
-                :disabled="busy"
-                @saved="refresh().catch((cause) => (error = asHostError(cause).message))"
-              />
+              <ScrollArea class="h-full">
+                <div class="mx-auto max-w-5xl px-5 pt-5 pb-5 @min-[760px]:px-6">
+                  <PluginSettingsPanel
+                    v-if="detailTab === 'settings'"
+                    :plugin="plugin"
+                    :disabled="busy"
+                    @saved="refresh().catch(reportError)"
+                  />
+                </div>
+              </ScrollArea>
             </TabsContent>
             <TabsContent
               value="permissions"
               force-mount
-              class="space-y-5 data-[state=inactive]:hidden"
+              class="min-h-0 flex-1 data-[state=inactive]:hidden"
             >
-              <div class="space-y-1 border-b border-border pb-3">
-                <h3 class="text-sm font-semibold">{{ t("plugins.detail.permissions") }}</h3>
-                <p class="text-xs leading-5 text-muted-foreground">
-                  {{ t("plugins.detail.permissionsHint") }}
-                </p>
-              </div>
-              <ul v-if="plugin.permissions.length" class="text-sm">
-                <li v-for="permission in plugin.permissions" :key="permission" class="py-3">
-                  {{ permission }}
-                </li>
-              </ul>
-              <p v-else class="text-sm text-muted-foreground">
-                {{ t("plugins.detail.noPermissions") }}
-              </p>
-              <div v-if="plugin.http" class="mt-3 space-y-2">
-                <PluginHttpScopes :scopes="plugin.http.scopes" />
-                <p class="text-xs text-muted-foreground">
-                  {{ t(plugin.http.authorized ? "plugins.httpAuthorized" : "plugins.httpPending") }}
-                </p>
-                <p v-if="plugin.http.error" role="alert" class="text-sm text-destructive">
-                  {{ plugin.http.error }}
-                </p>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  :disabled="busy"
-                  @click="authorizeHttp(plugin)"
-                  >{{ t("plugins.httpAuthorize") }}</Button
-                >
-              </div>
+              <ScrollArea class="h-full">
+                <div class="mx-auto max-w-5xl px-5 pt-5 pb-5 @min-[760px]:px-6">
+                  <SettingsGroup :level="3" :title="t('plugins.detail.permissions')">
+                    <div class="sol-settings-block">
+                      <div v-if="plugin.permissions.length" class="flex flex-wrap gap-2">
+                        <span
+                          v-for="permission in plugin.permissions"
+                          :key="permission"
+                          class="rounded-full border border-border bg-accent px-2.5 py-1 font-mono text-xs leading-4"
+                          >{{ permission }}</span
+                        >
+                      </div>
+                      <p v-else class="text-sm text-muted-foreground">
+                        {{ t("plugins.detail.noPermissions") }}
+                      </p>
+                    </div>
+                    <div v-if="plugin.http" class="sol-settings-block space-y-2">
+                      <PluginHttpScopes :scopes="plugin.http.scopes" />
+                      <p class="text-xs text-muted-foreground">
+                        {{
+                          t(
+                            plugin.http.authorized
+                              ? "plugins.httpAuthorized"
+                              : "plugins.httpPending",
+                          )
+                        }}
+                      </p>
+                      <p v-if="plugin.http.error" role="alert" class="text-sm text-destructive">
+                        {{ plugin.http.error }}
+                      </p>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        :disabled="busy"
+                        @click="authorizeHttp(plugin)"
+                        >{{ t("plugins.httpAuthorize") }}</Button
+                      >
+                    </div>
+                  </SettingsGroup>
+                </div>
+              </ScrollArea>
             </TabsContent>
           </Tabs>
-          <div v-if="plugin.uninstallPending" class="mt-3 space-y-2">
+          <div
+            v-if="plugin.uninstallPending"
+            class="mx-auto mt-3 w-full max-w-5xl shrink-0 space-y-2 px-5 pb-5 @min-[760px]:px-6"
+          >
             <p role="alert" class="text-sm text-destructive">{{ plugin.uninstallPending.error }}</p>
             <Button variant="outline" size="sm" :disabled="busy" @click="retryUninstall(plugin)">{{
               t("plugins.retryUninstall")
@@ -509,6 +807,226 @@ onBeforeUnmount(() => {
         </article>
       </template>
     </PluginMarket>
+    <div
+      v-if="updating"
+      class="fixed inset-px z-[60] rounded-xl bg-black/40 backdrop-blur-sm"
+      @click="closeVersions"
+    />
+    <div
+      v-if="updating"
+      class="fixed top-[12%] left-1/2 z-[70] w-[min(640px,calc(100vw-2rem))] -translate-x-1/2 overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-2xl"
+    >
+      <div class="flex items-center gap-2 border-b border-border px-4 py-2">
+        <Search class="size-4 shrink-0 text-muted-foreground" />
+        <input
+          ref="versionSearch"
+          v-model="versionQuery"
+          data-sol-search-input
+          class="h-8 w-full border-0 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+          :placeholder="t('plugins.version.search')"
+          :aria-label="t('plugins.version.search')"
+          @keydown="onVersionKeydown"
+        />
+      </div>
+      <div
+        role="listbox"
+        :aria-label="t('plugins.version.title')"
+        class="max-h-[min(420px,55vh)] overflow-y-auto p-1.5"
+      >
+        <button
+          v-for="(offer, index) in visibleOffers"
+          :key="offer.offerId"
+          type="button"
+          role="option"
+          :aria-selected="index === versionIndex"
+          class="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm"
+          :class="
+            index === versionIndex
+              ? 'bg-accent text-foreground'
+              : 'text-muted-foreground hover:bg-hover-background'
+          "
+          @mouseenter="versionIndex = index"
+          @click="selectVersion(offer)"
+        >
+          <span class="font-mono text-xs font-medium">{{ offer.version }}</span>
+          <span class="min-w-0 flex-1 truncate text-xs">{{
+            marketSourceName(offer.sourceId)
+          }}</span>
+          <span
+            v-if="offer.version === updating.currentVersion"
+            class="shrink-0 rounded-full border border-border px-1.5 py-0.5 text-[10px]"
+            >{{ t("plugins.version.current") }}</span
+          >
+          <span
+            v-else-if="isLatest(offer)"
+            class="shrink-0 rounded-full bg-primary px-1.5 py-0.5 text-[10px] text-primary-foreground"
+            >{{ t("plugins.version.latest") }}</span
+          >
+        </button>
+        <p v-if="!visibleOffers.length" class="px-3 py-2 text-sm text-muted-foreground">
+          {{ t("plugins.version.empty") }}
+        </p>
+      </div>
+    </div>
+    <Dialog
+      :open="!!draft"
+      @update:open="
+        (open) => {
+          if (!open && draft) void perform(discard);
+        }
+      "
+    >
+      <DialogContent class="flex max-h-[85vh] flex-col sm:max-w-lg">
+        <DialogHeader class="flex-row flex-wrap items-baseline gap-x-2 gap-y-0">
+          <DialogTitle>{{ t("plugins.install.title") }}</DialogTitle>
+          <DialogDescription v-if="draft">
+            {{ draft.name }} · {{ draft.version }}
+          </DialogDescription>
+        </DialogHeader>
+        <div v-if="draft" class="flex min-h-0 flex-1 flex-col gap-4">
+          <div class="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
+            <div class="flex items-start gap-3 rounded-xl bg-muted/50 p-3">
+              <img
+                v-if="draft.icon"
+                :src="draft.icon"
+                alt=""
+                class="size-9 shrink-0 rounded-lg object-cover"
+              />
+              <span
+                v-else
+                class="flex size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-background text-sm font-semibold"
+                >{{ draft.name.slice(0, 1) }}</span
+              >
+              <div class="min-w-0 flex-1 space-y-1">
+                <p class="truncate text-sm font-medium">
+                  {{ draft.source?.name ?? t("plugins.market.local") }}
+                </p>
+                <p
+                  v-if="draft.source"
+                  class="truncate font-mono text-[11px] text-muted-foreground"
+                  :title="draft.source.url"
+                >
+                  {{ draft.source.url }}
+                </p>
+                <p class="break-all font-mono text-[11px] text-muted-foreground">
+                  SHA-256 {{ draft.digest }}
+                </p>
+              </div>
+            </div>
+            <div v-if="draft.scopes?.http" class="border-t border-border pt-3">
+              <PluginHttpScopes :scopes="draft.scopes.http as unknown as PluginHttpScope[]" />
+            </div>
+            <div v-if="draft.commands?.length" class="space-y-2 border-t border-border pt-3">
+              <p class="flex items-center gap-2 text-xs font-medium text-muted-foreground">
+                {{ t("plugins.commandScopes") }}
+                <span class="rounded-full border border-border px-1.5 py-px text-[10px]">{{
+                  draft.commands.length
+                }}</span>
+              </p>
+              <div class="flex flex-wrap gap-2">
+                <span
+                  v-for="command in draft.commands"
+                  :key="command.id"
+                  :title="command.id"
+                  class="rounded-full border border-border bg-accent px-2.5 py-1 text-xs leading-4"
+                  >{{ command.name }}</span
+                >
+              </div>
+            </div>
+            <div v-if="draft.permissions.length" class="space-y-2 border-t border-border pt-3">
+              <p class="flex items-center gap-2 text-xs font-medium text-muted-foreground">
+                {{ t("plugins.detail.permissions") }}
+                <span class="rounded-full border border-border px-1.5 py-px text-[10px]">{{
+                  draft.permissions.length
+                }}</span>
+              </p>
+              <div class="flex flex-wrap gap-2">
+                <label
+                  v-for="permission in draft.permissions"
+                  :key="permission"
+                  class="inline-flex cursor-pointer items-center gap-2 rounded-full border px-2.5 py-1 text-xs leading-4 transition-colors"
+                  :class="
+                    approved.includes(permission)
+                      ? 'border-primary bg-accent text-foreground'
+                      : 'border-border text-muted-foreground'
+                  "
+                >
+                  <input
+                    v-model="approved"
+                    type="checkbox"
+                    :value="permission"
+                    class="size-3.5 shrink-0 accent-primary"
+                  />
+                  <span class="min-w-0 break-all font-mono">{{ permission }}</span>
+                </label>
+              </div>
+            </div>
+          </div>
+          <DialogFooter class="shrink-0 gap-2 border-t border-border bg-transparent px-4 py-2">
+            <Button size="sm" :disabled="busy" @click="approveAll">{{
+              t("plugins.approveAll")
+            }}</Button>
+            <Button size="sm" variant="outline" :disabled="busy" @click="install">{{
+              t("plugins.confirmInstall")
+            }}</Button>
+            <Button size="sm" variant="ghost" :disabled="busy" @click="perform(discard)">{{
+              t("plugins.cancel")
+            }}</Button>
+          </DialogFooter>
+        </div>
+      </DialogContent>
+    </Dialog>
+    <Dialog
+      :open="!!uninstalling"
+      @update:open="
+        (open) => {
+          if (!open) uninstalling = null;
+        }
+      "
+    >
+      <DialogContent class="sm:max-w-md">
+        <DialogHeader class="flex-row flex-wrap items-baseline gap-x-2 gap-y-0">
+          <DialogTitle>{{ t("plugins.uninstall.title") }}</DialogTitle>
+          <DialogDescription v-if="uninstalling">
+            {{ t("plugins.confirmUninstall", { name: uninstalling.name }) }}
+          </DialogDescription>
+        </DialogHeader>
+        <div class="space-y-4">
+          <label class="flex items-center gap-2 text-sm"
+            ><input v-model="removeData" type="checkbox" />{{ t("plugins.removeData") }}</label
+          >
+          <DialogFooter class="shrink-0 gap-2 border-t border-border bg-transparent px-4 py-2">
+            <Button size="sm" :disabled="busy" @click="uninstall">{{
+              t("plugins.uninstall")
+            }}</Button>
+            <Button size="sm" variant="outline" @click="uninstalling = null">{{
+              t("plugins.cancel")
+            }}</Button>
+          </DialogFooter>
+        </div>
+      </DialogContent>
+    </Dialog>
+    <AlertDialog
+      :open="!!stopping"
+      @update:open="
+        (open) => {
+          if (!open) stopping = null;
+        }
+      "
+    >
+      <AlertDialogContent class="sm:max-w-md">
+        <AlertDialogHeader>
+          <AlertDialogTitle>{{ t("plugins.stopTitle") }}</AlertDialogTitle>
+          <AlertDialogDescription>{{
+            t("plugins.stopDescription", { name: stopping?.name ?? "" })
+          }}</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>{{ t("plugins.cancel") }}</AlertDialogCancel>
+          <AlertDialogAction @click="confirmStop">{{ t("plugins.stop") }}</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   </section>
 </template>
 

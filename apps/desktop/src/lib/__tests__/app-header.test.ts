@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { createApp, nextTick, type App } from "vue";
-import type { HeaderContext } from "../header-context.js";
+import { computed, createApp, h, nextTick, type App } from "vue";
+import { registerHeaderContext, type HeaderContext } from "../header-context.js";
 import AppHeader from "../../components/AppHeader.vue";
 
 const mocks = vi.hoisted(() => ({
@@ -75,6 +75,74 @@ describe("window controls", () => {
     expect(subInput.mock.calls).toEqual([["中文", false]]);
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
     expect(subInput).toHaveBeenLastCalledWith("中文", true);
+  });
+
+  it("Header 聚焦时方向键转发导航，左右保留文本中部的光标移动", async () => {
+    root.innerHTML = "";
+    const navigate = vi.fn();
+    app = createApp({
+      setup() {
+        const ctx = computed(() =>
+          context({
+            presentation: "embedded",
+            subInput: { value: "hello", placeholder: "Search" },
+          }),
+        );
+        registerHeaderContext({ context: ctx, action: vi.fn(), subInput: vi.fn(), navigate });
+        return () => h(AppHeader);
+      },
+    });
+    app.mount(root);
+    const input = root.querySelector("input")!;
+    input.value = "hello";
+    input.setSelectionRange(2, 2);
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+    expect(navigate).not.toHaveBeenCalled();
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+    expect(navigate).toHaveBeenLastCalledWith("up");
+    input.setSelectionRange(0, 0);
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+    expect(navigate).toHaveBeenLastCalledWith("left");
+    input.setSelectionRange(5, 5);
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    expect(navigate).toHaveBeenLastCalledWith("right");
+  });
+
+  it("Header 聚焦时把原始 keydown 透传给控制器", async () => {
+    root.innerHTML = "";
+    const keydown = vi.fn();
+    app = createApp({
+      setup() {
+        const ctx = computed(() =>
+          context({
+            presentation: "embedded",
+            subInput: { value: "hello", placeholder: "Search" },
+          }),
+        );
+        registerHeaderContext({
+          context: ctx,
+          action: vi.fn(),
+          subInput: vi.fn(),
+          navigate: vi.fn(),
+          keydown,
+        });
+        return () => h(AppHeader);
+      },
+    });
+    app.mount(root);
+    const input = root.querySelector("input")!;
+    input.value = "hello";
+    input.setSelectionRange(5, 5);
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowUp", code: "ArrowUp", bubbles: true }),
+    );
+    expect(keydown).toHaveBeenCalledWith(
+      expect.objectContaining({ key: "ArrowUp", value: "hello", selectionStart: 5 }),
+    );
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(keydown).toHaveBeenLastCalledWith(
+      expect.objectContaining({ key: "Escape", value: "hello" }),
+    );
   });
 
   it("无子输入配置时隐藏搜索，胶囊关闭只派发返回上下文动作", () => {
@@ -180,5 +248,132 @@ describe("window controls", () => {
     );
     app.unmount();
     expect(mocks.unlisten).toHaveBeenCalledOnce();
+  });
+});
+
+describe("subinput helpers", () => {
+  type HeaderApi = {
+    focusSearch(): void;
+    insertText(text: string): void;
+    deleteBackward(): void;
+  };
+
+  function mountWithSubInput(value: string) {
+    const subInput = vi.fn();
+    app = createApp(AppHeader, {
+      context: context({
+        presentation: "embedded",
+        subInput: { value, placeholder: "Search" },
+        actions: [{ id: "attach", label: "header.attach", icon: "attach" }],
+      }),
+      onSubInput: subInput,
+    });
+    const api = app.mount(root) as unknown as HeaderApi;
+    return { api, subInput, input: root.querySelector("input")! };
+  }
+
+  it("insertText 追加文本、光标落到末尾并派发变更", () => {
+    const { api, subInput, input } = mountWithSubInput("ab");
+    expect(input.value).toBe("ab");
+    api.insertText("c");
+    expect(input.value).toBe("abc");
+    expect(input.selectionStart).toBe(3);
+    expect(document.activeElement).toBe(input);
+    expect(subInput.mock.calls).toEqual([["abc", false]]);
+  });
+
+  it("deleteBackward 删除末尾字符或选区并派发变更", () => {
+    const { api, subInput, input } = mountWithSubInput("ab");
+    api.deleteBackward();
+    expect(input.value).toBe("a");
+    expect(subInput.mock.calls).toEqual([["a", false]]);
+
+    input.value = "abc";
+    input.setSelectionRange(0, 2);
+    api.deleteBackward();
+    expect(input.value).toBe("c");
+    expect(subInput).toHaveBeenLastCalledWith("c", false);
+
+    input.value = "";
+    input.setSelectionRange(0, 0);
+    api.deleteBackward();
+    expect(subInput).toHaveBeenCalledTimes(2);
+  });
+
+  it("无 subinput 时辅助方法安全空操作", () => {
+    const subInput = vi.fn();
+    app = createApp(AppHeader, {
+      context: context({ presentation: "embedded", subInput: null }),
+      onSubInput: subInput,
+    });
+    const api = app.mount(root) as unknown as HeaderApi;
+    expect(() => {
+      api.focusSearch();
+      api.insertText("c");
+      api.deleteBackward();
+    }).not.toThrow();
+    expect(subInput).not.toHaveBeenCalled();
+  });
+
+  it("按下 Header 空白区聚焦 subinput 并阻止默认聚焦，按钮与右键不受影响", () => {
+    const { input } = mountWithSubInput("");
+    const header = root.querySelector("header")!;
+    const slot = root.querySelector<HTMLElement>('[data-slot="header-input"]')!;
+    const titleSpan = root.querySelector<HTMLElement>('span[title="Settings"]')!;
+    const button = root.querySelector<HTMLButtonElement>('[aria-label="header.attach"]')!;
+
+    // Header 是 Tauri 拖拽区，mousedown 之后可能没有 click；必须在 mousedown 阶段聚焦。
+    // 同时必须 preventDefault：Chromium 在 mousedown 后的默认聚焦步骤会把焦点移到 body。
+    const blank = new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 });
+    slot.dispatchEvent(blank);
+    expect(blank.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(input);
+
+    // 非拖拽子元素（标题文本）同样走聚焦 + 阻止默认聚焦。
+    input.blur();
+    const onTitle = new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 });
+    titleSpan.dispatchEvent(onTitle);
+    expect(onTitle.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(input);
+
+    input.blur();
+    const secondary = new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 2 });
+    header.dispatchEvent(secondary);
+    expect(secondary.defaultPrevented).toBe(false);
+    expect(document.activeElement).not.toBe(input);
+
+    button.focus();
+    const onButton = new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 });
+    button.dispatchEvent(onButton);
+    expect(onButton.defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(button);
+  });
+
+  it("contenteditable=false 视为空白区，可编辑区域不抢焦点", () => {
+    const { input } = mountWithSubInput("");
+    const header = root.querySelector("header")!;
+    const editable = document.createElement("div");
+    editable.setAttribute("contenteditable", "true");
+    const readonly = document.createElement("div");
+    readonly.setAttribute("contenteditable", "false");
+    header.append(editable, readonly);
+
+    const editableEvent = new MouseEvent("mousedown", {
+      bubbles: true,
+      cancelable: true,
+      button: 0,
+    });
+    editable.dispatchEvent(editableEvent);
+    expect(editableEvent.defaultPrevented).toBe(false);
+    expect(document.activeElement).not.toBe(input);
+
+    const readonlyEvent = new MouseEvent("mousedown", {
+      bubbles: true,
+      cancelable: true,
+      button: 0,
+    });
+    readonly.dispatchEvent(readonlyEvent);
+    expect(readonlyEvent.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(input);
   });
 });

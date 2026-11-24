@@ -33,6 +33,8 @@ pub mod script;
 pub(crate) mod scroll;
 pub mod secrets;
 pub mod sessions;
+pub mod settings_form;
+mod sse;
 mod store;
 mod system;
 #[cfg(test)]
@@ -46,6 +48,7 @@ use manifest::{Command, Package};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -75,8 +78,27 @@ pub struct Installed {
     pub source: Option<String>,
     pub document: config::Document,
     pub commands: Vec<CommandInfo>,
-    pub official: bool,
     pub development: Option<developer::Registration>,
+    /// 清单可解析但 `engines.sol` 不匹配时为 false；运行时禁用且不投影指令。
+    pub compatible: bool,
+    pub incompatible: Option<Incompatible>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Incompatible {
+    pub required: String,
+    pub current: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct LoadFailure {
+    pub code: String,
+    pub message: String,
+    pub name: String,
+    pub version: String,
+    pub directory: String,
 }
 
 #[derive(Default)]
@@ -101,6 +123,7 @@ pub struct Registry {
     logs: Mutex<logging::Quota>,
     os_permission_requests: Mutex<os_permissions::Requests>,
     pub config_errors: Mutex<HashMap<String, String>>,
+    pub load_errors: Mutex<std::collections::BTreeMap<String, LoadFailure>>,
     pub uninstalling: Mutex<HashMap<String, uninstall::Pending>>,
 }
 
@@ -121,13 +144,76 @@ pub fn package_url(plugin_id: &str, path: &str) -> String {
     }
 }
 
-pub fn project(package: &Package, values: &Value) -> HostResult<Vec<CommandInfo>> {
-    project_manifest(&package.manifest, values)
+/// 当前宿主语言；插件投影、市场快照与 locale 事件共用同一来源。
+///
+/// 只短暂持有 `settings` 锁；调用方必须在取 `installed` / `sessions` 锁之前调用，
+/// 保持 settings → installed/sessions 的单向加锁顺序，避免与设置应用流程互相等待。
+pub fn active_locale(app: &AppHandle) -> String {
+    app.state::<AppState>()
+        .settings
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .value
+        .language
+        .clone()
+}
+
+/// 设置表单下发时合并清单顶层 `languages`，供 `t:` 引用解析。
+pub(super) fn plugin_settings_form(manifest: &manifest::Manifest) -> Value {
+    let fields = manifest
+        .settings_form
+        .get("fields")
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+    json!({ "fields": fields, "languages": manifest.languages })
+}
+
+pub(crate) fn icon_data_url(root: &Path, icon: &str) -> Option<String> {
+    use base64::Engine;
+    let path = manifest::resolve(root, icon).ok()?;
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.len() > 512 * 1024 {
+        return None;
+    }
+    let extension = Path::new(icon)
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let mime = match extension.as_str() {
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        _ => return None,
+    };
+    Some(format!(
+        "data:{mime};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    ))
+}
+
+/// 校验投影不展示文案；动态指令结构校验与语言无关，固定使用一种语言即可。
+pub(super) const VALIDATION_LOCALE: &str = "zh-CN";
+
+pub fn project(package: &Package, values: &Value, locale: &str) -> HostResult<Vec<CommandInfo>> {
+    let mut commands = project_manifest(&package.manifest, values, locale)?;
+    for command in &mut commands {
+        let relative = command
+            .command
+            .icon
+            .as_deref()
+            .unwrap_or(&package.manifest.icon);
+        command.icon_url = icon_data_url(&package.root, relative).unwrap_or_default();
+    }
+    Ok(commands)
 }
 
 pub(super) fn project_manifest(
     manifest: &manifest::Manifest,
     values: &Value,
+    locale: &str,
 ) -> HostResult<Vec<CommandInfo>> {
     let make = |command: &Command,
                 variant: Option<&str>,
@@ -143,10 +229,7 @@ pub(super) fn project_manifest(
         name: name.into(),
         kind: command.kind.clone(),
         matches,
-        icon_url: package_url(
-            &manifest.id,
-            command.icon.as_deref().unwrap_or(&manifest.icon),
-        ),
+        icon_url: String::new(),
         role: command.role.clone(),
         variant_id: variant.map(String::from),
         command: command.clone(),
@@ -154,7 +237,10 @@ pub(super) fn project_manifest(
     let mut commands: Vec<_> = manifest
         .commands
         .iter()
-        .map(|command| make(command, None, &command.name, command.matches.clone()))
+        .map(|command| {
+            let name = manifest::localize(&command.name, locale, &manifest.languages);
+            make(command, None, &name, command.matches.clone())
+        })
         .collect();
     for template in &manifest.command_templates {
         let setting = template
@@ -220,6 +306,108 @@ pub fn installed(app: &AppHandle, plugin_id: &str) -> HostResult<Installed> {
         .ok_or_else(|| HostError::new("NOT_FOUND", "插件不存在"))
 }
 
+/// 清单可解析但宿主 SDK 不兼容：保留元数据供管理器展示，运行时不连接配置与指令。
+pub fn incompatible_installed(package: Package, record: store::InstalledRecord) -> Installed {
+    let document = config::Document {
+        plugin_id: package.manifest.id.clone(),
+        revision: 0,
+        values: package.manifest.settings_defaults.clone(),
+        secret_refs: Default::default(),
+    };
+    let required = package.manifest.engines.sol.clone();
+    let message = manifest::check_engines(&package.manifest)
+        .err()
+        .map_or_else(
+            || {
+                format!(
+                    "需要 Sol SDK {}，当前 {}",
+                    required,
+                    manifest::HOST_SDK_VERSION
+                )
+            },
+            |error| error.message,
+        );
+    Installed {
+        package,
+        enabled: false,
+        permissions: record.permissions,
+        scopes: record.scopes,
+        source: record.source,
+        document,
+        commands: Vec::new(),
+        development: record.development,
+        compatible: false,
+        incompatible: Some(Incompatible {
+            required,
+            current: manifest::HOST_SDK_VERSION.into(),
+            message,
+        }),
+    }
+}
+
+/// 无法加载的记录可能残留旧格式激活或配置写入日志；卸载与重装都要先清理，
+/// 否则 `ensure_ready`/`ensure_clear` 会一直返回 CONFLICT。
+pub(super) fn discard_stale_journals(root: &std::path::Path, plugin_id: &str) -> HostResult<()> {
+    activation::discard_stale(root, plugin_id)?;
+    crate::config_write::discard(root, crate::config_write::Item::Plugin(plugin_id))
+}
+
+pub fn ensure_compatible(plugin: &Installed) -> HostResult<()> {
+    if plugin.compatible {
+        return Ok(());
+    }
+    Err(HostError::new(
+        "INCOMPATIBLE_SDK",
+        plugin.incompatible.as_ref().map_or_else(
+            || "插件与当前 Sol SDK 不兼容".into(),
+            |incompatible| incompatible.message.clone(),
+        ),
+    ))
+}
+
+/// 读取安装目录中的清单名称；旧清单加载失败时仍用于 broken 行展示。
+pub(crate) fn stored_name(root: &Path, plugin_id: &str, directory: &str) -> Option<String> {
+    if manifest::relative_path(directory)
+        .ok()?
+        .components()
+        .count()
+        != 1
+    {
+        return None;
+    }
+    let raw = std::fs::read(
+        root.join("plugins")
+            .join(plugin_id)
+            .join(directory)
+            .join("sol.plugin.json"),
+    )
+    .ok()?;
+    let value: Value = serde_json::from_slice(&raw).ok()?;
+    let name = value.get("name")?.as_str()?.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let Some(key) = name.strip_prefix("t:") else {
+        return Some(name.into());
+    };
+    let languages = value.get("languages")?.as_object()?;
+    for locale in ["zh-CN", "zh", "en-US", "en"] {
+        if let Some(text) = languages
+            .get(locale)
+            .and_then(|entries| entries.get(key))
+            .and_then(Value::as_str)
+            .filter(|text| !text.trim().is_empty())
+        {
+            return Some(text.into());
+        }
+    }
+    languages
+        .values()
+        .find_map(|entries| entries.get(key).and_then(Value::as_str))
+        .filter(|text| !text.trim().is_empty())
+        .map(String::from)
+}
+
 pub fn command(app: &AppHandle, command_id: &str) -> HostResult<(Installed, CommandInfo)> {
     let state = app.state::<AppState>();
     if state
@@ -253,6 +441,13 @@ pub fn command(app: &AppHandle, command_id: &str) -> HostResult<(Installed, Comm
 
 pub fn load_all(app: &AppHandle) {
     let state = app.state::<AppState>();
+    let locale = active_locale(app);
+    state
+        .plugins
+        .load_errors
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clear();
     let records = state
         .usage
         .lock()
@@ -304,15 +499,22 @@ pub fn load_all(app: &AppHandle) {
         .installed
         .lock()
         .unwrap_or_else(|error| error.into_inner());
+    let mut load_errors = state
+        .plugins
+        .load_errors
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
     for record in records {
+        let id = record.id.clone();
+        let version = record.version.clone();
+        let directory = record
+            .development
+            .as_ref()
+            .map_or(version.clone(), |registration| {
+                registration.snapshot.clone()
+            });
         let load = || -> HostResult<Installed> {
-            let directory = record
-                .development
-                .as_ref()
-                .map_or(record.version.as_str(), |registration| {
-                    registration.snapshot.as_str()
-                });
-            if manifest::relative_path(directory)?.components().count() != 1
+            if manifest::relative_path(&directory)?.components().count() != 1
                 || (record.development.is_some() && !directory.starts_with("dev-"))
             {
                 return Err(HostError::new("INVALID_ARGUMENT", "插件安装位置无效"));
@@ -321,14 +523,17 @@ pub fn load_all(app: &AppHandle) {
                 &crate::paths::root()
                     .join("plugins")
                     .join(&record.id)
-                    .join(directory),
-                &app.package_info().version.to_string(),
+                    .join(&directory),
             )?;
             if package.manifest.id != record.id || package.manifest.version != record.version {
                 return Err(HostError::new("CONFLICT", "插件安装记录与构建快照不一致"));
             }
+            if manifest::check_engines(&package.manifest).is_err() {
+                let plugin = incompatible_installed(package, record);
+                return Ok(plugin);
+            }
             let document = config::load(&crate::paths::root(), &package.manifest)?;
-            let commands = project(&package, &document.values)?;
+            let commands = project(&package, &document.values, &locale)?;
             Ok(Installed {
                 package,
                 document,
@@ -337,17 +542,51 @@ pub fn load_all(app: &AppHandle) {
                 scopes: record.scopes,
                 enabled: record.enabled,
                 source: record.source,
-                official: false,
                 development: record.development,
+                compatible: true,
+                incompatible: None,
             })
         };
         match load() {
             Ok(plugin) => {
-                plugins.insert(record.id, plugin);
+                load_errors.remove(&id);
+                plugins.insert(id, plugin);
             }
-            Err(error) => log::warn!("插件加载被拒绝：{}", error.code),
+            Err(error) => {
+                log::warn!("插件加载被拒绝：{}", error.code);
+                load_errors.insert(
+                    id.clone(),
+                    LoadFailure {
+                        code: error.code,
+                        message: error.message,
+                        name: stored_name(&crate::paths::root(), &id, &directory)
+                            .unwrap_or_else(|| id.clone()),
+                        version,
+                        directory,
+                    },
+                );
+            }
         }
     }
+}
+
+/// 语言切换后按当前语言重新投影已安装插件的指令缓存；不重新加载插件包。
+pub fn reproject_all(app: &AppHandle) -> HostResult<()> {
+    let locale = active_locale(app);
+    let state = app.state::<AppState>();
+    let mut plugins = state
+        .plugins
+        .installed
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    for plugin in plugins.values_mut() {
+        if !plugin.compatible {
+            plugin.commands.clear();
+            continue;
+        }
+        plugin.commands = project(&plugin.package, &plugin.document.values, &locale)?;
+    }
+    Ok(())
 }
 
 pub fn host_only(webview: &tauri::Webview) -> HostResult<()> {
@@ -364,7 +603,17 @@ pub fn host_only(webview: &tauri::Webview) -> HostResult<()> {
 pub fn plugins_list(app: AppHandle, webview: tauri::Webview) -> HostResult<Value> {
     host_only(&webview)?;
     let (settings, recent) = preferences::availability_inputs(&app);
+    // 先读语言（settings 锁）再取运行状态与 installed，避免嵌套锁。
+    let locale = active_locale(&app);
+    let running = sessions::running_plugins(&app);
     let state = app.state::<AppState>();
+    let last_used = state
+        .usage
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .as_ref()
+        .and_then(|store| store.last_used_by_plugin().ok())
+        .unwrap_or_default();
     let plugins = state
         .plugins
         .installed
@@ -380,9 +629,35 @@ pub fn plugins_list(app: AppHandle, webview: tauri::Webview) -> HostResult<Value
         .uninstalling
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    let mut rows: Vec<_> = plugins.values().filter(|plugin| !pending.contains_key(&plugin.package.manifest.id)).map(|plugin| json!({ "id": plugin.package.manifest.id, "name": plugin.package.manifest.name, "version": plugin.package.manifest.version, "description": plugin.package.manifest.description, "enabled": plugin.enabled, "permissions": plugin.permissions, "source": plugin.source, "official": plugin.official, "behaviorAvailability":preferences::availability(&plugin.commands, &settings, &recent), "iconUrl": package_url(&plugin.package.manifest.id, &plugin.package.manifest.icon), "commands": plugin.commands, "http": http::summary(plugin), "settingsSchema": plugin.package.manifest.settings_schema, "settings": { "revision": plugin.document.revision, "values": plugin.document.values }, "settingsError": errors.get(&plugin.package.manifest.id), "settingsEntry": plugin.package.manifest.settings_entry })).collect();
-    rows.extend(pending.values().map(|pending| json!({"id":pending.id,"name":pending.name,"version":pending.version,"description":null,"enabled":false,"permissions":[],"official":false,"behaviorAvailability":preferences::Availability::default(),"iconUrl":"/app-icon.png","commands":[],"settingsSchema":{},"settings":{"revision":0,"values":{}},"settingsEntry":null,"uninstallPending":{"removeData":pending.remove_data,"error":pending.error}})));
+    let failures = state
+        .plugins
+        .load_errors
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let mut rows: Vec<_> = plugins.values().filter(|plugin| !pending.contains_key(&plugin.package.manifest.id)).map(|plugin| {
+        let manifest = &plugin.package.manifest;
+        let name = manifest::localize(&manifest.name, &locale, &manifest.languages);
+        let description = manifest.description.as_ref().map(|description| manifest::localize(description, &locale, &manifest.languages));
+        let changelog = manifest.changelog.as_ref().map(|changelog| manifest::localize(changelog, &locale, &manifest.languages));
+        let icon_url = icon_data_url(&plugin.package.root, &manifest.icon).unwrap_or_else(|| "/app-icon.png".into());
+        if let Some(incompatible) = &plugin.incompatible {
+            return json!({ "id": manifest.id, "name": name, "version": manifest.version, "description": description, "changelog": changelog, "enabled": plugin.enabled, "permissions": plugin.permissions, "source": plugin.source, "behaviorAvailability": preferences::Availability::default(), "iconUrl": icon_url, "commands": [], "settingsForm": {"fields": []}, "settings": { "revision": 0, "values": {} }, "settingsEntry": null, "http": null, "running": running.contains(&manifest.id), "lastUsedAt": last_used.get(&manifest.id).copied(), "incompatible": incompatible });
+        }
+        json!({ "id": manifest.id, "name": name, "version": manifest.version, "description": description, "changelog": changelog, "enabled": plugin.enabled, "permissions": plugin.permissions, "source": plugin.source, "behaviorAvailability":preferences::availability(&plugin.commands, &settings, &recent), "iconUrl": icon_url, "commands": plugin.commands, "http": http::summary(plugin), "settingsForm": plugin_settings_form(manifest), "settings": { "revision": plugin.document.revision, "values": plugin.document.values }, "settingsError": errors.get(&manifest.id), "settingsEntry": manifest.settings_entry, "running": running.contains(&manifest.id), "lastUsedAt": last_used.get(&manifest.id).copied() })
+    }).collect();
+    rows.extend(pending.values().map(|pending| json!({"id":pending.id,"name":pending.name,"version":pending.version,"description":null,"enabled":false,"permissions":[],"behaviorAvailability":preferences::Availability::default(),"iconUrl":"/app-icon.png","commands":[],"settingsForm":{"fields":[]},"settings":{"revision":0,"values":{}},"settingsEntry":null,"running":false,"uninstallPending":{"removeData":pending.remove_data,"error":pending.error}})));
+    rows.extend(failures.iter().filter(|(id, _)| !pending.contains_key(*id)).map(|(id, failure)| json!({"id":id,"name":failure.name,"version":failure.version,"description":null,"enabled":false,"permissions":[],"behaviorAvailability":preferences::Availability::default(),"iconUrl":"/app-icon.png","commands":[],"settingsForm":{"fields":[]},"settings":{"revision":0,"values":{}},"settingsEntry":null,"running":false,"broken":{"code":failure.code,"message":failure.message,"installedVersion":failure.version}})));
     Ok(json!(rows))
+}
+
+#[tauri::command]
+pub async fn plugins_stop(
+    app: AppHandle,
+    webview: tauri::Webview,
+    plugin_id: String,
+) -> HostResult<()> {
+    host_only(&webview)?;
+    sessions::stop(&app, &plugin_id).await
 }
 
 #[tauri::command]
@@ -419,7 +694,7 @@ pub(super) fn recover_settings(app: &AppHandle, plugin_id: &str) -> HostResult<(
     activation::ensure_ready(&root, plugin_id)?;
     let plugin = installed(app, plugin_id)?;
     let document = config::checked_document(&plugin.package.manifest, &pending)?;
-    let commands = project(&plugin.package, &document.values)?;
+    let commands = project(&plugin.package, &document.values, &active_locale(app))?;
     crate::config_write::recover(&root, item, |value| {
         config::checked_document(&plugin.package.manifest, value)?;
         if value != &pending {
@@ -464,6 +739,8 @@ pub fn save_settings(
         .try_lock()
         .map_err(|_| HostError::new("CONFLICT", "正在更改插件，请稍后保存"))?;
     recover_settings(app, plugin_id)?;
+    // 先读语言（settings 锁）再锁 installed：加锁顺序固定为 settings → installed。
+    let locale = active_locale(app);
     let mut plugins = state
         .plugins
         .installed
@@ -472,12 +749,15 @@ pub fn save_settings(
     let plugin = plugins
         .get_mut(plugin_id)
         .ok_or_else(|| HostError::new("NOT_FOUND", "插件不存在"))?;
-    let commands = project(&plugin.package, values)?;
+    ensure_compatible(plugin)?;
+    let values = http::normalize_origins(&plugin.package.manifest, values)?;
+    let commands = project(&plugin.package, &values, &locale)?;
+    http::resolve(&plugin.package.manifest, &values)?;
     let document = config::save(
         &crate::paths::root(),
         &plugin.package.manifest,
         &plugin.document,
-        values,
+        &values,
         expected,
     )?;
     plugin.commands = commands;

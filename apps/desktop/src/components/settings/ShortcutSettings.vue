@@ -14,6 +14,8 @@ import {
   Button,
 } from "@sol/ui";
 import QuickActionsSettings from "@/components/settings/QuickActionsSettings.vue";
+import SettingsGroup from "@/components/settings/SettingsGroup.vue";
+import SettingsRow from "@/components/settings/SettingsRow.vue";
 import { useI18n } from "@/composables/use-i18n";
 import { useHotkeyRecording } from "@/composables/use-hotkey-recording";
 
@@ -44,51 +46,48 @@ const mainConflict = computed(() =>
 </script>
 
 <template>
-  <section class="space-y-8">
-    <div>
-      <h2 class="border-b border-border pb-2 text-sm font-semibold">{{ t("shortcuts.title") }}</h2>
-      <div class="mt-1 space-y-2 py-3">
-        <div class="flex items-center justify-between gap-4">
-          <span class="text-sm">{{ t("shortcuts.main") }}</span>
-          <div class="flex items-center gap-2">
-            <span
-              class="text-[11px]"
-              :class="
-                status?.registered && status.accelerator === draft.hotkey
-                  ? 'text-foreground'
-                  : 'text-muted-foreground'
-              "
-            >
-              {{
-                status?.registered && status.accelerator === draft.hotkey
-                  ? t("shortcuts.registered")
-                  : t("shortcuts.unregistered")
-              }}
-            </span>
-            <button
-              type="button"
-              class="flex h-8 w-48 items-center justify-center rounded-lg border border-border px-2.5 text-sm transition-colors"
-              :class="
-                recording
-                  ? 'border-[var(--focus-border)] bg-[var(--focus-background)] text-foreground'
-                  : 'bg-transparent text-foreground hover:bg-hover-background'
-              "
-              :aria-label="t('shortcuts.recordAria')"
-              @click="startRecording"
-              @blur="stopRecording"
-            >
-              <span class="truncate">
-                {{ recording ? preview || t("shortcuts.recording") : draft.hotkey }}
-              </span>
-            </button>
-          </div>
-        </div>
-        <p class="text-xs text-muted-foreground">{{ t("shortcuts.hint") }}</p>
-        <p v-if="recordingError" role="alert" class="text-xs text-destructive">
-          {{ recordingError }}
-        </p>
-        <p v-if="status?.error" class="text-xs text-destructive">{{ status.error }}</p>
-        <p v-if="mainConflict" class="text-xs text-destructive">
+  <section class="flex flex-col gap-5">
+    <SettingsGroup :title="t('shortcuts.title')" :description="t('shortcuts.hint')">
+      <SettingsRow :label="t('shortcuts.main')">
+        <span
+          class="text-xs"
+          :class="
+            status?.registered && status.accelerator === draft.hotkey
+              ? 'text-foreground'
+              : 'text-muted-foreground'
+          "
+        >
+          {{
+            status?.registered && status.accelerator === draft.hotkey
+              ? t("shortcuts.registered")
+              : t("shortcuts.unregistered")
+          }}
+        </span>
+        <button
+          type="button"
+          class="flex h-8 w-48 items-center justify-center rounded-md border border-border px-2.5 text-sm transition-colors"
+          :class="
+            recording
+              ? 'border-[var(--focus-border)] bg-[var(--focus-background)] text-foreground'
+              : 'bg-transparent text-foreground hover:bg-hover-background'
+          "
+          :aria-label="t('shortcuts.recordAria')"
+          @click="startRecording"
+          @blur="stopRecording"
+        >
+          <span class="truncate">
+            {{ recording ? preview || t("shortcuts.recording") : draft.hotkey }}
+          </span>
+        </button>
+      </SettingsRow>
+
+      <div
+        v-if="recordingError || status?.error || mainConflict"
+        class="sol-settings-block space-y-1 text-xs text-destructive"
+      >
+        <p v-if="recordingError" role="alert">{{ recordingError }}</p>
+        <p v-if="status?.error">{{ status.error }}</p>
+        <p v-if="mainConflict">
           {{
             t("shortcuts.mainConflict", {
               name: mainConflict.title || mainConflict.accelerator,
@@ -96,11 +95,12 @@ const mainConflict = computed(() =>
           }}
         </p>
       </div>
-    </div>
+    </SettingsGroup>
 
     <QuickActionsSettings :active="active" :draft="draft" @commit="emit('commit')" />
 
-    <div class="flex justify-end">
+    <div class="flex items-center justify-between gap-4 px-1 pt-1">
+      <p class="text-xs text-muted-foreground">{{ t("settings.resetDescription") }}</p>
       <AlertDialog>
         <AlertDialogTrigger as-child>
           <Button variant="ghost" size="sm">{{ t("shortcuts.reset") }}</Button>

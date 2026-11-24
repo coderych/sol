@@ -1,10 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import {
-  bestMatches,
-  searchColumnar,
-  type ColumnarSearchInput,
-  type CommandDescriptor,
-} from "../../index";
+import { searchColumnar, type ColumnarSearchInput, type CommandDescriptor } from "../../index";
 
 const commands: CommandDescriptor[] = [
   {
@@ -52,90 +47,29 @@ const a = commands[0]!.id;
 const b = commands[1]!.id;
 
 describe("宿主命令偏好", () => {
-  it("首选只改变顺序，匹配分数、候选与最佳匹配成员保持一致", () => {
-    const normal = searchColumnar(snapshot).results;
-    const preferred = searchColumnar({ ...snapshot, preferredTextSearchCommandId: b }).results;
-    expect(preferred[0]!.commandId).toBe(b);
-    const scores = (rows: typeof normal) =>
-      rows
-        .map(({ id, baseScore, score }) => ({ id, baseScore, score }))
-        .sort((left, right) => left.id.localeCompare(right.id));
-    expect(scores(preferred)).toEqual(scores(normal));
-    expect(
-      bestMatches(preferred)
-        .map((row) => row.id)
-        .sort(),
-    ).toEqual(
-      bestMatches(normal)
-        .map((row) => row.id)
-        .sort(),
-    );
-    expect(
-      searchColumnar({ ...snapshot, preferredTextSearchCommandId: b, limit: 1 }).results[0]!
-        .commandId,
-    ).toBe(b);
-  });
-  it.each(["com.example.tools:missing", commands[2]!.id])(
-    "不可用或非文本搜索首选 %s 使用原排序",
-    (id) => {
-      expect(searchColumnar({ ...snapshot, preferredTextSearchCommandId: id }).results).toEqual(
-        searchColumnar(snapshot).results,
-      );
-    },
-  );
-  it("首选不绕过匹配规则", () => {
-    const input = {
-      ...snapshot,
-      commands: [{ ...commands[1]!, matches: [{ type: "text" as const, format: "url" as const }] }],
-    };
-    expect(searchColumnar({ ...input, preferredTextSearchCommandId: b }).results).toEqual(
-      searchColumnar(input).results,
-    );
-  });
-  it("文本胶囊应用首选，纯图片胶囊使用正常排序", () => {
-    const text = searchColumnar({
-      ...snapshot,
-      query: "",
-      capsule: { revision: 1, items: [{ kind: "text", id: "text", text: "输入" }] },
-      preferredTextSearchCommandId: b,
-    });
-    expect(text.results[0]!.commandId).toBe(b);
-    const image: ColumnarSearchInput = {
-      ...snapshot,
-      query: "",
-      capsule: {
-        revision: 1,
-        items: [
-          {
-            kind: "image",
-            id: "image",
-            path: "controlled",
-            width: 1,
-            height: 1,
-            mimeType: "image/png",
-          },
-        ],
-      },
-    };
-    expect(searchColumnar({ ...image, preferredTextSearchCommandId: b }).results).toEqual(
-      searchColumnar(image).results,
-    );
-  });
   it("停用排除普通和额外候选，重新启用后恢复", () => {
     const disabled = {
       ...snapshot,
-      preferredTextSearchCommandId: b,
       commandPreferences: { [b]: { enabled: false } },
       extraCommands: [{ command: commands[1]!, query: "chrome", score: 1000 }],
     };
     expect(searchColumnar(disabled).results.some((row) => row.commandId === b)).toBe(false);
     expect(
-      searchColumnar({ ...disabled, commandPreferences: { [b]: { enabled: true } } }).results[0]!
-        .commandId,
-    ).toBe(b);
+      searchColumnar({
+        ...disabled,
+        commandPreferences: { [b]: { enabled: true } },
+      }).results.some((row) => row.commandId === b),
+    ).toBe(true);
   });
-  it("最近使用排除停用和已移除插件命令，保留统计和可用命令", () => {
-    const usage = [a, b, "com.example.tools:deleted", "sol:copy-text"].map((target) => ({
+  it("最近使用排除停用、已移除和依赖输入的命令", () => {
+    const panel: CommandDescriptor = {
+      id: "com.example.tools:panel",
+      pluginId: "com.example.tools",
+      name: "面板",
+      type: "ui",
+      matches: [{ type: "keyword", value: "panel", mode: "fuzzy" }],
+    };
+    const usage = [a, b, panel.id, "com.example.tools:deleted", "sol:copy-text"].map((target) => ({
       key: `command:${target}`,
       target,
       kind: "command" as const,
@@ -146,10 +80,11 @@ describe("宿主命令偏好", () => {
     const outcome = searchColumnar({
       ...snapshot,
       query: "",
+      commands: [...commands, panel],
       usage,
       commandPreferences: { [b]: { enabled: false } },
     });
-    expect(outcome.results.map((row) => row.target)).toEqual([a, "sol:copy-text"]);
-    expect(usage).toHaveLength(4);
+    expect(outcome.results.map((row) => row.target)).toEqual([panel.id, "sol:copy-text"]);
+    expect(usage).toHaveLength(5);
   });
 });

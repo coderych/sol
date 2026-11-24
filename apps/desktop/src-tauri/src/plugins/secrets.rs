@@ -361,13 +361,14 @@ pub enum Action {
     Remove,
 }
 
-pub fn read(app: &AppHandle, plugin_id: &str, field: &str, reveal: bool) -> HostResult<Value> {
+pub async fn read(
+    app: &AppHandle,
+    plugin_id: &str,
+    field: &str,
+    reveal: bool,
+) -> HostResult<Value> {
     let state = app.state::<AppState>();
-    let _mutation = state
-        .plugins
-        .mutation
-        .try_lock()
-        .map_err(|_| HostError::new("CONFLICT", "正在更改插件，请稍后读取凭据"))?;
+    let _mutation = state.plugins.mutation.lock().await;
     super::recover_settings(app, plugin_id)?;
     let plugin = super::installed(app, plugin_id)?;
     if reveal {
@@ -433,7 +434,7 @@ pub fn change(
 }
 
 #[tauri::command]
-pub fn plugins_secret(
+pub async fn plugins_secret(
     app: AppHandle,
     webview: tauri::Webview,
     plugin_id: String,
@@ -443,7 +444,7 @@ pub fn plugins_secret(
 ) -> HostResult<Value> {
     super::host_only(&webview)?;
     match action {
-        Action::Has => read(&app, &plugin_id, &field, false),
+        Action::Has => read(&app, &plugin_id, &field, false).await,
         Action::Set => change(
             &app,
             &plugin_id,
@@ -479,7 +480,7 @@ mod tests {
         }
     }
     fn manifest() -> Manifest {
-        serde_json::from_value(json!({"schemaVersion":1,"apiVersion":1,"id":"com.example.credentials","name":"fixture","version":"0.1.0","icon":"assets/icon.png","permissions":[],"commands":[],"settingsVersion":1,
+        serde_json::from_value(json!({"engines":{"sol":"^0.1.0"},"id":"com.example.credentials","name":"fixture","version":"0.1.0","icon":"assets/icon.png","permissions":[],"commands":[],
             "settingsSchema":{"type":"object","properties":{"prefix":{"type":"string"},"service":{"type":"object","properties":{"token":{"type":"string","minLength":1,"writeOnly":true,"x-sol-secret":true}},"additionalProperties":false}},"required":["prefix"],"additionalProperties":false},
             "settingsDefaults":{"prefix":""}})).unwrap()
     }

@@ -2,6 +2,8 @@
 import type { ClipboardHistorySettings } from "@sol/core";
 import { Input } from "@sol/ui";
 import { useI18n } from "@/composables/use-i18n";
+import SettingsGroup from "./SettingsGroup.vue";
+import SettingsRow from "./SettingsRow.vue";
 
 const props = defineProps<{ draft: ClipboardHistorySettings }>();
 const { t } = useI18n();
@@ -26,29 +28,21 @@ function update(field: (typeof fields)[number], value: string | number) {
 </script>
 
 <template>
-  <div>
-    <h2 class="border-b border-border pb-2 text-sm font-semibold">
-      {{ t("general.clipboardHistory") }}
-    </h2>
-    <p class="mt-1 text-xs text-muted-foreground">{{ t("general.clipboardHistoryHint") }}</p>
-    <div class="mt-1">
-      <div
-        v-for="field in fields"
-        :key="field.key"
-        class="flex items-center justify-between gap-4 py-3"
-      >
-        <p class="text-sm">{{ t(field.label) }}</p>
-        <Input
-          type="number"
-          min="1"
-          :max="field.max"
-          step="1"
-          class="h-8 w-24 text-right"
-          :aria-label="t(field.label)"
-          :model-value="draft[field.key] / field.unit"
-          @update:model-value="(value: string | number) => update(field, value)"
-        />
-      </div>
-    </div>
-  </div>
+  <SettingsGroup
+    :title="t('general.clipboardHistory')"
+    :description="t('general.clipboardHistoryHint')"
+  >
+    <SettingsRow v-for="field in fields" :key="field.key" :label="t(field.label)">
+      <Input
+        type="number"
+        min="1"
+        :max="field.max"
+        step="1"
+        class="h-8 w-24 text-right"
+        :aria-label="t(field.label)"
+        :model-value="draft[field.key] / field.unit"
+        @update:model-value="(value: string | number) => update(field, value)"
+      />
+    </SettingsRow>
+  </SettingsGroup>
 </template>

@@ -8,13 +8,21 @@ vi.mock("@/composables/use-window-viewport", () => ({ useWindowViewport() {} }))
 const mocks = vi.hoisted(() => ({
   showSettings: vi.fn().mockResolvedValue(undefined),
   hide: vi.fn().mockResolvedValue(undefined),
+  searchFocus: vi.fn(),
+  focusHandlers: [] as Array<(payload: boolean) => void>,
   visible: true,
   section: null as "shortcuts" | "about" | null,
   listeners: new Map<string, (payload?: any) => void>(),
 }));
 
 vi.mock("@tauri-apps/api/window", () => ({
-  getCurrentWindow: () => ({ isVisible: async () => mocks.visible }),
+  getCurrentWindow: () => ({
+    isVisible: async () => mocks.visible,
+    onFocusChanged: async (handler: (event: { payload: boolean }) => void) => {
+      mocks.focusHandlers.push((payload) => handler({ payload }));
+      return () => {};
+    },
+  }),
 }));
 
 vi.mock("@/lib/host", () => ({
@@ -37,6 +45,7 @@ vi.mock("@/composables/use-settings", async () => {
 vi.mock("@/components/SearchPanel.vue", () => ({
   default: {
     emits: ["open-settings"],
+    methods: { focusInput: mocks.searchFocus },
     template: "<button @click=\"$emit('open-settings')\">settings</button>",
   },
 }));
@@ -55,10 +64,46 @@ afterEach(() => {
   mocks.showSettings.mockClear();
   mocks.listeners.clear();
   mocks.hide.mockClear();
+  mocks.searchFocus.mockClear();
+  mocks.focusHandlers.length = 0;
   delete (window as any).__SOL_WINDOW__;
   window.location.hash = "";
   mocks.visible = true;
   mocks.section = null;
+});
+
+it("switches the rendered view from host navigation", async () => {
+  root = document.createElement("div");
+  document.body.append(root);
+  app = createApp(SolApp);
+  app.mount(root);
+  await vi.waitFor(() => expect(mocks.listeners.has("nav:settings")).toBe(true));
+  expect(root.querySelector("[data-settings-panel]")).toBeNull();
+
+  mocks.listeners.get("nav:settings")!();
+  await vi.waitFor(() => expect(root!.querySelector("[data-settings-panel]")).not.toBeNull());
+
+  mocks.listeners.get("nav:search")!();
+  await vi.waitFor(() =>
+    expect((root!.querySelector("[data-settings-panel]") as HTMLElement).style.display).toBe(
+      "none",
+    ),
+  );
+  expect(root.querySelector("button")).not.toBeNull();
+});
+
+it("opens detached settings with the requested section", async () => {
+  window.location.hash = "#view=settings&detached=1";
+  mocks.section = "about";
+  root = document.createElement("div");
+  document.body.append(root);
+  app = createApp(SolApp);
+  app.mount(root);
+  await vi.waitFor(() =>
+    expect(root!.querySelector("[data-settings-panel]")?.getAttribute("data-section")).toBe(
+      "about",
+    ),
+  );
 });
 
 it("opens the requested tray section and allows repeating the same request", async () => {
@@ -149,4 +194,16 @@ it("routes the settings button through the host and only embeds on native naviga
   mocks.listeners.get("nav:settings")!();
   await nextTick();
   await vi.waitFor(() => expect(root!.querySelector("[data-settings-panel]")).not.toBeNull());
+});
+
+it("window focus restores the search input for the active view", async () => {
+  root = document.createElement("div");
+  document.body.append(root);
+  app = createApp(SolApp);
+  app.mount(root);
+  await vi.waitFor(() => expect(mocks.focusHandlers.length).toBeGreaterThan(0));
+  mocks.focusHandlers.at(-1)!(false);
+  expect(mocks.searchFocus).not.toHaveBeenCalled();
+  mocks.focusHandlers.at(-1)!(true);
+  expect(mocks.searchFocus).toHaveBeenCalled();
 });

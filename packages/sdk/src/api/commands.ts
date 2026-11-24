@@ -62,8 +62,6 @@ export const commands: CommandsAPI = {
       );
     }
     await call("commands.ready", {
-      apiVersion: 1,
-      sdkVersion: "0.1.0",
       handlers: [...handlers.keys()],
     });
   },

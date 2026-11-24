@@ -168,7 +168,12 @@ pub fn extract(source: &Path, target: &Path) -> HostResult<String> {
     let mut total = 0u64;
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).map_err(io)?;
-        let name = entry.name().map_err(io)?.trim_end_matches('/').to_string();
+        let name = entry
+            .name()
+            .map_err(io)?
+            .replace('\\', "/")
+            .trim_end_matches('/')
+            .to_string();
         let relative = manifest::relative_path(&name)?;
         if name != "sol.plugin.json" && !matches!(name.split('/').next(), Some("assets" | "dist")) {
             return Err(HostError::new("INVALID_ARGUMENT", "压缩包含有非构建产物"));
@@ -237,7 +242,8 @@ pub(super) fn prepare(
         } else {
             extract(&source, &target)?
         };
-        let package = manifest::load(&target, &app.package_info().version.to_string())?;
+        let package = manifest::load(&target)?;
+        manifest::check_engines(&package.manifest)?;
         if let Some(offer) = &offer {
             super::market::ensure_source(app, &offer.source)?;
             if package.manifest.id != offer.entry.id
@@ -256,7 +262,7 @@ pub(super) fn prepare(
             offer.as_ref().map(|offer| offer.source_id.as_str()),
         )?;
         let tree_digest = tree_digest(&target)?;
-        let configuration = config::prepare(&crate::paths::root(), &package.manifest)?;
+        let configuration = prepare_configuration(app, &package)?;
         Ok(Prepared {
             scopes: super::http::resolve(&package.manifest, &configuration.document.values)?,
             configuration,
@@ -278,7 +284,63 @@ pub(super) fn prepare(
             return Err(error);
         }
     };
-    let result = json!({"token":token,"id":prepared.package.manifest.id,"name":prepared.package.manifest.name,"version":prepared.package.manifest.version,"permissions":prepared.package.manifest.permissions,"scopes":prepared.scopes,"digest":prepared.digest,"source":prepared.offer.as_ref().map(|offer| &offer.source)});
+    let locale = super::active_locale(app);
+    let mut command_names: std::collections::BTreeMap<String, String> = prepared
+        .package
+        .manifest
+        .commands
+        .iter()
+        .map(|command| {
+            let name =
+                manifest::localize(&command.name, &locale, &prepared.package.manifest.languages);
+            (
+                format!("{}:{}", prepared.package.manifest.id, command.code),
+                if name.is_empty() {
+                    command.code.clone()
+                } else {
+                    name
+                },
+            )
+        })
+        .collect();
+    for plugin in app
+        .state::<AppState>()
+        .plugins
+        .installed
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .values()
+    {
+        for command in &plugin.commands {
+            command_names
+                .entry(command.id.clone())
+                .or_insert_with(|| command.name.clone());
+        }
+    }
+    let commands: Vec<Value> = prepared
+        .scopes
+        .get("commands")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|id| {
+                    json!({
+                        "id": id,
+                        "name": command_names.get(id).filter(|name| !name.is_empty()).cloned().unwrap_or_else(|| id.to_string())
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let icon = icon_data_url(&prepared.package.root, &prepared.package.manifest.icon)?;
+    let name = manifest::localize(
+        &prepared.package.manifest.name,
+        &locale,
+        &prepared.package.manifest.languages,
+    );
+    let result = json!({"token":token,"id":prepared.package.manifest.id,"name":name,"version":prepared.package.manifest.version,"icon":icon,"permissions":prepared.package.manifest.permissions,"scopes":prepared.scopes,"commands":commands,"digest":prepared.digest,"source":prepared.offer.as_ref().map(|offer| &offer.source)});
     app.state::<AppState>()
         .plugins
         .staging
@@ -293,26 +355,83 @@ pub(super) fn prepare(
     Ok(result)
 }
 
-fn ensure_update_source(app: &AppHandle, plugin_id: &str, source: Option<&str>) -> HostResult<()> {
-    if super::developer::is_official_id(plugin_id) {
-        return Err(HostError::new(
-            "PERMISSION_DENIED",
-            "官方插件不可由第三方包替换",
-        ));
+fn icon_data_url(root: &Path, icon: &str) -> HostResult<Option<String>> {
+    use base64::Engine;
+    let path = manifest::resolve(root, icon)?;
+    let bytes = std::fs::read(&path).map_err(io)?;
+    if bytes.len() > 4 * 1024 * 1024 {
+        return Ok(None);
     }
-    let previous = match super::installed(app, plugin_id) {
-        Ok(previous) => Some(previous),
-        Err(error) if error.code == "NOT_FOUND" => None,
-        Err(error) => return Err(error),
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let mime = match extension.as_str() {
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        _ => return Ok(None),
     };
-    if previous.is_some_and(|previous| previous.official) {
-        return Err(HostError::new(
-            "PERMISSION_DENIED",
-            "官方插件不可由第三方包替换",
-        ));
-    }
-    let records = app
+    Ok(Some(format!(
+        "data:{mime};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    )))
+}
+
+/// 失败记录可能残留旧格式激活/配置写入日志；重装预览与提交都要先清理，
+/// 否则“重装”会一直被 `ensure_ready`/`ensure_clear` 的 CONFLICT 阻塞。
+fn prepare_configuration(
+    app: &AppHandle,
+    package: &manifest::Package,
+) -> HostResult<config::Upgrade> {
+    let broken = app
         .state::<AppState>()
+        .plugins
+        .load_errors
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .contains_key(&package.manifest.id);
+    prepare_configuration_at(&crate::paths::root(), package, broken)
+}
+
+pub(super) fn prepare_configuration_at(
+    root: &Path,
+    package: &manifest::Package,
+    broken: bool,
+) -> HostResult<config::Upgrade> {
+    if broken {
+        super::discard_stale_journals(root, &package.manifest.id)?;
+    }
+    config::prepare(root, &package.manifest)
+}
+
+fn ensure_update_source(app: &AppHandle, plugin_id: &str, source: Option<&str>) -> HostResult<()> {
+    let state = app.state::<AppState>();
+    // 加载失败或不兼容的记录允许从任意来源重装兼容版本。
+    let broken = {
+        state
+            .plugins
+            .load_errors
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .contains_key(plugin_id)
+    };
+    let incompatible = {
+        state
+            .plugins
+            .installed
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(plugin_id)
+            .is_some_and(|plugin| !plugin.compatible)
+    };
+    if broken || incompatible {
+        return Ok(());
+    }
+    let records = state
         .usage
         .lock()
         .unwrap_or_else(|error| error.into_inner())
@@ -396,8 +515,9 @@ pub async fn plugins_install(
         if tree_digest(&staged)? != prepared.tree_digest {
             return Err(HostError::new("CONFLICT", "暂存包已改变，请重新检查并授权"));
         }
-        let package = manifest::load(&staged, &app.package_info().version.to_string())?;
-        let configuration = config::prepare(&crate::paths::root(), &package.manifest)?;
+        let package = manifest::load(&staged)?;
+        manifest::check_engines(&package.manifest)?;
+        let configuration = prepare_configuration(&app, &package)?;
         if configuration != prepared.configuration {
             return Err(HostError::new(
                 "CONFLICT",
@@ -411,33 +531,12 @@ pub async fn plugins_install(
                 "待授权的网络地址已改变，请重新检查安装",
             ));
         }
-        let commands = super::project(&package, &document.values)?;
+        let commands = super::project(&package, &document.values, &super::active_locale(&app))?;
         let target = crate::paths::root()
             .join("plugins")
             .join(&package.manifest.id)
             .join(&package.manifest.version);
-        if target.exists() {
-            return Err(HostError::new("CONFLICT", "此版本已安装，请递增版本号"));
-        }
         let previous = super::installed(&app, &package.manifest.id).ok();
-        if let Some(old) = &previous {
-            if old.development.is_none()
-                && semver::Version::parse(&package.manifest.version)
-                    .map_err(io)?
-                    .cmp_precedence(
-                        &semver::Version::parse(&old.package.manifest.version).map_err(io)?,
-                    )
-                    != std::cmp::Ordering::Greater
-            {
-                return Err(HostError::new("CONFLICT", "更新必须使用更高版本"));
-            }
-            if old.official {
-                return Err(HostError::new(
-                    "PERMISSION_DENIED",
-                    "官方插件不可由第三方包替换",
-                ));
-            }
-        }
         std::fs::create_dir_all(target.parent().unwrap()).map_err(io)?;
         // Windows 的 canonicalize 使用扩展路径前缀，激活后的根目录也必须保持同一表示。
         let target = target
@@ -460,6 +559,10 @@ pub async fn plugins_install(
             &configuration,
             &package.manifest.version,
             || {
+                // 已保留的旧版本目录可被同版本包替换；数据目录不在包内。
+                if target.exists() {
+                    std::fs::remove_dir_all(&target).map_err(io)?;
+                }
                 std::fs::rename(&staged, &target).map_err(io)?;
                 state
                     .usage
@@ -480,23 +583,39 @@ pub async fn plugins_install(
             root: target,
             manifest: package.manifest,
         };
+        // 不兼容/加载失败记录的运行时 enabled 不是 DB 意图，重装后按安装记录恢复。
+        let enabled = match &previous {
+            Some(plugin) if !plugin.compatible => {
+                stored_enabled(&app, &package.manifest.id).unwrap_or(plugin.enabled)
+            }
+            Some(plugin) => plugin.enabled,
+            None => stored_enabled(&app, &package.manifest.id).unwrap_or(true),
+        };
         let plugin = Installed {
             scopes: prepared.scopes.clone(),
             package,
-            enabled: previous.as_ref().is_none_or(|plugin| plugin.enabled),
+            enabled,
             permissions,
             source: source_id.map(str::to_owned),
             document,
             commands,
-            official: false,
             development: None,
+            compatible: true,
+            incompatible: None,
         };
+        let plugin_id = plugin.package.manifest.id.clone();
         state
             .plugins
             .installed
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .insert(plugin.package.manifest.id.clone(), plugin);
+            .insert(plugin_id.clone(), plugin);
+        state
+            .plugins
+            .load_errors
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&plugin_id);
         Ok(())
     }
     .await;
@@ -505,6 +624,19 @@ pub async fn plugins_install(
     crate::quick_actions::refresh_plugins(&app);
     let _ = app.emit("plugins:changed", ());
     Ok(())
+}
+
+fn stored_enabled(app: &AppHandle, plugin_id: &str) -> Option<bool> {
+    app.state::<AppState>()
+        .usage
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .as_ref()?
+        .plugin_records()
+        .ok()?
+        .into_iter()
+        .find(|record| record.id == plugin_id)
+        .map(|record| record.enabled)
 }
 
 #[tauri::command]
@@ -517,7 +649,10 @@ pub async fn plugins_enable(
     super::host_only(&webview)?;
     let state = app.state::<AppState>();
     let _mutation = state.plugins.mutation.lock().await;
-    super::installed(&app, &plugin_id)?;
+    let plugin = super::installed(&app, &plugin_id)?;
+    if enabled {
+        super::ensure_compatible(&plugin)?;
+    }
     if !enabled {
         super::sessions::remove_plugin(&app, &plugin_id).await?;
     }
@@ -604,18 +739,60 @@ pub async fn plugins_uninstall(
         }
         super::load_all(&app);
     }
-    let plugin = super::installed(&app, &plugin_id)?;
-    super::activation::ensure_ready(&root, &plugin_id)?;
-    crate::config_write::ensure_clear(
-        &crate::paths::root(),
-        crate::config_write::Item::Plugin(&plugin_id),
-    )?;
-    if plugin.official {
-        return Err(HostError::new(
-            "PERMISSION_DENIED",
-            "随应用分发的官方插件不可卸载",
-        ));
-    }
+    let loaded = state
+        .plugins
+        .installed
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .get(&plugin_id)
+        .cloned();
+    let broken = loaded.is_none();
+    let locale = super::active_locale(&app);
+    let (target, remove_data) = match loaded {
+        Some(plugin) if plugin.compatible => {
+            super::activation::ensure_ready(&root, &plugin_id)?;
+            crate::config_write::ensure_clear(
+                &root,
+                crate::config_write::Item::Plugin(&plugin_id),
+            )?;
+            let file = super::config::path(&root, &plugin_id);
+            if file.exists() && super::config::read(&file)? != plugin.document {
+                return Err(HostError::new(
+                    "CONFLICT",
+                    "插件配置已改变，请重新读取后卸载",
+                ));
+            }
+            (
+                super::uninstall::Target::from_installed(&plugin, &locale)?,
+                remove_data,
+            )
+        }
+        Some(plugin) => {
+            // 不兼容插件不解析配置；旧恢复日志不能永久阻塞卸载。
+            super::discard_stale_journals(&root, &plugin_id)?;
+            let mut target = super::uninstall::Target::from_installed(&plugin, &locale)?;
+            // 不兼容记录中断后恢复时不再重解析清单。
+            target.manifestless = true;
+            (target, remove_data)
+        }
+        None => {
+            let records = state
+                .usage
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .as_ref()
+                .filter(|store| !store.in_memory)
+                .ok_or_else(|| HostError::new("IO_ERROR", "安装数据库不可用"))?
+                .plugin_records()?;
+            let record = records
+                .iter()
+                .find(|record| record.id == plugin_id)
+                .ok_or_else(|| HostError::new("NOT_FOUND", "插件不存在"))?;
+            super::discard_stale_journals(&root, &plugin_id)?;
+            // 旧清单无法解析：删除目录、配置、凭据与关联数据，不读取旧配置。
+            (super::uninstall::Target::from_record(&root, record)?, true)
+        }
+    };
     super::sessions::remove_plugin(&app, &plugin_id).await?;
     let settings_mutation = remove_data.then(|| {
         state
@@ -626,18 +803,29 @@ pub async fn plugins_uninstall(
     if remove_data {
         crate::settings_service::recover_pending(&app, &state)?;
     }
-    let result = super::uninstall::run(&root, &plugin, remove_data, || {
-        state
+    let mut purged_assets = Vec::new();
+    let result = super::uninstall::run(&root, &target, remove_data, || {
+        let store = state
             .usage
             .lock()
-            .unwrap_or_else(|error| error.into_inner())
+            .unwrap_or_else(|error| error.into_inner());
+        let store = store
             .as_ref()
             .filter(|store| !store.in_memory)
-            .ok_or_else(|| HostError::new("IO_ERROR", "安装数据库不可用"))
-            .and_then(|store| store.plugin_remove(&plugin_id, remove_data))
+            .ok_or_else(|| HostError::new("IO_ERROR", "安装数据库不可用"))?;
+        if broken {
+            purged_assets = store.plugin_purge(&plugin_id)?;
+            return Ok(());
+        }
+        store.plugin_remove(&plugin_id, remove_data)
     });
-    if result.is_ok() && remove_data {
-        super::record::remove_data(&app, &plugin_id);
+    if result.is_ok() {
+        for asset in purged_assets {
+            let _ = std::fs::remove_file(super::assets::directory().join(asset));
+        }
+        if remove_data {
+            super::record::remove_data(&app, &plugin_id);
+        }
     }
     state
         .plugins
@@ -651,7 +839,14 @@ pub async fn plugins_uninstall(
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .remove(&plugin_id);
-    if result.is_err() {
+    if result.is_ok() {
+        state
+            .plugins
+            .load_errors
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&plugin_id);
+    } else {
         // 只根据真实安装记录决定回滚或继续；数据库不可读时保留文件日志。
         super::load_all(&app);
     }
@@ -664,8 +859,8 @@ pub async fn plugins_uninstall(
     result
 }
 
-pub fn package(root: &Path, destination: &Path, host_version: &str) -> HostResult<()> {
-    manifest::load(root, host_version)?;
+pub fn package(root: &Path, destination: &Path, _host_version: &str) -> HostResult<()> {
+    manifest::load(root)?;
     let files = build_entries(root)?;
     let file = std::fs::OpenOptions::new()
         .write(true)

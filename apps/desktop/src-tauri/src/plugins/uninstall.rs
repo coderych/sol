@@ -1,4 +1,4 @@
-use super::{Installed, config, store::InstalledRecord};
+use super::{Installed, config, manifest, store::InstalledRecord};
 use crate::error::{HostError, HostResult};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -19,8 +19,10 @@ pub(super) struct Journal {
     directory: String,
     token: String,
     pub remove_data: bool,
+    /// 无清单卸载（损坏记录）不能重解析旧清单；旧日志缺省按需解析清单处理。
+    #[serde(default)]
+    pub manifestless: bool,
     configuration_hash: Option<String>,
-    legacy_hash: Option<String>,
 }
 
 #[derive(Clone)]
@@ -30,6 +32,69 @@ pub struct Pending {
     pub version: String,
     pub remove_data: bool,
     pub error: String,
+}
+
+/// 卸载只依赖安装元数据；不兼容/加载失败的记录无法提供完整 `Installed`。
+#[derive(Clone, Debug)]
+pub struct Target {
+    pub plugin_id: String,
+    pub name: String,
+    pub version: String,
+    pub directory: String,
+    /// 由数据库记录构造、未解析清单时置 true；恢复日志据此跳过清单校验。
+    pub manifestless: bool,
+}
+
+impl Target {
+    pub fn from_installed(plugin: &Installed, locale: &str) -> HostResult<Self> {
+        let manifest = &plugin.package.manifest;
+        let name = super::manifest::localize(&manifest.name, locale, &manifest.languages);
+        Ok(Self {
+            plugin_id: manifest.id.clone(),
+            name: bounded_name(if name.is_empty() {
+                manifest.id.clone()
+            } else {
+                name
+            }),
+            version: manifest.version.clone(),
+            directory: plugin
+                .package
+                .root
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or_else(|| io("安装目录无效"))?
+                .into(),
+            manifestless: false,
+        })
+    }
+
+    pub fn from_record(root: &Path, record: &InstalledRecord) -> HostResult<Self> {
+        let directory = record
+            .development
+            .as_ref()
+            .map_or(record.version.as_str(), |registration| {
+                registration.snapshot.as_str()
+            });
+        if manifest::relative_path(directory)?.components().count() != 1
+            || (record.development.is_some() && !directory.starts_with("dev-"))
+        {
+            return Err(HostError::new("INVALID_ARGUMENT", "插件安装位置无效"));
+        }
+        Ok(Self {
+            plugin_id: record.id.clone(),
+            name: bounded_name(
+                super::stored_name(root, &record.id, directory)
+                    .unwrap_or_else(|| record.id.clone()),
+            ),
+            version: record.version.clone(),
+            directory: directory.into(),
+            manifestless: true,
+        })
+    }
+}
+
+fn bounded_name(name: String) -> String {
+    name.chars().take(200).collect()
 }
 
 fn io(_: impl std::fmt::Display) -> HostError {
@@ -81,13 +146,6 @@ fn hash(file: &Path) -> HostResult<Option<String>> {
     ))
 }
 
-fn files(root: &Path, id: &str) -> [PathBuf; 2] {
-    [
-        config::path(root, id),
-        root.join("config").join(format!("{id}.json")),
-    ]
-}
-
 fn trash(root: &Path, journal: &Journal) -> PathBuf {
     root.join("plugins/.staging")
         .join(format!("uninstall-{}", journal.token))
@@ -95,23 +153,19 @@ fn trash(root: &Path, journal: &Journal) -> PathBuf {
 
 fn checked(root: &Path, journal: &Journal) -> HostResult<()> {
     if !crate::settings::is_plugin_command(&format!("{}:check", journal.plugin_id))
-        || super::developer::is_official_id(&journal.plugin_id)
         || journal.name.is_empty()
         || journal.name.chars().count() > 200
-        || semver::Version::parse(&journal.version).is_err()
         || !config::valid_reference(&journal.token)
-        || (journal.directory != journal.version
+        || manifest::relative_path(&journal.directory)?
+            .components()
+            .count()
+            != 1
+        || (journal.directory.starts_with("dev-")
             && !journal
                 .directory
                 .strip_prefix("dev-")
                 .is_some_and(config::valid_reference))
-        || [
-            journal.configuration_hash.as_ref(),
-            journal.legacy_hash.as_ref(),
-        ]
-        .into_iter()
-        .flatten()
-        .any(|hash| {
+        || journal.configuration_hash.as_ref().is_some_and(|hash| {
             hash.len() != 64
                 || !hash
                     .chars()
@@ -125,13 +179,12 @@ fn checked(root: &Path, journal: &Journal) -> HostResult<()> {
         root.join("plugins"),
         root.join("plugins/.staging"),
         root.join("plugin-settings"),
-        root.join("config"),
         root.join("plugins").join(&journal.plugin_id),
         trash(root, journal),
         path(root, &journal.plugin_id),
     ]
     .into_iter()
-    .chain(files(root, &journal.plugin_id))
+    .chain(std::iter::once(config::path(root, &journal.plugin_id)))
     {
         match std::fs::symlink_metadata(&target) {
             Ok(_) if !super::files::checked(&target)?.starts_with(&root_path) => {
@@ -195,11 +248,27 @@ fn marker(root: &Path, journal: &Journal, required: bool) -> HostResult<()> {
     Ok(())
 }
 
+/// 常规日志重新解析清单校验身份；无清单日志只能校验记录与目录本身。
+fn identified(directory: &Path, journal: &Journal) -> HostResult<()> {
+    if journal.manifestless {
+        return if directory.try_exists().map_err(io)? {
+            Ok(())
+        } else {
+            Err(HostError::new("CONFLICT", "卸载包与安装记录不符"))
+        };
+    }
+    let package = super::manifest::load(directory)?;
+    if package.manifest.id != journal.plugin_id || package.manifest.version != journal.version {
+        return Err(HostError::new("CONFLICT", "卸载包与安装记录不符"));
+    }
+    Ok(())
+}
+
 fn rollback(
     root: &Path,
     journal: &Journal,
     record: &InstalledRecord,
-    host_version: &str,
+    _host_version: &str,
 ) -> HostResult<()> {
     let active = record
         .development
@@ -216,24 +285,23 @@ fn rollback(
         source.try_exists().map_err(io)?,
         removed.try_exists().map_err(io)?,
     ) {
-        (true, false) => {
-            let package = super::manifest::load(&source.join(&journal.directory), host_version)?;
-            if package.manifest.id != journal.plugin_id
-                || package.manifest.version != journal.version
-            {
-                return Err(HostError::new("CONFLICT", "卸载包与安装记录不符"));
-            }
-        }
+        (true, false) => identified(&source.join(&journal.directory), journal)?,
         (false, true) => {
-            marker(root, journal, false)?;
-            let package = super::manifest::load(&removed.join(&journal.directory), host_version)?;
-            if package.manifest.id != journal.plugin_id
-                || package.manifest.version != journal.version
-            {
-                return Err(HostError::new("CONFLICT", "卸载包与安装记录不符"));
-            }
+            let directory = removed.join(&journal.directory);
             let mark = removed.join(MARKER);
-            if mark.try_exists().map_err(io)? {
+            let marked = mark.try_exists().map_err(io)?;
+            if marked {
+                marker(root, journal, true)?;
+            } else if !directory.try_exists().map_err(io)? {
+                // 标记缺失时，回收站目录里必须有预期的版本目录，否则无法证明身份。
+                return Err(HostError::new(
+                    "CONFLICT",
+                    "待删除目录缺少卸载身份标记，保留文件",
+                ));
+            }
+            // 常规日志由清单解析校验 id/version；无清单日志只能校验目录存在性。
+            identified(&directory, journal)?;
+            if marked {
                 std::fs::remove_file(mark).map_err(io)?;
             }
             std::fs::rename(removed, source).map_err(io)?;
@@ -266,32 +334,25 @@ fn finish(root: &Path, journal: &Journal) -> HostResult<()> {
         marker(root, journal, true)?;
     }
     if journal.remove_data {
-        for (file, expected) in files(root, &journal.plugin_id)
-            .iter()
-            .zip([&journal.configuration_hash, &journal.legacy_hash])
-        {
-            if hash(file)?.is_some_and(|actual| Some(&actual) != expected.as_ref()) {
-                return Err(HostError::new(
-                    "CONFLICT",
-                    "卸载期间配置已被外部修改，保留数据与恢复记录",
-                ));
-            }
+        let file = config::path(root, &journal.plugin_id);
+        if hash(&file)?.is_some_and(|actual| Some(&actual) != journal.configuration_hash.as_ref()) {
+            return Err(HostError::new(
+                "CONFLICT",
+                "卸载期间配置已被外部修改，保留数据与恢复记录",
+            ));
         }
         crate::settings::clear_plugin_preferences(root, &journal.plugin_id)?;
         super::secrets::cleanup(
             root,
             &config::Document {
                 plugin_id: journal.plugin_id.clone(),
-                settings_version: 1,
                 revision: 0,
                 values: json!({}),
                 secret_refs: Default::default(),
             },
         )?;
-        for file in files(root, &journal.plugin_id) {
-            if file.try_exists().map_err(io)? {
-                std::fs::remove_file(file).map_err(io)?;
-            }
+        if file.try_exists().map_err(io)? {
+            std::fs::remove_file(file).map_err(io)?;
         }
     }
     if removed.try_exists().map_err(io)? {
@@ -327,47 +388,38 @@ fn finish(root: &Path, journal: &Journal) -> HostResult<()> {
 
 pub(super) fn run(
     root: &Path,
-    plugin: &Installed,
+    target: &Target,
     remove_data: bool,
     commit: impl FnOnce() -> HostResult<()>,
 ) -> HostResult<()> {
-    let id = &plugin.package.manifest.id;
+    let id = &target.plugin_id;
     super::activation::ensure_ready(root, id)?;
     crate::config_write::ensure_clear(root, crate::config_write::Item::Plugin(id))?;
-    if config::path(root, id).exists() && config::read(&config::path(root, id))? != plugin.document
-    {
-        return Err(HostError::new(
-            "CONFLICT",
-            "插件配置已改变，请重新读取后卸载",
-        ));
-    }
     let journal = Journal {
         plugin_id: id.clone(),
-        name: plugin.package.manifest.name.clone(),
-        version: plugin.package.manifest.version.clone(),
-        directory: plugin
-            .package
-            .root
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| io("安装目录无效"))?
-            .into(),
+        name: target.name.clone(),
+        version: target.version.clone(),
+        directory: target.directory.clone(),
         token: uuid::Uuid::new_v4().to_string(),
         remove_data,
-        configuration_hash: hash(&files(root, id)[0])?,
-        legacy_hash: hash(&files(root, id)[1])?,
+        manifestless: target.manifestless,
+        configuration_hash: hash(&config::path(root, id))?,
     };
     checked(root, &journal)?;
     config::write_atomic(
         &path(root, id),
         &serde_json::to_value(&journal).map_err(io)?,
     )?;
-    std::fs::create_dir_all(root.join("plugins/.staging")).map_err(io)?;
-    std::fs::rename(root.join("plugins").join(id), trash(root, &journal)).map_err(io)?;
-    config::write_atomic(
-        &trash(root, &journal).join(MARKER),
-        &json!({"pluginId":id,"token":journal.token}),
-    )?;
+    let source = root.join("plugins").join(id);
+    // 目录可能已被上一次中断的卸载移入回收站或手动清理；仍可完成记录删除。
+    if source.try_exists().map_err(io)? {
+        std::fs::create_dir_all(root.join("plugins/.staging")).map_err(io)?;
+        std::fs::rename(&source, trash(root, &journal)).map_err(io)?;
+        config::write_atomic(
+            &trash(root, &journal).join(MARKER),
+            &json!({"pluginId":id,"token":journal.token}),
+        )?;
+    }
     commit()?;
     finish(root, &journal)
 }
@@ -461,7 +513,7 @@ mod tests {
             .join(&manifest.version);
         std::fs::create_dir_all(&target).unwrap();
         crate::plugins::distribution::copy_build(&fixture.0, &target).unwrap();
-        let package = crate::plugins::manifest::load(&target, "0.1.0").unwrap();
+        let package = crate::plugins::manifest::load(&target).unwrap();
         let defaults = config::load(&fixture.0, &manifest).unwrap();
         let document = config::save(
             &fixture.0,
@@ -488,14 +540,16 @@ mod tests {
             source: None,
             commands: vec![],
             document,
-            official: false,
             development: None,
+            compatible: true,
+            incompatible: None,
         };
         (fixture, plugin, record)
     }
 
     fn interrupt(root: &Path, plugin: &Installed, remove_data: bool) -> Journal {
-        assert!(run(root, plugin, remove_data, || Err(io("interruption"))).is_err());
+        let target = Target::from_installed(plugin, "zh-CN").unwrap();
+        assert!(run(root, &target, remove_data, || Err(io("interruption"))).is_err());
         read(root, &plugin.package.manifest.id).unwrap()
     }
 
@@ -516,21 +570,27 @@ mod tests {
     }
 
     #[test]
+    fn journal_without_manifestless_field_defaults_to_manifest_validation() {
+        let (fixture, plugin, record) = fixture();
+        let journal = interrupt(&fixture.0, &plugin, true);
+        let log = path(&fixture.0, &journal.plugin_id);
+        let mut legacy = serde_json::to_value(&journal).unwrap();
+        legacy.as_object_mut().unwrap().remove("manifestless");
+        std::fs::write(&log, legacy.to_string()).unwrap();
+        assert!(!read(&fixture.0, &journal.plugin_id).unwrap().manifestless);
+        assert!(recover(&fixture.0, Some(&[record]), "0.1.0").is_empty());
+        assert!(plugin.package.root.exists());
+        assert!(!log.exists());
+    }
+
+    #[test]
     fn committed_uninstall_recovers_partial_code_cleanup_and_preserves_or_clears_values() {
         for remove_data in [false, true] {
             let (fixture, plugin, _) = fixture();
             let file = config::path(&fixture.0, &plugin.package.manifest.id);
             let bytes = std::fs::read(&file).unwrap();
-            let legacy = files(&fixture.0, &plugin.package.manifest.id)[1].clone();
-            std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
-            std::fs::write(
-                &legacy,
-                "legacy data that must never be copied to the journal",
-            )
-            .unwrap();
             let journal = interrupt(&fixture.0, &plugin, remove_data);
             let log = std::fs::read_to_string(path(&fixture.0, &journal.plugin_id)).unwrap();
-            assert!(!log.contains("legacy data"));
             assert!(!log.contains("saved"));
             std::fs::remove_dir_all(
                 trash(&fixture.0, &journal)
@@ -541,7 +601,6 @@ mod tests {
             assert!(recover(&fixture.0, Some(&[]), "0.1.0").is_empty());
             assert!(!trash(&fixture.0, &journal).exists());
             assert_eq!(file.exists(), !remove_data);
-            assert_eq!(legacy.exists(), !remove_data);
             if !remove_data {
                 assert_eq!(std::fs::read(file).unwrap(), bytes);
             }
@@ -584,6 +643,7 @@ mod tests {
             ("directory", json!("../elsewhere")),
             ("configurationHash", json!("bad")),
             ("removeData", json!("true")),
+            ("manifestless", json!("true")),
         ] {
             let mut invalid = original.clone();
             invalid[field] = value;

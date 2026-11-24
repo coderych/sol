@@ -1,0 +1,218 @@
+{
+  "id": "com.sol.search",
+  "name": "t:name",
+  "version": "0.1.0",
+  "engines": {
+    "sol": "^0.1.0"
+  },
+  "description": "t:description",
+  "changelog": "t:changelog",
+  "icon": "assets/icon.png",
+  "languages": {
+    "zh-CN": {
+      "name": "网页搜索",
+      "description": "输入任意文本后选择引擎用默认浏览器搜索，支持 Google、必应、百度与 DuckDuckGo",
+      "changelog": "- 每条指令使用对应搜索引擎图标。\n- 任意文本同时匹配 Google、必应、百度与 DuckDuckGo 四个引擎。\n- 移除“网页搜索引擎”面板与默认引擎设置，插件仅保留脚本指令。\n- 移除 text-search 角色声明，首选文本搜索由用户直接选择结果。\n- 合并重复的匹配规则标签。",
+      "command.google": "使用 Google 搜索",
+      "command.bing": "使用 必应 搜索",
+      "command.baidu": "使用 百度 搜索",
+      "command.duckduckgo": "使用 DuckDuckGo 搜索",
+      "settings.engine": "搜索引擎面板默认引擎",
+      "engine.google": "Google",
+      "engine.bing": "Bing",
+      "engine.baidu": "百度",
+      "engine.duckduckgo": "DuckDuckGo"
+    },
+    "en-US": {
+      "name": "Web Search",
+      "description": "Type any text and pick an engine to search with the default browser; supports Google, Bing, Baidu, and DuckDuckGo",
+      "changelog": "- Each command uses the icon of its search engine.\n- Arbitrary text matches all four engines: Google, Bing, Baidu, and DuckDuckGo.\n- Removed the \"web search engine\" panel and default engine setting; the plugin now only ships script commands.\n- Removed the text-search role declaration; users pick their preferred text search result directly.\n- Merged duplicate match-rule labels.",
+      "command.google": "Search with Google",
+      "command.bing": "Search with Bing",
+      "command.baidu": "Search with Baidu",
+      "command.duckduckgo": "Search with DuckDuckGo",
+      "settings.engine": "Default engine for the search panel",
+      "engine.google": "Google",
+      "engine.bing": "Bing",
+      "engine.baidu": "Baidu",
+      "engine.duckduckgo": "DuckDuckGo"
+    }
+  },
+  "settingsSchema": {
+    "fields": [
+      {
+        "key": "engine",
+        "type": "select",
+        "label": "t:settings.engine",
+        "hidden": true,
+        "value": "google",
+        "options": [
+          {
+            "label": "t:engine.google",
+            "value": "google"
+          },
+          {
+            "label": "t:engine.bing",
+            "value": "bing"
+          },
+          {
+            "label": "t:engine.baidu",
+            "value": "baidu"
+          },
+          {
+            "label": "t:engine.duckduckgo",
+            "value": "duckduckgo"
+          }
+        ]
+      }
+    ]
+  },
+  "commands": [
+    {
+      "code": "google",
+      "name": "t:command.google",
+      "type": "script",
+      "icon": "assets/google.svg",
+      "runtime": "dist/actions.js",
+      "handler": "searchGoogle",
+      "afterSuccess": "hide",
+      "matches": [
+        {
+          "type": "text",
+          "minLength": 1
+        },
+        {
+          "type": "keyword",
+          "value": "google",
+          "mode": "prefix"
+        },
+        {
+          "type": "keyword",
+          "value": "谷歌",
+          "mode": "prefix"
+        },
+        {
+          "type": "keyword",
+          "value": "使用 Google 搜索",
+          "mode": "fuzzy"
+        },
+        {
+          "type": "keyword",
+          "value": "google search",
+          "mode": "fuzzy"
+        }
+      ]
+    },
+    {
+      "code": "bing",
+      "name": "t:command.bing",
+      "type": "script",
+      "icon": "assets/bing.svg",
+      "runtime": "dist/actions.js",
+      "handler": "searchBing",
+      "afterSuccess": "hide",
+      "matches": [
+        {
+          "type": "text",
+          "minLength": 1
+        },
+        {
+          "type": "keyword",
+          "value": "bing",
+          "mode": "prefix"
+        },
+        {
+          "type": "keyword",
+          "value": "必应",
+          "mode": "prefix"
+        },
+        {
+          "type": "keyword",
+          "value": "使用 必应 搜索",
+          "mode": "fuzzy"
+        },
+        {
+          "type": "keyword",
+          "value": "bing search",
+          "mode": "fuzzy"
+        }
+      ]
+    },
+    {
+      "code": "baidu",
+      "name": "t:command.baidu",
+      "type": "script",
+      "icon": "assets/baidu.svg",
+      "runtime": "dist/actions.js",
+      "handler": "searchBaidu",
+      "afterSuccess": "hide",
+      "matches": [
+        {
+          "type": "text",
+          "minLength": 1
+        },
+        {
+          "type": "keyword",
+          "value": "baidu",
+          "mode": "prefix"
+        },
+        {
+          "type": "keyword",
+          "value": "百度",
+          "mode": "prefix"
+        },
+        {
+          "type": "keyword",
+          "value": "使用 百度 搜索",
+          "mode": "fuzzy"
+        },
+        {
+          "type": "keyword",
+          "value": "baidu search",
+          "mode": "fuzzy"
+        }
+      ]
+    },
+    {
+      "code": "duckduckgo",
+      "name": "t:command.duckduckgo",
+      "type": "script",
+      "icon": "assets/duckduckgo.svg",
+      "runtime": "dist/actions.js",
+      "handler": "searchDuckDuckGo",
+      "afterSuccess": "hide",
+      "matches": [
+        {
+          "type": "text",
+          "minLength": 1
+        },
+        {
+          "type": "keyword",
+          "value": "ddg",
+          "mode": "prefix"
+        },
+        {
+          "type": "keyword",
+          "value": "duckduckgo",
+          "mode": "prefix"
+        },
+        {
+          "type": "keyword",
+          "value": "使用 DuckDuckGo 搜索",
+          "mode": "fuzzy"
+        },
+        {
+          "type": "keyword",
+          "value": "duckduckgo search",
+          "mode": "fuzzy"
+        },
+        {
+          "type": "keyword",
+          "value": "web search",
+          "mode": "fuzzy"
+        }
+      ]
+    }
+  ],
+  "permissions": ["system:open-url", "notifications:show"]
+}

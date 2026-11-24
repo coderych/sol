@@ -142,6 +142,7 @@ function recentResult(
     lastUsedAt: record.lastUsedAt,
     appId: app?.id ?? null,
     commandId: isCommand ? record.target : null,
+    iconUrl: command?.iconUrl ?? null,
   };
 }
 

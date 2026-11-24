@@ -14,6 +14,7 @@ import {
   PhSquaresFour as LayoutGrid,
   PhSignOut as LogOut,
   PhPushPin as Pin,
+  PhPuzzlePiece as PuzzlePiece,
   PhRocketLaunch as Rocket,
   PhScan as ScanSearch,
   PhScroll as ScrollText,
@@ -32,6 +33,7 @@ interface CommandIcon {
 /** Phosphor 开源图标：https://phosphoricons.com/（MIT）；深色主题使用较亮的同色系。 */
 const commandIcons: Readonly<Record<string, CommandIcon>> = {
   "sol:show": { component: AppWindow, color: "#2563eb", darkColor: "#60a5fa" },
+  "sol:plugins": { component: PuzzlePiece, color: "#0f766e", darkColor: "#5eead4" },
   "sol:quick-center": { component: Zap, color: "#d97706", darkColor: "#fbbf24" },
   "sol:toggle-top": { component: Pin, color: "#e11d48", darkColor: "#fb7185" },
   "sol:toggle-autostart": { component: Rocket, color: "#16a34a", darkColor: "#4ade80" },

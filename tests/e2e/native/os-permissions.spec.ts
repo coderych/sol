@@ -42,7 +42,7 @@ test("系统权限申请返回单项状态，拒绝未授权和旧调用，Quick
       const denied = bridge.invoke({requestId:"denied",invocationId,method:"host.requestOsPermission",params:{feature:"clipboard:paste"}});
       bridge.send({type:"complete",invocationId,result:{data:{granted,denied}}});
     });
-    bridge.invoke({requestId:"ready",method:"commands.ready",params:{apiVersion:1,handlers:["copyInput"]}});
+    bridge.invoke({requestId:"ready",method:"commands.ready",params:{handlers:["copyInput"]}});
   })();`,
   );
   const draft = await invoke<PluginInstallDraft>(page, "plugins_prepare", { path });

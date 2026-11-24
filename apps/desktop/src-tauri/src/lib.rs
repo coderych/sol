@@ -9,7 +9,9 @@ mod error;
 mod files;
 mod grants;
 mod hotkey;
+mod logging;
 mod maintenance;
+mod navigation;
 mod paths;
 mod platform;
 pub mod plugins;
@@ -43,7 +45,9 @@ pub fn run() {
                 file_name: Some("sol.log".into()),
             }),
         ])
-        .level(log::LevelFilter::Info)
+        // 允许运行期切换日志等级；实际阈值由 logging 模块的原子过滤器控制。
+        .level(log::LevelFilter::Trace)
+        .filter(logging::enabled)
         .build();
 
     let builder = tauri::Builder::default()
@@ -66,7 +70,7 @@ pub fn run() {
                         if quick_actions::handle(app, &_shortcut.to_string()) {
                             return;
                         }
-                        window::toggle_main(app);
+                        navigation::toggle_main(app);
                     }
                 })
                 .build(),
@@ -78,6 +82,9 @@ pub fn run() {
             let handle = app.handle().clone();
             backup::startup(&paths::root())?;
             let settings = settings::load(&handle)?;
+            if let Err(error) = plugins::market::init_official_market(&handle) {
+                log::warn!("官方市场目录初始化失败：{}", error.code);
+            }
             paths::allow_asset_scope(&handle);
             {
                 let icons = paths::cache_dir().join("icons");
@@ -90,10 +97,14 @@ pub fn run() {
             }
             plugins::load_all(&handle);
             // 卸载恢复可能已清除偏好，启动预创建前读取最终确认的设置。
+            let mut settings = settings::load(&handle)?;
+            if let Err(error) = plugins::market::seed_official_source(&mut settings) {
+                log::warn!("官方市场源播种失败：{}", error.code);
+            }
             *app.state::<AppState>()
                 .settings
                 .lock()
-                .unwrap_or_else(|e| e.into_inner()) = settings::load(&handle)?;
+                .unwrap_or_else(|e| e.into_inner()) = settings;
             if let Err(error) = clipboard::history::recover(&handle) {
                 log::warn!("剪贴板历史恢复失败：{}", error.code);
             }
@@ -102,9 +113,6 @@ pub fn run() {
             }
             if let Err(error) = plugins::record::recover_startup(&handle) {
                 log::warn!("录制任务恢复失败：{}", error.code);
-            }
-            if let Err(error) = plugins::developer::load_official(&handle) {
-                log::warn!("官方插件加载失败：{}", error.code);
             }
             if let Err(error) = plugins::secrets::recover(&paths::root()) {
                 log::warn!("孤立凭据清理失败：{}", error.code);
@@ -156,6 +164,7 @@ pub fn run() {
         .on_window_event(window::handle_window_event)
         .invoke_handler(tauri::generate_handler![
             plugins::plugins_list,
+            plugins::plugins_stop,
             backup::service::backups_export,
             backup::service::backups_prepare,
             backup::service::backups_discard,
@@ -170,6 +179,7 @@ pub fn run() {
             plugins::plugins_pick,
             plugins::sessions::plugins_run,
             plugins::sessions::plugin_session,
+            plugins::sessions::plugin_shell_ready,
             plugins::sessions::plugin_control,
             plugins::menus::plugin_menu,
             plugins::sessions::plugin_bounds,
@@ -211,6 +221,8 @@ pub fn run() {
             window::window_toggle,
             window::window_set_size,
             window::window_search_geometry,
+            navigation::window_escape,
+            navigation::window_search,
             window::window_set_blur_suppressed,
             window::window_open_settings,
             window::window_control,

@@ -66,7 +66,9 @@ fn system() -> System {
     system.refresh_processes_specifics(
         ProcessesToUpdate::All,
         true,
-        ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
+        ProcessRefreshKind::nothing()
+            .with_exe(UpdateKind::Always)
+            .with_memory(UpdateKind::Always),
     );
     system
 }
@@ -149,7 +151,7 @@ pub(super) fn list(query: Query) -> HostResult<Value> {
         }) {
             continue;
         }
-        result.push(json!({"pid":pid,"startedAt":started_at,"name":name,"executableName":process.exe().and_then(|path| path.file_name()).map(|name| name.to_string_lossy()).unwrap_or_else(||name.clone()),"ports":entries,"portsAvailable":ports_available,"terminationAllowed": uid != 0 && uid == unsafe {libc::geteuid()} && !protected.contains(&pid)}));
+        result.push(json!({"pid":pid,"startedAt":started_at,"name":name,"executableName":process.exe().and_then(|path| path.file_name()).map(|name| name.to_string_lossy()).unwrap_or_else(||name.clone()),"memoryBytes":process.memory(),"ports":entries,"portsAvailable":ports_available,"terminationAllowed": uid != 0 && uid == unsafe {libc::geteuid()} && !protected.contains(&pid)}));
     }
     result.sort_by_key(|entry| entry["pid"].as_u64());
     Ok(json!(result))

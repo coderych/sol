@@ -4,6 +4,7 @@ import type { BackupPreview, BackupStatus } from "@sol/core";
 import { Button } from "@sol/ui";
 import { useI18n } from "@/composables/use-i18n";
 import { asHostError, host } from "@/lib/host";
+import SettingsGroup from "./SettingsGroup.vue";
 
 const { t } = useI18n();
 const preview = ref<BackupPreview | null>(null);
@@ -34,7 +35,13 @@ async function select(exporting: boolean): Promise<void> {
     if (!path || disposed) return;
     if (exporting) {
       const result = await host.backupsExport(path);
-      notice.value = t("general.backupSaved", { path: result.path });
+      notice.value =
+        result.skippedPlugins.length > 0
+          ? t("general.backupSavedSkipped", {
+              path: result.path,
+              count: result.skippedPlugins.length,
+            })
+          : t("general.backupSaved", { path: result.path });
     } else {
       await discard();
       const result = await host.backupsPrepare(path);
@@ -86,10 +93,12 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="space-y-2" data-testid="backup-settings">
-    <h3 class="border-b border-border pb-2 text-sm font-semibold">{{ t("general.backup") }}</h3>
-    <div class="space-y-3 py-3">
-      <p class="text-xs text-muted-foreground">{{ t("general.backupHint") }}</p>
+  <SettingsGroup
+    data-testid="backup-settings"
+    :title="t('general.backup')"
+    :description="t('general.backupHint')"
+  >
+    <div class="sol-settings-block space-y-3">
       <div class="flex flex-wrap gap-2">
         <Button variant="outline" size="sm" :disabled="busy" @click="select(true)">{{
           t("general.backupExport")
@@ -102,7 +111,7 @@ onBeforeUnmount(() => {
           >{{ t("general.backupSelect") }}</Button
         >
       </div>
-      <div v-if="preview" class="space-y-2 py-3">
+      <div v-if="preview" class="space-y-2">
         <p class="text-sm">
           {{
             t("general.backupPreview", {
@@ -115,6 +124,18 @@ onBeforeUnmount(() => {
         </p>
         <p class="text-xs text-muted-foreground">
           {{ new Date(preview.createdAt).toLocaleString() }}
+        </p>
+        <p
+          v-if="preview.skippedPlugins.length > 0"
+          data-testid="backup-preview-skipped"
+          class="text-xs text-amber-600"
+        >
+          {{
+            t("general.backupPreviewSkipped", {
+              count: preview.skippedPlugins.length,
+              plugins: preview.skippedPlugins.join(", "),
+            })
+          }}
         </p>
         <p class="text-xs text-muted-foreground">{{ t("general.backupRestoreHint") }}</p>
         <div class="flex gap-2">
@@ -129,6 +150,19 @@ onBeforeUnmount(() => {
       <p v-if="status?.message" role="status" class="text-xs text-muted-foreground">
         {{ status.message }}
       </p>
+      <p
+        v-if="status?.outcome === 'restored' && (status.skippedPlugins?.length ?? 0) > 0"
+        data-testid="backup-restored-skipped"
+        role="status"
+        class="text-xs text-amber-600"
+      >
+        {{
+          t("general.backupSkipped", {
+            count: status.skippedPlugins.length,
+            plugins: status.skippedPlugins.join(", "),
+          })
+        }}
+      </p>
       <p v-if="status?.snapshotPath" class="break-all text-xs text-muted-foreground">
         {{ t("general.backupSnapshot", { path: status.snapshotPath }) }}
       </p>
@@ -140,5 +174,5 @@ onBeforeUnmount(() => {
       </p>
       <p v-if="error" role="alert" class="text-xs text-destructive">{{ error }}</p>
     </div>
-  </div>
+  </SettingsGroup>
 </template>

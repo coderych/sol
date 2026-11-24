@@ -92,7 +92,7 @@ impl UsageStore {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let transaction = connection.transaction().map_err(io)?;
-        transaction.execute("INSERT INTO installed_plugin(id,version,enabled,installed_at,source_id,manifest_json) VALUES(?1,?2,1,?3,?4,?5) ON CONFLICT(id) DO UPDATE SET version=excluded.version,source_id=excluded.source_id,manifest_json=excluded.manifest_json", params![manifest.id, manifest.version, super::now() as i64, source, serde_json::to_string(manifest).map_err(io)?]).map_err(io)?;
+        transaction.execute("INSERT INTO installed_plugin(id,version,enabled,installed_at,source_id,manifest_json) VALUES(?1,?2,1,?3,?4,?5) ON CONFLICT(id) DO UPDATE SET version=excluded.version,source_id=excluded.source_id,manifest_json=excluded.manifest_json", params![manifest.id, manifest.version, super::now() as i64, source, serde_json::to_string(&manifest.stored()).map_err(io)?]).map_err(io)?;
         transaction
             .execute(
                 "DELETE FROM development_plugin WHERE plugin_id=?1",
@@ -172,6 +172,55 @@ impl UsageStore {
                 .map_err(io)?;
         }
         transaction.commit().map_err(io)
+    }
+
+    /// 无清单卸载：旧插件无法提供配置与指令，直接清理其命令历史、存储、录制与自有资产。
+    /// 返回需要删除文件的资产 id；仍被剪贴板引用的资产保留。
+    pub fn plugin_purge(&self, id: &str) -> HostResult<Vec<String>> {
+        let mut connection = self
+            .connection
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        connection
+            .pragma_update(None, "synchronous", "FULL")
+            .map_err(io)?;
+        let transaction = connection.transaction().map_err(io)?;
+        let pattern = format!("command:{id}:%");
+        let assets: Vec<String> = {
+            let mut statement = transaction
+                .prepare(
+                    "SELECT id FROM asset WHERE owner_plugin_id=?1 AND NOT EXISTS(SELECT 1 FROM clipboard_asset c WHERE c.asset_id=asset.id)",
+                )
+                .map_err(io)?;
+            statement
+                .query_map([id], |row| row.get(0))
+                .map_err(io)?
+                .collect::<Result<_, _>>()
+                .map_err(io)?
+        };
+        transaction
+            .execute("DELETE FROM recording_task WHERE owner_plugin_id=?1", [id])
+            .map_err(io)?;
+        transaction
+            .execute(
+                "DELETE FROM asset WHERE owner_plugin_id=?1 AND NOT EXISTS(SELECT 1 FROM clipboard_asset c WHERE c.asset_id=asset.id)",
+                [id],
+            )
+            .map_err(io)?;
+        transaction
+            .execute("DELETE FROM plugin_storage WHERE plugin_id=?1", [id])
+            .map_err(io)?;
+        transaction
+            .execute("DELETE FROM usage_records WHERE key LIKE ?1", [&pattern])
+            .map_err(io)?;
+        transaction
+            .execute("DELETE FROM pinned_records WHERE key LIKE ?1", [&pattern])
+            .map_err(io)?;
+        transaction
+            .execute("DELETE FROM installed_plugin WHERE id=?1", [id])
+            .map_err(io)?;
+        transaction.commit().map_err(io)?;
+        Ok(assets)
     }
 
     pub fn plugin_storage(

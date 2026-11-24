@@ -1,9 +1,10 @@
 use crate::{
     error::{HostError, HostResult},
-    settings::PluginMarketSource,
+    settings::{PluginMarketSource, SettingsDiagnostic, SettingsState},
     state::AppState,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -13,15 +14,30 @@ use std::{
 };
 use tauri::{AppHandle, Manager};
 
+use super::manifest::{Engines, Languages, LocalizedText};
+
 const INDEX_LIMIT: usize = 4 * 1024 * 1024;
 const PACKAGE_LIMIT: usize = 128 * 1024 * 1024;
 static REFRESH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static GIT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Index {
-    schema_version: u64,
+    #[serde(default)]
     plugins: Vec<Entry>,
+    #[serde(default)]
+    directories: Vec<Directory>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Directory {
+    id: String,
+    path: String,
+    /// 上架/更新时间（毫秒），由官方打包脚本写入；旧索引缺省时按未知处理。
+    #[serde(default, rename = "publishedAt")]
+    published_at: Option<u64>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -29,10 +45,18 @@ struct Index {
 pub struct Entry {
     pub id: String,
     pub version: String,
+    pub engines: Engines,
     pub url: String,
     pub sha256: String,
-    pub name: Option<String>,
-    pub description: Option<String>,
+    pub name: Option<LocalizedText>,
+    pub description: Option<LocalizedText>,
+    #[serde(default)]
+    pub changelog: Option<LocalizedText>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// 可选的上架时间（毫秒）；远程/本地索引可提供，用于“可安装”列表排序。
+    #[serde(default, rename = "publishedAt")]
+    pub published_at: Option<u64>,
 }
 
 #[derive(Clone, Serialize)]
@@ -43,10 +67,18 @@ pub struct Offer {
     pub version: String,
     pub url: String,
     pub sha256: String,
+    pub changelog: Option<String>,
+    /// 该版本上架/更新时间（毫秒）。
+    pub published_at: Option<u64>,
     #[serde(skip)]
     pub entry: Entry,
     #[serde(skip)]
     pub source: PluginMarketSource,
+    /// 目录报价保留清单语言表与原始元数据，快照时按当前语言重新投影。
+    #[serde(skip)]
+    languages: Languages,
+    #[serde(skip)]
+    changelog_text: Option<LocalizedText>,
     #[serde(skip)]
     location: Location,
 }
@@ -57,14 +89,25 @@ pub struct SourceStatus {
     pub source_id: String,
     pub refreshed_at: Option<u64>,
     pub error: Option<HostError>,
+    pub incompatible: usize,
+}
+
+pub struct ParseOutcome {
+    pub offers: Vec<Offer>,
+    /// 与当前 Sol SDK 不兼容的插件 ID；计数按去重后的插件数展示。
+    pub incompatible_ids: BTreeSet<String>,
 }
 
 #[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Plugin {
     pub id: String,
     pub name: String,
     pub description: Option<String>,
     pub version: String,
+    pub icon: Option<String>,
+    /// 该插件所有报价中最新的上架/更新时间（毫秒），缺失时按未知处理。
+    pub published_at: Option<u64>,
     pub offers: Vec<Offer>,
 }
 
@@ -118,6 +161,81 @@ fn git_root(source: &PluginMarketSource) -> PathBuf {
             source.url,
             source.reference.as_deref().unwrap_or("")
         )))
+}
+
+fn git_index(root: &Path, source: &PluginMarketSource) -> HostResult<PathBuf> {
+    let relative = source
+        .path
+        .as_deref()
+        .map(super::manifest::relative_path)
+        .transpose()?
+        .unwrap_or_default();
+    Ok(root.join(relative).join("index.json"))
+}
+
+static OFFICIAL_MARKET: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+pub fn init_official_market(app: &AppHandle) -> HostResult<()> {
+    #[cfg(debug_assertions)]
+    let dir = {
+        let _ = app;
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../plugins")
+    };
+    #[cfg(not(debug_assertions))]
+    let dir = app
+        .path()
+        .resource_dir()
+        .map_err(io)?
+        .join("official-market");
+    let _ = OFFICIAL_MARKET.set(dir);
+    Ok(())
+}
+
+pub(crate) fn official_market_dir() -> HostResult<PathBuf> {
+    OFFICIAL_MARKET
+        .get()
+        .cloned()
+        .ok_or_else(|| HostError::new("IO_ERROR", "官方市场目录尚未初始化"))
+}
+
+fn official_seed(sources: &mut Vec<PluginMarketSource>) -> Option<SettingsDiagnostic> {
+    if sources
+        .iter()
+        .any(|source| source.id == crate::settings::OFFICIAL_SOURCE_ID)
+    {
+        return None;
+    }
+    if sources.len() >= 16 {
+        return Some(SettingsDiagnostic {
+            level: "warning".into(),
+            code: "official_market_source_skipped".into(),
+            message: "市场源已达 16 个上限，腾出位置后可手动添加官方源".into(),
+        });
+    }
+    sources.push(PluginMarketSource {
+        id: crate::settings::OFFICIAL_SOURCE_ID.into(),
+        name: "官方插件".into(),
+        kind: "directory".into(),
+        url: crate::settings::OFFICIAL_SOURCE_URL.into(),
+        reference: None,
+        path: None,
+        enabled: true,
+    });
+    None
+}
+
+pub fn seed_official_source(state: &mut SettingsState) -> HostResult<()> {
+    if state.value.official_market_seeded {
+        return Ok(());
+    }
+    state.value.official_market_seeded = true;
+    let diagnostic = official_seed(&mut state.value.plugin_sources);
+    let value = serde_json::to_value(&state.value).map_err(io)?;
+    crate::settings::persist(state, &value, state.revision)?;
+    if let Some(diagnostic) = diagnostic {
+        state.diagnostics.push(diagnostic);
+    }
+    Ok(())
 }
 
 fn location(value: &str) -> HostResult<Location> {
@@ -205,77 +323,417 @@ async fn read(location: &Location, limit: usize) -> HostResult<Vec<u8>> {
     }
 }
 
-fn parse(bytes: &[u8], source: &PluginMarketSource, index: &Location) -> HostResult<Vec<Offer>> {
+fn entry_text(value: &Option<LocalizedText>, max: usize, allow_empty: bool) -> HostResult<()> {
+    let Some(value) = value else {
+        return Ok(());
+    };
+    let texts: Vec<&str> = match value {
+        LocalizedText::Plain(text) => vec![text],
+        LocalizedText::Table(table) => table.values().map(String::as_str).collect(),
+    };
+    if texts.is_empty()
+        || texts
+            .iter()
+            .any(|text| text.chars().count() > max || (!allow_empty && text.trim().is_empty()))
+    {
+        return Err(invalid("市场插件 ID、版本、包地址、摘要或元数据无效"));
+    }
+    Ok(())
+}
+
+fn offer_compatible(engines: &Engines) -> HostResult<bool> {
+    match super::manifest::check_engines_spec(engines) {
+        Ok(()) => Ok(true),
+        Err(error) if error.code == "INCOMPATIBLE_SDK" => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn parse(
+    bytes: &[u8],
+    source: &PluginMarketSource,
+    index: &Location,
+    locale: &str,
+) -> HostResult<ParseOutcome> {
     let index_document: Index =
         serde_json::from_slice(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes))
-            .map_err(|_| invalid("市场索引不是有效 v1 JSON"))?;
-    if index_document.schema_version != 1 || index_document.plugins.len() > 4096 {
-        return Err(invalid("市场索引须为 v1 且最多包含 4096 个版本"));
+            .map_err(|_| invalid("市场索引无效"))?;
+    if index_document.plugins.len() > 4096 || index_document.directories.len() > 1024 {
+        return Err(invalid("市场索引无效"));
+    }
+    let languages = Languages::new();
+    let mut offers = Vec::new();
+    let mut all_ids = BTreeSet::new();
+    let mut compatible_ids = BTreeSet::new();
+    for entry in index_document.plugins {
+        if !crate::settings::is_plugin_command(&format!("{}:check", entry.id))
+            || semver::Version::parse(&entry.version).is_err()
+            || entry.sha256.len() != 64
+            || !entry.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || entry.url.is_empty()
+            || entry.url.len() > 8192
+        {
+            return Err(invalid("市场插件 ID、版本、包地址、摘要或元数据无效"));
+        }
+        entry_text(&entry.name, 128, false)?;
+        entry_text(&entry.description, 2048, true)?;
+        entry_text(&entry.changelog, 20_000, true)?;
+        let id = entry.id.clone();
+        all_ids.insert(id.clone());
+        if !offer_compatible(&entry.engines)? {
+            continue;
+        }
+        compatible_ids.insert(id);
+        let target = match index {
+            Location::Remote(base) => location(
+                base.join(&entry.url)
+                    .map_err(|_| invalid("相对包 URL 无效"))?
+                    .as_str(),
+            )?,
+            Location::File(path) => {
+                if let Ok(absolute) = location(&entry.url) {
+                    absolute
+                } else {
+                    let relative = super::manifest::relative_path(&entry.url)?;
+                    Location::File(
+                        path.parent()
+                            .ok_or_else(|| invalid("索引没有父目录"))?
+                            .join(relative),
+                    )
+                }
+            }
+        };
+        if matches!(index, Location::Remote(_)) && matches!(target, Location::File(_)) {
+            return Err(invalid("远程索引不能读取本机包路径"));
+        }
+        if source.kind == "git"
+            && let Location::File(target) = &target
+            && let Location::File(index) = index
+            && !target.starts_with(index.parent().unwrap())
+        {
+            return Err(invalid("Git 市场包必须位于仓库内"));
+        }
+        let changelog_text = entry.changelog.clone();
+        let changelog = changelog_text
+            .as_ref()
+            .map(|text| super::manifest::localize(text, locale, &languages));
+        offers.push(Offer {
+            offer_id: super::id("offer"),
+            source_id: source.id.clone(),
+            version: entry.version.clone(),
+            url: entry.url.clone(),
+            sha256: entry.sha256.to_ascii_lowercase(),
+            changelog,
+            published_at: entry.published_at,
+            entry,
+            source: source.clone(),
+            languages: Languages::new(),
+            changelog_text,
+            location: target,
+        });
+    }
+    for directory in &index_document.directories {
+        let outcome = directory_offers(index, source, directory, locale)?;
+        compatible_ids.extend(outcome.offers.iter().map(|offer| offer.entry.id.clone()));
+        all_ids.extend(outcome.incompatible_ids);
+        offers.extend(outcome.offers);
     }
     let mut versions = BTreeSet::new();
-    index_document
-        .plugins
-        .into_iter()
-        .map(|entry| {
-            if !crate::settings::is_plugin_command(&format!("{}:check", entry.id))
-                || semver::Version::parse(&entry.version).is_err()
-                || !versions.insert((entry.id.clone(), entry.version.clone()))
-                || entry.sha256.len() != 64
-                || !entry.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
-                || entry.url.is_empty()
-                || entry.url.len() > 8192
-                || entry
-                    .name
-                    .as_ref()
-                    .is_some_and(|name| name.trim().is_empty() || name.chars().count() > 128)
-                || entry
-                    .description
-                    .as_ref()
-                    .is_some_and(|description| description.chars().count() > 2048)
-            {
-                return Err(invalid("市场插件 ID、版本、包地址、摘要或元数据无效"));
-            }
-            let target = match index {
-                Location::Remote(base) => location(
-                    base.join(&entry.url)
-                        .map_err(|_| invalid("相对包 URL 无效"))?
-                        .as_str(),
-                )?,
-                Location::File(path) => {
-                    if let Ok(absolute) = location(&entry.url) {
-                        absolute
-                    } else {
-                        let relative = super::manifest::relative_path(&entry.url)?;
-                        Location::File(
-                            path.parent()
-                                .ok_or_else(|| invalid("索引没有父目录"))?
-                                .join(relative),
-                        )
-                    }
-                }
+    for offer in &offers {
+        if !versions.insert((offer.entry.id.clone(), offer.version.clone())) {
+            return Err(invalid("市场插件 ID 与版本重复"));
+        }
+    }
+    // 只有零个可安装报价的插件 ID 才计为不兼容：同 ID 存在任一兼容版本即可安装。
+    let incompatible_ids = all_ids.difference(&compatible_ids).cloned().collect();
+    Ok(ParseOutcome {
+        offers,
+        incompatible_ids,
+    })
+}
+
+fn zip_manifest(bytes: &[u8]) -> HostResult<Value> {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
+        .map_err(|_| invalid("插件包不是有效 zip"))?;
+    let entry = archive
+        .by_name("sol.plugin.json")
+        .map_err(|_| invalid("插件包缺少清单"))?;
+    if entry.size() > 1024 * 1024 {
+        return Err(invalid("插件清单过大"));
+    }
+    let mut manifest = Vec::new();
+    entry
+        .take(1024 * 1024 + 1)
+        .read_to_end(&mut manifest)
+        .map_err(io)?;
+    serde_json::from_slice(&manifest).map_err(|_| invalid("插件清单 JSON 无效"))
+}
+
+struct ScannedPackage {
+    path: PathBuf,
+    manifest: Value,
+    engines: Engines,
+    compatible: bool,
+    languages: Languages,
+    name: Option<LocalizedText>,
+    description: Option<LocalizedText>,
+    changelog: Option<LocalizedText>,
+}
+
+fn directory_offers(
+    index: &Location,
+    source: &PluginMarketSource,
+    directory: &Directory,
+    locale: &str,
+) -> HostResult<ParseOutcome> {
+    let Location::File(index_file) = index else {
+        return Err(invalid("目录索引必须位于本地文件"));
+    };
+    if !crate::settings::is_plugin_command(&format!("{}:check", directory.id)) {
+        return Err(invalid("目录索引插件 ID 无效"));
+    }
+    let relative = super::manifest::relative_path(&directory.path)?;
+    let index_dir = index_file
+        .parent()
+        .ok_or_else(|| invalid("索引没有父目录"))?;
+    let index_dir = super::files::checked(index_dir)?;
+    let root = super::files::checked(&index_dir.join(relative))?;
+    if !root.starts_with(&index_dir) || !root.is_dir() {
+        return Err(invalid("目录索引路径无效"));
+    }
+    let mut names: Vec<String> = std::fs::read_dir(&root)
+        .map_err(io)?
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().to_str().map(str::to_owned))
+        .filter(|name| name.ends_with(".zip"))
+        .collect();
+    names.sort();
+    if names.len() > 4096 {
+        return Err(HostError::new("QUOTA_EXCEEDED", "目录索引包含过多插件包"));
+    }
+    let mut scanned: Vec<ScannedPackage> = Vec::new();
+    for name in names {
+        let path = super::files::checked(&root.join(&name))?;
+        let metadata = std::fs::metadata(&path).map_err(io)?;
+        if !metadata.is_file() || metadata.len() > PACKAGE_LIMIT as u64 {
+            return Err(HostError::new(
+                "QUOTA_EXCEEDED",
+                "目录索引插件包超过大小上限",
+            ));
+        }
+        let bytes = std::fs::read(&path).map_err(io)?;
+        let manifest = zip_manifest(&bytes)?;
+        let id = manifest
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if id != directory.id {
+            return Err(invalid("目录内插件 ID 与索引不符"));
+        }
+        let version = manifest
+            .get("version")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if semver::Version::parse(version).is_err() {
+            return Err(invalid("目录内插件版本无效"));
+        }
+        let engines: Engines = serde_json::from_value(
+            manifest
+                .get("engines")
+                .cloned()
+                .ok_or_else(|| invalid("目录内插件清单缺少 engines"))?,
+        )
+        .map_err(|_| invalid("目录内插件 engines 无效"))?;
+        let compatible = offer_compatible(&engines)?;
+        let languages: Languages = manifest
+            .get("languages")
+            .cloned()
+            .map(serde_json::from_value::<Languages>)
+            .transpose()
+            .map_err(|_| invalid("目录内插件语言表无效"))?
+            .unwrap_or_default();
+        let localize = |field: &str| -> HostResult<Option<LocalizedText>> {
+            let Some(value) = manifest.get(field) else {
+                return Ok(None);
             };
-            if matches!(index, Location::Remote(_)) && matches!(target, Location::File(_)) {
-                return Err(invalid("远程索引不能读取本机包路径"));
-            }
-            if source.kind == "git"
-                && let Location::File(target) = &target
-                && let Location::File(index) = index
-                && !target.starts_with(index.parent().unwrap())
-            {
-                return Err(invalid("Git 市场包必须位于仓库内"));
-            }
-            Ok(Offer {
-                offer_id: super::id("offer"),
-                source_id: source.id.clone(),
-                version: entry.version.clone(),
-                url: entry.url.clone(),
-                sha256: entry.sha256.to_ascii_lowercase(),
-                entry,
-                source: source.clone(),
-                location: target,
-            })
+            serde_json::from_value(value.clone())
+                .map(Some)
+                .map_err(|_| invalid("目录内插件元数据无效"))
+        };
+        let name = localize("name")?;
+        let description = localize("description")?;
+        let changelog = localize("changelog")?;
+        let name_text = name
+            .as_ref()
+            .map(|text| super::manifest::localize(text, locale, &languages));
+        let description_text = description
+            .as_ref()
+            .map(|text| super::manifest::localize(text, locale, &languages));
+        if name_text
+            .as_ref()
+            .is_some_and(|name| name.trim().is_empty() || name.chars().count() > 128)
+            || description_text
+                .as_ref()
+                .is_some_and(|description| description.chars().count() > 2048)
+        {
+            return Err(invalid("目录内插件元数据无效"));
+        }
+        scanned.push(ScannedPackage {
+            path,
+            manifest,
+            engines,
+            compatible,
+            languages,
+            name,
+            description,
+            changelog,
+        });
+    }
+    // 目录内没有任何兼容版本时才把该插件 ID 记为不兼容；有兼容版本即可安装。
+    let incompatible_ids = if !scanned.is_empty() && scanned.iter().all(|scan| !scan.compatible) {
+        BTreeSet::from([directory.id.clone()])
+    } else {
+        BTreeSet::new()
+    };
+    let max_index = scanned
+        .iter()
+        .enumerate()
+        .filter(|(_, scan)| scan.compatible)
+        .max_by(|(_, left), (_, right)| {
+            let version = |scan: &ScannedPackage| {
+                scan.manifest
+                    .get("version")
+                    .and_then(Value::as_str)
+                    .and_then(|version| semver::Version::parse(version).ok())
+            };
+            version(left).cmp(&version(right))
         })
-        .collect()
+        .map(|(index, _)| index);
+    let icon = if let Some(index) = max_index {
+        let scan = &scanned[index];
+        let bytes = std::fs::read(&scan.path).map_err(io)?;
+        zip_icon(
+            &bytes,
+            scan.manifest
+                .get("icon")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        )?
+    } else {
+        None
+    };
+    let mut offers = Vec::new();
+    for (index, scan) in scanned.into_iter().enumerate() {
+        if !scan.compatible {
+            continue;
+        }
+        let ScannedPackage {
+            path,
+            manifest,
+            engines,
+            languages,
+            name,
+            description,
+            changelog: changelog_text,
+            ..
+        } = scan;
+        let id = manifest
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let version = manifest
+            .get("version")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let url = format!("{}/{}", directory.path, name_of(&path));
+        let sha256 = digest(&std::fs::read(&path).map_err(io)?);
+        let entry_icon = if Some(index) == max_index {
+            icon.clone()
+        } else {
+            None
+        };
+        let changelog = changelog_text
+            .as_ref()
+            .map(|text| super::manifest::localize(text, locale, &languages))
+            .map(|text| text.chars().take(20_000).collect::<String>());
+        offers.push(Offer {
+            offer_id: super::id("offer"),
+            source_id: source.id.clone(),
+            version: version.clone(),
+            url: url.clone(),
+            sha256: sha256.clone(),
+            changelog,
+            published_at: directory.published_at,
+            entry: Entry {
+                id: id.into(),
+                version,
+                engines,
+                url,
+                sha256,
+                name,
+                description,
+                changelog: changelog_text.clone(),
+                icon: entry_icon,
+                published_at: directory.published_at,
+            },
+            source: source.clone(),
+            languages,
+            changelog_text,
+            location: Location::File(path),
+        });
+    }
+    Ok(ParseOutcome {
+        offers,
+        incompatible_ids,
+    })
+}
+
+fn zip_icon(bytes: &[u8], icon: &str) -> HostResult<Option<String>> {
+    use base64::Engine;
+    if icon.is_empty() {
+        return Ok(None);
+    }
+    let relative = super::manifest::relative_path(icon)?;
+    let Some(relative) = relative.to_str() else {
+        return Ok(None);
+    };
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
+        .map_err(|_| invalid("插件包不是有效 zip"))?;
+    let Ok(entry) = archive.by_name(relative) else {
+        return Ok(None);
+    };
+    if entry.size() > 4 * 1024 * 1024 {
+        return Ok(None);
+    }
+    let mut icon_bytes = Vec::new();
+    entry
+        .take(4 * 1024 * 1024 + 1)
+        .read_to_end(&mut icon_bytes)
+        .map_err(io)?;
+    let extension = Path::new(relative)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let mime = match extension.as_str() {
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        _ => return Ok(None),
+    };
+    Ok(Some(format!(
+        "data:{mime};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(icon_bytes)
+    )))
+}
+
+fn name_of(path: &Path) -> &str {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
 }
 
 async fn git(root: &Path, args: &[&str]) -> HostResult<()> {
@@ -329,8 +787,13 @@ async fn git(root: &Path, args: &[&str]) -> HostResult<()> {
 }
 
 async fn index_location(source: &PluginMarketSource) -> HostResult<Location> {
+    if source.url == crate::settings::OFFICIAL_SOURCE_URL {
+        return Ok(Location::File(official_market_dir()?.join("index.json")));
+    }
     let base = location(&source.url)?;
     if source.kind == "git" {
+        // 同一仓库不同 path 共用一个克隆，Git 操作必须串行。
+        let _git = GIT.lock().await;
         let root = git_root(source);
         std::fs::create_dir_all(&root).map_err(io)?;
         let cache = super::files::checked(root.parent().unwrap())?;
@@ -353,7 +816,7 @@ async fn index_location(source: &PluginMarketSource) -> HostResult<Location> {
         .await?;
         git(&root, &["reset", "--hard", "FETCH_HEAD"]).await?;
         git(&root, &["clean", "-ffdx"]).await?;
-        Ok(Location::File(root.join("index.json")))
+        Ok(Location::File(git_index(&root, source)?))
     } else if source.kind == "directory" {
         match base {
             Location::File(root) => Ok(Location::File(root.join("index.json"))),
@@ -392,7 +855,7 @@ pub fn ensure_source(app: &AppHandle, source: &PluginMarketSource) -> HostResult
     Ok(())
 }
 
-fn snapshot(state: &State, sources: &[PluginMarketSource]) -> Snapshot {
+fn snapshot(state: &State, sources: &[PluginMarketSource], locale: &str) -> Snapshot {
     let statuses = sources
         .iter()
         .map(|source| {
@@ -405,6 +868,7 @@ fn snapshot(state: &State, sources: &[PluginMarketSource]) -> Snapshot {
                     source_id: source.id.clone(),
                     refreshed_at: None,
                     error: None,
+                    incompatible: 0,
                 })
         })
         .collect();
@@ -428,12 +892,32 @@ fn snapshot(state: &State, sources: &[PluginMarketSource]) -> Snapshot {
                     .cmp_precedence(&semver::Version::parse(&a.version).unwrap())
                     .then_with(|| a.source_id.cmp(&b.source_id))
             });
+            // 快照按当前语言重新投影，目录报价不会冻结刷新时的语言。
+            for offer in &mut offers {
+                offer.changelog = offer
+                    .changelog_text
+                    .as_ref()
+                    .map(|text| super::manifest::localize(text, locale, &offer.languages))
+                    .map(|text| text.chars().take(20_000).collect::<String>())
+                    .filter(|text| !text.trim().is_empty());
+            }
             let highest = &offers[0];
+            let text = |value: &Option<LocalizedText>| {
+                value
+                    .as_ref()
+                    .map(|value| super::manifest::localize(value, locale, &highest.languages))
+                    .filter(|text| !text.trim().is_empty())
+            };
+            let name = text(&highest.entry.name).unwrap_or_else(|| id.clone());
+            let description = text(&highest.entry.description);
+            let published_at = offers.iter().filter_map(|offer| offer.published_at).max();
             Plugin {
-                name: highest.entry.name.clone().unwrap_or_else(|| id.clone()),
-                description: highest.entry.description.clone(),
+                name,
+                description,
                 version: highest.version.clone(),
+                icon: highest.entry.icon.clone(),
                 id,
+                published_at,
                 offers,
             }
         })
@@ -444,13 +928,16 @@ fn snapshot(state: &State, sources: &[PluginMarketSource]) -> Snapshot {
     }
 }
 
-async fn refresh_source(source: &PluginMarketSource) -> HostResult<Vec<Offer>> {
+async fn refresh_source(source: &PluginMarketSource, locale: &str) -> HostResult<ParseOutcome> {
     if !source.enabled {
-        return Ok(Vec::new());
+        return Ok(ParseOutcome {
+            offers: Vec::new(),
+            incompatible_ids: BTreeSet::new(),
+        });
     }
     tokio::time::timeout(Duration::from_secs(60), async {
         let index = index_location(source).await?;
-        parse(&read(&index, INDEX_LIMIT).await?, source, &index)
+        parse(&read(&index, INDEX_LIMIT).await?, source, &index, locale)
     })
     .await
     .map_err(|_| HostError::new("TIMEOUT", "市场来源刷新超时"))?
@@ -463,6 +950,8 @@ pub async fn plugins_market(
     refresh: bool,
 ) -> HostResult<Snapshot> {
     super::host_only(&webview)?;
+    // 市场文案跟随当前语言在刷新与快照时投影；语言切换后重新拉取即可。
+    let locale = super::active_locale(&app);
     let _refresh = REFRESH.lock().await;
     let configured = sources(&app);
     if refresh {
@@ -471,17 +960,18 @@ pub async fn plugins_market(
             .iter()
             .map(|source| {
                 let source = source.clone();
-                tauri::async_runtime::spawn(async move { refresh_source(&source).await })
+                let locale = locale.clone();
+                tauri::async_runtime::spawn(async move { refresh_source(&source, &locale).await })
             })
             .collect();
         for (source, handle) in configured.iter().zip(reads) {
             let result = handle.await.map_err(io).and_then(|result| result);
-            let error = match result {
-                Ok(offers) => {
-                    next.offers.extend(offers);
-                    None
+            let (error, incompatible) = match result {
+                Ok(outcome) => {
+                    next.offers.extend(outcome.offers);
+                    (None, outcome.incompatible_ids)
                 }
-                Err(error) => Some(error),
+                Err(error) => (Some(error), BTreeSet::new()),
             };
             next.statuses.push((
                 source.clone(),
@@ -489,6 +979,7 @@ pub async fn plugins_market(
                     source_id: source.id.clone(),
                     refreshed_at: source.enabled.then(super::now),
                     error,
+                    incompatible: incompatible.len(),
                 },
             ));
         }
@@ -508,6 +999,7 @@ pub async fn plugins_market(
             .lock()
             .unwrap_or_else(|error| error.into_inner()),
         &configured,
+        &locale,
     ))
 }
 
@@ -580,24 +1072,293 @@ mod tests {
             url: "https://example.com/market/index.json".into(),
             enabled: true,
             reference: None,
+            path: None,
         }
     }
     fn entry(version: &str) -> serde_json::Value {
-        serde_json::json!({"id":"org.sol.test","version":version,"url":format!("releases/{version}.zip"),"sha256":"a".repeat(64)})
+        serde_json::json!({"id":"org.sol.test","version":version,"engines":{"sol":"^0.1.0"},"url":format!("releases/{version}.zip"),"sha256":"a".repeat(64)})
+    }
+    fn index_bytes(plugins: Vec<serde_json::Value>) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({ "plugins": plugins })).unwrap()
+    }
+    fn write_plugin_zip(path: &Path, manifest: &serde_json::Value) {
+        use std::io::Write;
+        let file = std::fs::File::create(path).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        writer.start_file("sol.plugin.json", options).unwrap();
+        writer
+            .write_all(serde_json::to_string(manifest).unwrap().as_bytes())
+            .unwrap();
+        writer.finish().unwrap();
+    }
+    #[test]
+    fn index_without_schema_version_is_accepted() {
+        let source = source();
+        let index = location(&source.url).unwrap();
+        let outcome = parse(&index_bytes(vec![entry("1.0.0")]), &source, &index, "zh-CN").unwrap();
+        assert_eq!(outcome.offers.len(), 1);
+        assert_eq!(outcome.incompatible_ids.len(), 0);
+        let legacy = serde_json::to_vec(&serde_json::json!({
+            "schemaVersion": 1,
+            "plugins": [entry("1.0.0")]
+        }))
+        .unwrap();
+        assert!(parse(&legacy, &source, &index, "zh-CN").is_err());
+    }
+    #[test]
+    fn incompatible_offers_are_filtered_and_counted() {
+        let source = source();
+        let index = location(&source.url).unwrap();
+        let mut incompatible = entry("1.0.0");
+        incompatible["engines"] = serde_json::json!({"sol": ">=99.0.0"});
+        let outcome = parse(&index_bytes(vec![incompatible]), &source, &index, "zh-CN").unwrap();
+        assert!(outcome.offers.is_empty());
+        assert_eq!(outcome.incompatible_ids.len(), 1);
+        let state = State {
+            offers: outcome.offers,
+            statuses: Vec::new(),
+        };
+        assert!(
+            snapshot(&state, std::slice::from_ref(&source), "zh-CN")
+                .plugins
+                .is_empty()
+        );
+
+        let outcome = parse(&index_bytes(vec![entry("1.0.0")]), &source, &index, "zh-CN").unwrap();
+        assert_eq!(outcome.offers.len(), 1);
+        assert_eq!(outcome.incompatible_ids.len(), 0);
+    }
+    #[test]
+    fn snapshot_localizes_market_metadata_for_the_requested_locale() {
+        let source = source();
+        let index = location(&source.url).unwrap();
+        let mut item = entry("1.0.0");
+        item["name"] = serde_json::json!({"zh-CN": "市场插件", "en-US": "Market plugin"});
+        item["description"] = serde_json::json!({"zh-CN": "描述", "en-US": "Description"});
+        item["changelog"] = serde_json::json!({"zh-CN": "更新", "en-US": "Updated"});
+        let outcome = parse(&index_bytes(vec![item]), &source, &index, "en-US").unwrap();
+        let state = State {
+            offers: outcome.offers,
+            statuses: Vec::new(),
+        };
+        let view = snapshot(&state, &[source], "en-US");
+        assert_eq!(view.plugins[0].name, "Market plugin");
+        assert_eq!(view.plugins[0].description.as_deref(), Some("Description"));
+        assert_eq!(
+            view.plugins[0].offers[0].changelog.as_deref(),
+            Some("Updated")
+        );
+    }
+    #[test]
+    fn directory_offers_read_engines_from_zip_manifest() {
+        let root =
+            std::env::temp_dir().join(format!("sol-market-engines-{}", uuid::Uuid::new_v4()));
+        let releases = root.join("releases");
+        std::fs::create_dir_all(&releases).unwrap();
+        write_plugin_zip(
+            &releases.join("1.0.0.zip"),
+            &serde_json::json!({
+                "id":"org.sol.test","name":"t:name","version":"1.0.0",
+                "languages":{"zh-CN":{"name":"测试"}},
+                "engines":{"sol":"^0.1.0"},"icon":"assets/icon.svg"
+            }),
+        );
+        write_plugin_zip(
+            &releases.join("1.1.0.zip"),
+            &serde_json::json!({
+                "id":"org.sol.test","name":"测试","version":"1.1.0",
+                "engines":{"sol":">=99.0.0"},"icon":"assets/icon.svg"
+            }),
+        );
+        let index_file = root.join("index.json");
+        std::fs::write(
+            &index_file,
+            serde_json::to_string(&serde_json::json!({
+                "directories":[{"id":"org.sol.test","path":"releases","publishedAt":1700000000000u64}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let outcome = parse(
+            &std::fs::read(&index_file).unwrap(),
+            &source(),
+            &Location::File(index_file),
+            "zh-CN",
+        )
+        .unwrap();
+        assert_eq!(outcome.offers[0].published_at, Some(1_700_000_000_000));
+        let versions: Vec<_> = outcome
+            .offers
+            .iter()
+            .map(|offer| offer.version.as_str())
+            .collect();
+        assert_eq!(versions, ["1.0.0"]);
+        // 1.0.0 可安装，因此该插件 ID 不计入不兼容；1.1.0 只是被过滤的报价。
+        assert_eq!(outcome.incompatible_ids.len(), 0);
+        let state = State {
+            offers: outcome.offers,
+            statuses: Vec::new(),
+        };
+        let view = snapshot(&state, &[source()], "zh-CN");
+        assert_eq!(view.plugins.len(), 1);
+        assert_eq!(view.plugins[0].name, "测试");
+        assert_eq!(view.plugins[0].offers.len(), 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn official_market_bundle_covers_every_index_directory() {
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let workspace = manifest_dir.join("../../..");
+        let index: Value =
+            serde_json::from_slice(&std::fs::read(workspace.join("plugins/index.json")).unwrap())
+                .unwrap();
+        assert!(index.get("schemaVersion").is_none());
+        let directories = index["directories"].as_array().unwrap();
+        assert_eq!(directories.len(), 7);
+        let config: Value =
+            serde_json::from_slice(&std::fs::read(manifest_dir.join("tauri.conf.json")).unwrap())
+                .unwrap();
+        let resources = config["bundle"]["resources"].as_object().unwrap();
+        let build = config["build"]["beforeBuildCommand"].as_str().unwrap();
+        for directory in directories {
+            let path = directory["path"].as_str().unwrap();
+            assert!(path.ends_with("/releases"), "{path}");
+            let name = path.trim_end_matches("/releases");
+            let resource = format!("../../../plugins/{path}/");
+            assert!(
+                resources.contains_key(&resource),
+                "缺少官方市场打包资源 {resource}"
+            );
+            assert!(
+                build.contains(&format!("plugins/{name} run build")),
+                "beforeBuildCommand 缺少 {name} 构建"
+            );
+        }
+    }
+    #[test]
+    fn directory_index_reads_versions_from_release_zips() {
+        use std::io::Write;
+        let root =
+            std::env::temp_dir().join(format!("sol-market-directory-{}", uuid::Uuid::new_v4()));
+        let releases = root.join("releases");
+        std::fs::create_dir_all(&releases).unwrap();
+        for version in ["1.0.0", "1.1.0"] {
+            let file = std::fs::File::create(releases.join(format!("{version}.zip"))).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            let options = zip::write::SimpleFileOptions::default();
+            writer.start_file("sol.plugin.json", options).unwrap();
+            let manifest = serde_json::json!({
+                "id":"org.sol.test","name":"测试","version":version,"engines":{"sol":"^0.1.0"},
+                "icon":"assets/icon.svg","changelog":format!("- 版本 {version} 更新")
+            });
+            writer
+                .write_all(serde_json::to_string(&manifest).unwrap().as_bytes())
+                .unwrap();
+            writer.start_file("assets/icon.svg", options).unwrap();
+            writer
+                .write_all(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>")
+                .unwrap();
+            writer.finish().unwrap();
+        }
+        let index_file = root.join("index.json");
+        std::fs::write(
+            &index_file,
+            serde_json::to_string(&serde_json::json!({
+                "directories":[{"id":"org.sol.test","path":"releases"}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let outcome = parse(
+            &std::fs::read(&index_file).unwrap(),
+            &source(),
+            &Location::File(index_file),
+            "zh-CN",
+        )
+        .unwrap();
+        let offers = outcome.offers;
+        assert_eq!(outcome.incompatible_ids.len(), 0);
+        let versions: Vec<_> = offers.iter().map(|offer| offer.version.as_str()).collect();
+        assert_eq!(versions, ["1.0.0", "1.1.0"]);
+        assert_eq!(offers[0].url, "releases/1.0.0.zip");
+        assert_eq!(offers[0].sha256.len(), 64);
+        assert_eq!(offers[0].changelog.as_deref(), Some("- 版本 1.0.0 更新"));
+        assert_eq!(offers[1].changelog.as_deref(), Some("- 版本 1.1.0 更新"));
+        assert!(offers[0].entry.icon.is_none());
+        assert!(
+            offers[1]
+                .entry
+                .icon
+                .as_deref()
+                .is_some_and(|icon| icon.starts_with("data:image/svg+xml;base64,"))
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn git_sources_select_the_index_under_the_configured_path() {
+        let root = Path::new("cache/repo");
+        let mut git = source();
+        git.kind = "git".into();
+        assert_eq!(git_index(root, &git).unwrap(), root.join("index.json"));
+        git.path = Some("plugins/a".into());
+        assert_eq!(
+            git_index(root, &git).unwrap(),
+            root.join("plugins/a/index.json")
+        );
+        git.path = Some("../escape".into());
+        assert!(git_index(root, &git).is_err());
+    }
+    #[test]
+    fn official_seed_adds_once_and_reports_the_source_limit() {
+        let mut sources = Vec::new();
+        assert!(official_seed(&mut sources).is_none());
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].id, crate::settings::OFFICIAL_SOURCE_ID);
+        assert_eq!(sources[0].url, crate::settings::OFFICIAL_SOURCE_URL);
+        assert!(official_seed(&mut sources).is_none());
+        assert_eq!(sources.len(), 1);
+        let mut full: Vec<_> = (0..16)
+            .map(|index| PluginMarketSource {
+                id: format!("source-{index}"),
+                name: format!("来源 {index}"),
+                kind: "index".into(),
+                url: format!("https://example.com/{index}/index.json"),
+                reference: None,
+                path: None,
+                enabled: true,
+            })
+            .collect();
+        let diagnostic = official_seed(&mut full).unwrap();
+        assert_eq!(full.len(), 16);
+        assert_eq!(diagnostic.code, "official_market_source_skipped");
+    }
+    #[test]
+    fn index_published_at_surfaces_on_the_snapshot_entry() {
+        let source = source();
+        let index = location(&source.url).unwrap();
+        let mut item = entry("1.0.0");
+        item["publishedAt"] = serde_json::json!(1_700_000_000_000u64);
+        let offers = parse(&index_bytes(vec![item]), &source, &index, "zh-CN")
+            .unwrap()
+            .offers;
+        assert_eq!(offers[0].published_at, Some(1_700_000_000_000));
+        let view = snapshot(
+            &State {
+                offers,
+                statuses: Vec::new(),
+            },
+            &[source],
+            "zh-CN",
+        );
+        assert_eq!(view.plugins[0].published_at, Some(1_700_000_000_000));
     }
     #[test]
     fn index_resolves_relative_packages_and_rejects_wrong_identity_digest_and_duplicate_version() {
         let source = source();
         let index = location(&source.url).unwrap();
-        let parse_entries = |plugins| {
-            parse(
-                &serde_json::to_vec(&serde_json::json!({"schemaVersion":1,"plugins":plugins}))
-                    .unwrap(),
-                &source,
-                &index,
-            )
-        };
-        let offers = parse_entries(vec![entry("1.0.0")]).unwrap();
+        let parse_entries = |plugins| parse(&index_bytes(plugins), &source, &index, "zh-CN");
+        let offers = parse_entries(vec![entry("1.0.0")]).unwrap().offers;
         assert!(
             matches!(&offers[0].location, Location::Remote(url) if url.as_str() == "https://example.com/market/releases/1.0.0.zip")
         );
@@ -620,25 +1381,26 @@ mod tests {
         second.id = "other".into();
         let build = |source: &PluginMarketSource, version| {
             parse(
-                &serde_json::to_vec(
-                    &serde_json::json!({"schemaVersion":1,"plugins":[entry(version)]}),
-                )
-                .unwrap(),
+                &index_bytes(vec![entry(version)]),
                 source,
                 &location(&source.url).unwrap(),
+                "zh-CN",
             )
             .unwrap()
+            .offers
         };
         let state = State {
             offers: [build(&first, "1.9.0"), build(&second, "1.10.0")].concat(),
             statuses: Vec::new(),
         };
-        let view = snapshot(&state, &[first.clone(), second.clone()]);
+        let view = snapshot(&state, &[first.clone(), second.clone()], "zh-CN");
         assert_eq!(view.plugins[0].version, "1.10.0");
         assert_eq!(view.plugins[0].offers.len(), 2);
         second.url = "https://example.com/changed.json".into();
         assert_eq!(
-            snapshot(&state, &[first, second]).plugins[0].offers.len(),
+            snapshot(&state, &[first, second], "zh-CN").plugins[0]
+                .offers
+                .len(),
             1
         );
     }
@@ -649,7 +1411,9 @@ mod tests {
             source.enabled = false;
             source.kind = kind.into();
             source.url = "invalid://must-not-be-read".into();
-            assert!(refresh_source(&source).await.unwrap().is_empty());
+            let outcome = refresh_source(&source, "zh-CN").await.unwrap();
+            assert!(outcome.offers.is_empty());
+            assert_eq!(outcome.incompatible_ids.len(), 0);
         }
     }
     #[test]
@@ -660,15 +1424,10 @@ mod tests {
         let check = |source: &PluginMarketSource, url: &str| {
             let mut item = entry("1.0.0");
             item["url"] = serde_json::json!(url);
-            parse(
-                &serde_json::to_vec(&serde_json::json!({"schemaVersion":1,"plugins":[item]}))
-                    .unwrap(),
-                source,
-                &index,
-            )
+            parse(&index_bytes(vec![item]), source, &index, "zh-CN")
         };
         assert!(
-            matches!(&check(&source, "releases/1.0.0.zip").unwrap()[0].location, Location::File(path) if path == &root.join("releases/1.0.0.zip"))
+            matches!(&check(&source, "releases/1.0.0.zip").unwrap().offers[0].location, Location::File(path) if path == &root.join("releases/1.0.0.zip"))
         );
         assert!(check(&source, "../outside.zip").is_err());
         source.kind = "git".into();
@@ -680,5 +1439,163 @@ mod tests {
             .is_err()
         );
         assert!(check(&source, "https://example.com/package.zip").is_ok());
+    }
+    #[test]
+    fn incompatible_counts_distinct_plugin_ids() {
+        let source = source();
+        let index = location(&source.url).unwrap();
+        let incompatible = |version: &str| {
+            let mut item = entry(version);
+            item["engines"] = serde_json::json!({"sol": ">=99.0.0"});
+            item
+        };
+        let outcome = parse(
+            &index_bytes(vec![incompatible("1.0.0"), incompatible("1.1.0")]),
+            &source,
+            &index,
+            "zh-CN",
+        )
+        .unwrap();
+        assert!(outcome.offers.is_empty());
+        assert_eq!(outcome.incompatible_ids.len(), 1);
+    }
+    #[test]
+    fn incompatible_counts_only_ids_without_compatible_offers() {
+        let source = source();
+        let index = location(&source.url).unwrap();
+        let incompatible = || {
+            let mut item = entry("1.1.0");
+            item["engines"] = serde_json::json!({"sol": ">=99.0.0"});
+            item
+        };
+        let outcome = parse(
+            &index_bytes(vec![entry("1.0.0"), incompatible()]),
+            &source,
+            &index,
+            "zh-CN",
+        )
+        .unwrap();
+        let versions: Vec<_> = outcome
+            .offers
+            .iter()
+            .map(|offer| offer.version.as_str())
+            .collect();
+        assert_eq!(versions, ["1.0.0"]);
+        assert!(outcome.incompatible_ids.is_empty());
+
+        let outcome = parse(&index_bytes(vec![incompatible()]), &source, &index, "zh-CN").unwrap();
+        assert!(outcome.offers.is_empty());
+        assert_eq!(
+            outcome.incompatible_ids,
+            BTreeSet::from(["org.sol.test".to_string()])
+        );
+    }
+    #[test]
+    fn directory_without_compatible_versions_is_counted_incompatible() {
+        let root =
+            std::env::temp_dir().join(format!("sol-market-all-incompat-{}", uuid::Uuid::new_v4()));
+        let releases = root.join("releases");
+        std::fs::create_dir_all(&releases).unwrap();
+        for version in ["1.0.0", "1.1.0"] {
+            write_plugin_zip(
+                &releases.join(format!("{version}.zip")),
+                &serde_json::json!({
+                    "id":"org.sol.test","name":"测试","version":version,
+                    "engines":{"sol":">=99.0.0"}
+                }),
+            );
+        }
+        let index_file = root.join("index.json");
+        std::fs::write(
+            &index_file,
+            serde_json::to_string(&serde_json::json!({
+                "directories":[{"id":"org.sol.test","path":"releases"}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let outcome = parse(
+            &std::fs::read(&index_file).unwrap(),
+            &source(),
+            &Location::File(index_file),
+            "zh-CN",
+        )
+        .unwrap();
+        assert!(outcome.offers.is_empty());
+        assert_eq!(
+            outcome.incompatible_ids,
+            BTreeSet::from(["org.sol.test".to_string()])
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn snapshot_exposes_incompatible_status_count() {
+        let source = source();
+        let state = State {
+            offers: Vec::new(),
+            statuses: vec![(
+                source.clone(),
+                SourceStatus {
+                    source_id: source.id.clone(),
+                    refreshed_at: Some(1),
+                    error: None,
+                    incompatible: 2,
+                },
+            )],
+        };
+        let view = snapshot(&state, &[source], "zh-CN");
+        assert_eq!(view.sources.len(), 1);
+        assert_eq!(view.sources[0].incompatible, 2);
+    }
+    #[test]
+    fn directory_metadata_relocalizes_on_snapshot_without_refresh() {
+        let root = std::env::temp_dir().join(format!("sol-market-locale-{}", uuid::Uuid::new_v4()));
+        let releases = root.join("releases");
+        std::fs::create_dir_all(&releases).unwrap();
+        write_plugin_zip(
+            &releases.join("1.0.0.zip"),
+            &serde_json::json!({
+                "id":"org.sol.test","name":"t:name","version":"1.0.0",
+                "description":{"zh-CN":"描述","en-US":"Description"},
+                "changelog":"t:log",
+                "languages":{
+                    "zh-CN":{"name":"测试","log":"更新"},
+                    "en-US":{"name":"Test","log":"Updated"}
+                },
+                "engines":{"sol":"^0.1.0"},"icon":"assets/icon.svg"
+            }),
+        );
+        let index_file = root.join("index.json");
+        std::fs::write(
+            &index_file,
+            serde_json::to_string(&serde_json::json!({
+                "directories":[{"id":"org.sol.test","path":"releases"}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let outcome = parse(
+            &std::fs::read(&index_file).unwrap(),
+            &source(),
+            &Location::File(index_file),
+            "zh-CN",
+        )
+        .unwrap();
+        let state = State {
+            offers: outcome.offers,
+            statuses: Vec::new(),
+        };
+        let zh = snapshot(&state, &[source()], "zh-CN");
+        assert_eq!(zh.plugins[0].name, "测试");
+        assert_eq!(zh.plugins[0].description.as_deref(), Some("描述"));
+        assert_eq!(zh.plugins[0].offers[0].changelog.as_deref(), Some("更新"));
+        let en = snapshot(&state, &[source()], "en-US");
+        assert_eq!(en.plugins[0].name, "Test");
+        assert_eq!(en.plugins[0].description.as_deref(), Some("Description"));
+        assert_eq!(
+            en.plugins[0].offers[0].changelog.as_deref(),
+            Some("Updated")
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

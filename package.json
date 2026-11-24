@@ -4,10 +4,12 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "ready": "vp -C packages/core pack && vp check && vp run --filter './apps/*' --filter './packages/*' --filter './plugins/*' --filter './tests' typecheck && vp run -r test && vp run -r build && vp run rust:check",
+    "ready": "vp -C packages/core pack && vp check && vp run --filter './apps/*' --filter './packages/*' --filter './plugins/*' --filter './tests' typecheck && vp run -r test && vp run -r build && vp run market:package && vp run rust:check",
     "dev": "vp run dev:desktop",
-    "build:desktop": "vp -C apps/desktop exec tauri build",
-    "build:portable": "vp -C apps/desktop exec tauri build --no-bundle",
+    "market:package": "node scripts/package-official-market.mjs",
+    "plugin:package": "node scripts/package-plugin.mjs",
+    "build:desktop": "vp run market:package && vp -C apps/desktop exec tauri build",
+    "build:portable": "vp run market:package && vp -C apps/desktop exec tauri build --no-bundle",
     "tauri": "vp -C apps/desktop exec tauri",
     "test": "vp run -r test",
     "typecheck": "vp -C packages/core pack && vp run --filter './apps/*' --filter './packages/*' --filter './plugins/*' --filter './tests' typecheck",
@@ -15,6 +17,7 @@
     "prepare": "vp config"
   },
   "devDependencies": {
+    "fflate": "^0.8.3",
     "vite-plus": "catalog:"
   },
   "devEngines": {

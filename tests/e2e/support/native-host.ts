@@ -10,6 +10,8 @@ import {
   DEFAULT_SETTINGS,
   type AppInfo,
   type HostSettingsSnapshot,
+  type PluginMarketSnapshot,
+  type PluginSummary,
   type SolSettings,
 } from "@sol/core";
 
@@ -96,6 +98,28 @@ export async function invoke<T>(
 
 export async function nativeSettings(page: Page): Promise<HostSettingsSnapshot> {
   return invoke(page, "settings_get");
+}
+
+const OFFICIAL_PLUGINS = ["com.sol.developer-tools", "com.sol.sdk-demo"];
+
+async function ensureOfficialPlugins(page: Page): Promise<void> {
+  const installed = await invoke<PluginSummary[]>(page, "plugins_list");
+  const missing = OFFICIAL_PLUGINS.filter((id) => !installed.some((plugin) => plugin.id === id));
+  if (!missing.length) return;
+  const market = await invoke<PluginMarketSnapshot>(page, "plugins_market", { refresh: true });
+  for (const id of missing) {
+    const offer = market.plugins.find((plugin) => plugin.id === id)?.offers[0];
+    if (!offer) throw new Error(`官方市场缺少 ${id}，请先运行 vp run market:package`);
+    const draft = await invoke<{ token: string; permissions: string[] }>(
+      page,
+      "plugins_market_prepare",
+      { offerId: offer.offerId },
+    );
+    await invoke(page, "plugins_install", {
+      token: draft.token,
+      permissions: draft.permissions,
+    });
+  }
 }
 
 async function freePort(): Promise<number> {
@@ -283,6 +307,7 @@ export const test = base.extend<
         resolve(root),
       );
       await expect(page.getByRole("combobox", { name: "搜索应用", exact: true })).toBeVisible();
+      await ensureOfficialPlugins(page);
       return page;
     }
 
@@ -336,7 +361,8 @@ $shortcut.Save()
       };
       await writeFile(
         join(root, "settings.json"),
-        JSON.stringify({ schemaVersion: 4, revision: 1, values: settings }),
+        // 宿主设置文档保留 schemaVersion（插件契约硬切不影响宿主数据迁移链）。
+        JSON.stringify({ schemaVersion: 1, revision: 1, values: settings }),
       );
       if (preserveClipboard) {
         const guard = join(root, "clipboard-guard.ps1");

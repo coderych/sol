@@ -32,9 +32,13 @@ fn reload(app: &AppHandle, plugin_id: &str) -> bool {
     let Ok(_mutation) = state.plugins.mutation.try_lock() else {
         return false;
     };
-    let Ok(_) = super::installed(app, plugin_id) else {
+    let Ok(plugin) = super::installed(app, plugin_id) else {
         return true;
     };
+    if !plugin.compatible {
+        // 不兼容插件不读取、不投影配置。
+        return true;
+    }
     let result = (|| -> HostResult<()> {
         let root = crate::paths::root();
         super::activation::ensure_ready(&root, plugin_id)?;
@@ -55,7 +59,11 @@ fn reload(app: &AppHandle, plugin_id: &str) -> bool {
         if candidate == plugin.document {
             return Ok(());
         }
-        let commands = super::project(&plugin.package, &candidate.values)?;
+        let commands = super::project(
+            &plugin.package,
+            &candidate.values,
+            &super::active_locale(app),
+        )?;
         let mut next = candidate.clone();
         next.revision = candidate
             .revision

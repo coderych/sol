@@ -8,6 +8,7 @@
     "core:window:allow-minimize",
     "core:window:allow-toggle-maximize",
     "core:window:allow-start-dragging",
+    "core:window:allow-start-resize-dragging",
     "core:window:allow-is-maximized",
     "core:window:allow-is-always-on-top",
     "core:window:allow-set-always-on-top",
@@ -16,6 +17,7 @@
     "allow-settings-get",
     "allow-settings-save",
     "allow-plugin-session",
+    "allow-plugin-shell-ready",
     "allow-plugin-control",
     "allow-plugin-bounds"
   ]

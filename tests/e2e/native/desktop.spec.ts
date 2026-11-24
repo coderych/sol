@@ -166,7 +166,7 @@ test("快捷中心录制的真实组合键唤起窗口并带入查询", async ({
   await expect
     .poll(async () => (await nativeSettings(page)).value.quickActions[0]?.query)
     .toBe("Sol E2E Probe");
-  await page.getByRole("button", { name: "退出设置", exact: true }).click();
+  await page.getByRole("button", { name: "返回上一页", exact: true }).click();
   await invoke(page, "window_hide");
   powershell("$shell = New-Object -ComObject WScript.Shell; $shell.SendKeys('^%+{F10}')");
   await expect
@@ -185,6 +185,9 @@ test("设置分离为真实窗口，编辑同步到主窗口并可收回", async
   await page.getByRole("button", { name: "分离窗口", exact: true }).click();
   const detached = await newPage;
   await expect(detached.getByRole("navigation", { name: "设置", exact: true })).toBeVisible();
+  await expect
+    .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
+    .toBe(false);
   await settingRow(detached, "搜索提示文字").getByRole("textbox").fill("独立窗口同步");
   await expect
     .poll(async () => (await nativeSettings(page)).value.placeholder)
@@ -192,6 +195,9 @@ test("设置分离为真实窗口，编辑同步到主窗口并可收回", async
   await expect(searchInput(page)).toHaveAttribute("placeholder", "独立窗口同步");
   await detached.getByRole("button", { name: "取消分离", exact: true }).click();
   await expect(page.getByRole("navigation", { name: "设置", exact: true })).toBeVisible();
+  await expect
+    .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
+    .toBe(true);
   await expect(settingRow(page, "搜索提示文字").getByRole("textbox")).toHaveValue("独立窗口同步");
 });
 
@@ -413,5 +419,5 @@ async function selectNativeListMode(page: import("@playwright/test").Page): Prom
   await openSettings(page);
   await selectSetting(page, "默认展示模式", "列表");
   await expect.poll(async () => (await nativeSettings(page)).value.displayMode).toBe("list");
-  await page.getByRole("button", { name: "退出设置", exact: true }).click();
+  await page.getByRole("button", { name: "返回上一页", exact: true }).click();
 }

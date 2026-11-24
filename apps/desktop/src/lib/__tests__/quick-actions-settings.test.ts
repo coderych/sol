@@ -81,6 +81,32 @@ describe("quick action changes", () => {
     expect(draft.quickActions[0]!.commandId).toBe(id);
     expect(commit).toHaveBeenCalledOnce();
   });
+  it("插件指令目标显示插件提供的图标", async () => {
+    const id = "com.example.search:google";
+    mocks.plugins.mockResolvedValue([
+      {
+        id,
+        pluginId: "com.example.search",
+        name: "使用 Google 搜索",
+        iconUrl: "/plugin-icons/google.svg",
+        matches: [],
+      },
+    ]);
+    const draft = reactive(structuredClone(DEFAULT_SETTINGS));
+    root = document.createElement("div");
+    document.body.append(root);
+    app = createApp(QuickActionsSettings, { active: true, draft });
+    app.mount(root);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    root.querySelector("input")!.focus();
+    await nextTick();
+    const option = [...root.querySelectorAll<HTMLButtonElement>('[role="option"]')].find((button) =>
+      button.textContent?.includes("使用 Google 搜索"),
+    )!;
+    expect(option).toBeDefined();
+    expect(option.querySelector("img")?.getAttribute("src")).toBe("/plugin-icons/google.svg");
+  });
+
   it("debounces target queries and cancels the pending query when cleared", async () => {
     vi.useFakeTimers();
     const draft = reactive(structuredClone(DEFAULT_SETTINGS));

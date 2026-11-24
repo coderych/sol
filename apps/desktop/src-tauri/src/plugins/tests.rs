@@ -26,7 +26,11 @@ impl Fixture {
         .unwrap();
     }
     pub(super) fn load(&self) -> HostResult<manifest::Package> {
-        manifest::load(&self.0, "0.1.0")
+        manifest::load(&self.0)
+    }
+    pub(super) fn load_compatible(&self) -> manifest::Package {
+        self.manifest(&mixed());
+        self.load().unwrap()
     }
 }
 impl Drop for Fixture {
@@ -35,7 +39,232 @@ impl Drop for Fixture {
     }
 }
 pub(super) fn mixed() -> Value {
-    json!({"schemaVersion":1,"apiVersion":1,"id":"com.example.toolbox","name":"测试工具箱","version":"0.1.0","icon":"assets/icon.png","settingsSchema":{"type":"object","properties":{"prefix":{"type":"string"}},"required":["prefix"],"additionalProperties":false},"settingsVersion":1,"settingsDefaults":{"prefix":""},"commands":[{"code":"copy","name":"复制","type":"script","runtime":"dist/actions.js","handler":"copy","matches":[{"type":"text","minLength":1}]},{"code":"view","name":"查看","type":"ui","entry":"dist/view.html","detachable":true}],"permissions":["clipboard:write"]})
+    json!({
+        "engines": {"sol": "^0.1.0"},
+        "id": "com.example.toolbox",
+        "name": "t:name",
+        "version": "0.1.0",
+        "icon": "assets/icon.png",
+        "languages": {
+            "zh-CN": {"name": "测试工具箱", "command.copy": "复制", "command.view": "查看"},
+            "en-US": {"name": "Test Toolbox", "command.copy": "Copy", "command.view": "View"}
+        },
+        "settingsSchema": {"fields": [{"key": "prefix", "type": "input", "label": "前缀", "required": true}]},
+        "commands": [
+            {"code": "copy", "name": "t:command.copy", "type": "script", "runtime": "dist/actions.js", "handler": "copy", "matches": [{"type": "text", "minLength": 1}]},
+            {"code": "view", "name": "t:command.view", "type": "ui", "entry": "dist/view.html", "detachable": true}
+        ],
+        "permissions": ["clipboard:write"]
+    })
+}
+
+#[test]
+fn manifest_accepts_new_contract_and_resolves_localized_text() {
+    let fixture = Fixture::new();
+    fixture.manifest(&mixed());
+    let package = fixture.load().unwrap();
+    assert_eq!(package.manifest.engines.sol, "^0.1.0");
+    assert_eq!(
+        manifest::localize(&package.manifest.name, "en-US", &package.manifest.languages),
+        "Test Toolbox"
+    );
+    assert_eq!(
+        manifest::localize(
+            &package.manifest.commands[0].name,
+            "en-US",
+            &package.manifest.languages
+        ),
+        "Copy"
+    );
+}
+
+#[test]
+fn manifest_rejects_removed_version_fields_with_readable_error() {
+    let fixture = Fixture::new();
+    let mut value = mixed();
+    value["schemaVersion"] = json!(1);
+    fixture.manifest(&value);
+    let error = fixture.load().unwrap_err();
+    assert!(error.message.contains("schemaVersion"));
+}
+
+#[test]
+fn manifest_requires_engines() {
+    let fixture = Fixture::new();
+    let mut value = mixed();
+    value.as_object_mut().unwrap().remove("engines");
+    fixture.manifest(&value);
+    assert!(fixture.load().is_err());
+}
+
+#[test]
+fn manifest_rejects_invalid_engines_syntax() {
+    let fixture = Fixture::new();
+    let mut value = mixed();
+    value["engines"]["sol"] = json!("not a version range");
+    fixture.manifest(&value);
+    let error = fixture.load().unwrap_err();
+    assert!(error.message.contains("engines.sol"));
+}
+
+#[test]
+fn localize_falls_back_from_locale_to_base_then_zh_cn() {
+    let languages = manifest::Languages::from([
+        (
+            "zh-CN".to_string(),
+            std::collections::BTreeMap::from([("name".to_string(), "默认".to_string())]),
+        ),
+        (
+            "en".to_string(),
+            std::collections::BTreeMap::from([("name".to_string(), "English".to_string())]),
+        ),
+    ]);
+    let name = manifest::LocalizedText::Plain("t:name".into());
+    assert_eq!(manifest::localize(&name, "en-GB", &languages), "English");
+    assert_eq!(manifest::localize(&name, "fr-FR", &languages), "默认");
+    let table = manifest::LocalizedText::Table(std::collections::BTreeMap::from([
+        ("zh-CN".to_string(), "表".to_string()),
+        ("en-US".to_string(), "Table".to_string()),
+    ]));
+    assert_eq!(manifest::localize(&table, "en-GB", &languages), "表");
+    assert_eq!(manifest::localize(&table, "ja-JP", &languages), "表");
+}
+
+#[test]
+fn localized_metadata_falls_back_from_en_us_to_zh_cn() {
+    let languages = manifest::Languages::from([(
+        "zh-CN".to_string(),
+        std::collections::BTreeMap::from([("name".to_string(), "仅中文".to_string())]),
+    )]);
+    let name = manifest::LocalizedText::Plain("t:name".into());
+    assert_eq!(manifest::localize(&name, "en-US", &languages), "仅中文");
+    let table = manifest::LocalizedText::Table(std::collections::BTreeMap::from([(
+        "zh-CN".to_string(),
+        "仅中文对象".to_string(),
+    )]));
+    assert_eq!(
+        manifest::localize(&table, "en-US", &languages),
+        "仅中文对象"
+    );
+}
+
+#[test]
+fn project_localizes_command_names_for_active_locale() {
+    let fixture = Fixture::new();
+    let package = fixture.load_compatible();
+    let defaults = package.manifest.settings_defaults.clone();
+    let zh = project(&package, &defaults, "zh-CN").unwrap();
+    let en = project(&package, &defaults, "en-US").unwrap();
+    assert_eq!(zh[0].name, "复制");
+    assert_eq!(en[0].name, "Copy");
+}
+
+#[test]
+fn settings_form_merges_top_level_languages() {
+    let fixture = Fixture::new();
+    let package = fixture.load_compatible();
+    let form = plugin_settings_form(&package.manifest);
+    assert_eq!(form["languages"], json!(package.manifest.languages));
+    assert_eq!(form["fields"], package.manifest.settings_form["fields"]);
+}
+
+#[test]
+fn session_context_carries_active_locale() {
+    let command = CommandInfo {
+        id: "com.example.toolbox:copy".into(),
+        plugin_id: "com.example.toolbox".into(),
+        name: "Copy".into(),
+        kind: "script".into(),
+        matches: None,
+        icon_url: String::new(),
+        role: None,
+        variant_id: None,
+        command: serde_json::from_value(json!({"code":"copy","type":"script"})).unwrap(),
+    };
+    let request: sessions::RunRequest =
+        serde_json::from_value(json!({"commandId":"com.example.toolbox:copy"})).unwrap();
+    let context = sessions::context(
+        "session",
+        "invocation",
+        &command,
+        &request,
+        "launcher",
+        "en-US",
+    );
+    assert_eq!(context["locale"], json!("en-US"));
+}
+
+#[test]
+fn manifest_rejects_unresolved_t_reference() {
+    let fixture = Fixture::new();
+    let mut value = mixed();
+    value["name"] = json!("t:missing.name");
+    fixture.manifest(&value);
+    let error = fixture.load().unwrap_err();
+    assert!(error.message.contains("name"));
+}
+
+#[test]
+fn check_engines_accepts_current_and_rejects_too_low_or_high() {
+    let fixture = Fixture::new();
+    let mut value = mixed();
+    fixture.manifest(&value);
+    assert!(manifest::check_engines(&fixture.load().unwrap().manifest).is_ok());
+
+    value["engines"] = json!({"sol": ">=99.0.0"});
+    fixture.manifest(&value);
+    let error = manifest::check_engines(&fixture.load().unwrap().manifest).unwrap_err();
+    assert_eq!(error.code, "INCOMPATIBLE_SDK");
+
+    value["engines"] = json!({"sol": "<0.0.1"});
+    fixture.manifest(&value);
+    assert_eq!(
+        manifest::check_engines(&fixture.load().unwrap().manifest)
+            .unwrap_err()
+            .code,
+        "INCOMPATIBLE_SDK"
+    );
+}
+
+#[test]
+fn settings_schema_rejects_languages() {
+    let fixture = Fixture::new();
+    let mut value = mixed();
+    value["settingsSchema"]["languages"] = json!({"zh-CN": {"a": "b"}});
+    fixture.manifest(&value);
+    assert!(fixture.load().is_err());
+}
+
+#[test]
+fn window_options_require_presentation_consistent_header_and_chrome() {
+    let fixture = Fixture::new();
+    let mut value = mixed();
+    value["commands"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("detachable");
+    value["commands"][1]["presentation"] = json!("detached");
+    value["commands"][1]["window"] = json!({
+        "header":"none",
+        "chrome":"none",
+        "width":640,
+        "height":480
+    });
+    fixture.manifest(&value);
+    assert!(fixture.load().is_ok());
+
+    value["commands"][1]["window"] = json!({"header":"host","chrome":"none"});
+    fixture.manifest(&value);
+    assert!(fixture.load().is_err());
+
+    value["commands"][1]["window"] = json!({"width":320,"minWidth":480});
+    fixture.manifest(&value);
+    assert!(fixture.load().is_err());
+
+    value["commands"][1]["presentation"] = json!("embedded");
+    value["commands"][1]["window"] = json!({"header":"none"});
+    fixture.manifest(&value);
+    assert!(fixture.load().is_err());
 }
 
 #[test]
@@ -48,7 +277,7 @@ fn mixed_package_routes_by_command_and_never_evaluates_business_during_validatio
     )
     .unwrap();
     let package = fixture.load().unwrap();
-    let commands = project(&package, &package.manifest.settings_defaults).unwrap();
+    let commands = project(&package, &package.manifest.settings_defaults, "zh-CN").unwrap();
     assert_eq!(
         commands
             .iter()
@@ -71,7 +300,7 @@ fn sdk_demo_manifest_passes_schema_and_session_kind_validation() {
         include_str!("../../../../../plugins/sdk-demo/assets/icon.svg"),
     )
     .unwrap();
-    for entry in ["index.html", "settings.html"] {
+    for entry in ["index.html", "settings.html", "windows.html"] {
         std::fs::write(
             fixture.0.join("dist").join(entry),
             "<!doctype html><title>SDK Demo</title>",
@@ -80,9 +309,91 @@ fn sdk_demo_manifest_passes_schema_and_session_kind_validation() {
     }
     fixture.manifest(&value);
     let package = fixture.load().unwrap();
-    assert_eq!(package.manifest.commands.len(), 4);
-    assert!(super::developer::is_official_id(&package.manifest.id));
-    assert!(!super::developer::is_official_id("com.example.sdk-demo"));
+    assert_eq!(package.manifest.commands.len(), 7);
+}
+
+#[test]
+fn official_manifests_use_new_contract_and_resolve_all_translations() {
+    fn assert_translation(
+        package: &manifest::Package,
+        value: &manifest::LocalizedText,
+        field: &str,
+    ) {
+        let manifest::LocalizedText::Plain(text) = value else {
+            return;
+        };
+        let Some(key) = text.strip_prefix("t:") else {
+            return;
+        };
+        for locale in ["zh-CN", "en-US"] {
+            let present = package
+                .manifest
+                .languages
+                .get(locale)
+                .and_then(|table| table.get(key))
+                .is_some_and(|text| !text.trim().is_empty());
+            assert!(
+                present,
+                "{}: {field} 缺少 {locale} 翻译 {key}",
+                package.manifest.id
+            );
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../plugins");
+    for entry in std::fs::read_dir(root).unwrap() {
+        let path = entry.unwrap().path().join("sol.plugin.json");
+        if !path.exists() {
+            continue;
+        }
+        let package = manifest::load(path.parent().unwrap()).unwrap();
+        assert_eq!(package.manifest.version, "0.1.0");
+        assert_eq!(package.manifest.engines.sol, "^0.1.0");
+        assert_translation(&package, &package.manifest.name, "name");
+        if let Some(description) = &package.manifest.description {
+            assert_translation(&package, description, "description");
+        }
+        if let Some(changelog) = &package.manifest.changelog {
+            assert_translation(&package, changelog, "changelog");
+        }
+        assert!(
+            !manifest::localize(&package.manifest.name, "zh-CN", &package.manifest.languages)
+                .is_empty()
+        );
+        assert!(
+            !manifest::localize(&package.manifest.name, "en-US", &package.manifest.languages)
+                .is_empty()
+        );
+        for command in package
+            .manifest
+            .commands
+            .iter()
+            .chain(package.manifest.command_templates.iter())
+        {
+            assert_translation(
+                &package,
+                &command.name,
+                &format!("commands.{}.name", command.code),
+            );
+            if let Some(window) = &command.window
+                && let Some(title) = &window.title
+            {
+                assert_translation(
+                    &package,
+                    title,
+                    &format!("commands.{}.window.title", command.code),
+                );
+            }
+            for locale in ["zh-CN", "en-US"] {
+                assert!(
+                    !manifest::localize(&command.name, locale, &package.manifest.languages)
+                        .starts_with("t:"),
+                    "{}: {} 缺少 {locale} 指令名",
+                    package.manifest.id,
+                    command.code
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -267,27 +578,28 @@ fn config_revision_conflicts_invalid_values_and_incompatible_updates_keep_old_da
         json!({"prefix":"saved"})
     );
     let mut incompatible = package.manifest.clone();
-    incompatible.settings_version = 2;
     incompatible.settings_schema["properties"]["prefix"]["type"] = json!("number");
     incompatible.settings_defaults["prefix"] = json!(0);
-    assert_eq!(
-        config::load(&fixture.0, &incompatible).unwrap_err().code,
-        "INVALID_ARGUMENT"
-    );
+    let reset = config::load(&fixture.0, &incompatible).unwrap();
+    assert_eq!(reset.revision, 0);
+    assert_eq!(reset.values, json!({"prefix":0}));
+    assert!(reset.secret_refs.is_empty());
+    let stored: Value =
+        serde_json::from_slice(&std::fs::read(config::path(&fixture.0, &incompatible.id)).unwrap())
+            .unwrap();
+    assert_eq!(stored["values"], json!({"prefix":0}));
 }
 
 #[test]
 fn configuration_upgrade_merges_only_missing_object_defaults_and_retains_user_values() {
     let fixture = Fixture::new();
-    let mut value = mixed();
-    value["settingsSchema"] = json!({"type":"object","properties":{"prefix":{"type":"string"},"service":{"type":"object"},"enabled":{"type":"boolean"},"count":{"type":"number"},"empty":{"type":"string"},"nullable":{"type":["null","string"]},"entries":{"type":"array"}},"additionalProperties":false});
-    value["settingsDefaults"] = json!({"prefix":"", "service":{}, "enabled":true, "count":5, "empty":"default", "nullable":"default", "entries":["default"]});
-    fixture.manifest(&value);
-    let old = fixture.load().unwrap().manifest;
+    fixture.manifest(&mixed());
+    let mut old = fixture.load().unwrap().manifest;
+    old.settings_schema = json!({"type":"object","properties":{"prefix":{"type":"string"},"service":{"type":"object"},"enabled":{"type":"boolean"},"count":{"type":"number"},"empty":{"type":"string"},"nullable":{"type":["null","string"]},"entries":{"type":"array"}},"additionalProperties":false});
+    old.settings_defaults = json!({"prefix":"", "service":{}, "enabled":true, "count":5, "empty":"default", "nullable":"default", "entries":["default"]});
     let initial = config::load(&fixture.0, &old).unwrap();
     let saved = config::save(&fixture.0, &old, &initial, &json!({"prefix":"saved","service":{"url":"custom"},"enabled":false,"count":0,"empty":"","nullable":null,"entries":[]}), 0).unwrap();
     let mut new = old.clone();
-    new.settings_version = 3;
     new.settings_defaults["service"] = json!({"url":"default","timeout":10});
     new.settings_defaults["newField"] = json!("added");
     new.settings_schema["properties"]["newField"] = json!({"type":"string"});
@@ -296,30 +608,193 @@ fn configuration_upgrade_merges_only_missing_object_defaults_and_retains_user_va
     let upgrade = config::prepare(&fixture.0, &new).unwrap();
     assert_eq!(std::fs::read(&file).unwrap(), original, "预览不能迁移配置");
     assert_eq!(upgrade.document.revision, saved.revision + 1);
-    assert_eq!(upgrade.document.settings_version, 3);
     assert_eq!(
         upgrade.document.values,
         json!({"prefix":"saved","service":{"url":"custom","timeout":10},"enabled":false,"count":0,"empty":"","nullable":null,"entries":[],"newField":"added"})
     );
-    let loaded = config::load(&fixture.0, &new).unwrap();
-    assert_eq!(loaded, upgrade.document);
+    let loaded = config::prepare(&fixture.0, &new).unwrap();
+    assert_eq!(loaded.document, upgrade.document);
     assert_eq!(
-        config::load(&fixture.0, &new).unwrap(),
-        loaded,
-        "重启不重复递增 revision"
+        config::prepare(&fixture.0, &new).unwrap().document,
+        loaded.document,
+        "重复预览不重复递增 revision"
     );
+}
+
+#[test]
+fn config_document_uses_four_fields_and_resets_old_shape() {
+    let fixture = Fixture::new();
+    fixture.manifest(&mixed());
+    let package = fixture.load().unwrap();
+    let path = config::path(&fixture.0, &package.manifest.id);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        r#"{"pluginId":"com.example.toolbox","schemaVersion":1,"revision":7,"values":{"prefix":"stale"},"secretRefs":{}}"#,
+    )
+    .unwrap();
+    let document = config::load(&fixture.0, &package.manifest).unwrap();
+    assert_eq!(document.revision, 0);
+    assert_eq!(document.values, package.manifest.settings_defaults);
+    assert!(document.secret_refs.is_empty());
+    let stored: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(stored.as_object().unwrap().len(), 4);
+    assert!(stored.get("schemaVersion").is_none());
+    assert_eq!(stored["pluginId"], json!("com.example.toolbox"));
+    assert_eq!(stored["revision"], json!(0));
+}
+
+#[test]
+fn config_revision_only_changes_with_values_or_secrets() {
+    let fixture = Fixture::new();
+    fixture.manifest(&mixed());
+    let manifest = fixture.load().unwrap().manifest;
+    let first = config::prepare(&fixture.0, &manifest).unwrap();
+    assert_eq!(first.document.revision, 0);
+    assert_eq!(
+        config::prepare(&fixture.0, &manifest).unwrap().document,
+        first.document,
+        "重复预览不递增 revision"
+    );
+    let saved = config::save(
+        &fixture.0,
+        &manifest,
+        &first.document,
+        &json!({"prefix":"saved"}),
+        0,
+    )
+    .unwrap();
+    assert_eq!(saved.revision, 1);
+    let unchanged = config::prepare(&fixture.0, &manifest).unwrap();
+    assert_eq!(unchanged.document, saved, "值未变化时 revision 不变");
+    let changed = config::save(
+        &fixture.0,
+        &manifest,
+        &saved,
+        &json!({"prefix":"changed"}),
+        saved.revision,
+    )
+    .unwrap();
+    assert_eq!(changed.revision, 2);
+    assert_eq!(
+        config::read(&config::path(&fixture.0, &manifest.id))
+            .unwrap()
+            .revision,
+        2
+    );
+    // 凭据引用同样只由真实变化驱动：prepare 只合并且保留引用与 revision。
+    let secrets = Fixture::new();
+    secrets.manifest(&lists());
+    let manifest = secrets.load().unwrap().manifest;
+    let defaults = config::load(&secrets.0, &manifest).unwrap();
+    let mut document = defaults.clone();
+    document.secret_refs.insert(
+        "providers.abc-1.apiKey".into(),
+        uuid::Uuid::new_v4().to_string(),
+    );
+    config::persist(&secrets.0, &manifest, &defaults, &document).unwrap();
+    let preview = config::prepare(&secrets.0, &manifest).unwrap();
+    assert_eq!(preview.document.secret_refs, document.secret_refs);
+    assert_eq!(preview.document.revision, document.revision);
+}
+
+#[test]
+fn activation_journal_omits_version_and_accepts_current_document() {
+    let fixture = Fixture::new();
+    fixture.manifest(&mixed());
+    let manifest = fixture.load().unwrap().manifest;
+    let upgrade = config::prepare(&fixture.0, &manifest).unwrap();
+    assert!(upgrade.previous.is_none());
+    assert_eq!(upgrade.document.revision, 0);
+    assert!(upgrade.document.secret_refs.is_empty());
+    let file = fixture
+        .0
+        .join("plugin-settings")
+        .join(format!(".{}.activation", manifest.id));
+    config::write_atomic(
+        &file,
+        &json!({"directory": manifest.version, "upgrade": upgrade.clone()}),
+    )
+    .unwrap();
+    assert!(activation::recover(&fixture.0, &[], "0.1.0").is_empty());
+    assert!(!file.exists(), "无版本的激活日志应被接受并回滚");
+    config::write_atomic(
+        &file,
+        &json!({"version": manifest.version, "directory": manifest.version, "upgrade": upgrade}),
+    )
+    .unwrap();
+    assert_eq!(
+        activation::recover(&fixture.0, &[], "0.1.0").len(),
+        1,
+        "带版本的旧激活日志应被拒绝"
+    );
+    assert!(file.exists());
+}
+
+#[test]
+fn uninstall_sentinel_omits_settings_version() {
+    let fixture = Fixture::new();
+    fixture.manifest(&mixed());
+    let manifest = fixture.load().unwrap().manifest;
+    let target = fixture
+        .0
+        .join("plugins")
+        .join(&manifest.id)
+        .join(&manifest.version);
+    std::fs::create_dir_all(&target).unwrap();
+    distribution::copy_build(&fixture.0, &target).unwrap();
+    let package = manifest::load(&target).unwrap();
+    let document = config::load(&fixture.0, &manifest).unwrap();
+    let plugin = Installed {
+        package,
+        enabled: true,
+        permissions: vec![],
+        scopes: json!({}),
+        source: None,
+        commands: vec![],
+        document,
+        development: None,
+        compatible: true,
+        incompatible: None,
+    };
+    let target = uninstall::Target::from_installed(&plugin, "zh-CN").unwrap();
     assert!(
-        config::prepare(&fixture.0, &old).is_err(),
-        "新版配置不能无校验回退旧包"
+        uninstall::run(&fixture.0, &target, true, || {
+            Err(HostError::new("IO_ERROR", "测试中断卸载"))
+        })
+        .is_err()
     );
+    let journal: Value =
+        serde_json::from_slice(&std::fs::read(uninstall::path(&fixture.0, &manifest.id)).unwrap())
+            .unwrap();
+    assert!(journal.get("settingsVersion").is_none());
+    assert!(journal.get("settings_version").is_none());
+    assert_eq!(journal["pluginId"], json!("com.example.toolbox"));
+    assert_eq!(journal["version"], json!("0.1.0"));
+    let staged = std::fs::read_dir(fixture.0.join("plugins/.staging"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let sentinel: Value =
+        serde_json::from_slice(&std::fs::read(staged.join(".sol-uninstall.json")).unwrap())
+            .unwrap();
+    assert_eq!(sentinel.as_object().unwrap().len(), 2);
+    assert_eq!(sentinel["pluginId"], json!("com.example.toolbox"));
+    assert!(uninstall::recover(&fixture.0, Some(&[]), "0.1.0").is_empty());
+    assert!(!fixture.0.join("plugins").join(&manifest.id).exists());
+    assert!(!config::path(&fixture.0, &manifest.id).exists());
 }
 
 #[test]
 fn upgrade_rejects_removed_values_credentials_and_invalid_types_without_rewriting() {
     let fixture = Fixture::new();
     let mut value = mixed();
-    value["settingsSchema"]["properties"]["token"] =
-        json!({"type":"string","writeOnly":true,"x-sol-secret":true});
+    value["settingsSchema"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"key":"token","type":"password"}));
     fixture.manifest(&value);
     let old = fixture.load().unwrap().manifest;
     let mut document = config::load(&fixture.0, &old).unwrap();
@@ -332,7 +807,6 @@ fn upgrade_rejects_removed_values_credentials_and_invalid_types_without_rewritin
     let original = std::fs::read(&file).unwrap();
     for field in ["prefix", "token"] {
         let mut new = old.clone();
-        new.settings_version = 2;
         new.settings_schema["properties"]
             .as_object_mut()
             .unwrap()
@@ -341,7 +815,6 @@ fn upgrade_rejects_removed_values_credentials_and_invalid_types_without_rewritin
         assert_eq!(std::fs::read(&file).unwrap(), original);
     }
     let mut new = old.clone();
-    new.settings_version = 2;
     new.settings_schema["properties"]["prefix"]["type"] = json!("boolean");
     new.settings_defaults["prefix"] = json!(false);
     assert!(config::prepare(&fixture.0, &new).is_err());
@@ -349,49 +822,41 @@ fn upgrade_rejects_removed_values_credentials_and_invalid_types_without_rewritin
 }
 
 #[test]
-fn upgrade_preview_preserves_legacy_files_and_checks_revision_and_size_limits() {
+fn upgrade_preview_checks_revision_and_size_limits() {
     let fixture = Fixture::new();
     fixture.manifest(&mixed());
     let mut manifest = fixture.load().unwrap().manifest;
-    let legacy = fixture
-        .0
-        .join("config")
-        .join(format!("{}.json", manifest.id));
-    config::write_atomic(
-        &legacy,
-        &json!({"settingsVersion":1,"revision":7,"values":{"prefix":"saved"}}),
-    )
-    .unwrap();
-    let original = std::fs::read(&legacy).unwrap();
-    manifest.settings_version = 2;
+    let file = config::path(&fixture.0, &manifest.id);
+    let saved =
+        json!({"pluginId":manifest.id,"revision":7,"values":{"prefix":"saved"},"secretRefs":{}});
+    config::write_atomic(&file, &saved).unwrap();
+    let original = std::fs::read(&file).unwrap();
     assert_eq!(
         config::prepare(&fixture.0, &manifest)
             .unwrap()
             .document
             .revision,
-        8
+        7
     );
-    assert_eq!(std::fs::read(&legacy).unwrap(), original);
-    assert!(!config::path(&fixture.0, &manifest.id).exists());
-    let mut max = config::read(&legacy).unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), original);
+    let mut max = config::read(&file).unwrap();
     max.revision = u64::MAX;
-    config::write_atomic(&legacy, &json!(max)).unwrap();
+    config::write_atomic(&file, &json!(max)).unwrap();
+    let mut changed = manifest.clone();
+    changed.settings_schema["properties"]["added"] = json!({"type":"string"});
+    changed.settings_defaults["added"] = json!("trigger");
     assert_eq!(
-        config::prepare(&fixture.0, &manifest).unwrap_err().code,
+        config::prepare(&fixture.0, &changed).unwrap_err().code,
         "CONFLICT"
     );
-    config::write_atomic(
-        &legacy,
-        &json!({"settingsVersion":1,"revision":7,"values":{"prefix":"saved"}}),
-    )
-    .unwrap();
+    config::write_atomic(&file, &saved).unwrap();
     manifest.settings_schema["properties"]["added"] = json!({"type":"string"});
     manifest.settings_defaults["added"] = json!("x".repeat(1024 * 1024));
     assert_eq!(
         config::prepare(&fixture.0, &manifest).unwrap_err().code,
         "QUOTA_EXCEEDED"
     );
-    assert_eq!(std::fs::read(&legacy).unwrap(), original);
+    assert_eq!(std::fs::read(&file).unwrap(), original);
 }
 
 #[test]
@@ -432,29 +897,24 @@ fn secret_declarations_require_stable_unique_string_fields() {
 }
 
 #[test]
-fn plugin_config_migrates_without_losing_values_and_rejects_external_edits() {
+fn plugin_config_persists_current_document_and_rejects_external_edits() {
     let fixture = Fixture::new();
     fixture.manifest(&mixed());
     let manifest = fixture.load().unwrap().manifest;
-    let legacy = fixture
-        .0
-        .join("config")
-        .join(format!("{}.json", manifest.id));
+    let file = config::path(&fixture.0, &manifest.id);
     config::write_atomic(
-        &legacy,
-        &json!({"settingsVersion":1,"revision":7,"values":{"prefix":"saved before upgrade"}}),
+        &file,
+        &json!({"pluginId":manifest.id,"revision":7,"values":{"prefix":"saved before upgrade"},"secretRefs":{}}),
     )
     .unwrap();
     let document = config::load(&fixture.0, &manifest).unwrap();
     assert_eq!(document.revision, 7);
     assert_eq!(document.plugin_id, manifest.id);
     assert_eq!(document.values["prefix"], "saved before upgrade");
-    assert!(!legacy.exists());
-    let file = config::path(&fixture.0, &manifest.id);
     let raw: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    assert_eq!(raw["schemaVersion"], 1);
+    assert_eq!(raw.as_object().unwrap().len(), 4);
+    assert!(raw.get("schemaVersion").is_none());
     assert_eq!(raw["secretRefs"], json!({}));
-    assert!(raw.get("settingsVersion").is_none());
     let mut external = document.clone();
     external.values["prefix"] = json!("external edit without revision bump");
     config::write_atomic(&file, &json!(external)).unwrap();
@@ -521,13 +981,17 @@ fn plugin_storage_limits_count_utf8_bytes_and_preserve_other_plugins() {
 fn dynamic_commands_use_stable_ids_and_deletion_invalidates_projection() {
     let fixture = Fixture::new();
     let mut value = mixed();
-    value["settingsSchema"] =
-        json!({"type":"object","properties":{"items":{"type":"array"}},"required":["items"]});
-    value["settingsDefaults"] = json!({"items":[]});
     value["commandTemplates"] = json!([{"code":"variant","type":"script","runtime":"dist/actions.js","handler":"variant","itemsSetting":"items","matches":[{"type":"text"}]}]);
     fixture.manifest(&value);
-    let package = fixture.load().unwrap();
-    let commands = project(&package, &json!({"items":[{"id":"stable","name":"first"}]})).unwrap();
+    let mut package = fixture.load().unwrap();
+    package.manifest.settings_schema = json!({"type":"object","properties":{"items":{"type":"array"}},"required":["items"],"additionalProperties":false});
+    package.manifest.settings_defaults = json!({"items":[]});
+    let commands = project(
+        &package,
+        &json!({"items":[{"id":"stable","name":"first"}]}),
+        "zh-CN",
+    )
+    .unwrap();
     assert_eq!(
         commands.last().unwrap().id,
         "com.example.toolbox:variant:stable"
@@ -535,14 +999,21 @@ fn dynamic_commands_use_stable_ids_and_deletion_invalidates_projection() {
     let renamed = project(
         &package,
         &json!({"items":[{"id":"stable","name":"renamed"}]}),
+        "zh-CN",
     )
     .unwrap();
     assert_eq!(renamed.last().unwrap().id, commands.last().unwrap().id);
-    assert_eq!(project(&package, &json!({"items":[]})).unwrap().len(), 2);
+    assert_eq!(
+        project(&package, &json!({"items":[]}), "zh-CN")
+            .unwrap()
+            .len(),
+        2
+    );
     assert!(
         project(
             &package,
-            &json!({"items":[{"id":"same","name":"a"},{"id":"same","name":"b"}]})
+            &json!({"items":[{"id":"same","name":"a"},{"id":"same","name":"b"}]}),
+            "zh-CN",
         )
         .is_err()
     );
@@ -558,8 +1029,13 @@ fn session() -> sessions::Session {
         window: "main".into(),
         webview: Some("plugin-session".into()),
         presentation: "embedded".into(),
+        header: "host".into(),
+        chrome: "host".into(),
+        title: "Toolbox".into(),
+        window_options: Default::default(),
         context: json!({"invocationId":"current"}),
         ready: true,
+        shell_ready: false,
         entered: tokio::sync::watch::channel(Some(true)).0,
         visible: true,
         escape_enabled: true,
@@ -571,6 +1047,83 @@ fn session() -> sessions::Session {
         call_chain: vec!["com.example.toolbox:view".into()],
         paste_target: None,
     }
+}
+
+#[test]
+fn showing_a_detached_session_emits_window_shown_for_its_own_window_only() {
+    use std::sync::{Arc, Mutex};
+    use tauri::test::{mock_builder, mock_context, noop_assets};
+    use tauri::{Listener, Manager, WebviewWindowBuilder};
+
+    let settings = crate::settings::SettingsState {
+        value: Default::default(),
+        revision: 0,
+        diagnostics: Vec::new(),
+        file: Default::default(),
+    };
+    let app = mock_builder()
+        .manage(crate::state::AppState::new(settings, Default::default()))
+        .build(mock_context(noop_assets()))
+        .unwrap();
+    let shown = Arc::new(Mutex::new(Vec::new()));
+    for label in ["main", "plugin-window-session"] {
+        WebviewWindowBuilder::new(&app, label, Default::default())
+            .build()
+            .unwrap();
+        let events = shown.clone();
+        app.get_webview_window(label)
+            .unwrap()
+            .listen("window:shown", move |_| events.lock().unwrap().push(label));
+    }
+    let mut current = session();
+    current.window = "plugin-window-session".into();
+    current.presentation = "detached".into();
+    current.webview = None;
+    sessions::notify_shown(app.handle(), &current);
+    // 只通知会话自己的窗口：主窗口由 show_main 负责，不能重复送达。
+    assert_eq!(*shown.lock().unwrap(), ["plugin-window-session"]);
+}
+
+#[test]
+fn detached_window_readiness_belongs_to_the_shell_page_of_its_own_window() {
+    use tauri::Manager;
+    use tauri::test::{mock_builder, mock_context, noop_assets};
+
+    let settings = crate::settings::SettingsState {
+        value: Default::default(),
+        revision: 0,
+        diagnostics: Vec::new(),
+        file: Default::default(),
+    };
+    let app = mock_builder()
+        .manage(crate::state::AppState::new(settings, Default::default()))
+        .build(mock_context(noop_assets()))
+        .unwrap();
+    let mut current = session();
+    current.window = "plugin-window-session".into();
+    current.presentation = "detached".into();
+    current.webview = None;
+    app.state::<crate::state::AppState>()
+        .plugins
+        .sessions
+        .lock()
+        .unwrap()
+        .entries
+        .insert(current.id.clone(), current.clone());
+    // 迁移出来的内容页先绘制完成不代表外壳 Header 就绪；窗口要等外壳页主动上报。
+    assert!(!sessions::shell_ready(
+        app.handle(),
+        &current.id,
+        "plugin-window-session"
+    ));
+    sessions::mark_shell_ready(app.handle(), &current.id);
+    assert!(sessions::shell_ready(
+        app.handle(),
+        &current.id,
+        "plugin-window-session"
+    ));
+    // 会话移到其他窗口后，旧外壳的就绪状态不能复用。
+    assert!(!sessions::shell_ready(app.handle(), &current.id, "main"));
 }
 
 #[test]
@@ -805,6 +1358,31 @@ fn fixed_system_actions_cannot_borrow_each_others_grants_or_accept_shell_command
             "INVALID_ARGUMENT"
         );
     }
+}
+
+#[test]
+fn open_url_requires_its_own_grant_and_a_business_invocation() {
+    let current = session();
+    let request: bridge::Request = serde_json::from_value(json!({
+        "requestId":"open", "method":"system.openUrl", "invocationId":"current",
+        "params":{"url":"https://example.com"}
+    }))
+    .unwrap();
+    bridge::authorize(&current, &["system:open-url".into()], &request).unwrap();
+    assert_eq!(
+        bridge::authorize(&current, &["system:lock".into()], &request)
+            .unwrap_err()
+            .code,
+        "PERMISSION_DENIED"
+    );
+    let mut missing = request;
+    missing.invocation_id = None;
+    assert_eq!(
+        bridge::authorize(&current, &["system:open-url".into()], &missing)
+            .unwrap_err()
+            .code,
+        "INVALID_CONTEXT"
+    );
 }
 
 #[test]
@@ -1154,6 +1732,55 @@ fn asset_access_and_url_leases_are_separate_and_session_bound() {
 }
 
 #[test]
+fn history_asset_access_is_separate_from_the_plugin_quota() {
+    let mut grants = assets::Grants::default();
+    for index in 0..256 {
+        grants
+            .grant("one", "session", &format!("asset-{index}"))
+            .unwrap();
+    }
+    assert_eq!(
+        grants.grant("one", "session", "overflow").unwrap_err().code,
+        "QUOTA_EXCEEDED"
+    );
+    let mut history_urls = Vec::new();
+    for index in 0..300 {
+        let id = format!("history-{index}");
+        grants.observe_history("one", "session", &id).unwrap();
+        history_urls.push(grants.url("one", "session", &id).unwrap());
+    }
+    let url = grants.url("one", "session", "asset-0").unwrap();
+    grants.release_url("one", "session", &url).unwrap();
+    let held = grants.held_ids("one", "session");
+    assert_eq!(held.len(), 256);
+    assert!(held.iter().all(|id| id.starts_with("asset-")));
+    grants.release("one", "session", "history-0").unwrap();
+    grants.check("one", "session", "history-0").unwrap();
+    grants
+        .release_url("one", "session", &history_urls[0])
+        .unwrap();
+    assert!(grants.check("one", "session", "history-0").is_err());
+}
+
+#[test]
+fn history_observations_have_a_separate_limit() {
+    let mut grants = assets::Grants::default();
+    for index in 0..assets::SESSION_HISTORY_LIMIT {
+        grants
+            .observe_history("one", "session", &format!("history-{index}"))
+            .unwrap();
+    }
+    assert_eq!(
+        grants
+            .observe_history("one", "session", "overflow")
+            .unwrap_err()
+            .code,
+        "QUOTA_EXCEEDED"
+    );
+    grants.observe_history("one", "other", "asset").unwrap();
+}
+
+#[test]
 fn assets_copy_content_persist_metadata_and_publish_without_overwriting() {
     let fixture = Fixture::new();
     let store = crate::usage::test_store(&fixture.0.join("sol.db"));
@@ -1285,7 +1912,6 @@ fn development_reload_preserves_entry_identity_and_cannot_expand_grants() {
         scopes: package.manifest.scopes.clone(),
         document: config::Document {
             plugin_id: package.manifest.id.clone(),
-            settings_version: 1,
             revision: 0,
             values: json!({"prefix":""}),
             secret_refs: Default::default(),
@@ -1294,8 +1920,9 @@ fn development_reload_preserves_entry_identity_and_cannot_expand_grants() {
         commands: vec![],
         enabled: true,
         source: None,
-        official: false,
         development: None,
+        compatible: true,
+        incompatible: None,
     };
     let mut new = old.package.manifest.clone();
     new.name = "重命名".into();
@@ -1355,4 +1982,590 @@ fn development_registration_persists_atomically_and_is_removed_on_package_instal
     let records = store.plugin_records().unwrap();
     assert!(records[0].development.is_none());
     assert!(records[0].permissions.is_empty());
+}
+
+fn lists() -> Value {
+    json!({
+        "engines":{"sol":"^0.1.0"},"id":"com.example.providers","name":"列表测试","version":"0.1.0","icon":"assets/icon.png",
+        "settingsSchema":{"fields":[
+            {"key":"target","type":"input","value":"zh-CN"},
+            {"key":"providers","type":"list","label":"供应商","maxItems":3,
+             "item":{"title":"供应商","fields":[
+                {"key":"name","type":"input"},
+                {"key":"baseUrl","type":"input"},
+                {"key":"apiKey","type":"password"}
+             ]}}
+        ]},
+        "commands":[],
+        "permissions":["http"],
+        "scopes":{"http":[{"originSetting":"providers[].baseUrl","paths":["/*"]}]}
+    })
+}
+
+fn list_document(manifest: &manifest::Manifest, values: Value) -> Value {
+    json!({
+        "pluginId":manifest.id,
+        "revision":0,
+        "values":values,
+        "secretRefs":{}
+    })
+}
+
+#[test]
+fn list_secrets_resolve_by_stable_item_id() {
+    let fixture = Fixture::new();
+    fixture.manifest(&lists());
+    let package = fixture.load().unwrap();
+    let manifest = &package.manifest;
+    let schema = &manifest.settings_schema;
+    let secret = config::secret_schema(schema, "providers.abc-1.apiKey").unwrap();
+    assert_eq!(secret["x-sol-secret"], json!(true));
+    assert!(config::secret_schema(schema, "providers.abc/1.apiKey").is_none());
+    assert!(config::secret_schema(schema, "providers.apiKey").is_none());
+    assert!(config::secret_schema(schema, "providers.abc-1.id").is_none());
+    let mut document = list_document(
+        manifest,
+        json!({"target":"zh-CN","providers":[
+            {"id":"abc-1","name":"A","baseUrl":"https://a.example.com"}
+        ]}),
+    );
+    document["secretRefs"] = json!({"providers.abc-1.apiKey": uuid::Uuid::new_v4().to_string()});
+    config::checked_document(manifest, &document).unwrap();
+    let mut leaky = document;
+    leaky["values"]["providers"][0]["apiKey"] = json!("do not store");
+    let error = config::checked_document(manifest, &leaky).unwrap_err();
+    assert_eq!(error.code, "INVALID_ARGUMENT");
+    assert!(!error.message.contains("do not store"));
+}
+
+#[test]
+fn list_documents_require_unique_valid_item_ids() {
+    let fixture = Fixture::new();
+    fixture.manifest(&lists());
+    let manifest = fixture.load().unwrap().manifest;
+    let save =
+        |values: Value| config::checked_document(&manifest, &list_document(&manifest, values));
+    save(json!({"target":"zh-CN","providers":[]})).unwrap();
+    save(json!({"target":"zh-CN","providers":[
+        {"id":"a","name":"A"},{"id":"b","name":"B"}
+    ]}))
+    .unwrap();
+    let duplicate = save(json!({"target":"zh-CN","providers":[{"id":"a"},{"id":"a"}]}));
+    assert_eq!(duplicate.unwrap_err().code, "INVALID_ARGUMENT");
+    let missing = save(json!({"target":"zh-CN","providers":[{"name":"A"}]}));
+    assert!(missing.unwrap_err().message.contains("ID"));
+    let invalid = save(json!({"target":"zh-CN","providers":[{"id":"a/b"}]}));
+    assert!(invalid.unwrap_err().message.contains("ID"));
+    let too_many = save(json!({"target":"zh-CN","providers":[
+        {"id":"a"},{"id":"b"},{"id":"c"},{"id":"d"}
+    ]}));
+    assert_eq!(too_many.unwrap_err().code, "INVALID_ARGUMENT");
+}
+
+#[test]
+fn list_definitions_require_valid_form_fields() {
+    let fixture = Fixture::new();
+    let invalid = |mutate: fn(&mut Value), message: &str| {
+        let mut value = lists();
+        mutate(&mut value);
+        fixture.manifest(&value);
+        let error = fixture.load().unwrap_err();
+        assert_eq!(error.code, "INVALID_ARGUMENT");
+        assert!(
+            error.message.contains(message),
+            "{}: {}",
+            message,
+            error.message
+        );
+    };
+    invalid(
+        |value| value["settingsSchema"]["fields"][1]["maxItems"] = json!(33),
+        "schema",
+    );
+    invalid(
+        |value| value["settingsSchema"]["fields"][1]["item"] = json!({}),
+        "schema",
+    );
+    invalid(
+        |value| value["settingsSchema"]["fields"][1]["item"]["fields"][0]["key"] = json!("id"),
+        "id",
+    );
+    invalid(
+        |value| value["settingsSchema"]["fields"][1]["item"]["fields"][0]["unknown"] = json!(1),
+        "schema",
+    );
+    invalid(
+        |value| value["settingsSchema"]["fields"][1]["item"]["fields"][2]["value"] = json!("x"),
+        "默认值",
+    );
+    invalid(
+        |value| value["settingsSchema"]["fields"][0]["type"] = json!("date"),
+        "schema",
+    );
+}
+
+#[test]
+fn translate_manifest_lists_providers_with_stable_ids() {
+    let fixture = Fixture::new();
+    let value: Value = serde_json::from_str(include_str!(
+        "../../../../../plugins/translate/sol.plugin.json"
+    ))
+    .unwrap();
+    std::fs::write(
+        fixture.0.join("dist/index.html"),
+        "<!doctype html><html><body>translate</body></html>",
+    )
+    .unwrap();
+    fixture.manifest(&value);
+    let package = fixture.load().unwrap();
+    let schema = &package.manifest.settings_schema;
+    assert_eq!(
+        schema["properties"]["providers"]["x-sol-list"]["id"],
+        json!("id")
+    );
+    assert!(config::secret_schema(schema, "providers.6f1c.apiKey").is_some());
+    let resolved = http::resolve(
+        &package.manifest,
+        &json!({
+            "target":"zh-CN",
+            "activeProvider":"a",
+            "providers":[
+                {"id":"a","baseUrl":"https://a.example.com"},
+                {"id":"b","baseUrl":""},
+                {"id":"c","baseUrl":"https://c.example.com"}
+            ]
+        }),
+    )
+    .unwrap();
+    assert_eq!(resolved["http"].as_array().unwrap().len(), 2);
+}
+
+fn incompatible_package(fixture: &Fixture) -> manifest::Package {
+    let mut value = mixed();
+    value["engines"] = json!({"sol": ">=99.0.0"});
+    fixture.manifest(&value);
+    fixture.load().unwrap()
+}
+
+fn installed_record(manifest: &manifest::Manifest) -> store::InstalledRecord {
+    store::InstalledRecord {
+        id: manifest.id.clone(),
+        version: manifest.version.clone(),
+        enabled: true,
+        source: Some("test".into()),
+        permissions: manifest.permissions.clone(),
+        scopes: manifest.scopes.clone(),
+        development: None,
+    }
+}
+
+#[test]
+fn incompatible_installed_is_disabled_without_commands_or_configuration() {
+    let fixture = Fixture::new();
+    let package = incompatible_package(&fixture);
+    let manifest = package.manifest.clone();
+    let installed = incompatible_installed(package, installed_record(&manifest));
+    assert!(!installed.compatible);
+    assert!(!installed.enabled, "运行时强制禁用，不写入 DB");
+    assert!(installed.commands.is_empty());
+    assert_eq!(installed.document.revision, 0);
+    assert_eq!(installed.document.values, manifest.settings_defaults);
+    assert!(installed.document.secret_refs.is_empty());
+    assert_eq!(installed.permissions, manifest.permissions);
+    assert_eq!(installed.source.as_deref(), Some("test"));
+    let incompatible = installed.incompatible.expect("不兼容原因");
+    assert_eq!(incompatible.required, ">=99.0.0");
+    assert_eq!(incompatible.current, manifest::HOST_SDK_VERSION);
+    assert!(incompatible.message.contains(">=99.0.0"));
+    assert!(incompatible.message.contains(manifest::HOST_SDK_VERSION));
+    assert!(
+        !fixture.0.join("plugin-settings").exists(),
+        "不得读取或写入配置"
+    );
+}
+
+#[test]
+fn ensure_compatible_rejects_incompatible_plugin_and_accepts_loaded_plugin() {
+    let fixture = Fixture::new();
+    let package = incompatible_package(&fixture);
+    let manifest = package.manifest.clone();
+    let installed = incompatible_installed(package, installed_record(&manifest));
+    let error = ensure_compatible(&installed).unwrap_err();
+    assert_eq!(error.code, "INCOMPATIBLE_SDK");
+    assert!(error.message.contains(">=99.0.0"));
+    assert!(error.message.contains(manifest::HOST_SDK_VERSION));
+
+    let compatible = Installed {
+        package: fixture.load_compatible(),
+        enabled: true,
+        permissions: vec![],
+        scopes: json!({}),
+        source: None,
+        document: config::Document {
+            plugin_id: "com.example.toolbox".into(),
+            revision: 0,
+            values: json!({"prefix": ""}),
+            secret_refs: Default::default(),
+        },
+        commands: vec![],
+        development: None,
+        compatible: true,
+        incompatible: None,
+    };
+    ensure_compatible(&compatible).unwrap();
+}
+
+#[test]
+fn uninstall_broken_record_clears_stale_journals_and_removes_data() {
+    let fixture = Fixture::new();
+    fixture.manifest(&mixed());
+    let manifest = fixture.load().unwrap().manifest;
+    let target = fixture
+        .0
+        .join("plugins")
+        .join(&manifest.id)
+        .join(&manifest.version);
+    std::fs::create_dir_all(&target).unwrap();
+    distribution::copy_build(&fixture.0, &target).unwrap();
+    let config_file = config::path(&fixture.0, &manifest.id);
+    std::fs::create_dir_all(config_file.parent().unwrap()).unwrap();
+    std::fs::write(
+        &config_file,
+        json!({"pluginId":manifest.id,"schemaVersion":1,"revision":2,"values":{"prefix":"saved"},"secretRefs":{}})
+            .to_string(),
+    )
+    .unwrap();
+    let activation = fixture
+        .0
+        .join("plugin-settings")
+        .join(format!(".{}.activation", manifest.id));
+    std::fs::write(
+        &activation,
+        json!({"version":"0.1.0","directory":manifest.version,"upgrade":{"previous":null,"document":{"pluginId":manifest.id,"revision":0,"values":{"prefix":""},"secretRefs":{}}}})
+            .to_string(),
+    )
+    .unwrap();
+    let store = crate::usage::test_store(&fixture.0.join("sol.db"));
+    store
+        .connection
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO config_write_journal(item_key,config_json,sync_effect_json) VALUES(?1,?2,'null')",
+            rusqlite::params![format!("plugin:{}:settings", manifest.id), "{}"],
+        )
+        .unwrap();
+    drop(store);
+    let record = installed_record(&manifest);
+    let target = uninstall::Target::from_record(&fixture.0, &record).unwrap();
+    assert_eq!(target.name, "测试工具箱");
+    assert_eq!(target.directory, manifest.version);
+    assert_eq!(
+        activation::ensure_ready(&fixture.0, &manifest.id)
+            .unwrap_err()
+            .code,
+        "CONFLICT",
+        "旧格式激活日志会永久阻塞卸载"
+    );
+    assert_eq!(
+        uninstall::run(&fixture.0, &target, true, || Ok(()))
+            .unwrap_err()
+            .code,
+        "CONFLICT"
+    );
+    activation::discard_stale(&fixture.0, &manifest.id).unwrap();
+    crate::config_write::discard(&fixture.0, crate::config_write::Item::Plugin(&manifest.id))
+        .unwrap();
+    uninstall::run(&fixture.0, &target, true, || Ok(())).unwrap();
+    assert!(!fixture.0.join("plugins").join(&manifest.id).exists());
+    assert!(!config_file.exists());
+    assert!(!activation.exists());
+    assert!(!uninstall::path(&fixture.0, &manifest.id).exists());
+    assert!(
+        crate::config_write::pending(&fixture.0, crate::config_write::Item::Plugin(&manifest.id))
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn reinstall_prepare_discards_stale_journals_for_broken_records() {
+    let fixture = Fixture::new();
+    fixture.manifest(&mixed());
+    let package = fixture.load().unwrap();
+    let plugin_id = &package.manifest.id;
+    // 旧格式激活日志与配置写入日志会让安装预览一直返回 CONFLICT。
+    std::fs::create_dir_all(fixture.0.join("plugin-settings")).unwrap();
+    let activation = fixture
+        .0
+        .join("plugin-settings")
+        .join(format!(".{plugin_id}.activation"));
+    std::fs::write(
+        &activation,
+        json!({"version":"0.1.0","directory":"0.1.0","upgrade":{"previous":null,"document":{"pluginId":plugin_id,"revision":0,"values":{"prefix":""},"secretRefs":{}}}})
+            .to_string(),
+    )
+    .unwrap();
+    let store = crate::usage::test_store(&fixture.0.join("sol.db"));
+    store
+        .connection
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO config_write_journal(item_key,config_json,sync_effect_json) VALUES(?1,?2,'null')",
+            rusqlite::params![format!("plugin:{plugin_id}:settings"), "{}"],
+        )
+        .unwrap();
+    drop(store);
+    // 旧本机 5 字段配置按默认值重建，不阻塞重装。
+    std::fs::write(
+        config::path(&fixture.0, plugin_id),
+        json!({"pluginId":plugin_id,"schemaVersion":1,"revision":2,"values":{"prefix":"saved"},"secretRefs":{}})
+            .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        distribution::prepare_configuration_at(&fixture.0, &package, false)
+            .unwrap_err()
+            .code,
+        "CONFLICT",
+        "残留日志会永久阻塞重装"
+    );
+    let upgrade = distribution::prepare_configuration_at(&fixture.0, &package, true).unwrap();
+    assert_eq!(upgrade.document.revision, 0);
+    assert_eq!(upgrade.document.values, package.manifest.settings_defaults);
+    assert!(upgrade.previous.is_none());
+    assert!(!activation.exists());
+    assert!(
+        crate::config_write::pending(&fixture.0, crate::config_write::Item::Plugin(plugin_id))
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// 构造硬切换后无法解析的旧清单安装，模拟 broken 记录。
+fn broken_install(fixture: &Fixture) -> (manifest::Manifest, store::InstalledRecord) {
+    fixture.manifest(&mixed());
+    let manifest = fixture.load().unwrap().manifest;
+    let directory = fixture
+        .0
+        .join("plugins")
+        .join(&manifest.id)
+        .join(&manifest.version);
+    std::fs::create_dir_all(&directory).unwrap();
+    distribution::copy_build(&fixture.0, &directory).unwrap();
+    std::fs::write(
+        directory.join("sol.plugin.json"),
+        json!({"id": manifest.id, "version": manifest.version}).to_string(),
+    )
+    .unwrap();
+    assert!(
+        manifest::load(&directory).is_err(),
+        "旧清单必须不可解析才能覆盖 broken 记录"
+    );
+    let record = installed_record(&manifest);
+    (manifest, record)
+}
+
+#[test]
+fn uninstall_broken_record_retries_manifestless_journal_and_restores_directory() {
+    let fixture = Fixture::new();
+    let (manifest, record) = broken_install(&fixture);
+    let source = fixture.0.join("plugins").join(&manifest.id);
+    let directory = source.join(&manifest.version);
+    let target = uninstall::Target::from_record(&fixture.0, &record).unwrap();
+    assert!(target.manifestless);
+    // 模拟日志写入后、提交安装数据库前中断：目录已移入回收站。
+    assert!(
+        uninstall::run(&fixture.0, &target, true, || {
+            Err(HostError::new("IO_ERROR", "模拟中断卸载"))
+        })
+        .is_err()
+    );
+    assert!(
+        uninstall::read(&fixture.0, &manifest.id)
+            .unwrap()
+            .manifestless
+    );
+    assert!(!source.exists());
+    // 旧清单不可解析，但重试必须恢复目录并清理日志。
+    assert!(
+        uninstall::recover(&fixture.0, Some(std::slice::from_ref(&record)), "0.1.0").is_empty()
+    );
+    assert!(directory.join("sol.plugin.json").exists());
+    assert!(!uninstall::path(&fixture.0, &manifest.id).exists());
+    assert!(
+        fixture
+            .0
+            .join("plugins/.staging")
+            .read_dir()
+            .unwrap()
+            .next()
+            .is_none()
+    );
+    // 恢复后再次卸载可完整完成。
+    let target = uninstall::Target::from_record(&fixture.0, &record).unwrap();
+    uninstall::run(&fixture.0, &target, true, || Ok(())).unwrap();
+    assert!(!source.exists());
+    assert!(!uninstall::path(&fixture.0, &manifest.id).exists());
+}
+
+#[test]
+fn uninstall_broken_record_clears_journal_when_staging_blocks_rename() {
+    let fixture = Fixture::new();
+    let (manifest, record) = broken_install(&fixture);
+    let source = fixture.0.join("plugins").join(&manifest.id);
+    let directory = source.join(&manifest.version);
+    // 回收站目录被同名文件占用：日志写入后的目录重命名必然失败。
+    std::fs::write(fixture.0.join("plugins/.staging"), b"blocked").unwrap();
+    let target = uninstall::Target::from_record(&fixture.0, &record).unwrap();
+    assert!(
+        uninstall::run(&fixture.0, &target, true, || Ok(())).is_err(),
+        "重命名失败必须保留日志"
+    );
+    assert!(source.exists());
+    assert!(
+        uninstall::read(&fixture.0, &manifest.id)
+            .unwrap()
+            .manifestless
+    );
+    // 目录仍在原位：重试只需清理日志，不得因旧清单解析失败而永久 CONFLICT。
+    assert!(
+        uninstall::recover(&fixture.0, Some(std::slice::from_ref(&record)), "0.1.0").is_empty()
+    );
+    assert!(!uninstall::path(&fixture.0, &manifest.id).exists());
+    assert!(directory.join("sol.plugin.json").exists());
+    // 解除占用后再次卸载可完整完成。
+    std::fs::remove_file(fixture.0.join("plugins/.staging")).unwrap();
+    let target = uninstall::Target::from_record(&fixture.0, &record).unwrap();
+    uninstall::run(&fixture.0, &target, true, || Ok(())).unwrap();
+    assert!(!source.exists());
+    assert!(!uninstall::path(&fixture.0, &manifest.id).exists());
+}
+
+const UNINSTALL_MARKER: &str = ".sol-uninstall.json";
+
+/// 构造常规（清单可解析）安装，并因提交前中断在回收站留下目录与日志。
+fn interrupted_regular_install(
+    fixture: &Fixture,
+) -> (
+    manifest::Manifest,
+    store::InstalledRecord,
+    std::path::PathBuf,
+) {
+    fixture.manifest(&mixed());
+    let manifest = fixture.load().unwrap().manifest;
+    let source = fixture.0.join("plugins").join(&manifest.id);
+    let directory = source.join(&manifest.version);
+    std::fs::create_dir_all(&directory).unwrap();
+    distribution::copy_build(&fixture.0, &directory).unwrap();
+    let package = manifest::load(&directory).unwrap();
+    let record = installed_record(&manifest);
+    let installed = Installed {
+        package,
+        enabled: true,
+        permissions: vec![],
+        scopes: json!({}),
+        source: None,
+        commands: vec![],
+        document: config::Document {
+            plugin_id: manifest.id.clone(),
+            revision: 0,
+            values: json!({"prefix": ""}),
+            secret_refs: Default::default(),
+        },
+        development: None,
+        compatible: true,
+        incompatible: None,
+    };
+    let target = uninstall::Target::from_installed(&installed, "zh-CN").unwrap();
+    assert!(!target.manifestless);
+    assert!(
+        uninstall::run(&fixture.0, &target, true, || {
+            Err(HostError::new("IO_ERROR", "模拟中断卸载"))
+        })
+        .is_err()
+    );
+    assert!(!source.exists());
+    let journal = uninstall::read(&fixture.0, &manifest.id).unwrap();
+    assert!(!journal.manifestless, "常规日志必须按清单校验身份");
+    (manifest, record, directory)
+}
+
+fn staging_entries(fixture: &Fixture) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(fixture.0.join("plugins/.staging"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect()
+}
+
+#[test]
+fn uninstall_regular_record_recovers_when_marker_is_missing() {
+    let fixture = Fixture::new();
+    let (manifest, record, directory) = interrupted_regular_install(&fixture);
+    let staging = staging_entries(&fixture);
+    assert_eq!(staging.len(), 1);
+    let trash = &staging[0];
+    // 模拟“重命名成功后标记写入失败”：目录已在回收站，标记文件不存在。
+    std::fs::remove_file(trash.join(UNINSTALL_MARKER)).unwrap();
+    assert!(
+        uninstall::recover(&fixture.0, Some(std::slice::from_ref(&record)), "0.1.0").is_empty()
+    );
+    assert!(directory.join("sol.plugin.json").exists());
+    assert!(!uninstall::path(&fixture.0, &manifest.id).exists());
+    assert!(staging_entries(&fixture).is_empty());
+}
+
+#[test]
+fn uninstall_regular_record_conflicts_when_marker_and_expected_directory_missing() {
+    let fixture = Fixture::new();
+    let (manifest, record, directory) = interrupted_regular_install(&fixture);
+    let staging = staging_entries(&fixture);
+    assert_eq!(staging.len(), 1);
+    let trash = &staging[0];
+    std::fs::remove_file(trash.join(UNINSTALL_MARKER)).unwrap();
+    std::fs::remove_dir_all(trash.join(&manifest.version)).unwrap();
+    let journal = uninstall::read(&fixture.0, &manifest.id).unwrap();
+    assert_eq!(
+        uninstall::recover_one(&fixture.0, &journal, std::slice::from_ref(&record), "0.1.0")
+            .unwrap_err()
+            .code,
+        "CONFLICT",
+        "标记缺失且预期目录不存在时必须保留恢复记录"
+    );
+    let pending = uninstall::recover(&fixture.0, Some(std::slice::from_ref(&record)), "0.1.0");
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].error.contains("缺少卸载身份标记"));
+    assert!(!directory.exists());
+    assert!(trash.exists());
+    assert!(uninstall::path(&fixture.0, &manifest.id).exists());
+}
+
+#[test]
+fn translate_manifest_accepts_custom_provider_base_url_with_path() {
+    let fixture = Fixture::new();
+    let value: Value = serde_json::from_str(include_str!(
+        "../../../../../plugins/translate/sol.plugin.json"
+    ))
+    .unwrap();
+    std::fs::write(
+        fixture.0.join("dist/index.html"),
+        "<!doctype html><html><body>translate</body></html>",
+    )
+    .unwrap();
+    fixture.manifest(&value);
+    let package = fixture.load().unwrap();
+    let resolved = http::resolve(
+        &package.manifest,
+        &json!({
+            "target":"zh-CN",
+            "activeProvider":"a",
+            "providers":[{"id":"a","baseUrl":"https://workbuddy2api.hin.asia/v1"}]
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        resolved["http"][0]["origin"],
+        json!("https://workbuddy2api.hin.asia")
+    );
 }

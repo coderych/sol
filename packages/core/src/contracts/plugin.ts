@@ -18,6 +18,7 @@ export type SolErrorCode =
   | "CONFLICT"
   | "CANCELLED"
   | "TIMEOUT"
+  | "INCOMPATIBLE_SDK"
   | "UNSUPPORTED_PLATFORM"
   | "UNSUPPORTED_FORMAT"
   | "NETWORK_ERROR"
@@ -52,6 +53,10 @@ export interface ImageInput {
   mimeType: string;
   width: number;
   height: number;
+  /** 剪贴板历史等宿主来源可提供编码后的字节数。 */
+  byteSize?: number;
+  /** 图片来源文件名；原始位图或无法确定单一文件时省略。 */
+  name?: string;
 }
 export interface PathItem {
   kind: "file" | "folder";
@@ -61,6 +66,10 @@ export interface PathItem {
   snapshotAssetId?: string; // 历史文件副本；目录没有此字段。
   availability: "available" | "missing" | "saving" | "failed";
   error?: { code: SolErrorCode; message: string };
+  /** 文件字节数；目录或来源不可用时省略。 */
+  byteSize?: number;
+  /** 抓取时的原文件修改时间，Unix 毫秒。 */
+  modifiedAt?: number;
 }
 export type InputPayload =
   | { kind: "text"; text: string; html?: string; rtf?: string }
@@ -76,6 +85,7 @@ export interface InvocationContext {
   input?: InputPayload;
   args?: JsonValue; // 仅用于声明了参数 schema 的命令调用。
   trigger: "launcher" | "shortcut" | "plugin";
+  locale: string; // 调用时宿主语言，如 "zh-CN"。
   signal: AbortSignal; // SDK 本地对象，不跨 IPC 序列化。
 }
 export interface ActionResult {
@@ -87,13 +97,50 @@ export type ActionHandler = (
 
 export type Presentation = "embedded" | "detached" | "overlay" | "script" | "settings";
 export type CommandType = "script" | "ui";
+export type HeaderMode = "host" | "none";
+export type ChromeMode = "host" | "system" | "none";
+export interface WindowOptions {
+  width?: number;
+  height?: number;
+  minWidth?: number;
+  minHeight?: number;
+  center?: boolean;
+  resizable?: boolean;
+  alwaysOnTop?: boolean;
+  header?: HeaderMode;
+  chrome?: ChromeMode;
+  title?: string;
+}
+export interface WindowInsets {
+  top: number;
+  left: number;
+  right: number;
+  bottom: number;
+}
+export interface PluginWindowState {
+  presentation: Presentation;
+  title: string;
+  header: HeaderMode;
+  chrome: ChromeMode;
+  visible: boolean;
+  focused: boolean;
+  minimized: boolean;
+  maximized: boolean;
+  fullscreen: boolean;
+  alwaysOnTop: boolean;
+  resizable: boolean;
+  escapeEnabled: boolean;
+  bounds: Rect; // 逻辑像素；跨屏 DPI 以 scaleFactor 换算。
+  scaleFactor: number;
+  insets: WindowInsets;
+}
 export interface ThemeSnapshot {
   appearance: "light" | "dark";
   reducedMotion: boolean;
   fontScale: number;
 }
 export interface HostInfo {
-  apiVersion: number;
+  sdkVersion: string;
   hostVersion: string;
   platform: "windows" | "macos" | "linux";
   locale: string;
@@ -128,10 +175,35 @@ export interface SubInputOptions {
   value: string;
   placeholder: string;
   disabled?: boolean;
+  focus?: boolean;
+  focusHeader?: boolean;
 }
 export interface SubInputEvent {
   value: string;
-  event: "change" | "submit";
+  event: "change" | "submit" | "navigate";
+  direction?: "up" | "down" | "left" | "right";
+}
+export interface HeaderKeyEvent {
+  key: string;
+  code: string;
+  altKey: boolean;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  shiftKey: boolean;
+  repeat: boolean;
+  isComposing: boolean;
+  defaultPrevented: boolean;
+  keyCode: number;
+  value: string;
+  selectionStart: number | null;
+  selectionEnd: number | null;
+}
+export interface DefaultActionEvent {
+  readonly action: "escape" | "toggleDetached";
+  readonly source: "header" | "content";
+  readonly defaultPrevented: boolean;
+  /** 只取消本次宿主默认动作；必须在回调内同步调用。 */
+  preventDefault(): void;
 }
 export interface ToastOptions {
   message: string;
@@ -149,6 +221,8 @@ export interface IconRequest {
     | { kind: "application"; appId: string }
     | { kind: "default-browser" }
     | { kind: "path"; pathToken: string }
+    /** 按文件名或扩展名查询系统关联图标，不要求目标存在。 */
+    | { kind: "file-type"; name: string }
     | { kind: "process"; process: ProcessRef }
     | { kind: "plugin"; pluginId: string }
     | { kind: "system"; object: "text" | "clipboard" | "file" | "folder" };
@@ -255,11 +329,37 @@ export interface HttpRequest {
   auth?: HttpAuth[]; // 宿主凭据注入；请求/错误/日志不回显凭据。
   responseType?: "text" | "json";
   maxResponseBytes?: number;
+  /**
+   * 以 SSE 增量方式消费响应；为 true 时 responseType 固定按 text 处理。
+   * 增量事件只能通过 `sol.http.stream(request, { onEvent })` 获取；直接调用
+   * `sol.http.request` 时不会收到增量，Promise 仍以完整原始 SSE 文本作为 body resolve。
+   * 流式期限为 `timeoutMs ?? 120000`（夹在 1000..300000），不使用非流式的 30s 默认值。
+   */
+  stream?: boolean;
+  /** 流式块间空闲超时，毫秒，1000..60000；宿主默认 30000。 */
+  idleTimeoutMs?: number;
+  /** 流式总超时，毫秒，1000..300000；宿主默认 120000。 */
+  timeoutMs?: number;
+}
+/** 宿主通过 http-stream 会话事件推送的 SSE 增量。 */
+export interface HttpStreamEvent {
+  requestId: string;
+  events: string[]; // 每个元素是一个 SSE 事件的 data 内容，不含 "data: " 前缀。
 }
 export interface HttpResponse {
   status: number;
   headers: Record<string, string>;
   body: string | JsonValue;
+}
+export interface HttpScope {
+  origin: string;
+  originSetting?: string;
+  paths: string[];
+}
+export interface HttpAuthStatus {
+  scopes: HttpScope[];
+  authorized: boolean;
+  error: string | null;
 }
 export interface ProcessRef {
   pid: number;
@@ -268,6 +368,7 @@ export interface ProcessRef {
 export interface ProcessEntry extends ProcessRef {
   name: string;
   executableName?: string;
+  memoryBytes?: number | null; // 工作集字节数；无法读取时为 null。
   ports: { port: number; protocol: "tcp" | "udp"; address: string }[];
   portsAvailable: boolean;
   terminationAllowed: boolean;

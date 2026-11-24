@@ -23,16 +23,65 @@ let sequence = 0;
 async function server() {
   const records: { path: string; closed: boolean }[] = [];
   let cross = "";
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const stream = async (
+    response: import("node:http").ServerResponse,
+    events: { data: string; delay: number }[],
+  ) => {
+    if (response.destroyed || response.writableEnded) return;
+    response.writeHead(200, {
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-cache",
+      Connection: "keep-alive",
+    });
+    for (const event of events) {
+      if (response.destroyed || response.writableEnded) return;
+      response.write(`data: ${event.data}\n\n`);
+      await sleep(event.delay);
+    }
+    if (response.destroyed || response.writableEnded) return;
+    response.write("data: [DONE]\n\n");
+    response.end();
+  };
   const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? "/", "http://localhost");
     let body = "";
     for await (const chunk of request) body += chunk.toString();
     const record = { path: url.pathname, closed: false };
     records.push(record);
+    response.on("error", () => {});
+    request.on("error", () => {});
     response.on("close", () => {
       record.closed = true;
     });
     if (url.pathname === "/api/slow") return;
+    if (url.pathname === "/api/sse") {
+      await stream(response, [
+        { data: '{"delta":"ALPHA-"}', delay: 900 },
+        { data: '{"delta":"BETA-"}', delay: 900 },
+        { data: '{"delta":"GAMMA"}', delay: 600 },
+      ]);
+      return;
+    }
+    if (url.pathname === "/api/sse-error") {
+      response.writeHead(503, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({ error: "provider down" }));
+      return;
+    }
+    if (url.pathname === "/api/sse-json") {
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({ message: "plain-json" }));
+      return;
+    }
+    if (url.pathname === "/api/sse-slow") {
+      response.writeHead(200, {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-cache",
+        Connection: "keep-alive",
+      });
+      response.write('data: {"delta":"SLOW"}\n\n');
+      return;
+    }
     if (url.pathname === "/api/disconnect") {
       request.socket.destroy();
       return;
@@ -124,13 +173,10 @@ async function prepare(native: NativeSession, origin: string, extra?: string) {
   manifest.id = pluginId;
   manifest.name = "网络测试插件";
   manifest.permissions = ["http"];
-  manifest.settingsSchema.properties.endpoint = { type: "string" };
-  manifest.settingsSchema.properties.service = {
-    type: "object",
-    properties: { token: { type: "string", writeOnly: true, "x-sol-secret": true } },
-    additionalProperties: false,
-  };
-  manifest.settingsDefaults.endpoint = origin;
+  manifest.settingsSchema.fields.push(
+    { key: "endpoint", type: "input", value: origin },
+    { key: "service", type: "object", fields: [{ key: "token", type: "password" }] },
+  );
   manifest.scopes = {
     http: [
       { originSetting: "endpoint", paths: ["/api/*"] },
@@ -147,7 +193,7 @@ async function prepare(native: NativeSession, origin: string, extra?: string) {
       const result=bridge.invoke({requestId:"http",invocationId,method:"http.request",params:{request:{url:query,responseType:"json"}}});
       bridge.send({type:"complete",invocationId,result:{data:result}});
     });
-    bridge.invoke({requestId:"ready",method:"commands.ready",params:{apiVersion:1,handlers:["copyInput"]}});
+    bridge.invoke({requestId:"ready",method:"commands.ready",params:{handlers:["copyInput"]}});
   })();`,
   );
   return path;
@@ -166,6 +212,18 @@ async function open(page: Page, native: NativeSession) {
     .toContainEqual(expect.stringContaining(`${pluginId}/dist/index.html`));
   const view = pages().find((page) => page.url().includes(`${pluginId}/dist/index.html`))!;
   await expect(view.locator("pre")).toContainText(command.invocationId);
+  return { view, invocationId: command.invocationId };
+}
+async function openStream(page: Page, native: NativeSession, query: string) {
+  const command = await invoke<{ invocationId: string }>(page, "plugins_run", {
+    request: { commandId: `${pluginId}:stream`, query },
+  });
+  const pages = () => native.browser.contexts()[0]!.pages();
+  await expect
+    .poll(() => pages().map((page) => page.url()))
+    .toContainEqual(expect.stringContaining(`${pluginId}/dist/index.html`));
+  const view = pages().find((page) => page.url().includes(`${pluginId}/dist/index.html`))!;
+  await expect(view.getByTestId("stream-invocation")).toContainText(command.invocationId);
   return { view, invocationId: command.invocationId };
 }
 function request(
@@ -408,7 +466,6 @@ test("安装预览后修改地址拒绝激活，未授予 HTTP 时页面和 help
       join(native.root, "plugin-settings", `${pluginId}.json`),
       JSON.stringify({
         pluginId,
-        schemaVersion: 1,
         revision: 1,
         values: { prefix: "", endpoint: second.origin },
         secretRefs: {},
@@ -547,7 +604,8 @@ test("服务地址变更需宿主确认，取消不授权且重启保留已确�
     const article = host.getByRole("article").filter({ hasText: "网络测试插件" });
     await article.getByRole("tab", { name: "权限", exact: true }).click();
     await expect(article).toContainText(second.origin);
-    await article.getByRole("button", { name: "授权网络访问", exact: true }).click();
+    const authorize = article.getByRole("button", { name: "授权网络访问", exact: true });
+    await authorize.click();
     const confirm = (button: number) =>
       execute(
         "powershell.exe",
@@ -565,12 +623,15 @@ test("服务地址变更需宿主确认，取消不授权且重启保留已确�
         { windowsHide: true, timeout: 15_000 },
       );
     await confirm(2);
-    await expect(host.getByRole("alert")).toContainText("已取消网络授权");
-    expect((await summary(host)).http?.authorized).toBe(false);
+    // 取消后按钮恢复可用才代表本轮授权调用已结束，避免下一次授权与其收尾重叠。
+    await expect(authorize).toBeEnabled();
+    // 授权失败提示由系统通知承担，页面不再渲染 DOM role=alert（见插件视图记录）。
+    await expect.poll(async () => (await summary(host)).http?.authorized).toBe(false);
     expect(second.records).toHaveLength(0);
-    await article.getByRole("button", { name: "授权网络访问", exact: true }).click();
+    await authorize.click();
     await confirm(1);
     await expect.poll(async () => (await summary(host)).http?.authorized).toBe(true);
+    await expect(authorize).toBeEnabled();
     command = await open(host, native);
     expect(
       await request(command.view, command.invocationId, { url: `${second.origin}/api/echo` }),
@@ -627,6 +688,57 @@ test("SDK 取消和 invocation 替换停止真实连接，宿主执行三十秒�
       error: { code: "TIMEOUT" },
     });
     await expect.poll(() => service.records[2]?.closed).toBe(true);
+  } finally {
+    await service.close();
+  }
+});
+
+test("SDK 流式请求增量显示、最终对账并处理非 2xx、非 SSE 回退、空闲超时与取消", async ({
+  page,
+  native,
+}) => {
+  test.setTimeout(90_000);
+  const service = await server();
+  const slow = () => service.records.filter((record) => record.path === "/api/sse-slow").at(-1);
+  try {
+    const path = await prepare(native, service.origin);
+    await install(page, path);
+    let { view } = await openStream(page, native, `${service.origin}/api/sse`);
+    const delta = view.getByTestId("stream-delta");
+    const state = view.getByTestId("stream-state");
+    // 第一批增量在 Promise resolve 之前可见，最终文本仍为空。
+    await expect(delta).toContainText("ALPHA-");
+    expect(await state.getAttribute("data-streaming")).toBe("true");
+    await expect(view.getByTestId("stream-final")).toHaveText("");
+    await expect(state).toHaveText("done");
+    await expect(view.getByTestId("stream-status")).toContainText("200");
+    await expect(view.getByTestId("stream-final")).toHaveText("ALPHA-BETA-GAMMA");
+    await expect(delta).toHaveText("ALPHA-BETA-GAMMA");
+    // 非 2xx 不发送增量，状态码和错误体由插件展示。
+    ({ view } = await openStream(page, native, `${service.origin}/api/sse-error`));
+    await expect(view.getByTestId("stream-error")).toContainText("HTTP 503");
+    await expect(view.getByTestId("stream-error")).toContainText("provider down");
+    await expect(view.getByTestId("stream-state")).toHaveText("error");
+    await expect(view.getByTestId("stream-delta")).toHaveText("");
+    // 2xx 非 SSE：无增量，按普通 JSON 响应回退解析。
+    ({ view } = await openStream(page, native, `${service.origin}/api/sse-json`));
+    await expect(view.getByTestId("stream-fallback")).toHaveText("plain-json");
+    await expect(view.getByTestId("stream-final")).toHaveText("");
+    await expect(view.getByTestId("stream-state")).toHaveText("done");
+    // 空闲超时：首条事件后不再有数据，宿主按 idleTimeoutMs 返回 TIMEOUT。
+    ({ view } = await openStream(page, native, `${service.origin}/api/sse-slow?idle=1000`));
+    await expect(view.getByTestId("stream-delta")).toContainText("SLOW");
+    await expect(view.getByTestId("stream-error")).toContainText("TIMEOUT", { timeout: 15_000 });
+    await expect(view.getByTestId("stream-state")).toHaveText("error");
+    await expect.poll(() => slow()?.closed).toBe(true);
+    // 取消：AbortSignal 经 SDK 发送 bridge.cancel，连接不再悬挂。
+    ({ view } = await openStream(page, native, `${service.origin}/api/sse-slow?idle=60000`));
+    await expect(view.getByTestId("stream-delta")).toContainText("SLOW");
+    await expect(view.getByTestId("stream-cancel")).toBeEnabled();
+    await view.getByTestId("stream-cancel").click();
+    await expect(view.getByTestId("stream-error")).toContainText("CANCELLED");
+    await expect(view.getByTestId("stream-state")).toHaveText("error");
+    await expect.poll(() => slow()?.closed).toBe(true);
   } finally {
     await service.close();
   }

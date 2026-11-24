@@ -88,7 +88,7 @@ async function install(
       const reply = image.ok ? bridge.invoke({requestId:"recognize",invocationId,method:"ocr.recognize",params:{assetId:image.result.assetId,options:{}}}) : image;
       bridge.send({type:"complete",invocationId,result:{data:{reply,assetId:image.result?.assetId}}});
     });
-    bridge.invoke({requestId:"ready",method:"commands.ready",params:{apiVersion:1,handlers:["copyInput"]}});
+    bridge.invoke({requestId:"ready",method:"commands.ready",params:{handlers:["copyInput"]}});
   })();`,
   );
   const draft = await invoke<{ token: string }>(page, "plugins_prepare", { path });

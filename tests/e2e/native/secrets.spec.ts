@@ -61,19 +61,11 @@ async function prepare(native: NativeSession) {
   manifest.id = pluginId;
   manifest.name = "凭据测试插件";
   manifest.permissions = ["secrets:read"];
-  manifest.settingsSchema.properties.service = {
+  manifest.settingsSchema.fields.push({
+    key: "service",
     type: "object",
-    properties: {
-      token: {
-        type: "string",
-        title: "服务密钥",
-        minLength: 4,
-        writeOnly: true,
-        "x-sol-secret": true,
-      },
-    },
-    additionalProperties: true,
-  };
+    fields: [{ key: "token", type: "password", label: "服务密钥" }],
+  });
   await writeFile(join(path, "sol.plugin.json"), JSON.stringify(manifest));
   await writeFile(
     join(path, "dist/actions.js"),
@@ -85,7 +77,7 @@ async function prepare(native: NativeSession) {
       const reply = bridge.invoke({requestId:"key", invocationId, method:"settings.getSecret", params:{field:"service.token"}});
       bridge.send({type:"complete", invocationId, result:{data:reply}});
     });
-    bridge.invoke({requestId:"ready",method:"commands.ready",params:{apiVersion:1,handlers:["copyInput"]}});
+    bridge.invoke({requestId:"ready",method:"commands.ready",params:{handlers:["copyInput"]}});
   })();`,
   );
   return path;
@@ -166,7 +158,6 @@ test("真实插件只可写声明凭据，未获读取授权时 UI 与 QuickJS �
   expect(stored).not.toContain(secret);
   expect(JSON.parse(stored)).toMatchObject({
     pluginId,
-    schemaVersion: 1,
     secretRefs: { [field]: expect.any(String) },
     values: { prefix: "" },
   });
@@ -226,9 +217,9 @@ test("兼容配置升级保留凭据引用和密钥，删除凭据字段拒绝�
   const manifestPath = join(path, "sol.plugin.json");
   const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
   manifest.version = "0.2.0";
-  manifest.settingsVersion = 2;
-  manifest.settingsSchema.properties.service.properties.timeout = { type: "number" };
-  manifest.settingsDefaults.service = { timeout: 10 };
+  manifest.settingsSchema.fields
+    .find((field: { key: string }) => field.key === "service")
+    .fields.push({ key: "timeout", type: "number", value: 10 });
   await writeFile(manifestPath, JSON.stringify(manifest));
   const draft = await invoke<{ token: string }>(page, "plugins_prepare", { path });
   expect(await document(native.root)).toBe(before);
@@ -246,8 +237,10 @@ test("兼容配置升级保留凭据引用和密钥，删除凭据字段拒绝�
     result: secret,
   });
   manifest.version = "0.3.0";
-  manifest.settingsVersion = 3;
-  delete manifest.settingsSchema.properties.service.properties.token;
+  const service = manifest.settingsSchema.fields.find(
+    (field: { key: string }) => field.key === "service",
+  );
+  service.fields = service.fields.filter((field: { key: string }) => field.key !== "token");
   await writeFile(manifestPath, JSON.stringify(manifest));
   await expect(invoke(host, "plugins_prepare", { path })).rejects.toMatchObject({
     code: "CONFLICT",
@@ -365,8 +358,11 @@ test("手动配置经校验刷新动态指令，损坏内容保留且替换目�
   const path = await prepare(native);
   const manifestPath = join(path, "sol.plugin.json");
   const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
-  manifest.settingsSchema.properties.entries = { type: "array" };
-  manifest.settingsDefaults.entries = [];
+  manifest.settingsSchema.fields.push({
+    key: "entries",
+    type: "list",
+    item: { fields: [{ key: "name", type: "input" }] },
+  });
   manifest.commandTemplates = [
     {
       code: "configured",

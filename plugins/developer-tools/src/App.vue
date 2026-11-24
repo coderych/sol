@@ -13,6 +13,7 @@ import {
   SelectValue,
 } from "@sol/ui";
 
+const pluginVersion = __PLUGIN_VERSION__;
 const context = ref<InvocationContext | null>(null);
 const root = ref<PathItem | null>(null);
 const destination = ref<PathItem | null>(null);
@@ -24,13 +25,23 @@ const origin = ref("");
 const registeredId = ref("");
 const busy = ref(false);
 const message = ref("");
-const error = ref("");
 const diagnostics = ref<ManifestDiagnostic[]>([]);
 const unsubscribe = sol.lifecycle.onEnter((ctx) => {
   context.value = ctx;
 });
 onBeforeUnmount(unsubscribe);
 void sol.commands.ready();
+
+function notify(message: string): void {
+  const current = context.value;
+  if (!current) return;
+  void sol.notification
+    .show(
+      { title: "插件开发工具", body: message },
+      { invocationId: current.invocationId, signal: current.signal },
+    )
+    .catch(() => {});
+}
 
 async function act(
   action:
@@ -46,7 +57,6 @@ async function act(
   const ctx = context.value;
   if (!ctx || busy.value) return;
   busy.value = true;
-  error.value = "";
   message.value = "";
   diagnostics.value = [];
   const options = { invocationId: ctx.invocationId, signal: ctx.signal };
@@ -104,7 +114,7 @@ async function act(
       if (!diagnostics.value.length) message.value = "清单、入口和构建产物校验通过。";
     }
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    notify(cause instanceof Error ? cause.message : String(cause));
   } finally {
     busy.value = false;
   }
@@ -115,7 +125,13 @@ async function act(
   <ScrollArea class="h-full">
     <div class="space-y-5 p-4">
       <div>
-        <h1 class="text-lg font-semibold">创建或导入插件</h1>
+        <div class="flex items-center gap-2">
+          <h1 class="text-lg font-semibold">创建或导入插件</h1>
+          <span
+            class="rounded-full border border-border px-2 py-0.5 font-mono text-[10px] text-muted-foreground"
+            >v{{ pluginVersion }}</span
+          >
+        </div>
         <p class="mt-1 text-sm text-muted-foreground">创建时选择空目录，导入时选择已有工程目录。</p>
       </div>
       <div class="flex items-center gap-3">
@@ -189,7 +205,6 @@ async function act(
         </div>
       </div>
       <p v-if="message" role="status" class="text-sm">{{ message }}</p>
-      <p v-if="error" role="alert" class="text-sm text-destructive">{{ error }}</p>
       <ul
         v-if="diagnostics.length"
         class="space-y-2 text-sm text-destructive"

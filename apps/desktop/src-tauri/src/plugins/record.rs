@@ -122,7 +122,11 @@ pub(crate) fn tray_entries(app: &tauri::AppHandle) -> Vec<(String, String, bool)
             }
             Some((
                 snapshot.task_id,
-                plugin.package.manifest.name,
+                super::manifest::localize(
+                    &plugin.package.manifest.name,
+                    &super::active_locale(app),
+                    &plugin.package.manifest.languages,
+                ),
                 matches!(snapshot.state.as_str(), "recording" | "paused"),
             ))
         })

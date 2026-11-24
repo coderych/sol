@@ -59,11 +59,11 @@ describe("插件宿主偏好自动保存", () => {
       mocks.store.error.value = null;
     });
     await mount();
-    expect(control("退出即结束").disabled).toBe(true);
+    expect(control("自动分离窗口").disabled).toBe(true);
     expect(root.querySelector('[role="alert"]')?.textContent).toContain("暂时无法读取");
     root.querySelector<HTMLButtonElement>('[role="alert"] button')!.click();
     await flush();
-    expect(control("退出即结束").disabled).toBe(false);
+    expect(control("自动分离窗口").disabled).toBe(false);
     expect(root.querySelector('[role="alert"]')).toBeNull();
     expect(mocks.store.save).not.toHaveBeenCalled();
   });
@@ -201,7 +201,7 @@ describe("插件宿主偏好自动保存", () => {
     await mount(false);
     expect(control("自动分离窗口").disabled).toBe(true);
     expect(control("跟随启动").disabled).toBe(true);
-    expect(control("退出即结束").disabled).toBe(false);
+    expect(root.querySelectorAll('[role="switch"]').length).toBe(2);
     expect(root.textContent).toContain("没有可分离");
     expect(root.textContent).toContain("最近使用");
     expect(root.querySelector('[role="combobox"]')?.textContent).toContain("2 分钟");

@@ -28,9 +28,11 @@ afterEach(() => {
   app.unmount();
   root.remove();
   document.documentElement.removeAttribute("style");
+  vi.unstubAllGlobals();
 });
 
 it("keeps the full border within the physical client area across fractional DPI and resize", async () => {
+  vi.stubGlobal("devicePixelRatio", native.scale);
   root = document.createElement("div");
   document.body.append(root);
   app = createApp({
@@ -45,7 +47,36 @@ it("keeps the full border within the physical client area across fractional DPI 
   expect(document.documentElement.style.height).toBe("560px");
   native.size = { width: 1350, height: 930 };
   native.scale = 1.5;
+  vi.stubGlobal("devicePixelRatio", native.scale);
   native.resize!();
+  await flush();
+  expect(document.documentElement.style.width).toBe("900px");
+  expect(document.documentElement.style.height).toBe("620px");
+});
+
+it.each([2.1875, 1.75])("fits the WebView at scale %d and resyncs on resize", async (scale) => {
+  native.size = { width: 1575, height: 1085 };
+  native.scale = 1.75;
+  vi.stubGlobal("devicePixelRatio", scale);
+  vi.stubGlobal("innerWidth", 720);
+  vi.stubGlobal("innerHeight", 496);
+  root = document.createElement("div");
+  document.body.append(root);
+  app = createApp({
+    setup() {
+      useWindowViewport();
+      return () => null;
+    },
+  });
+  app.mount(root);
+  await flush();
+  expect(document.documentElement.style.width).toBe("720px");
+  expect(document.documentElement.style.height).toBe("496px");
+
+  vi.stubGlobal("devicePixelRatio", 1.75);
+  vi.stubGlobal("innerWidth", 900);
+  vi.stubGlobal("innerHeight", 620);
+  window.dispatchEvent(new Event("resize"));
   await flush();
   expect(document.documentElement.style.width).toBe("900px");
   expect(document.documentElement.style.height).toBe("620px");

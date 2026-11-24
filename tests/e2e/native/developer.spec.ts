@@ -26,7 +26,9 @@ test.use({ preserveClipboard: true });
 test("随应用提供的开发工具从空目录生成并构建混合插件", async ({ page, native }) => {
   test.setTimeout(300_000);
   const installed = await invoke<PluginSummary[]>(page, "plugins_list");
-  expect(installed.find((plugin) => plugin.id === developerId)).toMatchObject({ official: true });
+  expect(installed.find((plugin) => plugin.id === developerId)).toMatchObject({
+    source: "sol-official-market",
+  });
   await invoke(page, "plugins_run", {
     request: { commandId: `${developerId}:develop`, query: "developer" },
   });
@@ -131,10 +133,7 @@ test("随应用提供的开发工具从空目录生成并构建混合插件", as
   await expect(view.getByRole("alert")).toContainText("重载不能变更授权范围");
   manifest.permissions.pop();
   manifest.version = "0.2.0";
-  manifest.settingsVersion = 2;
-  manifest.settingsSchema.properties.newFlag = { type: "boolean" };
-  manifest.settingsSchema.required.push("newFlag");
-  manifest.settingsDefaults.newFlag = false;
+  manifest.settingsSchema.fields.push({ key: "newFlag", type: "boolean", required: true });
   await writeFile(join(project, "sol.plugin.json"), JSON.stringify(manifest));
   await view.getByRole("button", { name: "重载开发插件", exact: true }).click();
   await expect(view.getByRole("status")).toContainText("开发插件已重载");

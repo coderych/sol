@@ -68,7 +68,7 @@ describe("插件密钥自动保存", () => {
     await flush();
     await vi.advanceTimersByTimeAsync(300);
     expect(mocks.remove).toHaveBeenCalledExactlyOnceWith("org.sol.secret", "demoSecret");
-    expect(input.placeholder).toBe("");
+    expect(input.placeholder).toBe("输入演示密钥");
   });
 
   it("停顿后合并连续输入，保留密钥中的空格并继续以密码形式展示", async () => {

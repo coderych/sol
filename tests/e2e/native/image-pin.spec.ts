@@ -67,7 +67,7 @@ async function install(page: Page, native: NativeSession, grants = ["screen:capt
       const reply=bridge.invoke({requestId:"pin",invocationId,method:"window.pinImage",params:{assetId:"fake"}});
       bridge.send({type:"complete",invocationId,result:{data:reply}});
     });
-    bridge.invoke({requestId:"ready",method:"commands.ready",params:{apiVersion:1,handlers:["copyInput"]}});
+    bridge.invoke({requestId:"ready",method:"commands.ready",params:{handlers:["copyInput"]}});
   })();`,
   );
   const draft = await invoke<{ token: string }>(page, "plugins_prepare", { path });

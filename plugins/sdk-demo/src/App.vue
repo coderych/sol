@@ -3,6 +3,8 @@ import { computed, ref } from "vue";
 import { Button, Input, ScrollArea } from "@sol/ui";
 import { eventMethods, scriptMethods, useDemo } from "./demo";
 
+const pluginVersion = __PLUGIN_VERSION__;
+
 const {
   context,
   hostInfo,
@@ -17,12 +19,8 @@ const {
   destination,
   history,
   processes,
-  sources,
-  selection,
-  recording,
-  scroll,
+  windowState,
   form,
-  devices,
   actions,
   run,
   selectFiles,
@@ -37,11 +35,10 @@ const groups = [
   { id: "files", name: "文件与开发", namespaces: ["files", "developer"] },
   { id: "assets", name: "图片与资产", namespaces: ["assets", "icons", "ocr"] },
   { id: "clipboard", name: "剪贴板", namespaces: ["clipboard"] },
-  { id: "screen", name: "截图与录制", namespaces: ["screen"] },
   {
     id: "system",
     name: "网络与系统",
-    namespaces: ["network", "http", "browser", "process", "system", "notification", "log"],
+    namespaces: ["network", "http", "process", "system", "notification", "log"],
   },
 ];
 const group = ref("runtime");
@@ -52,9 +49,6 @@ const visibleActions = computed(() =>
 );
 const selectedProcess = computed(() =>
   form.processIndex === "" ? null : processes.value[Number(form.processIndex)],
-);
-const video = computed(
-  () => recording.value?.resultAssetId === imageId.value && recording.value?.format === "mp4",
 );
 const resultTab = ref("output");
 const stateOutput = computed(() =>
@@ -69,9 +63,7 @@ const stateOutput = computed(() =>
       },
       hostInfo: hostInfo.value,
       capabilities: capabilities.value,
-      selection: selection.value,
-      recording: recording.value,
-      scroll: scroll.value,
+      windowState: windowState.value,
     },
     null,
     2,
@@ -84,7 +76,13 @@ const stateOutput = computed(() =>
     <div class="shrink-0 border-b border-border px-4 py-3">
       <div class="flex items-center justify-between gap-3">
         <div>
-          <h1 class="text-base font-semibold">SDK 能力演示</h1>
+          <div class="flex items-center gap-2">
+            <h1 class="text-base font-semibold">SDK 能力演示</h1>
+            <span
+              class="rounded-full border border-border px-2 py-0.5 font-mono text-[10px] text-muted-foreground"
+              >v{{ pluginVersion }}</span
+            >
+          </div>
           <p class="mt-1 text-xs text-muted-foreground">
             {{ actions.length + eventMethods.length + scriptMethods.length }} 个方法 ·
             选择分类，填写参数，点击能力
@@ -130,17 +128,11 @@ const stateOutput = computed(() =>
               /></label>
               <p class="text-xs text-muted-foreground">
                 脚本注册与 ready 握手见
-                src/actions.ts；生命周期、主题和订阅事件见“事件”。覆盖层可通过搜索 sdk-overlay
+                src/actions.ts；生命周期、主题和订阅事件见“事件”。窗口组合可通过搜索 sdk-window-*
                 单独打开。
               </p>
             </div>
             <div v-if="group === 'window'" class="flex flex-wrap items-center gap-4 text-sm">
-              <label class="flex items-center gap-2"
-                ><input v-model="form.escapeEnabled" type="checkbox" />Esc 返回</label
-              >
-              <label class="flex items-center gap-2"
-                ><input v-model="form.pinned" type="checkbox" />分离窗口置顶</label
-              >
               <Button variant="outline" size="sm" @click="hideSubInput">隐藏宿主输入框</Button>
             </div>
             <label v-if="group === 'settings'" class="block space-y-1 text-xs"
@@ -212,95 +204,10 @@ const stateOutput = computed(() =>
                 前的应用；先在目标应用复制内容，再唤起本演示。图片和路径写入分别使用当前资产、所选路径。
               </p>
             </div>
-            <div v-if="group === 'screen'" class="space-y-3">
-              <div class="flex flex-wrap gap-3 text-xs">
-                <label
-                  >交互选择
-                  <select
-                    v-model="form.selectMode"
-                    class="rounded border border-border bg-background px-2 py-1"
-                  >
-                    <option value="region">区域</option>
-                    <option value="window">窗口</option>
-                    <option value="display">显示器</option>
-                  </select></label
-                ><label
-                  >录制格式
-                  <select
-                    v-model="form.format"
-                    class="rounded border border-border bg-background px-2 py-1"
-                  >
-                    <option>mp4</option>
-                    <option>gif</option>
-                  </select></label
-                >
-              </div>
-              <label class="block space-y-1 text-xs"
-                ><span>捕获来源（枚举后选择，再签发边界）</span
-                ><select
-                  v-model="form.sourceId"
-                  aria-label="捕获来源"
-                  class="w-full rounded border border-border bg-background p-2"
-                >
-                  <option value="">未选择</option>
-                  <option v-for="source in sources" :key="source.id" :value="source.id">
-                    {{ source.kind }} · {{ source.name }}
-                  </option>
-                </select></label
-              >
-              <div class="flex flex-wrap gap-4 text-xs">
-                <label class="flex items-center gap-2"
-                  ><input v-model="form.systemAudio" type="checkbox" />系统声音<select
-                    v-model="form.systemDevice"
-                    class="max-w-48 rounded border border-border bg-background"
-                  >
-                    <option value="">默认设备</option>
-                    <option
-                      v-for="device in devices.filter((item) => item.kind === 'system')"
-                      :key="device.id"
-                      :value="device.id"
-                    >
-                      {{ device.name }}
-                    </option>
-                  </select></label
-                ><label class="flex items-center gap-2"
-                  ><input v-model="form.microphone" type="checkbox" />麦克风<select
-                    v-model="form.microphoneDevice"
-                    class="max-w-48 rounded border border-border bg-background"
-                  >
-                    <option value="">默认设备</option>
-                    <option
-                      v-for="device in devices.filter((item) => item.kind === 'microphone')"
-                      :key="device.id"
-                      :value="device.id"
-                    >
-                      {{ device.name }}
-                    </option>
-                  </select></label
-                >
-              </div>
-              <p class="text-xs text-muted-foreground">
-                GIF
-                不含音频。手动滚动截图启动后，在目标窗口滚动，再点击结束。录制关闭时由宿主确认并清理任务。
-              </p>
-            </div>
-            <div v-if="group === 'assets'" class="flex items-center gap-3 text-xs">
-              <span>取色坐标</span
-              ><Input
-                v-model="form.x"
-                type="number"
-                min="0"
-                class="w-24"
-                aria-label="取色 X"
-              /><Input v-model="form.y" type="number" min="0" class="w-24" aria-label="取色 Y" />
-            </div>
             <div v-if="group === 'system'" class="space-y-3">
               <label class="block space-y-1 text-xs"
                 ><span>HTTP URL（授权范围：https://httpbin.org/get、/post、/delay）</span
                 ><Input v-model="form.httpUrl" aria-label="HTTP URL"
-              /></label>
-              <label class="block space-y-1 text-xs"
-                ><span>浏览器 URL</span><Input v-model="form.browserUrl" aria-label="浏览器 URL"
               /></label>
               <label class="block space-y-1 text-xs"
                 ><span>要结束的进程（枚举后选择）</span
@@ -348,9 +255,15 @@ const stateOutput = computed(() =>
                 :key="action.id"
                 class="min-w-0 rounded-lg border border-border bg-card px-3 py-2.5 text-left hover:bg-muted disabled:opacity-50"
                 :disabled="!!busy"
+                @pointerdown="
+                  action.id === 'window.startDragging'
+                    ? ((resultTab = 'output'), run(action))
+                    : undefined
+                "
                 @click="
-                  resultTab = 'output';
-                  run(action);
+                  action.id === 'window.startDragging'
+                    ? undefined
+                    : ((resultTab = 'output'), run(action))
                 "
               >
                 <span class="block text-sm">{{ action.label }}</span>
@@ -418,8 +331,7 @@ const stateOutput = computed(() =>
               }}</pre>
           </section>
           <div v-if="preview" class="rounded-lg border border-border p-3">
-            <video v-if="video" :src="preview" controls class="max-h-64 max-w-full" />
-            <img v-else :src="preview" alt="SDK 资产预览" class="max-h-64 max-w-full" />
+            <img :src="preview" alt="SDK 资产预览" class="max-h-64 max-w-full" />
             <p class="mt-2 break-all text-[11px] text-muted-foreground">{{ imageId }}</p>
           </div>
           <p class="text-[11px] leading-relaxed text-muted-foreground">

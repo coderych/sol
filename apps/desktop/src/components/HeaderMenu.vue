@@ -6,20 +6,20 @@ import {
   PhCaretRight as ChevronRight,
   PhEyeSlash as EyeOff,
   PhSignOut as LogOut,
-  PhExport,
-  PhDownloadSimple,
+  PhArrowSquareOut,
+  PhArrowSquareIn,
   PhGearSix as Settings,
 } from "@phosphor-icons/vue";
 import type { HeaderMenuItem, HeaderMenuSetup } from "@/lib/header-menu";
+import { host } from "@/lib/host";
 
 const { setup } = defineProps<{ setup: HeaderMenuSetup }>();
 const root = ref<HTMLElement>();
 const expanded = ref(false);
 const busy = ref(false);
-const error = ref("");
 const icons: Record<string, unknown> = {
-  separate: PhExport,
-  attach: PhDownloadSimple,
+  separate: PhArrowSquareOut,
+  attach: PhArrowSquareIn,
   "plugin-manage": Settings,
   behavior: Settings,
   hide: EyeOff,
@@ -32,7 +32,8 @@ async function command(action: string, size?: number): Promise<void> {
   try {
     await invoke("plugin_menu", { action, height: size });
   } catch (cause) {
-    error.value = (cause as { message?: string }).message ?? String(cause);
+    const message = (cause as { message?: string }).message ?? String(cause);
+    void host.notifyError(message).catch(() => {});
   }
 }
 async function choose(item: HeaderMenuItem): Promise<void> {
@@ -170,6 +171,5 @@ onBeforeUnmount(() => observer?.disconnect());
         </div>
       </template>
     </template>
-    <p v-if="error" role="alert" class="px-2 py-1 text-xs text-destructive">{{ error }}</p>
   </div>
 </template>

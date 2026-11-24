@@ -1,45 +1,112 @@
 {
-  "schemaVersion": 1,
-  "apiVersion": 1,
   "id": "com.sol.test-toolbox",
-  "name": "插件测试工具箱",
+  "name": "t:name",
   "version": "0.1.0",
-  "description": "验证复制输入、页面状态、分离与独立配置",
-  "icon": "assets/icon.svg",
-  "settingsVersion": 1,
-  "settingsSchema": {
-    "type": "object",
-    "properties": { "prefix": { "type": "string", "title": "复制前缀" } },
-    "required": ["prefix"],
-    "additionalProperties": false
+  "engines": {
+    "sol": "^0.1.0"
   },
-  "settingsDefaults": { "prefix": "" },
+  "description": "t:description",
+  "icon": "assets/icon.svg",
+  "languages": {
+    "zh-CN": {
+      "name": "插件测试工具箱",
+      "description": "验证复制输入、页面状态、分离与独立配置",
+      "command.copyInput": "复制输入",
+      "command.inspect": "查看输入",
+      "command.stream": "流式请求",
+      "settings.prefix": "复制前缀"
+    },
+    "en-US": {
+      "name": "Plugin Test Toolbox",
+      "description": "Verifies input copying, page state, detaching, and independent configuration",
+      "command.copyInput": "Copy Input",
+      "command.inspect": "Inspect Input",
+      "command.stream": "Stream Request",
+      "settings.prefix": "Copy prefix"
+    }
+  },
+  "settingsSchema": {
+    "fields": [
+      {
+        "key": "prefix",
+        "type": "input",
+        "label": "t:settings.prefix",
+        "required": true
+      }
+    ]
+  },
   "settingsEntry": "dist/settings.html",
   "commands": [
     {
       "code": "copy-input",
-      "name": "复制输入",
+      "name": "t:command.copyInput",
       "type": "script",
       "runtime": "dist/actions.js",
       "handler": "copyInput",
       "matches": [
-        { "type": "keyword", "value": "copy", "mode": "prefix" },
-        { "type": "text", "minLength": 1 }
+        {
+          "type": "keyword",
+          "value": "copy",
+          "mode": "prefix"
+        },
+        {
+          "type": "keyword",
+          "value": "复制输入",
+          "mode": "fuzzy"
+        },
+        {
+          "type": "text",
+          "minLength": 1
+        }
       ],
       "afterSuccess": "keep"
     },
     {
       "code": "inspect",
-      "name": "查看输入",
+      "name": "t:command.inspect",
       "type": "ui",
       "entry": "dist/index.html",
       "presentation": "embedded",
       "detachable": true,
       "matches": [
-        { "type": "keyword", "value": "inspect" },
-        { "type": "text", "minLength": 1 },
-        { "type": "image" },
-        { "type": "paths" }
+        {
+          "type": "keyword",
+          "value": "inspect"
+        },
+        {
+          "type": "keyword",
+          "value": "查看输入",
+          "mode": "fuzzy"
+        },
+        {
+          "type": "text",
+          "minLength": 1
+        },
+        {
+          "type": "image"
+        },
+        {
+          "type": "paths"
+        }
+      ]
+    },
+    {
+      "code": "stream",
+      "name": "t:command.stream",
+      "type": "ui",
+      "entry": "dist/index.html",
+      "presentation": "embedded",
+      "detachable": false,
+      "matches": [
+        {
+          "type": "keyword",
+          "value": "stream"
+        },
+        {
+          "type": "keyword",
+          "value": "流式",
+          "mode": "fuzzy"
+        }
       ]
     }
   ],

@@ -1,0 +1,23 @@
+{
+  "name": "@sol/kill",
+  "version": "0.1.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vp test --passWithNoTests",
+    "typecheck": "vue-tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@phosphor-icons/vue": "catalog:",
+    "@sol/sdk": "catalog:",
+    "@sol/ui": "catalog:",
+    "vue": "^3.5.42"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "catalog:",
+    "@vitejs/plugin-vue": "^6.0.8",
+    "typescript": "~6.0.0",
+    "vite-plus": "catalog:",
+    "vue-tsc": "^3.3.11"
+  }
+}

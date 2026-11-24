@@ -46,6 +46,9 @@ function status(source: PluginMarketSource): string {
         : "plugins.market.pending",
   );
 }
+function incompatible(source: PluginMarketSource): number {
+  return props.statuses?.find((status) => status.sourceId === source.id)?.incompatible ?? 0;
+}
 const dirty = computed(() => JSON.stringify(draft.value) !== JSON.stringify(baseline.value));
 
 function sync(): void {
@@ -85,16 +88,24 @@ function add(): void {
 }
 function kind(source: PluginMarketSource, value: unknown): void {
   source.kind = value as PluginMarketSource["kind"];
-  if (source.kind !== "git") delete source.reference;
+  if (source.kind !== "git") {
+    delete source.reference;
+    delete source.path;
+  }
   void save();
 }
 async function save(): Promise<void> {
   await nextTick();
   if (busy.value || conflict.value || !dirty.value) return;
+  // 新增来源在填写地址前保持草稿，避免把不完整条目提交给设置校验。
+  if (draft.value.some((source) => !source.url.trim())) return;
   busy.value = true;
   error.value = "";
   const submitted = structuredClone(toRaw(draft.value));
-  for (const source of submitted) if (!source.reference) delete source.reference;
+  for (const source of submitted) {
+    if (!source.reference) delete source.reference;
+    if (!source.path) delete source.path;
+  }
   try {
     await store.ensureLoaded();
     const current = store.snapshot.value;
@@ -237,6 +248,9 @@ async function reload(): Promise<void> {
         >
           {{ statuses?.find((status) => status.sourceId === source.id)?.error?.message }}
         </p>
+        <p v-if="incompatible(source)" class="pb-4 pl-7 text-xs text-muted-foreground">
+          {{ t("plugins.market.incompatible", { count: incompatible(source) }) }}
+        </p>
         <div v-show="expanded === source.id" class="space-y-4 pb-4 pl-7">
           <div class="space-y-4">
             <label
@@ -289,6 +303,16 @@ async function reload(): Promise<void> {
               v-model="source.reference"
               :aria-label="t('plugins.market.reference')"
               placeholder="HEAD"
+              @change="save"
+          /></label>
+          <label
+            v-if="source.kind === 'git'"
+            class="grid min-w-0 items-center gap-2 text-xs @min-[420px]:grid-cols-[6rem_minmax(0,1fr)]"
+            ><span>{{ t("plugins.market.path") }}</span
+            ><Input
+              v-model="source.path"
+              :aria-label="t('plugins.market.path')"
+              placeholder="plugins/market"
               @change="save"
           /></label>
         </div>

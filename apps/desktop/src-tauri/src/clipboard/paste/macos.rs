@@ -110,10 +110,7 @@ fn verify(target: &Target, window: &AXUIElement) -> HostResult<()> {
     Ok(())
 }
 pub(super) fn remember() -> HostResult<Option<Target>> {
-    let front = NSWorkspace::sharedWorkspace()
-        .frontmostApplication()
-        .ok_or_else(unavailable)?;
-    let process = front.processIdentifier();
+    let process = foreground_id().ok_or_else(unavailable)?;
     if process == std::process::id() as i32 {
         return Ok(None);
     }
@@ -139,18 +136,40 @@ pub(super) fn remember() -> HostResult<Option<Target>> {
     )?;
     Ok(Some(target))
 }
-fn modifiers() -> HostResult<()> {
-    let held = CGEventSource::flags_state(CGEventSourceStateID::CombinedSessionState);
-    if held.intersects(
+fn modifiers_down() -> bool {
+    CGEventSource::flags_state(CGEventSourceStateID::CombinedSessionState).intersects(
         CGEventFlags::MaskShift
             | CGEventFlags::MaskControl
             | CGEventFlags::MaskAlternate
             | CGEventFlags::MaskCommand,
-    ) {
-        return Err(HostError::new(
+    )
+}
+/// 用户仍按着快捷键时等待松开，避免输入被组合成其他系统操作。
+fn wait_modifiers(timeout: Duration) -> HostResult<()> {
+    if super::wait_modifiers_released(timeout, Duration::from_millis(20), modifiers_down) {
+        Ok(())
+    } else {
+        Err(HostError::new(
             "TARGET_UNAVAILABLE",
-            "组合键仍按下，无法发送粘贴按键",
-        ));
+            "组合键仍按下，请松开修饰键后重试",
+        ))
+    }
+}
+/// 当前前台应用 PID；后台低频跟踪据此在目标变化时刷新回贴目标。
+pub(super) fn foreground_id() -> Option<i32> {
+    NSWorkspace::sharedWorkspace()
+        .frontmostApplication()
+        .map(|front| front.processIdentifier())
+}
+/// `CGEvent::post_to_pid` 不返回逐事件结果，首次序列是否送达无法观测；
+/// 因此不盲目重发按键，只在发送前的权限校验这一可观测失败点上等待 20ms 复核一次。
+fn post(target: &Target, events: &[CFRetained<CGEvent>]) -> HostResult<()> {
+    if let Err(error) = permission() {
+        std::thread::sleep(Duration::from_millis(20));
+        permission().map_err(|_| error)?;
+    }
+    for event in events {
+        CGEvent::post_to_pid(target.process, Some(event));
     }
     Ok(())
 }
@@ -162,7 +181,7 @@ pub(super) fn paste(target: Option<Target>) -> HostResult<()> {
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     verify(&target, &window.0)?;
-    modifiers()?;
+    wait_modifiers(Duration::from_millis(1000))?;
     // Prepare every event before changing focus. Post to this PID rather than
     // the global event tap, so a late focus change cannot paste into another app.
     let mut events = Vec::new();
@@ -193,7 +212,7 @@ pub(super) fn paste(target: Option<Target>) -> HostResult<()> {
     {
         return Err(unavailable());
     }
-    for _ in 0..30 {
+    for _ in 0..50 {
         if NSWorkspace::sharedWorkspace()
             .frontmostApplication()
             .is_some_and(|front| front.processIdentifier() == target.process)
@@ -210,10 +229,6 @@ pub(super) fn paste(target: Option<Target>) -> HostResult<()> {
     {
         return Err(unavailable());
     }
-    permission()?;
-    modifiers()?;
-    for event in events {
-        CGEvent::post_to_pid(target.process, Some(&event));
-    }
-    permission()
+    wait_modifiers(Duration::from_millis(500))?;
+    post(&target, &events)
 }

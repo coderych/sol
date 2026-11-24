@@ -31,7 +31,7 @@ async function install(page: Page, native: NativeSession, grants = ["screen:reco
       const reply = bridge.invoke({requestId:"devices",method:"screen.record.devices",params:{}});
       bridge.send({type:"complete",invocationId:event.payload.context.invocationId,result:{data:reply}});
     });
-    bridge.invoke({requestId:"ready",method:"commands.ready",params:{apiVersion:1,handlers:["copyInput"]}});
+    bridge.invoke({requestId:"ready",method:"commands.ready",params:{handlers:["copyInput"]}});
   })();`,
   );
   const draft = await invoke<{ token: string }>(page, "plugins_prepare", { path });

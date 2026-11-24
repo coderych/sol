@@ -1,5 +1,20 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  reactive,
+  ref,
+  watch,
+  type Component,
+} from "vue";
+import {
+  PhInfo as AboutIcon,
+  PhKeyboard as ShortcutsIcon,
+  PhPuzzlePiece as PluginsIcon,
+  PhSlidersHorizontal as GeneralIcon,
+} from "@phosphor-icons/vue";
 import {
   DEFAULT_SETTINGS,
   type HostSettingsSnapshot,
@@ -8,6 +23,7 @@ import {
 } from "@sol/core";
 import { Button, ScrollArea } from "@sol/ui";
 import type { UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { registerHeaderContext, type HeaderContext } from "@/lib/header-context";
 import AppHeader from "@/components/AppHeader.vue";
 import GeneralSettings from "@/components/settings/GeneralSettings.vue";
@@ -29,7 +45,6 @@ const props = defineProps<{
   pluginSettingsId?: string | null;
   pluginManagerKey?: number;
 }>();
-const emit = defineEmits<{ back: [] }>();
 const { t, setLanguage } = useI18n();
 const store = useSettings();
 
@@ -50,6 +65,16 @@ watch(
   },
   { immediate: true },
 );
+const pinned = ref(false);
+async function syncPinned(): Promise<void> {
+  if (!props.detached || !("__TAURI_INTERNALS__" in window)) {
+    pinned.value = false;
+    return;
+  }
+  pinned.value = await getCurrentWindow()
+    .isAlwaysOnTop()
+    .catch(() => false);
+}
 const headerContext = computed<HeaderContext>(() => ({
   name: t("nav.settingsTitle"),
   contextLabel: t(section.value === "plugins" ? "plugins.title" : `nav.${section.value}`),
@@ -57,6 +82,15 @@ const headerContext = computed<HeaderContext>(() => ({
   presentation: props.detached ? "detached" : "embedded",
   subInput: { value: navSearch.value, placeholder: t("settings.search") },
   actions: [
+    ...(props.detached
+      ? [
+          {
+            id: "pin",
+            label: t(pinned.value ? "header.unpin" : "header.pin"),
+            icon: pinned.value ? "unpin" : "pin",
+          },
+        ]
+      : []),
     props.detached
       ? { id: "attach", label: t("header.attach"), icon: "attach" }
       : { id: "separate", label: t("more.separate"), icon: "separate" },
@@ -73,7 +107,12 @@ function handleHeaderAction(id: string): void {
   if (id === "back") handleBack();
   else if (id === "separate") openSeparate();
   else if (id === "attach") void attachToMain();
-  else if (id.startsWith("window:"))
+  else if (id === "pin") {
+    void host
+      .windowControl("settings", pinned.value ? "unpin" : "pin")
+      .then(syncPinned)
+      .catch((cause) => (saveError.value = asHostError(cause).message));
+  } else if (id.startsWith("window:"))
     handleWindowAction(id.slice(7) as "close" | "minimize" | "maximize");
 }
 const baseRevision = ref(0);
@@ -101,11 +140,11 @@ const dirty = computed(() => {
   return JSON.stringify(draft) !== JSON.stringify(baseline);
 });
 
-const navItems = computed<Array<{ id: SectionId; label: string }>>(() => [
-  { id: "general", label: t("nav.general") },
-  { id: "shortcuts", label: t("nav.shortcuts") },
-  { id: "plugins", label: t("plugins.title") },
-  { id: "about", label: t("nav.about") },
+const navItems = computed<Array<{ id: SectionId; label: string; icon: Component }>>(() => [
+  { id: "general", label: t("nav.general"), icon: GeneralIcon },
+  { id: "shortcuts", label: t("nav.shortcuts"), icon: ShortcutsIcon },
+  { id: "plugins", label: t("plugins.title"), icon: PluginsIcon },
+  { id: "about", label: t("nav.about"), icon: AboutIcon },
 ]);
 const visibleNav = computed(() => {
   return navItems.value.filter((item) => matchesSettingsSection(item.id, navSearch.value));
@@ -241,7 +280,6 @@ async function migrate(target: "main" | "settings"): Promise<void> {
   try {
     while (saving.value) await new Promise((resolve) => setTimeout(resolve, 10));
     await host.settingsTransfer(target, captureView());
-    if (target === "settings") emit("back");
   } catch (cause) {
     saveError.value = asHostError(cause).message;
   } finally {
@@ -260,7 +298,7 @@ function handleBack(): void {
   if (props.detached) {
     void host.windowControl("settings", "close");
   } else {
-    emit("back");
+    void host.windowEscape();
   }
 }
 
@@ -399,6 +437,7 @@ async function handleReset(scope: "general" | "hotkey"): Promise<void> {
 function focusSearch(): void {
   header.value?.focusSearch();
 }
+defineExpose({ focusSearch });
 
 function overlayOpen(): boolean {
   return (
@@ -420,10 +459,8 @@ function onKeydown(event: KeyboardEvent): void {
       navSearch.value = "";
       return;
     }
-    // 分离设置窗口只由标题栏关闭，Esc 不再隐藏整个窗口。
-    if (!props.detached) {
-      handleBack();
-    }
+    // 内嵌设置退栈；分离设置只最小化，窗口与会话都保留。
+    void host.windowEscape().catch(() => undefined);
   }
 }
 
@@ -468,6 +505,7 @@ onMounted(async () => {
     await listenHost("window:shown", () => {
       if (props.detached) {
         void applyTransfer();
+        void syncPinned();
       }
       if (props.active) {
         focusSearch();
@@ -479,6 +517,7 @@ onMounted(async () => {
       void host.hotkeySetRecording(false).catch(() => undefined);
     }),
   );
+  if (props.detached) await syncPinned();
   await activate();
 });
 
@@ -494,7 +533,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="flex h-full w-full p-px">
+  <div class="flex h-full w-full">
     <section
       class="sol-surface settings-panel flex min-h-0 w-full flex-col overflow-hidden rounded-xl"
       :inert="migrating"
@@ -509,7 +548,7 @@ onBeforeUnmount(() => {
                 v-for="item in visibleNav"
                 :key="item.id"
                 type="button"
-                class="rounded-md px-3 py-2 text-left text-sm transition-colors"
+                class="flex items-center gap-2.5 rounded-md px-3 py-2 text-left text-sm transition-colors"
                 :class="
                   section === item.id
                     ? 'bg-accent text-accent-foreground'
@@ -518,7 +557,13 @@ onBeforeUnmount(() => {
                 :aria-current="section === item.id ? 'page' : undefined"
                 @click="section = item.id"
               >
-                {{ item.label }}
+                <component
+                  :is="item.icon"
+                  class="size-4 shrink-0"
+                  :class="section === item.id ? 'text-foreground' : 'text-muted-foreground'"
+                  aria-hidden="true"
+                />
+                <span class="truncate">{{ item.label }}</span>
               </button>
               <p v-if="visibleNav.length === 0" class="px-3 py-2 text-xs text-muted-foreground">
                 {{ t("settings.noMatch") }}
@@ -527,7 +572,7 @@ onBeforeUnmount(() => {
           </ScrollArea>
         </aside>
 
-        <div class="flex min-w-0 flex-1 flex-col bg-background">
+        <div class="flex min-w-0 flex-1 flex-col bg-card">
           <div ref="contentRoot" class="min-h-0 flex-1">
             <PluginsManager
               v-if="section === 'plugins'"
@@ -535,8 +580,8 @@ onBeforeUnmount(() => {
               :active="active"
               :settings-plugin-id="pluginSettingsId"
             />
-            <ScrollArea v-else class="h-full">
-              <div class="px-6 py-5">
+            <ScrollArea v-else class="sol-settings-content h-full">
+              <div class="p-4">
                 <div
                   v-if="conflict || saveError"
                   class="mb-4 flex items-center justify-between gap-3 py-2 text-xs"
@@ -550,7 +595,7 @@ onBeforeUnmount(() => {
                 </div>
 
                 <div v-if="snapshot?.diagnostics.length" class="mb-4 space-y-2">
-                  <p class="border-b border-border pb-2 text-xs font-medium">
+                  <p class="sol-settings-header text-xs font-medium">
                     {{ t("settings.diagnostics") }}
                   </p>
                   <ul class="mt-1 space-y-1">

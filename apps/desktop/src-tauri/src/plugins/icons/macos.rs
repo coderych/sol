@@ -3,7 +3,7 @@ use crate::error::{HostError, HostResult};
 use objc2::{AnyThread, ClassType, rc::autoreleasepool, sel};
 use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage, NSWorkspace};
 use objc2_foundation::{NSCopying, NSDictionary, NSSize, NSString, NSURL};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn missing() -> HostError {
     HostError::new("NOT_FOUND", "macOS 未提供该实体的原生图标")
@@ -19,6 +19,41 @@ pub(super) fn default_browser() -> HostResult<PathBuf> {
             .ok_or_else(missing)?;
         let path = app.path().ok_or_else(missing)?.to_string();
         PathBuf::from(path).canonicalize().map_err(|_| missing())
+    })
+}
+
+fn render(image: &NSImage, size: u32) -> HostResult<Vec<u8>> {
+    // NSWorkspace 可复用图像，改变尺寸前复制，避免修改系统缓存的实例。
+    let image = image.copy();
+    image.setSize(NSSize::new(f64::from(size), f64::from(size)));
+    let data = image.TIFFRepresentation().ok_or_else(missing)?;
+    if data.len() > 16 * 1024 * 1024 {
+        return Err(HostError::new("QUOTA_EXCEEDED", "原生图标超过 16 MiB"));
+    }
+    let bitmap =
+        NSBitmapImageRep::initWithData(NSBitmapImageRep::alloc(), &data).ok_or_else(missing)?;
+    let png = unsafe {
+        bitmap.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
+    }
+    .ok_or_else(missing)?;
+    if png.len() > 16 * 1024 * 1024 {
+        return Err(HostError::new("QUOTA_EXCEEDED", "原生图标超过 16 MiB"));
+    }
+    // NSData 由本次调用独立持有；复制字节后再释放 Cocoa 对象。
+    Ok(unsafe { png.as_bytes_unchecked() }.to_vec())
+}
+
+pub(super) fn file_type(name: &str, size: u32) -> HostResult<Vec<u8>> {
+    autoreleasepool(|_| {
+        let file_type = Path::new(name)
+            .extension()
+            .and_then(|value| value.to_str())
+            .filter(|value| !value.is_empty())
+            .unwrap_or("public.data");
+        // 使用兼容入口向系统查询扩展名关联图标，不读取目标文件。
+        #[allow(deprecated)]
+        let image = NSWorkspace::sharedWorkspace().iconForFileType(&NSString::from_str(file_type));
+        render(&image, size)
     })
 }
 
@@ -53,26 +88,6 @@ pub(super) fn system(object: SystemObject, size: u32) -> HostResult<Vec<u8>> {
                 NSWorkspace::sharedWorkspace().iconForFileType(&NSString::from_str(file_type))
             }
         };
-        // NSWorkspace 可复用图像，改变尺寸前复制，避免修改系统缓存的实例。
-        let image = image.copy();
-        image.setSize(NSSize::new(f64::from(size), f64::from(size)));
-        let data = image.TIFFRepresentation().ok_or_else(missing)?;
-        if data.len() > 16 * 1024 * 1024 {
-            return Err(HostError::new("QUOTA_EXCEEDED", "原生图标超过 16 MiB"));
-        }
-        let bitmap =
-            NSBitmapImageRep::initWithData(NSBitmapImageRep::alloc(), &data).ok_or_else(missing)?;
-        let png = unsafe {
-            bitmap.representationUsingType_properties(
-                NSBitmapImageFileType::PNG,
-                &NSDictionary::new(),
-            )
-        }
-        .ok_or_else(missing)?;
-        if png.len() > 16 * 1024 * 1024 {
-            return Err(HostError::new("QUOTA_EXCEEDED", "原生图标超过 16 MiB"));
-        }
-        // NSData 由本次调用独立持有；复制字节后再释放 Cocoa 对象。
-        Ok(unsafe { png.as_bytes_unchecked() }.to_vec())
+        render(&image, size)
     })
 }

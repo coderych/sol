@@ -39,17 +39,11 @@ fn prompts(feature: &str) -> &'static [Prompt] {
 pub(super) async fn request(
     app: &AppHandle,
     session: &Session,
-    plugin: &Installed,
+    _plugin: &Installed,
     request: &bridge::Request,
 ) -> HostResult<String> {
     let options: Options = serde_json::from_value(request.params.clone())
         .map_err(|_| HostError::new("INVALID_ARGUMENT", "系统权限请求只允许 feature"))?;
-    if options.feature == "developer:manage" && !plugin.official {
-        return Err(HostError::new(
-            "PERMISSION_DENIED",
-            "仅官方开发工具可申请开发权限",
-        ));
-    }
     bridge::ensure_active(app, &session.id, request)?;
     #[cfg(target_os = "linux")]
     if matches!(options.feature.as_str(), "screen:capture" | "screen:record")

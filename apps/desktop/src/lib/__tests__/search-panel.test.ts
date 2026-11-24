@@ -28,6 +28,7 @@ const mocks = vi.hoisted(() => ({
   notify: vi.fn().mockResolvedValue(undefined),
   geometry: vi.fn().mockResolvedValue(420),
   command: vi.fn().mockResolvedValue(undefined),
+  runPlugin: vi.fn(),
 }));
 
 vi.mock("@sol/core", async (importOriginal) => {
@@ -88,6 +89,7 @@ vi.mock("@/lib/host", () => ({
     },
     filesRescan: mocks.files,
     commandsRun: mocks.command,
+    pluginsRun: mocks.runPlugin,
     windowSetSize: async () => {},
     windowSearchGeometry: mocks.geometry,
     appsLaunch: mocks.launch,
@@ -98,7 +100,10 @@ vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({ onDragDropEvent: async () => () => {} }),
 }));
 vi.mock("@/components/EntityIcon.vue", () => ({
-  default: { props: ["appId"], template: '<i :data-app-id="appId" />' },
+  default: {
+    props: ["appId", "commandId", "src"],
+    template: '<i :data-app-id="appId" :data-command-id="commandId" :data-src="src" />',
+  },
 }));
 vi.mock("@sol/ui", () => ({
   ScrollArea: { template: "<div><slot /></div>" },
@@ -215,6 +220,7 @@ beforeEach(async () => {
   mocks.hide.mockClear();
   mocks.notify.mockClear();
   mocks.command.mockReset().mockResolvedValue(undefined);
+  mocks.runPlugin.mockReset().mockResolvedValue({ type: "script", afterSuccess: "hide" });
   mocks.geometry.mockReset().mockResolvedValue(420);
   mocks.pins = [];
   mocks.pinSet.mockReset().mockImplementation(async (entry: any, pinned: boolean) => {
@@ -360,6 +366,98 @@ describe("搜索快照与输入", () => {
     expect(mocks.launch).toHaveBeenCalledExactlyOnceWith("Chrome");
   });
 
+  it("执行宿主命令后按设置清空查询", async () => {
+    app.unmount();
+    app = createApp(SearchPanel, { active: true });
+    app.mount(root);
+    await vi.advanceTimersByTimeAsync(0);
+    await input("hello-world");
+    const row = [...root.querySelectorAll<HTMLElement>('[role="option"]')].find(
+      (option) => option.title === "sol:copy-text",
+    )!;
+    row.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.command).toHaveBeenCalledWith("sol:copy-text", "hello-world", expect.any(String));
+    expect(root.querySelector("input")!.value).toBe("");
+    expect(mocks.hide).toHaveBeenCalled();
+  });
+
+  it("关闭执行后清空时保留宿主命令查询", async () => {
+    mocks.settings.value.value.clearQueryAfterLaunch = false;
+    app.unmount();
+    app = createApp(SearchPanel, { active: true });
+    app.mount(root);
+    await vi.advanceTimersByTimeAsync(0);
+    await input("hello-world");
+    const row = [...root.querySelectorAll<HTMLElement>('[role="option"]')].find(
+      (option) => option.title === "sol:copy-text",
+    )!;
+    row.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.command).toHaveBeenCalledTimes(1);
+    expect(root.querySelector("input")!.value).toBe("hello-world");
+  });
+
+  it.each([
+    { label: "script 成功", outcome: { type: "script", afterSuccess: "keep" } },
+    { label: "ui 页面进入成功", outcome: { type: "ui", sessionId: "session-1" } },
+  ])("插件 $label 后按设置清空查询", async ({ outcome }) => {
+    mocks.runPlugin.mockResolvedValueOnce(outcome);
+    mocks.pluginRows = [
+      {
+        id: "com.example.tools:run",
+        pluginId: "com.example.tools",
+        name: "运行脚本",
+        type: "script",
+        role: null,
+        variantId: null,
+      },
+    ];
+    app.unmount();
+    app = createApp(SearchPanel, { active: true });
+    app.mount(root);
+    await vi.advanceTimersByTimeAsync(0);
+    await input("运行脚本");
+    const row = [...root.querySelectorAll<HTMLElement>('[role="option"]')].find(
+      (option) => option.title === "com.example.tools:run",
+    )!;
+    expect(row).toBeDefined();
+    row.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.runPlugin).toHaveBeenCalledExactlyOnceWith(
+      "com.example.tools:run",
+      "运行脚本",
+      undefined,
+    );
+    expect(root.querySelector("input")!.value).toBe("");
+  });
+
+  it("插件执行失败保留查询并反馈原因", async () => {
+    mocks.runPlugin.mockRejectedValueOnce(new Error("plugin failed"));
+    mocks.pluginRows = [
+      {
+        id: "com.example.tools:run",
+        pluginId: "com.example.tools",
+        name: "运行脚本",
+        type: "script",
+        role: null,
+        variantId: null,
+      },
+    ];
+    app.unmount();
+    app = createApp(SearchPanel, { active: true });
+    app.mount(root);
+    await vi.advanceTimersByTimeAsync(0);
+    await input("运行脚本");
+    const row = [...root.querySelectorAll<HTMLElement>('[role="option"]')].find(
+      (option) => option.title === "com.example.tools:run",
+    )!;
+    row.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(root.querySelector("input")!.value).toBe("运行脚本");
+    expect(mocks.hide).not.toHaveBeenCalled();
+  });
+
   it("空格打开不影响其他输入框、按钮和 IME 选字", async () => {
     app.unmount();
     mocks.settings.value.value.spaceToOpen = true;
@@ -460,6 +558,45 @@ describe("搜索快照与输入", () => {
     )!;
     expect(row.textContent).toContain("代理");
     expect(row.textContent).not.toContain("系统设置：");
+  });
+
+  it("已固定的插件指令使用插件图标和当前名称", async () => {
+    app.unmount();
+    const id = "com.example.search:google";
+    mocks.pluginRows = [
+      {
+        id,
+        pluginId: "com.example.search",
+        name: "使用 Google 搜索",
+        role: null,
+        iconUrl: "/plugin-icons/google.svg",
+      },
+    ];
+    mocks.settings.value.value = {
+      ...DEFAULT_SETTINGS,
+      displayMode: "aggregate",
+      showRecent: false,
+    };
+    mocks.pins = [
+      {
+        key: `command:${id}`,
+        kind: "command",
+        target: id,
+        title: "旧标题",
+        args: "",
+      },
+    ];
+    app = createApp(SearchPanel, { active: true });
+    app.mount(root);
+    await vi.advanceTimersByTimeAsync(150);
+    const row = [...root.querySelectorAll<HTMLElement>('[role="option"]')].find((option) =>
+      option.title.includes(id),
+    )!;
+    expect(row.textContent).toContain("使用 Google 搜索");
+    expect(row.textContent).not.toContain("旧标题");
+    const icon = row.querySelector("i")!;
+    expect(icon.getAttribute("data-command-id")).toBe(id);
+    expect(icon.getAttribute("data-src")).toBe("/plugin-icons/google.svg");
   });
 
   it("迟到的数据库响应不能覆盖新查询，状态快照不携带全量索引", async () => {
@@ -1212,7 +1349,7 @@ describe("搜索快照与输入", () => {
       await nextTick();
       if (displayMode === "aggregate") {
         expect(root.textContent).toContain("固定");
-        expect(root.textContent).toContain("Pinned Command");
+        expect(root.textContent).toContain("切换展示模式");
       } else {
         expect(root.textContent).not.toContain("固定");
         expect(root.textContent).not.toContain("Pinned Command");
@@ -1432,5 +1569,34 @@ describe("搜索快照与输入", () => {
     await vi.advanceTimersByTimeAsync(0);
     await nextTick();
     expect(firstRow()?.title).toContain("Chrome.exe");
+  });
+
+  it("applies showResultPath to aggregate cards and tooltips", async () => {
+    mocks.usageRecords.push({
+      key: "app:chrome.exe\u0000",
+      kind: "app",
+      title: "Chrome",
+      target: "Chrome.exe",
+      useCount: 1,
+      lastUsedAt: 1,
+    });
+    app.unmount();
+    mocks.settings.value = {
+      value: { ...DEFAULT_SETTINGS, displayMode: "aggregate", showResultPath: true },
+      revision: 1,
+      diagnostics: [],
+      hotkey: { accelerator: "Alt+Space", registered: true, error: null },
+    };
+    app = createApp(SearchPanel, { active: true });
+    app.mount(root);
+    await vi.advanceTimersByTimeAsync(0);
+    await nextTick();
+    expect(firstRow()?.textContent).toContain("Chrome.exe");
+    expect(firstRow()?.title).toContain("Chrome.exe");
+
+    mocks.settings.value.value.showResultPath = false;
+    await nextTick();
+    expect(firstRow()?.textContent).not.toContain("Chrome.exe");
+    expect(firstRow()?.title).not.toContain("Chrome.exe");
   });
 });

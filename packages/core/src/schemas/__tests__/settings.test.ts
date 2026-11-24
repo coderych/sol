@@ -25,6 +25,96 @@ describe("validateSettings", () => {
     expect(invalid.issues.map((issue) => issue.field)).toContain("pluginSources");
   });
 
+  it("Git 市场源按 URL、分支与路径组合判重", () => {
+    const source = {
+      name: "仓库",
+      kind: "git" as const,
+      url: "https://example.com/repo.git",
+      reference: "main",
+      enabled: true,
+    };
+    const value = {
+      ...DEFAULT_SETTINGS,
+      pluginSources: [
+        { ...source, id: "a", path: "plugins/a" },
+        { ...source, id: "b", path: "plugins/b" },
+      ],
+    };
+    expect(validateSettings(value).ok).toBe(true);
+    const duplicate = validateSettings({
+      ...value,
+      pluginSources: [
+        { ...source, id: "a", path: "plugins/a" },
+        { ...source, id: "b", path: "plugins/a" },
+      ],
+    });
+    expect(duplicate.ok).toBe(false);
+    expect(duplicate.issues.map((issue) => issue.field)).toContain("pluginSources");
+  });
+
+  it("Git 路径必须位于仓库内且只用于 Git 来源", () => {
+    for (const path of ["../escape", "/absolute", "a\\b", "a//b", "./a", "a/../b"]) {
+      const result = validateSettings({
+        ...DEFAULT_SETTINGS,
+        pluginSources: [
+          {
+            id: "a",
+            name: "仓库",
+            kind: "git",
+            url: "https://example.com/repo.git",
+            path,
+            enabled: true,
+          },
+        ],
+      });
+      expect(result.ok, path).toBe(false);
+    }
+    const wrongKind = validateSettings({
+      ...DEFAULT_SETTINGS,
+      pluginSources: [
+        {
+          id: "a",
+          name: "索引",
+          kind: "index",
+          url: "https://example.com/index.json",
+          path: "plugins/a",
+          enabled: true,
+        },
+      ],
+    });
+    expect(wrongKind.ok).toBe(false);
+  });
+
+  it("官方源哨兵地址受支持且播种默认关闭", () => {
+    expect(DEFAULT_SETTINGS.officialMarketSeeded).toBe(false);
+    const result = validateSettings({
+      ...DEFAULT_SETTINGS,
+      pluginSources: [
+        {
+          id: "sol-official-market",
+          name: "官方插件",
+          kind: "directory",
+          url: "sol://official-market",
+          enabled: true,
+        },
+      ],
+    });
+    expect(result.ok).toBe(true);
+    const other = validateSettings({
+      ...DEFAULT_SETTINGS,
+      pluginSources: [
+        {
+          id: "other",
+          name: "其他",
+          kind: "directory",
+          url: "sol://other",
+          enabled: true,
+        },
+      ],
+    });
+    expect(other.ok).toBe(false);
+  });
+
   it("宿主命令标识与原生共用夹具一致", () => {
     expect(HOST_COMMAND_IDS).toEqual(hostCommands);
     const value = {

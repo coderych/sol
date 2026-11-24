@@ -14,6 +14,8 @@ export interface HostAPI {
   getCapabilities(features: string[], options?: CallOptions): Promise<CapabilityStatus[]>;
   requestOsPermission(feature: string, options?: CallOptions): Promise<CapabilityStatus>;
   onThemeChange(callback: (theme: ThemeSnapshot) => void): Unsubscribe;
+  /** 仅 UI 会话可用；脚本在启动时读取 `getInfo().locale`。 */
+  onLocaleChange(callback: (locale: string) => void): Unsubscribe;
 }
 
 export const host: HostAPI = {
@@ -23,5 +25,9 @@ export const host: HostAPI = {
   onThemeChange: (callback) => {
     requireUi();
     return on("theme", callback);
+  },
+  onLocaleChange: (callback) => {
+    requireUi();
+    return on("locale", callback);
   },
 };

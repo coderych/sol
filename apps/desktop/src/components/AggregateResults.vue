@@ -11,6 +11,7 @@ const props = defineProps<{
   expandedGroups: string[];
   columns: number;
   query?: string;
+  showPath: boolean;
 }>();
 
 defineEmits<{
@@ -86,6 +87,7 @@ function flatIndex(id: string, groupId: string): number {
           "
           :result="result"
           :query="props.query"
+          :show-path="props.showPath"
           :index="flatIndex(result.id, group.id)"
           :selected="flatIndex(result.id, group.id) === props.selectedIndex"
           @hover="$emit('hover', flatIndex(result.id, group.id))"

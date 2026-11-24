@@ -15,6 +15,52 @@ fn test_app() -> tauri::App<MockRuntime> {
 }
 
 #[test]
+fn focus_on_a_plugin_window_does_not_hide_the_launcher_or_settings() {
+    // 焦点从 main 移到分离插件窗口：插件窗口获得焦点，不属于“离开应用”。
+    assert!(same_app_window_focused(
+        MAIN_LABEL,
+        [
+            (MAIN_LABEL, false),
+            (SETTINGS_LABEL, false),
+            ("plugin-window-session", true),
+        ]
+    ));
+    // 焦点从分离设置移到插件窗口或主窗口时同样保持显示。
+    for focused in [MAIN_LABEL, "plugin-window-session"] {
+        assert!(same_app_window_focused(
+            SETTINGS_LABEL,
+            [
+                (MAIN_LABEL, focused == MAIN_LABEL),
+                ("plugin-window-session", focused == "plugin-window-session"),
+            ]
+        ));
+    }
+    // 分离插件窗口自身失焦但主窗口仍聚焦：窗口之间互不牵连。
+    assert!(same_app_window_focused(
+        "plugin-window-session",
+        [(MAIN_LABEL, true)]
+    ));
+}
+
+#[test]
+fn focus_outside_the_app_still_hides_the_launcher() {
+    let windows = [
+        (MAIN_LABEL, false),
+        (SETTINGS_LABEL, false),
+        ("plugin-window-session", false),
+    ];
+    assert!(!same_app_window_focused(MAIN_LABEL, windows));
+    assert_eq!(
+        blur_action(MAIN_LABEL, true, false, false, false),
+        Some(BlurAction::Hide)
+    );
+    assert_eq!(
+        blur_action(SETTINGS_LABEL, true, false, false, false),
+        Some(BlurAction::Minimize)
+    );
+}
+
+#[test]
 fn launcher_layer_is_opt_in_and_blur_hiding_is_independent() {
     let config: serde_json::Value =
         serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
@@ -125,6 +171,19 @@ fn detached_settings_is_created_on_first_use_and_reused_after_hiding() {
 }
 
 #[test]
+fn opening_detached_settings_hides_the_launcher() {
+    let app = test_app_with_settings(false);
+    let hidden = Arc::new(Mutex::new(0));
+    {
+        let events = hidden.clone();
+        app.listen("window:hidden", move |_| *events.lock().unwrap() += 1);
+    }
+    open_settings(app.handle()).unwrap();
+    // 宿主窗口之间切焦点时失焦处理不隐藏启动器，分离设置打开后必须显式收起。
+    assert_eq!(*hidden.lock().unwrap(), 1);
+}
+
+#[test]
 fn repeated_open_during_creation_does_not_create_a_duplicate_window() {
     let app = test_app_with_settings(false);
     app.state::<AppState>()
@@ -228,11 +287,11 @@ fn shortcut_and_tray_entry_points_show_only_the_launcher_even_when_settings_are_
         });
     }
 
-    // The tray uses show_main; the global shortcut uses toggle_main.
+    // 托盘和主快捷键都只显示启动器；MockRuntime 的窗口可见但未聚焦时不隐藏。
     show_main(app.handle());
     assert_eq!(*shown.lock().unwrap(), [MAIN_LABEL]);
-    toggle_main(app.handle());
-    // MockRuntime 的窗口可见但未聚焦，此时快捷键应唤起而不是隐藏。
+    assert!(!window_should_hide(true, false, false));
+    show_main(app.handle());
     assert_eq!(*shown.lock().unwrap(), [MAIN_LABEL, MAIN_LABEL]);
     assert!(hidden.lock().unwrap().is_empty());
     assert!(

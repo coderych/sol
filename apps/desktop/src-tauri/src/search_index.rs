@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::Mutex;
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
@@ -86,7 +86,11 @@ impl IndexStore {
     /// Replace rows and metadata together; an interrupted scan keeps the previous generation.
     pub fn replace<T: Serialize>(&self, entries: &[T], metadata: &Value) -> HostResult<bool> {
         let mut connection = self.connection.lock().unwrap_or_else(|e| e.into_inner());
-        let tx = connection.transaction().map_err(db_error)?;
+        // Reserve the writer before reading; a deferred WAL snapshot cannot upgrade
+        // while the application and file scanners are writing through separate connections.
+        let tx = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_error)?;
         let mut changed = false;
         {
             let mut previous = tx
@@ -436,5 +440,40 @@ mod tests {
             assert_eq!(apps.len(), 1);
         }
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn concurrent_replacements_wait_for_the_active_writer() {
+        let path = std::env::temp_dir().join(format!(
+            "sol-search-concurrent-{}-{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let apps = IndexStore::open(&path, "apps").unwrap();
+        let files = IndexStore::open(&path, "files").unwrap();
+        let mut connection = files.connection.lock().unwrap();
+        let tx = connection.transaction().unwrap();
+        tx.execute("INSERT INTO search_metadata VALUES ('files', '{}')", [])
+            .unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let result = apps.replace(&[entry("app", "App", "app.exe")], &json!({"scannedAt": 42}));
+            sender.send(result).unwrap();
+        });
+        let early = receiver.recv_timeout(std::time::Duration::from_millis(200));
+        tx.commit().unwrap();
+        let result = early.unwrap_or_else(|_| {
+            receiver
+                .recv_timeout(std::time::Duration::from_secs(3))
+                .unwrap()
+        });
+        worker.join().unwrap();
+        drop(connection);
+        drop(files);
+        std::fs::remove_file(path).unwrap();
+        assert!(result.is_ok(), "concurrent indexing failed: {result:?}");
     }
 }

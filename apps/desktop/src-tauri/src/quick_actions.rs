@@ -261,6 +261,10 @@ pub fn handle(app: &AppHandle, accelerator: &str) -> bool {
             .as_deref()
             .is_some_and(crate::settings::is_plugin_command)
     {
+        let command_id = action.command_id.as_deref().unwrap();
+        if crate::navigation::toggle_plugin_command(&app, command_id) {
+            return true;
+        }
         tauri::async_runtime::spawn(async move {
             if !is_current(&app, &action) {
                 return;
@@ -306,49 +310,39 @@ fn execute(app: &AppHandle, action: &QuickAction) {
         {
             window::toggle_detached_settings(app)
         }
-        "settings" => {
-            let should_toggle = app.get_window(window::MAIN_LABEL).is_some_and(|main| {
-                window::window_should_hide(
-                    main.is_visible().unwrap_or(false),
-                    main.is_focused().unwrap_or(false),
-                    main.is_minimized().unwrap_or(false),
-                )
-            });
-            if should_toggle {
-                let _ = app.emit("quick:toggle-settings", ());
-            } else {
-                window::show_main(app);
-                let _ = app.emit("quick:open-settings", ());
-            }
-            Ok(())
-        }
+        "settings" => crate::navigation::toggle_settings(app),
         "command" => match action.command_id.as_deref() {
-            Some(id) => crate::actions::run(
-                app,
-                id,
-                action.query.as_deref().unwrap_or(""),
-                action.title.as_deref(),
-                &[],
-            ),
+            Some(id) => {
+                if crate::navigation::toggle_plugin_command(app, id) {
+                    Ok(())
+                } else {
+                    crate::actions::run(
+                        app,
+                        id,
+                        action.query.as_deref().unwrap_or(""),
+                        action.title.as_deref(),
+                        &[],
+                    )
+                }
+            }
             None => Err(HostError::new(
                 "quick_action_invalid",
                 "快捷动作缺少命令目标",
             )),
         },
         "search" => {
-            window::show_main(app);
-            let _ = app.emit("quick:search", action.query.clone().unwrap_or_default());
+            crate::navigation::toggle_search(app, action.query.clone());
             Ok(())
         }
         "toggle-display" => {
             crate::actions::run(app, "sol:toggle-display", "", action.title.as_deref(), &[])
         }
         "show" => {
-            window::toggle_main(app);
+            crate::navigation::toggle_main(app);
             Ok(())
         }
         _ => {
-            window::show_main(app);
+            crate::navigation::show_main_from_hotkey(app);
             Ok(())
         }
     };
@@ -370,7 +364,7 @@ fn is_current(app: &AppHandle, action: &QuickAction) -> bool {
 
 fn report(app: &AppHandle, action: &QuickAction, result: HostResult<()>) {
     if let Err(error) = result {
-        window::show_main(app);
+        crate::navigation::show_main_from_hotkey(app);
         let _ = app.emit(
             "quick:failed",
             error

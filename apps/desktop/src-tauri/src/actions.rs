@@ -131,7 +131,7 @@ pub fn run(
 ) -> HostResult<()> {
     let state = app.state::<AppState>();
     match id {
-        "sol:show" => window::show_main(app),
+        "sol:show" => crate::navigation::show_main_from_hotkey(app),
         "sol:settings" => window::show_settings(app)?,
         "sol:plugins" => window::show_settings_section(app, "plugins")?,
         "sol:settings-detached" => window::toggle_settings_detached(app)?,

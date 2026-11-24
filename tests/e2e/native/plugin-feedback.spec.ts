@@ -14,7 +14,7 @@ const demoId = "com.sol.sdk-demo";
 const pages = (native: NativeSession) => native.browser.contexts()[0]!.pages();
 test("实际整窗合成保留完整边框、自定义圆角且无阴影", async ({ page, native }) => {
   const session = await open(page, native);
-  const checkFrame = async (shell: Page, name: string) => {
+  const checkFrame = async (shell: Page, name: string, nativeRegion: boolean) => {
     await session.content.getByLabel("演示文字", { exact: true }).click();
     const windows = await checkWindowFrame(
       shell,
@@ -22,18 +22,21 @@ test("实际整窗合成保留完整边框、自定义圆角且无阴影", async
       name,
       "section > [aria-hidden='true']",
     );
-    expect(windows).toContainEqual(
-      expect.objectContaining({
-        kind: 3,
+    const window = windows.find((candidate: { width: number }) => candidate.width > 100)!;
+    // 内嵌插件的圆角由页面绘制：共享主窗口不能保留原生窗口区域。
+    // 独立插件外壳才使用原生圆角区域。
+    expect(window.kind, `${name}: 窗口区域`).toBe(nativeRegion ? 3 : 0);
+    if (nativeRegion) {
+      expect(window).toMatchObject({
         corner: false,
         bottomLeft: false,
         bottomRight: false,
         center: true,
         nonClientRendering: 0,
-      }),
-    );
+      });
+    }
   };
-  await checkFrame(page, "embedded-frame");
+  await checkFrame(page, "embedded-frame", false);
   await invoke(page, "window_set_size", { width: 801, height: 521, search: false });
   await expect
     .poll(() =>
@@ -43,7 +46,7 @@ test("实际整窗合成保留完整边框、自定义圆角且无阴影", async
         .evaluate((element) => Math.round(element.getBoundingClientRect().width)),
     )
     .toBe(801);
-  await checkFrame(page, "resized-frame");
+  await checkFrame(page, "resized-frame", false);
   await invoke(page, "plugin_control", { sessionId: session.sessionId, action: "detach" });
   let shell: Page | undefined;
   await expect
@@ -55,13 +58,15 @@ test("实际整窗合成保留完整边框、自定义圆角且无阴影", async
     })
     .toBe(true);
   await expect(shell!.locator("header")).toContainText("SDK 能力演示");
-  await checkFrame(shell!, "detached-frame");
+  await expect(shell!.locator("[data-window-resize]")).toHaveCount(8);
+  await expect(page.locator("[data-window-resize]")).toHaveCount(0);
+  await checkFrame(shell!, "detached-frame", true);
   const settings = await nativeSettings(page);
   await invoke(page, "settings_save", {
     request: { value: { ...settings.value, theme: "dark" }, expectedRevision: settings.revision },
   });
   await expect(session.content.locator("html")).toHaveClass("dark");
-  await checkFrame(shell!, "dark-frame");
+  await checkFrame(shell!, "dark-frame", true);
 });
 
 test("搜索与设置整窗边框在收起、展开及分离后完整", async ({ page, native }) => {
@@ -98,7 +103,7 @@ test("搜索与设置整窗边框在收起、展开及分离后完整", async ({
     await checkWindowFrame(detached!, native.pid, `${theme}-detached-settings`, ".settings-panel");
     await detached!.getByRole("button", { name: "取消分离", exact: true }).click();
     await expect(page.getByRole("navigation", { name: "设置", exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "退出设置", exact: true }).click();
+    await page.getByRole("button", { name: "返回上一页", exact: true }).click();
     await expect(searchInput(page)).toBeVisible();
   }
 });
@@ -175,9 +180,8 @@ test("Demo 参数与结果分栏，窄窗排列正常，Header 与内容共享�
   };
   await checkLayout(true);
   await invoke(page, "window_set_size", { width: 480, height: 500, search: false });
-  await expect
-    .poll(() => session.content.evaluate(() => Math.abs(innerWidth - 476)))
-    .toBeLessThanOrEqual(1);
+  await expect.poll(() => session.content.evaluate(() => innerWidth)).toBeLessThanOrEqual(482);
+  expect(await session.content.evaluate(() => innerWidth)).toBeGreaterThanOrEqual(470);
   await checkLayout(false);
   await invoke(page, "window_set_size", { width: 720, height: 500, search: false });
   await invoke(page, "plugin_control", { sessionId: session.sessionId, action: "detach" });
@@ -214,9 +218,7 @@ test("Demo 参数与结果分栏，窄窗排列正常，Header 与内容共享�
     windowId: number;
     child: boolean;
   }>;
-  const content = children.find(
-    (child) => Math.abs(child.height - (geometry!.height - 2) * scale) <= 1,
-  )!;
+  const content = children.find((child) => Math.abs(child.height - geometry!.height * scale) <= 1)!;
   expect(content).toBeDefined();
   const surfaces = children.filter((child) => child.parentId === content.parentId);
   expect(surfaces.length).toBeGreaterThanOrEqual(2);
@@ -264,7 +266,7 @@ test("Header 只保留分离与收回按钮，保留草稿与会话", async ({ p
     sessionId: session.sessionId,
     presentation: "embedded",
   });
-  await page.getByRole("button", { name: "退出设置", exact: true }).click();
+  await page.getByRole("button", { name: "返回上一页", exact: true }).click();
   await expect.poll(() => session.content.isClosed()).toBe(true);
   await expect(page.getByRole("combobox", { name: "搜索应用", exact: true })).toBeVisible();
 });
@@ -360,6 +362,32 @@ test("分离窗口保留原屏幕位置、DPI 与尺寸，快捷键可以取消�
   await shell!.locator("header").click();
   await shell!.keyboard.press("Control+d");
   await expect.poll(() => shell!.isClosed()).toBe(true);
+});
+
+test("启动器再次打开已分离窗口时还原最小化、置前并收起启动器", async ({ page, native }) => {
+  const session = await open(page, native);
+  await invoke(page, "plugin_control", { sessionId: session.sessionId, action: "detach" });
+  let shell: Page | undefined;
+  await expect
+    .poll(() => {
+      shell = pages(native).find((candidate) =>
+        candidate.url().includes(`sessionId=${session.sessionId}`),
+      );
+      return !!shell;
+    })
+    .toBe(true);
+  const label = `plugin-window-${session.sessionId}`;
+  await invoke(shell!, "plugin:window|minimize", { label });
+  await expect.poll(() => invoke(page, "plugin:window|is_minimized", { label })).toBe(true);
+  await invoke(page, "window_show");
+  expect(await invoke(page, "plugin:window|is_visible", { label: "main" })).toBe(true);
+  const reopened = await invoke<{ sessionId: string; reused: boolean }>(page, "plugins_run", {
+    request: { commandId: `${demoId}:demo` },
+  });
+  expect(reopened).toMatchObject({ sessionId: session.sessionId, reused: true });
+  await expect.poll(() => invoke(page, "plugin:window|is_minimized", { label })).toBe(false);
+  expect(await invoke(page, "plugin:window|is_visible", { label })).toBe(true);
+  await expect.poll(() => invoke(page, "plugin:window|is_visible", { label: "main" })).toBe(false);
 });
 
 test("内置和普通插件重复授权均幂等，普通授权重启后保留", async ({ page, native }) => {

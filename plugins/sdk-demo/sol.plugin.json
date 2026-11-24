@@ -1,74 +1,283 @@
 {
-  "schemaVersion": 1,
-  "apiVersion": 1,
   "id": "com.sol.sdk-demo",
-  "name": "SDK 能力演示",
+  "name": "t:name",
   "version": "0.1.0",
-  "description": "逐项演示 Sol SDK，展示权限、返回值、事件与资源释放",
-  "icon": "assets/icon.svg",
-  "settingsSchema": {
-    "type": "object",
-    "properties": {
-      "message": { "type": "string", "title": "演示文字" },
-      "demoSecret": {
-        "type": "string",
-        "title": "演示密钥",
-        "writeOnly": true,
-        "x-sol-secret": true
-      }
-    },
-    "additionalProperties": false
+  "engines": {
+    "sol": "^0.1.0"
   },
-  "settingsVersion": 1,
-  "settingsDefaults": { "message": "Hello from Sol SDK" },
+  "description": "t:description",
+  "icon": "assets/icon.png",
+  "changelog": "t:changelog",
+  "languages": {
+    "zh-CN": {
+      "name": "SDK 能力演示",
+      "description": "逐项演示 Sol SDK，展示权限、返回值、事件与资源释放",
+      "changelog": "- 图标改为与官方插件一致的 PNG 圆角图标。",
+      "command.demo": "SDK 能力演示",
+      "command.echo": "SDK 脚本演示",
+      "command.child": "SDK 子调用演示",
+      "command.windowHost": "窗口：宿主 Header + 宿主按钮",
+      "command.windowSystem": "窗口：宿主 Header + 系统按钮",
+      "command.windowCustom": "窗口：自定义 Header + 宿主按钮",
+      "command.windowFloat": "窗口：悬浮卡片",
+      "window.host": "宿主 Header + 宿主按钮",
+      "window.system": "宿主 Header + 系统按钮",
+      "window.custom": "自定义 Header",
+      "window.float": "悬浮卡片",
+      "settings.message": "演示文字",
+      "settings.demoSecret": "演示密钥"
+    },
+    "en-US": {
+      "name": "SDK Capability Demo",
+      "description": "Demonstrates the Sol SDK step by step: permissions, return values, events, and resource release",
+      "changelog": "- Icon changed to a rounded PNG matching the official plugins.",
+      "command.demo": "SDK Capability Demo",
+      "command.echo": "SDK Script Demo",
+      "command.child": "SDK Sub-call Demo",
+      "command.windowHost": "Window: host header + host buttons",
+      "command.windowSystem": "Window: host header + system buttons",
+      "command.windowCustom": "Window: custom header + host buttons",
+      "command.windowFloat": "Window: floating card",
+      "window.host": "Host header + host buttons",
+      "window.system": "Host header + system buttons",
+      "window.custom": "Custom header",
+      "window.float": "Floating card",
+      "settings.message": "Demo text",
+      "settings.demoSecret": "Demo secret"
+    }
+  },
+  "settingsSchema": {
+    "fields": [
+      {
+        "key": "message",
+        "type": "input",
+        "label": "t:settings.message",
+        "value": "Hello from Sol SDK"
+      },
+      {
+        "key": "demoSecret",
+        "type": "password",
+        "label": "t:settings.demoSecret"
+      }
+    ]
+  },
   "settingsEntry": "dist/settings.html",
   "commands": [
     {
       "code": "demo",
-      "name": "SDK 能力演示",
+      "name": "t:command.demo",
       "type": "ui",
       "entry": "dist/index.html",
       "detachable": true,
       "matches": [
-        { "type": "keyword", "value": "sdk", "mode": "prefix" },
-        { "type": "keyword", "value": "能力演示", "mode": "fuzzy" },
-        { "type": "text", "minLength": 1 },
-        { "type": "image" },
-        { "type": "paths" }
+        {
+          "type": "keyword",
+          "value": "sdk",
+          "mode": "prefix"
+        },
+        {
+          "type": "keyword",
+          "value": "能力演示",
+          "mode": "fuzzy"
+        },
+        {
+          "type": "text",
+          "minLength": 1
+        },
+        {
+          "type": "image"
+        },
+        {
+          "type": "paths"
+        }
       ]
     },
     {
       "code": "echo",
-      "name": "SDK 脚本演示",
+      "name": "t:command.echo",
       "type": "script",
       "runtime": "dist/actions.js",
       "handler": "echo",
       "afterSuccess": "keep",
       "argsSchema": {
         "type": "object",
-        "properties": { "message": { "type": "string" } },
+        "properties": {
+          "message": {
+            "type": "string"
+          }
+        },
         "additionalProperties": false
       },
-      "resultSchema": { "type": "object" },
-      "matches": [{ "type": "keyword", "value": "sdk-echo", "mode": "prefix" }]
+      "resultSchema": {
+        "type": "object"
+      },
+      "matches": [
+        {
+          "type": "keyword",
+          "value": "sdk-echo",
+          "mode": "prefix"
+        },
+        {
+          "type": "keyword",
+          "value": "脚本演示",
+          "mode": "fuzzy"
+        }
+      ]
     },
     {
       "code": "child",
-      "name": "SDK 子调用演示",
+      "name": "t:command.child",
       "type": "ui",
       "entry": "dist/index.html",
       "presentation": "detached",
       "instance": "multiple",
-      "matches": [{ "type": "keyword", "value": "sdk-child", "mode": "prefix" }]
+      "matches": [
+        {
+          "type": "keyword",
+          "value": "sdk-child",
+          "mode": "prefix"
+        },
+        {
+          "type": "keyword",
+          "value": "子调用演示",
+          "mode": "fuzzy"
+        }
+      ]
     },
     {
-      "code": "overlay",
-      "name": "SDK 覆盖层演示",
+      "code": "window-host",
+      "name": "t:command.windowHost",
       "type": "ui",
-      "entry": "dist/index.html",
-      "presentation": "overlay",
-      "instance": "single",
-      "matches": [{ "type": "keyword", "value": "sdk-overlay", "mode": "prefix" }]
+      "entry": "dist/windows.html",
+      "presentation": "detached",
+      "window": {
+        "width": 760,
+        "height": 520,
+        "minWidth": 480,
+        "minHeight": 360,
+        "header": "host",
+        "chrome": "host",
+        "title": "t:window.host"
+      },
+      "matches": [
+        {
+          "type": "keyword",
+          "value": "sdk-window",
+          "mode": "prefix"
+        },
+        {
+          "type": "keyword",
+          "value": "窗口",
+          "mode": "fuzzy"
+        },
+        {
+          "type": "keyword",
+          "value": "sdk-window-host",
+          "mode": "prefix"
+        }
+      ]
+    },
+    {
+      "code": "window-system",
+      "name": "t:command.windowSystem",
+      "type": "ui",
+      "entry": "dist/windows.html",
+      "presentation": "detached",
+      "window": {
+        "width": 760,
+        "height": 520,
+        "minWidth": 480,
+        "minHeight": 360,
+        "header": "host",
+        "chrome": "system",
+        "title": "t:window.system"
+      },
+      "matches": [
+        {
+          "type": "keyword",
+          "value": "sdk-window",
+          "mode": "prefix"
+        },
+        {
+          "type": "keyword",
+          "value": "窗口",
+          "mode": "fuzzy"
+        },
+        {
+          "type": "keyword",
+          "value": "sdk-window-system",
+          "mode": "prefix"
+        }
+      ]
+    },
+    {
+      "code": "window-custom",
+      "name": "t:command.windowCustom",
+      "type": "ui",
+      "entry": "dist/windows.html",
+      "presentation": "detached",
+      "window": {
+        "width": 680,
+        "height": 460,
+        "minWidth": 420,
+        "minHeight": 300,
+        "header": "none",
+        "chrome": "host",
+        "title": "t:window.custom"
+      },
+      "matches": [
+        {
+          "type": "keyword",
+          "value": "sdk-window",
+          "mode": "prefix"
+        },
+        {
+          "type": "keyword",
+          "value": "窗口",
+          "mode": "fuzzy"
+        },
+        {
+          "type": "keyword",
+          "value": "sdk-window-custom",
+          "mode": "prefix"
+        }
+      ]
+    },
+    {
+      "code": "window-float",
+      "name": "t:command.windowFloat",
+      "type": "ui",
+      "entry": "dist/windows.html",
+      "presentation": "detached",
+      "window": {
+        "width": 360,
+        "height": 240,
+        "minWidth": 280,
+        "minHeight": 180,
+        "header": "none",
+        "chrome": "system",
+        "alwaysOnTop": true,
+        "center": true,
+        "resizable": false,
+        "title": "t:window.float"
+      },
+      "matches": [
+        {
+          "type": "keyword",
+          "value": "sdk-window",
+          "mode": "prefix"
+        },
+        {
+          "type": "keyword",
+          "value": "窗口",
+          "mode": "fuzzy"
+        },
+        {
+          "type": "keyword",
+          "value": "sdk-window-float",
+          "mode": "prefix"
+        }
+      ]
     }
   ],
   "permissions": [
@@ -84,20 +293,30 @@
     "clipboard:history",
     "clipboard:paste",
     "network:interfaces",
-    "browser:open",
     "http",
     "process:list",
     "process:terminate",
     "system:lock",
     "system:sleep",
     "system:empty-recycle-bin",
-    "screen:capture",
-    "screen:record",
+    "system:open-url",
     "ocr:recognize",
     "commands:call"
   ],
   "scopes": {
-    "commands": ["com.sol.sdk-demo:echo", "com.sol.sdk-demo:child", "com.sol.sdk-demo:overlay"],
-    "http": [{ "origin": "https://httpbin.org", "paths": ["/get", "/post", "/delay"] }]
+    "commands": [
+      "com.sol.sdk-demo:echo",
+      "com.sol.sdk-demo:child",
+      "com.sol.sdk-demo:window-host",
+      "com.sol.sdk-demo:window-system",
+      "com.sol.sdk-demo:window-custom",
+      "com.sol.sdk-demo:window-float"
+    ],
+    "http": [
+      {
+        "origin": "https://httpbin.org",
+        "paths": ["/get", "/post", "/delay"]
+      }
+    ]
   }
 }

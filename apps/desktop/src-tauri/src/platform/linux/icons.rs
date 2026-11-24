@@ -120,3 +120,8 @@ pub(crate) fn system_icon(object: &str, size: u32) -> HostResult<Vec<u8>> {
     };
     png(source(icon)?, size)
 }
+pub(crate) fn file_type_icon(name: &str, size: u32) -> HostResult<Vec<u8>> {
+    let (content_type, _) = gio::content_type_guess(Some(name), &[]);
+    let icon = gio::content_type_get_icon(&content_type);
+    png(source(icon)?, size)
+}

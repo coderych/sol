@@ -250,7 +250,6 @@ pub async fn run(
             match frame["type"].as_str() {
                 Some("ready") => {
                     if ready
-                        || frame["request"]["params"]["apiVersion"] != 1
                         || !frame["request"]["params"]["handlers"]
                             .as_array()
                             .is_some_and(|handlers| {

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed } from "vue";
 import type { SearchResult } from "@sol/core";
 import EntityIcon from "@/components/EntityIcon.vue";
 import { highlightParts } from "@/lib/highlight";
@@ -8,9 +9,15 @@ const props = defineProps<{
   selected: boolean;
   index: number;
   query?: string;
+  showPath: boolean;
 }>();
 
 defineEmits<{ execute: []; hover: []; contextmenu: [event: MouseEvent] }>();
+
+const tooltip = computed(() => {
+  const detail = props.result.subtitle ?? props.result.target;
+  return props.showPath && detail ? `${props.result.title}\n${detail}` : props.result.title;
+});
 </script>
 
 <template>
@@ -25,7 +32,7 @@ defineEmits<{ execute: []; hover: []; contextmenu: [event: MouseEvent] }>();
         ? 'sol-result-selected font-medium text-foreground'
         : 'hover:bg-hover-background'
     "
-    :title="`${props.result.title}\n${props.result.subtitle ?? props.result.target}`"
+    :title="tooltip"
     @mousemove="$emit('hover')"
     @click="$emit('execute')"
     @contextmenu.prevent="$emit('contextmenu', $event)"
@@ -56,6 +63,12 @@ defineEmits<{ execute: []; hover: []; contextmenu: [event: MouseEvent] }>();
         :class="part.match ? 'font-semibold text-foreground' : ''"
         >{{ part.text }}</span
       >
+    </span>
+    <span
+      v-if="props.showPath && props.result.subtitle"
+      class="line-clamp-1 w-full break-all text-[10px] leading-3 text-muted-foreground"
+    >
+      {{ props.result.subtitle }}
     </span>
   </button>
 </template>

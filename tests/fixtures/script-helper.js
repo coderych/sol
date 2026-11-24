@@ -28,6 +28,6 @@
   bridge.invoke({
     requestId: "ready",
     method: "commands.ready",
-    params: { apiVersion: 1, handlers: ["copyInput"] },
+    params: { handlers: ["copyInput"] },
   });
 })();

@@ -3,7 +3,7 @@ use crate::error::{HostError, HostResult};
 use crate::state::AppState;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager};
 
 #[derive(Default)]
 pub struct PendingCalls(std::collections::HashMap<String, std::collections::HashMap<String, bool>>);
@@ -159,12 +159,13 @@ pub fn authorize(session: &Session, permissions: &[String], request: &Request) -
             "notification.show"
                 | "commands.open"
                 | "commands.call"
-                | "browser.open"
                 | "http.request"
+                | "http.authorize"
                 | "host.requestOsPermission"
                 | "network.getLocalIp"
                 | "process.terminate"
                 | "system.run"
+                | "system.openUrl"
                 | "ocr.recognize"
                 | "screen.select"
                 | "screen.createSelection"
@@ -177,8 +178,10 @@ pub fn authorize(session: &Session, permissions: &[String], request: &Request) -
         || method.starts_with("clipboard.write")
         || method == "clipboard.paste";
     if business
-        && !(matches!(method, "http.request" | "host.requestOsPermission")
-            && session.presentation == "settings")
+        && !(matches!(
+            method,
+            "http.request" | "http.authorize" | "host.requestOsPermission" | "notification.show"
+        ) && session.presentation == "settings")
         && (request.invocation_id.is_none()
             || request.invocation_id.as_deref() != session.context["invocationId"].as_str()
             || (session.terminal.is_some()
@@ -425,8 +428,8 @@ fn permission(method: &str) -> Option<&'static str> {
     match method {
         "clipboard.read" => Some("clipboard:read"),
         "clipboard.paste" => Some("clipboard:paste"),
-        "browser.open" => Some("browser:open"),
         "http.request" => Some("http"),
+        "http.getStatus" | "http.authorize" => Some("http"),
         "settings.getSecret" => Some("secrets:read"),
         "notification.show" => Some("notifications:show"),
         "files.readText" | "files.reveal" => Some("files:read"),
@@ -437,10 +440,21 @@ fn permission(method: &str) -> Option<&'static str> {
         "network.interfaces" | "network.getLocalIp" => Some("network:interfaces"),
         "process.list" => Some("process:list"),
         "process.terminate" => Some("process:terminate"),
+        "system.openUrl" => Some("system:open-url"),
         "ocr.recognize" => Some("ocr:recognize"),
         "commands.open" | "commands.call" => Some("commands:call"),
         _ => None,
     }
+}
+
+fn require_page_session(webview: Option<&str>) -> HostResult<()> {
+    if webview.is_none() {
+        return Err(HostError::new(
+            "INVALID_CONTEXT",
+            "仅页面会话可以请求网络授权",
+        ));
+    }
+    Ok(())
 }
 
 pub(super) fn capability_permission(feature: &str) -> &str {
@@ -453,6 +467,17 @@ pub(super) fn capability_permission(feature: &str) -> &str {
         | "record:pause" => "screen:record",
         _ => feature,
     }
+}
+
+/// `host.getInfo` 只上报桥接协议版本，不再有独立的 `apiVersion`。
+fn host_info(
+    platform: &str,
+    host_version: String,
+    locale: &str,
+    presentation: &str,
+    theme: Value,
+) -> Value {
+    json!({"platform":platform,"sdkVersion":super::manifest::HOST_SDK_VERSION,"hostVersion":host_version,"locale":locale,"presentation":presentation,"theme":theme})
 }
 
 pub async fn dispatch(app: &AppHandle, session_id: &str, request: Request) -> Value {
@@ -496,16 +521,14 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
         return Err(HostError::new("INVALID_CONTEXT", "插件已禁用"));
     }
     authorize(&session, &plugin.permissions, &request)?;
-    if request.method.starts_with("developer.") && !plugin.official {
-        return Err(HostError::new(
-            "PERMISSION_DENIED",
-            "仅随应用分发的官方开发工具可管理工程",
-        ));
-    }
     let params = &request.params;
     match request.method.as_str() {
         "notification.show" => super::notification::execute(app, &session, &request),
         "system.run" => super::system::execute(app, &session, &request).await,
+        "system.openUrl" => {
+            crate::files::open_url(string(params, "url")?.to_owned())?;
+            Ok(Value::Null)
+        }
         "commands.open" | "commands.call" => {
             super::command_calls::execute(app, &session, &request).await
         }
@@ -513,6 +536,14 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
             super::process::execute(app, &session, &request).await
         }
         "http.request" => super::http::execute(app, &session, &request).await,
+        "http.getStatus" => Ok(super::http::summary(&plugin)),
+        "http.authorize" => {
+            require_page_session(session.webview.as_deref())?;
+            let window = app
+                .get_window(&session.window)
+                .ok_or_else(|| HostError::new("INVALID_CONTEXT", "授权窗口不存在"))?;
+            super::http::authorize(app, &session.plugin_id, &window).await
+        }
         "window.pinImage" => super::image_pin::create(app, &session, &request).await,
         "ocr.recognize" => super::ocr::execute(app, &session, &request).await,
         "screen.record.devices" => super::audio::execute(app, &session, &request).await,
@@ -582,9 +613,6 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
         | "developer.register"
         | "developer.reload" => super::developer::execute(app, &session, &request).await,
         "commands.ready" => {
-            if params["apiVersion"] != 1 {
-                return Err(HostError::new("INVALID_CONTEXT", "SDK API 版本不兼容"));
-            }
             let ready = {
                 let state = app.state::<AppState>();
                 let mut sessions = state
@@ -624,9 +652,13 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
                 .unwrap_or_else(|error| error.into_inner())
                 .value
                 .clone();
-            Ok(
-                json!({"platform":std::env::consts::OS,"apiVersion":1,"hostVersion":app.package_info().version.to_string(),"locale":settings.language,"presentation":session.presentation,"theme":super::theme::current(app, None).snapshot}),
-            )
+            Ok(host_info(
+                std::env::consts::OS,
+                app.package_info().version.to_string(),
+                &settings.language,
+                &session.presentation,
+                super::theme::current(app, None).snapshot,
+            ))
         }
         "host.getCapabilities" | "host.requestOsPermission" => {
             let requested = if request.method == "host.requestOsPermission" {
@@ -700,13 +732,13 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
             };
             ensure_active(app, session_id, &request)?;
             let statuses = json!(features.iter().filter_map(Value::as_str).map(|feature| {
-                let supported=matches!(feature,"http"|"browser:open"|"files:read"|"files:write"|"developer:manage"|"assets:export"|"commands:call"|"notifications:show"|"icons:read") || (cfg!(windows) && matches!(feature,"clipboard:paste"|"secrets:read"|"network:interfaces"|"process:list"|"process:terminate"|"system:lock"|"system:sleep"|"system:empty-recycle-bin"));
-                let supported = supported || (matches!(std::env::consts::OS, "macos" | "linux") && matches!(feature, "network:interfaces" | "secrets:read" | "process:list" | "process:terminate" | "system:lock" | "system:sleep" | "system:empty-recycle-bin")) || (feature == "ocr:recognize" && ocr.as_ref().is_some_and(Result::is_ok));
+                let supported=matches!(feature,"http"|"files:read"|"files:write"|"developer:manage"|"assets:export"|"commands:call"|"notifications:show"|"icons:read"|"system:open-url") || (cfg!(windows) && matches!(feature,"clipboard:paste"|"secrets:read"|"network:interfaces"|"process:list"|"process:terminate"|"system:lock"|"system:sleep"|"system:empty-recycle-bin"));
+                let supported = supported || (matches!(std::env::consts::OS, "macos" | "linux") && matches!(feature, "network:interfaces" | "secrets:read" | "process:list" | "process:terminate" | "system:lock" | "system:sleep" | "system:empty-recycle-bin" | "system:open-url")) || (feature == "ocr:recognize" && ocr.as_ref().is_some_and(Result::is_ok));
                 let media_result = if feature == "clipboard:paste" { paste.as_ref() } else if matches!(feature, "clipboard:read" | "clipboard:write" | "clipboard:history") { clipboard.as_ref() } else { media.get(feature) };
                 let os_denied = media_result.is_some_and(|result| result.as_ref().is_err_and(|error| error.code == "OS_PERMISSION_DENIED"));
                 let supported = supported || os_denied || media_result.is_some_and(Result::is_ok);
                 let permission = capability_permission(feature);
-                let authorized=plugin.permissions.iter().any(|granted|granted==permission) && (feature != "developer:manage" || plugin.official) && (feature != "clipboard:paste" || plugin.permissions.iter().any(|permission| permission == "clipboard:history"));
+                let authorized=plugin.permissions.iter().any(|granted|granted==permission) && (feature != "clipboard:paste" || plugin.permissions.iter().any(|permission| permission == "clipboard:history"));
                 let reason = if let Some(Err(error)) = media_result { Some(error.message.as_str()) } else if supported { None } else if feature == "ocr:recognize" {
                     ocr.as_ref().and_then(|result| result.as_ref().err()).map(|error| error.message.as_str())
                 } else { Some("此版本尚未提供该原生能力") };
@@ -737,12 +769,15 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
                 .ok_or_else(|| HostError::new("INVALID_ARGUMENT", "缺少 expectedRevision"))?;
             super::save_settings(app, &session.plugin_id, values, expected)
         }
-        "settings.hasSecret" | "settings.getSecret" => super::secrets::read(
-            app,
-            &session.plugin_id,
-            string(params, "field")?,
-            request.method == "settings.getSecret",
-        ),
+        "settings.hasSecret" | "settings.getSecret" => {
+            super::secrets::read(
+                app,
+                &session.plugin_id,
+                string(params, "field")?,
+                request.method == "settings.getSecret",
+            )
+            .await
+        }
         "settings.setSecret" | "settings.removeSecret" => {
             ensure_active(app, session_id, &request)?;
             let value = if request.method == "settings.setSecret" {
@@ -773,11 +808,6 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
             crate::clipboard::api::dispatch(app, &session, &request).await
         }
         "icons.resolve" => super::icons::execute(app, &session, &request).await,
-        "browser.open" => {
-            crate::files::open_url(string(params, "url")?.into())
-                .map_err(|_| HostError::new("IO_ERROR", "浏览器打开失败"))?;
-            Ok(Value::Null)
-        }
         "ui.toast" => {
             app.emit_to(&session.window, "plugin:toast", &params["options"])
                 .map_err(|_| HostError::new("IO_ERROR", "提示无法显示"))?;
@@ -820,12 +850,26 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
                 .unwrap_or_else(|error| error.into_inner())
                 .entries
                 .insert(session.id.clone(), updated.clone());
+            if params["options"]["focus"].as_bool() == Some(true)
+                && let Some(view) = updated
+                    .webview
+                    .as_ref()
+                    .and_then(|label| app.get_webview(label))
+            {
+                let _ = view.set_focus();
+            }
             app.emit_to(
                 &session.window,
                 "plugin:header",
                 sessions::info(app, &updated)?,
             )
             .map_err(|_| HostError::new("IO_ERROR", "Header 更新失败"))?;
+            if params["options"]["focusHeader"].as_bool() == Some(true) {
+                if let Some(view) = shell_webview(app, &updated) {
+                    let _ = view.set_focus();
+                }
+                let _ = app.emit_to(&session.window, "plugin:focus-sub-input", ());
+            }
             Ok(Value::Null)
         }
         "window.setEscapeEnabled" => {
@@ -860,6 +904,201 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
                 sessions::info(app, &updated)?,
             )
             .map_err(|_| HostError::new("IO_ERROR", "Header 更新失败"))?;
+            Ok(Value::Null)
+        }
+        "window.getState" => sessions::state_snapshot(app, &session),
+        "window.minimize"
+        | "window.maximize"
+        | "window.unmaximize"
+        | "window.setFullscreen"
+        | "window.setResizable" => {
+            if session.presentation != "detached" {
+                return Err(HostError::new(
+                    "INVALID_CONTEXT",
+                    "仅独立窗口支持最小化、最大化和全屏控制",
+                ));
+            }
+            let window = app
+                .get_window(&session.window)
+                .ok_or_else(|| HostError::new("INVALID_CONTEXT", "窗口不存在"))?;
+            match request.method.as_str() {
+                "window.minimize" => window.minimize(),
+                "window.maximize" => window.maximize(),
+                "window.unmaximize" => window.unmaximize(),
+                "window.setFullscreen" => window.set_fullscreen(
+                    params["value"]
+                        .as_bool()
+                        .ok_or_else(|| HostError::new("INVALID_ARGUMENT", "value 必须为布尔值"))?,
+                ),
+                "window.setResizable" => window.set_resizable(
+                    params["value"]
+                        .as_bool()
+                        .ok_or_else(|| HostError::new("INVALID_ARGUMENT", "value 必须为布尔值"))?,
+                ),
+                _ => unreachable!(),
+            }
+            .map_err(|_| HostError::new("IO_ERROR", "窗口状态更新失败"))?;
+            Ok(Value::Null)
+        }
+        "window.setBounds" => {
+            if session.presentation != "detached" {
+                return Err(HostError::new("INVALID_CONTEXT", "仅独立窗口可以调整边界"));
+            }
+            let bounds = &params["bounds"];
+            let x = bounds["x"]
+                .as_f64()
+                .ok_or_else(|| HostError::new("INVALID_ARGUMENT", "bounds.x 必须是数字"))?;
+            let y = bounds["y"]
+                .as_f64()
+                .ok_or_else(|| HostError::new("INVALID_ARGUMENT", "bounds.y 必须是数字"))?;
+            let width = bounds["width"]
+                .as_f64()
+                .ok_or_else(|| HostError::new("INVALID_ARGUMENT", "bounds.width 必须是数字"))?;
+            let height = bounds["height"]
+                .as_f64()
+                .ok_or_else(|| HostError::new("INVALID_ARGUMENT", "bounds.height 必须是数字"))?;
+            if [x, y, width, height].iter().any(|value| !value.is_finite())
+                || width < 160.
+                || height < 120.
+                || width > 4096.
+                || height > 4096.
+            {
+                return Err(HostError::new("INVALID_ARGUMENT", "窗口边界无效"));
+            }
+            let window = app
+                .get_window(&session.window)
+                .ok_or_else(|| HostError::new("INVALID_CONTEXT", "窗口不存在"))?;
+            window
+                .set_position(LogicalPosition::new(x, y))
+                .and_then(|()| window.set_size(LogicalSize::new(width, height)))
+                .map_err(|_| HostError::new("IO_ERROR", "窗口边界更新失败"))?;
+            Ok(Value::Null)
+        }
+        "window.startDragging" => {
+            if matches!(session.presentation.as_str(), "embedded" | "script") {
+                return Err(HostError::new(
+                    "INVALID_CONTEXT",
+                    "当前页面没有独立窗口拖动区",
+                ));
+            }
+            app.get_window(&session.window)
+                .ok_or_else(|| HostError::new("INVALID_CONTEXT", "窗口不存在"))?
+                .start_dragging()
+                .map_err(|_| HostError::new("IO_ERROR", "窗口拖动失败"))?;
+            Ok(Value::Null)
+        }
+        "window.startResize" => {
+            if session.presentation != "detached" || session.chrome != "host" {
+                return Err(HostError::new(
+                    "INVALID_CONTEXT",
+                    "当前窗口不支持自定义边缘缩放",
+                ));
+            }
+            use tauri_runtime::ResizeDirection;
+            let direction = match string(params, "direction")? {
+                "East" => ResizeDirection::East,
+                "North" => ResizeDirection::North,
+                "NorthEast" => ResizeDirection::NorthEast,
+                "NorthWest" => ResizeDirection::NorthWest,
+                "South" => ResizeDirection::South,
+                "SouthEast" => ResizeDirection::SouthEast,
+                "SouthWest" => ResizeDirection::SouthWest,
+                "West" => ResizeDirection::West,
+                _ => {
+                    return Err(HostError::new("INVALID_ARGUMENT", "窗口缩放方向无效"));
+                }
+            };
+            app.get_window(&session.window)
+                .ok_or_else(|| HostError::new("INVALID_CONTEXT", "窗口不存在"))?
+                .start_resize_dragging(direction)
+                .map_err(|_| HostError::new("IO_ERROR", "窗口缩放失败"))?;
+            Ok(Value::Null)
+        }
+        "window.setTitle" => {
+            if session.presentation != "detached" {
+                return Err(HostError::new("INVALID_CONTEXT", "仅独立窗口可以设置标题"));
+            }
+            let title = string(params, "title")?;
+            if title.len() > 200 {
+                return Err(HostError::new("INVALID_ARGUMENT", "窗口标题过长"));
+            }
+            app.get_window(&session.window)
+                .ok_or_else(|| HostError::new("INVALID_CONTEXT", "窗口不存在"))?
+                .set_title(title)
+                .map_err(|_| HostError::new("IO_ERROR", "窗口标题更新失败"))?;
+            let updated = {
+                let state = app.state::<AppState>();
+                let mut sessions = state
+                    .plugins
+                    .sessions
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                let current = sessions
+                    .entries
+                    .get_mut(&session.id)
+                    .ok_or_else(|| HostError::new("INVALID_CONTEXT", "会话已关闭"))?;
+                current.title = title.into();
+                current.clone()
+            };
+            app.emit_to(
+                &updated.window,
+                "plugin:header",
+                sessions::info(app, &updated)?,
+            )
+            .map_err(|_| HostError::new("IO_ERROR", "Header 更新失败"))?;
+            sessions::event(
+                app,
+                &updated,
+                "window-state",
+                &sessions::state_snapshot(app, &updated)?,
+            );
+            Ok(Value::Null)
+        }
+        "window.setHeader" => {
+            if session.presentation != "detached" {
+                return Err(HostError::new(
+                    "INVALID_CONTEXT",
+                    "仅独立窗口可以动态切换 Header",
+                ));
+            }
+            let visible = params["visible"]
+                .as_bool()
+                .ok_or_else(|| HostError::new("INVALID_ARGUMENT", "visible 必须为布尔值"))?;
+            let updated = {
+                let state = app.state::<AppState>();
+                let mut sessions = state
+                    .plugins
+                    .sessions
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                let current = sessions
+                    .entries
+                    .get_mut(&session.id)
+                    .ok_or_else(|| HostError::new("INVALID_CONTEXT", "会话已关闭"))?;
+                current.header = if visible { "host" } else { "none" }.into();
+                if let Some(title) = params["title"].as_str()
+                    && title.len() <= 200
+                {
+                    current.title = title.into();
+                }
+                current.clone()
+            };
+            app.get_window(&updated.window)
+                .ok_or_else(|| HostError::new("INVALID_CONTEXT", "窗口不存在"))?
+                .set_title(&updated.title)
+                .map_err(|_| HostError::new("IO_ERROR", "窗口标题更新失败"))?;
+            app.emit_to(
+                &updated.window,
+                "plugin:header",
+                sessions::info(app, &updated)?,
+            )
+            .map_err(|_| HostError::new("IO_ERROR", "Header 更新失败"))?;
+            sessions::event(
+                app,
+                &updated,
+                "window-state",
+                &sessions::state_snapshot(app, &updated)?,
+            );
             Ok(Value::Null)
         }
         "window.menu" => {
@@ -899,14 +1138,16 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
                 .ok_or_else(|| HostError::new("INVALID_CONTEXT", "窗口不存在"))?;
             if request.method == "window.hide" {
                 super::screen::window_hidden(app, &session.window);
-                owner.hide()
+                if session.window == "main" {
+                    crate::navigation::hide_main(app, crate::navigation::HideKind::Dismissed);
+                    return Ok(Value::Null);
+                }
+                owner
+                    .hide()
+                    .map_err(|_| HostError::new("IO_ERROR", "窗口操作失败"))?;
             } else {
                 sessions::show(app, &session)?;
                 return Ok(Value::Null);
-            }
-            .map_err(|_| HostError::new("IO_ERROR", "窗口操作失败"))?;
-            if session.window == "main" {
-                let _ = app.emit("window:hidden", ());
             }
             Ok(Value::Null)
         }
@@ -921,6 +1162,18 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
                 .ok_or_else(|| HostError::new("INVALID_CONTEXT", "窗口不存在"))?
                 .set_always_on_top(value)
                 .map_err(|_| HostError::new("IO_ERROR", "窗口置顶失败"))?;
+            app.emit_to(
+                &session.window,
+                "plugin:header",
+                sessions::info(app, &session)?,
+            )
+            .map_err(|_| HostError::new("IO_ERROR", "Header 更新失败"))?;
+            sessions::event(
+                app,
+                &session,
+                "window-state",
+                &sessions::state_snapshot(app, &session)?,
+            );
             Ok(Value::Null)
         }
         "commands.complete" | "commands.fail" => {
@@ -988,6 +1241,17 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
     }
 }
 
+fn shell_webview(app: &AppHandle, session: &Session) -> Option<tauri::Webview> {
+    let label = if session.window == crate::window::MAIN_LABEL {
+        crate::window::MAIN_LABEL.to_string()
+    } else {
+        format!("plugin-shell-{}", session.id)
+    };
+    app.get_webview(&label)
+        .or_else(|| app.get_webview(&session.window))
+        .or_else(|| app.get_webview(crate::window::MAIN_LABEL))
+}
+
 #[tauri::command]
 pub async fn plugin_bridge(app: AppHandle, webview: tauri::Webview, request: Request) -> Value {
     let session = app
@@ -1008,4 +1272,36 @@ pub async fn plugin_bridge(app: AppHandle, webview: tauri::Webview, request: Req
         return dispatch(&app, &session.id, request).await;
     }
     json!({"requestId":request.request_id,"ok":false,"error":{"code":"INVALID_CONTEXT","message":"实际 WebView 来源与会话不一致"}})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn http_bridge_methods_require_http_permission() {
+        assert_eq!(permission("http.getStatus"), Some("http"));
+        assert_eq!(permission("http.authorize"), Some("http"));
+    }
+
+    #[test]
+    fn host_authorize_requires_a_page_session() {
+        assert!(require_page_session(None).is_err());
+        assert!(require_page_session(Some("view")).is_ok());
+    }
+
+    #[test]
+    fn host_info_reports_sdk_version_without_api_version() {
+        let info = host_info(
+            "windows",
+            "9.9.9".into(),
+            "en-US",
+            "embedded",
+            json!({"appearance":"dark"}),
+        );
+        assert_eq!(info["sdkVersion"], super::super::manifest::HOST_SDK_VERSION);
+        assert!(info.get("apiVersion").is_none());
+        assert_eq!(info["locale"], json!("en-US"));
+        assert_eq!(info["hostVersion"], json!("9.9.9"));
+    }
 }

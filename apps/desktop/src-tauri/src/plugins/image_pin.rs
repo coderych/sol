@@ -103,10 +103,15 @@ pub async fn create(
         window: window_label.clone(),
         webview: Some(view_label.clone()),
         presentation: "detached".into(),
+        header: "host".into(),
+        chrome: "host".into(),
+        title: original.plugin_id.clone(),
+        window_options: Default::default(),
         context: json!({"imagePin":{"assetId":input.asset_id,"creator":original.id,"requestId":request.request_id,"invocationId":request.invocation_id}}),
         ready: true,
         precreated: false,
         shown: true,
+        shell_ready: false,
         entered,
         visible: true,
         escape_enabled: true,
@@ -167,9 +172,12 @@ pub async fn create(
         .ok_or_else(|| io("monitor"))?;
     let area = *monitor.work_area();
     let window = sessions::shell(app, &session)?;
-    window
-        .set_title(&plugin.package.manifest.name)
-        .map_err(io)?;
+    let name = super::manifest::localize(
+        &plugin.package.manifest.name,
+        &super::active_locale(app),
+        &plugin.package.manifest.languages,
+    );
+    window.set_title(&name).map_err(io)?;
     window
         .set_position(PhysicalPosition::new(area.position.x, area.position.y))
         .map_err(io)?;
@@ -211,7 +219,7 @@ pub async fn create(
         ))
         .map_err(io)?;
     let theme = super::theme::current(app, None);
-    let setup = json!({"url":super::package_url(&session.plugin_id,&format!("__assets/{token}")),"width":image.0,"height":image.1,"name":plugin.package.manifest.name,"theme":theme.payload()});
+    let setup = json!({"url":super::package_url(&session.plugin_id,&format!("__assets/{token}")),"width":image.0,"height":image.1,"name":name,"theme":theme.payload()});
     let page_url = super::package_url(&session.plugin_id, &format!("__pin/{id}"));
     window
         .add_child(
@@ -314,6 +322,17 @@ pub(crate) async fn image_pin(
                 &request,
             )?;
             let window = webview.window();
+            // 图片页就绪早于外壳 Header 时，先等外壳完成首帧，避免标题栏晚到。
+            if !sessions::await_shell_ready(
+                &app,
+                &session.id,
+                &session.window,
+                Duration::from_millis(1000),
+            )
+            .await
+            {
+                log::warn!("置顶图片外壳未在时限内就绪，继续显示窗口");
+            }
             window.show().map_err(io)?;
             window.set_focus().map_err(io)?;
             session.entered.send_replace(Some(true));

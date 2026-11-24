@@ -6,7 +6,9 @@ mod macos;
 mod windows;
 
 #[cfg(target_os = "linux")]
-pub(crate) use linux::icons::{browser_icon, file_icon_png as icon_png, system_icon};
+pub(crate) use linux::icons::{
+    browser_icon, file_icon_png as icon_png, file_type_icon, system_icon,
+};
 #[cfg(target_os = "linux")]
 pub(crate) use linux::x11;
 #[cfg(target_os = "linux")]

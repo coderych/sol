@@ -213,6 +213,77 @@ describe("公共 Provider 管线", () => {
     expect(search).not.toHaveBeenCalled();
   });
 
+  it("最近使用排除依赖输入内容的命令，可独立打开的面板保留", () => {
+    const commands: ColumnarSearchInput["commands"] = [
+      {
+        id: "sol:copy-text",
+        name: "复制文本",
+        matches: [{ type: "text", minLength: 1 }],
+      },
+      {
+        id: "sol:open-url",
+        name: "打开链接",
+        matches: [{ type: "text", format: "url" }],
+      },
+      {
+        id: "sol:open-file",
+        name: "打开文件",
+        matches: [{ type: "file" }],
+      },
+      {
+        id: "com.sol.search:google",
+        pluginId: "com.sol.search",
+        name: "使用 Google 搜索",
+        type: "script",
+        matches: [{ type: "text", minLength: 1 }],
+      },
+      {
+        id: "com.sol.orders:lookup",
+        pluginId: "com.sol.orders",
+        name: "订单号查询",
+        type: "script",
+        matches: [{ type: "keyword", value: "^order-\\d+$", mode: "regexp" }],
+      },
+      {
+        id: "com.sol.translate:translate",
+        pluginId: "com.sol.translate",
+        name: "翻译",
+        type: "ui",
+        matches: [
+          { type: "text", minLength: 1 },
+          { type: "keyword", value: "翻译", mode: "fuzzy" },
+        ],
+      },
+      {
+        id: "com.sol.clipboard:history",
+        pluginId: "com.sol.clipboard",
+        name: "剪贴板历史",
+        type: "ui",
+        matches: [{ type: "keyword", value: "剪贴板", mode: "prefix" }],
+      },
+    ];
+    const usage = commands.map((command, index) => ({
+      key: `command:${command.id}`,
+      kind: "command" as const,
+      title: command.name,
+      target: command.id,
+      useCount: 1,
+      lastUsedAt: 1000 + index,
+    }));
+    const outcome = searchColumnar({
+      ...snapshot,
+      query: "",
+      apps: [],
+      files: [],
+      commands,
+      usage,
+    });
+    expect(outcome.results.map((result) => result.commandId)).toEqual([
+      "com.sol.clipboard:history",
+      "com.sol.translate:translate",
+    ]);
+  });
+
   it("禁用来源同时过滤候选和历史，固定时间保证加权可重复", () => {
     const input = { ...snapshot, showHostCommands: false };
     expect(searchColumnar(input).results.some((result) => result.kind === "command")).toBe(false);

@@ -186,7 +186,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
                     ..
                 }
             ) {
-                crate::window::show_main(tray.app_handle());
+                crate::navigation::show_main_from_hotkey(tray.app_handle());
             }
         })
         .build(app)?;

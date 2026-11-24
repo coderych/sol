@@ -6,10 +6,13 @@ import {
 } from "@phosphor-icons/vue";
 import { Button } from "@sol/ui";
 import type { JsonObject, PluginSummary, SettingsSnapshot } from "@sol/core";
-import PluginSettingsField from "./PluginSettingsField.vue";
+import PluginSettingsForm from "./PluginSettingsForm.vue";
 import PluginHostPreferences from "./PluginHostPreferences.vue";
+import PluginHttpScopes from "./PluginHttpScopes.vue";
+import SettingsGroup from "./settings/SettingsGroup.vue";
 import { useI18n } from "@/composables/use-i18n";
 import { asHostError, host } from "@/lib/host";
+import { hasVisibleFields } from "@/lib/plugin-settings-form";
 
 const props = defineProps<{ plugin: PluginSummary; disabled: boolean }>();
 const emit = defineEmits<{ saved: [] }>();
@@ -22,14 +25,14 @@ const values = ref<JsonObject>(copyValues(props.plugin.settings.values));
 const saving = ref(false);
 const conflict = ref(false);
 const error = ref("");
+const authBusy = ref(false);
+const authError = ref("");
 let timer: ReturnType<typeof setTimeout> | undefined;
 let pendingSnapshot: SettingsSnapshot<JsonObject> | undefined;
 const dirty = computed(
   () => JSON.stringify(values.value) !== JSON.stringify(baseline.value.values),
 );
-const hasSettings = computed(
-  () => Object.keys((props.plugin.settingsSchema.properties ?? {}) as JsonObject).length > 0,
-);
+const hasSettings = computed(() => hasVisibleFields(props.plugin.settingsForm));
 const hasBehavior = computed(
   () =>
     !props.plugin.uninstallPending &&
@@ -82,6 +85,20 @@ function update(value: JsonObject): void {
   if (!conflict.value) {
     error.value = "";
     schedule();
+  }
+}
+
+async function authorizeHttp(): Promise<void> {
+  if (authBusy.value) return;
+  authBusy.value = true;
+  authError.value = "";
+  try {
+    await host.pluginHttpAuthorize(props.plugin.id);
+    emit("saved");
+  } catch (cause) {
+    authError.value = asHostError(cause).message;
+  } finally {
+    authBusy.value = false;
   }
 }
 
@@ -142,53 +159,78 @@ async function save(): Promise<void> {
     saving.value = false;
     if (pendingSnapshot) receiveSnapshot(pendingSnapshot);
     pendingSnapshot = undefined;
-    if (dirty.value && !error.value) schedule();
+    const editedDuringSave = JSON.stringify(values.value) !== JSON.stringify(submitted);
+    if (dirty.value && !conflict.value && !props.disabled && (!error.value || editedDuringSave)) {
+      // 失败结果只对应提交时的旧值；保存期间的新修改必须重新提交。
+      error.value = "";
+      schedule();
+    }
   }
 }
 </script>
 
 <template>
-  <div class="@container space-y-8" data-plugin-settings>
-    <section class="space-y-3" :aria-label="t('plugins.settings')">
-      <h3 class="border-b border-border pb-2 text-sm font-semibold">{{ t("plugins.settings") }}</h3>
-      <fieldset v-if="hasSettings" :disabled="disabled" class="min-w-0">
-        <PluginSettingsField
-          :model-value="values"
-          :schema="plugin.settingsSchema"
-          :plugin-id="plugin.id"
-          @update:model-value="update($event as JsonObject)"
-          @secret-change="receiveSnapshot"
-        />
-      </fieldset>
-      <div v-else class="flex items-center gap-3 py-6 text-muted-foreground">
-        <Settings2 class="size-5 shrink-0" aria-hidden="true" />
-        <p class="text-xs leading-5">{{ t("plugins.detail.noSettings") }}</p>
+  <div class="@container space-y-5" data-plugin-settings>
+    <SettingsGroup :level="3" :title="t('plugins.settings')" :aria-label="t('plugins.settings')">
+      <div class="sol-settings-block space-y-3">
+        <fieldset v-if="hasSettings" :disabled="disabled" class="min-w-0">
+          <PluginSettingsForm
+            :model-value="values"
+            :form="plugin.settingsForm"
+            :plugin-id="plugin.id"
+            @update:model-value="update($event)"
+            @secret-change="receiveSnapshot"
+          />
+        </fieldset>
+        <div v-else class="flex items-center gap-3 py-2 text-muted-foreground">
+          <Settings2 class="size-5 shrink-0" aria-hidden="true" />
+          <p class="text-xs leading-5">{{ t("plugins.detail.noSettings") }}</p>
+        </div>
+        <div
+          v-if="hasSettings && error"
+          role="alert"
+          class="flex items-start gap-2 text-xs text-destructive"
+        >
+          <CircleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+          <span class="min-w-0 flex-1 leading-5">{{ error }}</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            :disabled="disabled || saving"
+            @click="conflict ? reload() : save()"
+            >{{ t(conflict ? "settings.reload" : "plugins.behavior.retry") }}</Button
+          >
+        </div>
       </div>
-      <div
-        v-if="hasSettings && error"
-        role="alert"
-        class="flex items-start gap-2 text-xs text-destructive"
-      >
-        <CircleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-        <span class="min-w-0 flex-1 leading-5">{{ error }}</span>
+      <div v-if="plugin.http" class="sol-settings-block space-y-2">
+        <p class="text-xs text-muted-foreground">
+          {{ t(plugin.http.authorized ? "plugins.httpAuthorized" : "plugins.httpPending") }}
+        </p>
+        <PluginHttpScopes :scopes="plugin.http.scopes" />
+        <p v-if="plugin.http.error" role="alert" class="text-sm text-destructive">
+          {{ plugin.http.error }}
+        </p>
+        <p v-if="authError" role="alert" class="text-sm text-destructive">{{ authError }}</p>
         <Button
           type="button"
           variant="outline"
           size="sm"
-          :disabled="disabled || saving"
-          @click="conflict ? reload() : save()"
-          >{{ t(conflict ? "settings.reload" : "plugins.behavior.retry") }}</Button
+          :disabled="disabled || authBusy"
+          @click="authorizeHttp"
+          >{{ t("plugins.httpAuthorize") }}</Button
         >
       </div>
-    </section>
-    <p v-if="plugin.settingsError" role="alert" class="text-xs leading-5 text-destructive">
-      {{ plugin.settingsError }}
-    </p>
-    <section v-if="hasBehavior" class="space-y-3">
-      <h3 class="border-b border-border pb-2 text-sm font-semibold">
-        {{ t("plugins.behavior.title") }}
-      </h3>
+      <p
+        v-if="plugin.settingsError"
+        role="alert"
+        class="sol-settings-block text-xs leading-5 text-destructive"
+      >
+        {{ plugin.settingsError }}
+      </p>
+    </SettingsGroup>
+    <SettingsGroup :level="3" v-if="hasBehavior" :title="t('plugins.behavior.title')">
       <PluginHostPreferences :plugin-id="plugin.id" :availability="plugin.behaviorAvailability" />
-    </section>
+    </SettingsGroup>
   </div>
 </template>

@@ -37,6 +37,15 @@ function matchKeywordRule(
 }
 
 /**
+ * 依赖输入内容或正则触发的动作命令（复制文本、网页搜索、打开链接等）
+ * 不能从空输入独立执行；UI 面板可以独立打开，不受限制。
+ */
+export function commandNeedsInput(command: CommandDescriptor): boolean {
+  if (command.type === "ui") return false;
+  return (command.matches ?? []).some((rule) => rule.type !== "keyword" || rule.mode === "regexp");
+}
+
+/**
  * 名称、关键词和声明式 matches 统一产生候选；只返回元数据，不调用 handler。
  * 显式 matches 以 OR 匹配；未声明时保留原有名称和胶囊类型匹配。
  */

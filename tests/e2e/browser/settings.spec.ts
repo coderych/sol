@@ -3,6 +3,17 @@ import { openSettings, searchInput, searchResults, selectSetting, settingRow } f
 
 test.beforeEach(async ({ page }) => openSettings(page));
 
+test("窗口默认顶部距离可搜索、自动保存并在刷新后保留", async ({ page }) => {
+  await page.getByRole("textbox", { name: "搜索设置", exact: true }).fill("窗口默认顶部距离");
+  const offset = page.getByRole("spinbutton", { name: "窗口默认顶部距离", exact: true });
+  await expect(offset).toHaveValue("120");
+  await offset.fill("200");
+  await expect.poll(async () => (await savedSettings(page)).windowTop).toBe(200);
+  await page.reload();
+  await openSettings(page);
+  await expect(offset).toHaveValue("200");
+});
+
 test("空格打开设置自动保存、刷新保留，开关控制执行与输入", async ({ page }) => {
   const toggle = () => settingRow(page, "空格键打开选中结果").getByRole("switch");
   await expect(toggle()).not.toBeChecked();
@@ -11,7 +22,7 @@ test("空格打开设置自动保存、刷新保留，开关控制执行与输�
   await page.reload();
   await openSettings(page);
   await expect(toggle()).toBeChecked();
-  await page.getByRole("button", { name: "退出设置", exact: true }).click();
+  await page.getByRole("button", { name: "返回上一页", exact: true }).click();
   await searchInput(page).fill("chrome");
   await expect(searchResults(page).getByRole("option", { selected: true })).toHaveCount(1);
   await searchInput(page).press("Space");
@@ -20,7 +31,7 @@ test("空格打开设置自动保存、刷新保留，开关控制执行与输�
   await openSettings(page);
   await toggle().click();
   await expect.poll(async () => (await savedSettings(page)).spaceToOpen).toBe(false);
-  await page.getByRole("button", { name: "退出设置", exact: true }).click();
+  await page.getByRole("button", { name: "返回上一页", exact: true }).click();
   await searchInput(page).fill("chrome");
   await expect(searchResults(page).getByRole("option", { selected: true })).toHaveCount(1);
   await searchInput(page).press("End");
@@ -46,10 +57,10 @@ test("导航栏目和设置搜索正确联动，返回后保留搜索查询", as
   await filter.fill("zzzz-no-setting");
   await expect(nav).toContainText("没有匹配的设置项");
   await filter.fill("");
-  await page.getByRole("button", { name: "退出设置", exact: true }).click();
+  await page.getByRole("button", { name: "返回上一页", exact: true }).click();
   await searchInput(page).fill("chrome");
   await openSettings(page);
-  await page.getByRole("button", { name: "退出设置", exact: true }).click();
+  await page.getByRole("button", { name: "返回上一页", exact: true }).click();
   await expect(searchInput(page)).toHaveValue("chrome");
 });
 
@@ -76,7 +87,7 @@ test("搜索提示和动画设置保存后立即生效", async ({ page }) => {
   await settingRow(page, "界面动效").getByRole("switch").click();
   await expect.poll(async () => (await savedSettings(page)).placeholder).toBe("输入应用或文件");
   await expect(page.locator("html")).toHaveAttribute("data-animations", "on");
-  await page.getByRole("button", { name: "退出设置", exact: true }).click();
+  await page.getByRole("button", { name: "返回上一页", exact: true }).click();
   await expect(searchInput(page)).toHaveAttribute("placeholder", "输入应用或文件");
 });
 

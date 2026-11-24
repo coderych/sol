@@ -417,10 +417,10 @@ pub(crate) async fn close_session(
         Ok(true) => {
             authorize()?;
             crate::plugins::screen::window_hidden(app, &session.window);
-            parent.hide().map_err(io)?;
             if session.window == "main" {
-                use tauri::Emitter;
-                app.emit("window:hidden", ()).map_err(io)?;
+                crate::navigation::hide_main(app, crate::navigation::HideKind::Dismissed);
+            } else {
+                parent.hide().map_err(io)?;
             }
         }
         Ok(false) => {}

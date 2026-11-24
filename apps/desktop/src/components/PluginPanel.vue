@@ -1,34 +1,64 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { PluginSessionInfo } from "@sol/core";
+import type { DefaultActionEvent, HeaderKeyEvent, PluginSessionInfo } from "@sol/core";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import AppHeader from "@/components/AppHeader.vue";
 import { asHostError, host, listenHost } from "@/lib/host";
 import { registerHeaderContext, type HeaderContext } from "@/lib/header-context";
+import {
+  handlePluginPanelKey,
+  type PluginPanelKeyHandlers,
+  type PluginPanelKeyEventLike,
+} from "@/lib/plugin-panel-keyboard";
 import { useI18n } from "@/composables/use-i18n";
 
 const props = defineProps<{ session: PluginSessionInfo }>();
 const state = ref(props.session);
 const content = ref<HTMLElement | null>(null);
-const error = ref("");
+const header = ref<InstanceType<typeof AppHeader> | null>(null);
 const { t } = useI18n();
 let observer: ResizeObserver | undefined;
+let syncTimer: ReturnType<typeof setTimeout> | undefined;
+let secondSyncTimer: ReturnType<typeof setTimeout> | undefined;
 const unlisteners: UnlistenFn[] = [];
 let disposed = false;
+let lastError = "";
+function reportError(cause: unknown): void {
+  const message = cause instanceof Error ? cause.message : String(cause);
+  if (!message || message === lastError) return;
+  lastError = message;
+  void host.notifyError(message).catch(() => {});
+}
 const context = computed<HeaderContext>(() => ({
   name: state.value.name,
   iconUrl: state.value.iconUrl,
+  title: state.value.title,
+  alwaysOnTop: state.value.alwaysOnTop ?? false,
   presentation: ["detached", "settings"].includes(state.value.presentation)
     ? "detached"
     : "embedded",
+  chrome: state.value.chrome ?? "host",
+  safeAreaLeft: state.value.insets?.left ?? 0,
   subInput: state.value.subInput,
   actions: [
+    ...(state.value.presentation === "detached"
+      ? [
+          {
+            id: "pin",
+            label: t(state.value.alwaysOnTop ? "header.unpin" : "header.pin"),
+            icon: state.value.alwaysOnTop ? "unpin" : "pin",
+          },
+        ]
+      : []),
     ...(state.value.detachable && state.value.presentation === "embedded"
       ? [{ id: "separate", label: t("more.separate"), icon: "separate" }]
       : []),
     ...(state.value.attachable
       ? [{ id: "attach", label: t("header.attach"), icon: "attach" }]
+      : []),
+    ...(state.value.settings && state.value.presentation !== "settings"
+      ? [{ id: "plugin-settings", label: t("header.pluginSettings"), icon: "settings" }]
       : []),
   ],
 }));
@@ -36,61 +66,129 @@ async function action(id: string): Promise<void> {
   try {
     if (id === "window:minimize") await getCurrentWindow().minimize();
     else if (id === "window:maximize") await getCurrentWindow().toggleMaximize();
+    else if (id === "pin")
+      await host.pluginControl(state.value.sessionId, "pin", !state.value.alwaysOnTop);
+    else if (id === "window:close" && state.value.presentation === "detached")
+      // 分离窗口的关闭只收起窗口；会话与分离状态保留，只有“取消分离”才回到启动器。
+      await host.pluginControl(state.value.sessionId, "hide");
     else
       await host.pluginControl(
         state.value.sessionId,
-        id === "separate" ? "detach" : ["back", "window:close"].includes(id) ? "close" : id,
+        id === "separate" ? "detach" : id === "window:close" ? "close" : id,
       );
   } catch (cause) {
-    error.value = asHostError(cause).message;
+    reportError(asHostError(cause).message);
   }
 }
-function onKeydown(event: KeyboardEvent): void {
+/**
+ * subinput 草稿：用户在本窗口敲下的最新值。
+ * navigate/submit 一律带上它，避免插件尚未回传 `plugin:header` 时使用陈旧会话值。
+ */
+let subInputDraft = props.session.subInput?.value ?? "";
+function syncDraft(): void {
+  subInputDraft = state.value.subInput?.value ?? "";
+}
+function sendSubInput(payload: Record<string, unknown>): void {
+  void host
+    .pluginControl(state.value.sessionId, "sub-input", payload)
+    .catch((cause) => reportError(asHostError(cause).message));
+}
+function focusHeaderIfAvailable(): void {
+  const subInput = state.value.subInput;
+  // 插件通过 setSubInput({ focus: true }) 明确请求内容区焦点时不再抢回 Header。
+  if (!subInput || subInput.focus === true) return;
+  void nextTick(() => header.value?.focusSearch());
+}
+defineExpose({ focusHeaderIfAvailable });
+
+function defaultActionFor(
+  event: Pick<HeaderKeyEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">,
+): DefaultActionEvent["action"] | undefined {
   if (
     (event.ctrlKey || event.metaKey) &&
     !event.altKey &&
     !event.shiftKey &&
-    !event.defaultPrevented &&
-    event.key.toLowerCase() === "d" &&
-    !event.isComposing &&
-    !event.repeat
+    event.key.toLowerCase() === "d"
   ) {
-    event.preventDefault();
-    if (state.value.attachable) void action("attach");
-    else if (state.value.detachable && state.value.presentation === "embedded")
-      void action("detach");
-    return;
+    return "toggleDetached";
   }
+  if (event.key === "Escape" && state.value.escapeEnabled !== false) return "escape";
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  if (event.isComposing || event.keyCode === 229 || event.defaultPrevented || event.repeat) return;
+  const defaultAction = defaultActionFor(event);
+  if (!defaultAction) return;
   if (
-    event.key !== "Escape" ||
-    event.isComposing ||
-    event.keyCode === 229 ||
-    event.defaultPrevented ||
-    event.repeat
-  )
-    return;
-  if (
+    defaultAction === "escape" &&
     document.querySelector(
       '[data-slot="dropdown-menu-content"],[data-slot="dialog-content"],[data-slot="alert-dialog-content"],[data-slot="select-content"]',
     )
   )
     return;
-  if (state.value.escapeEnabled === false) return;
   event.preventDefault();
-  void action("escape");
+  void host
+    .pluginControl(state.value.sessionId, "default-action", {
+      action: defaultAction,
+      source: "header",
+    })
+    .catch((cause) => reportError(asHostError(cause).message));
 }
+
+const keyHandlers: PluginPanelKeyHandlers = {
+  // header 为 none 时不渲染 AppHeader（也就没有 subinput），字符/删除/提交不能成为死键。
+  hasSubInput: () => Boolean(state.value.subInput) && state.value.header !== "none",
+  draft: () => subInputDraft,
+  navigate: (direction, value) => sendSubInput({ value, event: "navigate", direction }),
+  submit: (value) => sendSubInput({ value, event: "submit" }),
+  insertText: (text) => header.value?.insertText(text),
+  deleteBackward: () => header.value?.deleteBackward(),
+  focusSearch: () => header.value?.focusSearch(),
+};
+/** 窗口级按键：在捕获阶段把 Header 空白区/插件内容区的按键路由成语义动作。 */
+function routePluginKey(event: KeyboardEvent): void {
+  const payload: PluginPanelKeyEventLike = {
+    key: event.key,
+    keyCode: event.keyCode,
+    isComposing: event.isComposing,
+    defaultPrevented: event.defaultPrevented,
+    repeat: event.repeat,
+    ctrlKey: event.ctrlKey,
+    metaKey: event.metaKey,
+    altKey: event.altKey,
+    shiftKey: event.shiftKey,
+    target: event.target instanceof Element ? event.target : null,
+    preventDefault: () => event.preventDefault(),
+  };
+  handlePluginPanelKey(payload, keyHandlers);
+}
+
 registerHeaderContext({
   context,
   action: (id) => {
     void action(id);
   },
   subInput: (value, submit) => {
-    void host.pluginControl(state.value.sessionId, "sub-input", {
-      value,
-      event: submit ? "submit" : "change",
-    });
+    subInputDraft = value;
+    if (state.value.subInput) state.value.subInput.value = value;
+    sendSubInput({ value, event: submit ? "submit" : "change" });
+  },
+  navigate: (direction) => {
+    sendSubInput({ value: subInputDraft, event: "navigate", direction });
+  },
+  keydown: (event) => {
+    // 默认动作有独立的可取消事件，避免旧 keydown 回调把 ESC 转成 window.close。
+    if (defaultActionFor(event)) return;
+    void host.pluginControl(state.value.sessionId, "header-key", event).catch(() => {});
   },
 });
+function scheduleSync(): void {
+  void nextTick(syncBounds);
+  if (syncTimer) clearTimeout(syncTimer);
+  if (secondSyncTimer) clearTimeout(secondSyncTimer);
+  syncTimer = setTimeout(() => void syncBounds(), 80);
+  secondSyncTimer = setTimeout(() => void syncBounds(), 240);
+}
 async function syncBounds(): Promise<void> {
   if (disposed || !content.value) return;
   const bounds = content.value.getBoundingClientRect();
@@ -98,44 +196,86 @@ async function syncBounds(): Promise<void> {
   if (!bounds.width || !bounds.height) return;
   const overlay = state.value.presentation === "overlay";
   const topInset = overlay ? 2 : 0;
-  const bottomInset = 2;
+  /** 插件页面贴齐宿主边框内缘，不留可见间距；圆角由页面裁剪对齐内缘弧线。 */
+  const inset = state.value.chrome === "host" ? 1 : 0;
   try {
     await host.pluginBounds(state.value.sessionId, {
-      x: frame.x + 2,
+      x: frame.x + inset,
       y: bounds.y + topInset,
-      width: frame.width - 4,
-      height: bounds.height - topInset - bottomInset,
+      width: Math.max(1, frame.width - inset * 2),
+      height: Math.max(1, bounds.height - topInset),
     });
   } catch (cause) {
-    if (!disposed) error.value = asHostError(cause).message;
+    if (!disposed) reportError(asHostError(cause).message);
   }
 }
+/** 原生窗口改尺寸是异步生效的；等视口和内容区都达到目标尺寸并上报边界后再显示插件页面。 */
+async function settleContent(width: number, height: number, timeout = 600): Promise<void> {
+  const expected = Math.max(1, height - 60);
+  const start = performance.now();
+  while (!disposed && content.value) {
+    const rect = content.value.getBoundingClientRect();
+    const sized =
+      Math.abs(window.innerHeight - height) <= 4 && rect.width > 0 && rect.height >= expected * 0.9;
+    if (sized || performance.now() - start >= timeout) break;
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  }
+  await syncBounds();
+}
+/** 宿主收到信号后才显示分离窗口；主窗口与嵌入页面无需等待，直接忽略。 */
+function signalShellReady(): void {
+  if (getCurrentWindow().label === "main") return;
+  void host.pluginShellReady(state.value.sessionId).catch(() => {});
+}
 onMounted(async () => {
+  document.addEventListener("keydown", onKeydown);
+  document.addEventListener("keydown", routePluginKey, true);
   try {
     state.value = await host.pluginSession(props.session.sessionId);
+    syncDraft();
     if (disposed) return;
     unlisteners.push(
       await listenHost<{ sessionId: string; action: string }>("plugin:menu", (next) => {
         if (next.sessionId === state.value.sessionId) void action(next.action);
       }),
       await listenHost<{ sessionId: string; message: string }>("plugin:error", (next) => {
-        if (next.sessionId === state.value.sessionId) error.value = next.message;
+        if (next.sessionId === state.value.sessionId) reportError(next.message);
       }),
       await listenHost<PluginSessionInfo>("plugin:header", (next) => {
         if (next.sessionId === state.value.sessionId) {
           state.value = next;
-          void nextTick(syncBounds);
+          // 宿主回传的 subInput.value 是权威值，覆盖本地草稿。
+          syncDraft();
+          scheduleSync();
         }
+      }),
+      await listenHost("plugin:focus-sub-input", () => {
+        void nextTick(() => header.value?.focusSearch());
+      }),
+      await listenHost("window:shown", () => {
+        focusHeaderIfAvailable();
       }),
     );
     if (disposed) {
       for (const unlisten of unlisteners) unlisten();
       return;
     }
+    // Header 已按首次会话信息完成渲染，再通知宿主可以显示分离窗口。
+    await nextTick();
+    signalShellReady();
     state.value = await host.pluginSession(props.session.sessionId);
+    if (disposed) return;
+    syncDraft();
     if (state.value.presentation === "embedded" && props.session.presentation === "embedded") {
+      const width = state.value.width ?? 720;
+      const height = state.value.height ?? 500;
+      await host.windowSetSize(width, height);
+      if (disposed) return;
+      await settleContent(width, height);
+      if (disposed) return;
       await host.pluginControl(state.value.sessionId, "visibility", true);
-      await host.windowSetSize(720, 500);
+      // WebView2 可能在隐藏时延迟应用边界，显示后补一次，确保首帧就是最终尺寸。
+      await syncBounds();
     }
     observer = new ResizeObserver(() => {
       void syncBounds();
@@ -143,17 +283,18 @@ onMounted(async () => {
     if (content.value) observer.observe(content.value);
     await nextTick();
     await syncBounds();
-    document.addEventListener("keydown", onKeydown);
+    scheduleSync();
+    focusHeaderIfAvailable();
   } catch (cause) {
-    error.value = asHostError(cause).message;
+    reportError(asHostError(cause).message);
   }
 });
 onBeforeUnmount(() => {
   disposed = true;
+  if (syncTimer) clearTimeout(syncTimer);
+  if (secondSyncTimer) clearTimeout(secondSyncTimer);
   document.removeEventListener("keydown", onKeydown);
-  if (state.value.presentation === "embedded") {
-    void host.pluginControl(state.value.sessionId, "visibility", false).catch(() => {});
-  }
+  document.removeEventListener("keydown", routePluginKey, true);
   observer?.disconnect();
   for (const unlisten of unlisteners) unlisten();
 });
@@ -161,17 +302,11 @@ onBeforeUnmount(() => {
 
 <template>
   <section
-    class="relative flex h-full flex-col overflow-hidden rounded-xl bg-background"
+    class="relative flex h-full flex-col overflow-hidden bg-background"
+    :class="state.chrome === 'host' ? 'sol-surface rounded-xl' : 'rounded-none'"
     style="--header-height: 56px"
   >
-    <AppHeader v-if="state.presentation !== 'overlay'" />
+    <AppHeader v-if="state.header !== 'none' && state.presentation !== 'overlay'" ref="header" />
     <div ref="content" data-slot="plugin-content" class="min-h-0 flex-1" />
-    <p v-if="error" role="alert" class="border-t border-border px-3 py-2 text-sm text-destructive">
-      {{ error }}
-    </p>
-    <div
-      class="pointer-events-none absolute inset-px z-20 rounded-[11px] border border-border"
-      aria-hidden="true"
-    />
   </section>
 </template>

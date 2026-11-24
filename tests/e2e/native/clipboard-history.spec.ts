@@ -14,6 +14,7 @@ import type {
   HistoryQuery,
   PasteResult,
   PluginInstallDraft,
+  PluginSessionInfo,
 } from "@sol/core";
 import { expect, invoke, nativeSettings, test, type NativeSession } from "../support/native-host";
 
@@ -53,9 +54,11 @@ async function install(page: Page, native: NativeSession, grants = permissions) 
   return open(page, native);
 }
 async function open(page: Page, native: NativeSession) {
-  const { invocationId } = await invoke<{ invocationId: string }>(page, "plugins_run", {
-    request: { commandId: `${pluginId}:inspect`, query: `clipboard test ${++sequence}` },
-  });
+  const { invocationId, sessionId } = await invoke<{ invocationId: string; sessionId: string }>(
+    page,
+    "plugins_run",
+    { request: { commandId: `${pluginId}:inspect`, query: `clipboard test ${++sequence}` } },
+  );
   await expect
     .poll(() =>
       native.browser
@@ -69,7 +72,7 @@ async function open(page: Page, native: NativeSession) {
     .pages()
     .find((view) => view.url().includes(`${pluginId}/dist/index.html`))!;
   await expect(view.locator("pre")).toContainText(invocationId);
-  return { view, invocationId };
+  return { view, invocationId, sessionId };
 }
 async function set(native: NativeSession, value: object) {
   const path = join(native.root, "clipboard-input.json");
@@ -234,7 +237,7 @@ test("外部占用期间宿主写入不阻塞界面，读写失败保留旧快�
         );
       }, command);
       expect(await invoke(page, "clipboard_latest")).toMatchObject({ text: "previous snapshot" });
-      expect(await ok(view, invocationId, "host.getInfo")).toMatchObject({ apiVersion: 1 });
+      expect(await ok(view, invocationId, "host.getInfo")).toMatchObject({ sdkVersion: "0.1.0" });
       expect(
         await page.evaluate(
           () =>
@@ -312,6 +315,9 @@ test("SDK 读取不新增历史，变更事件不携带内容；目标关闭后�
   expect(events.every((event) => JSON.stringify(event) === "{}")).toBe(true);
   const stop = await target(native);
   const currentCall = await open(page, native);
+  // 先把 Sol 置前，让 live target 保持为即将关闭的夹具而不是随后获得焦点的其他应用。
+  await invoke(page, "window_show");
+  await page.waitForTimeout(600);
   await stop();
   const result = await ok<PasteResult>(
     currentCall.view,
@@ -321,15 +327,136 @@ test("SDK 读取不新增历史，变更事件不携带内容；目标关闭后�
       itemId: item.id,
     },
   );
-  expect(result, result.reason).toMatchObject({
-    pasted: false,
-    clipboardRestored: true,
-    reason: expect.stringContaining("请手动粘贴"),
-  });
+  // 目标已关闭：系统若恢复了其他可回贴窗口，粘贴可能成功；失败时必须是可手动粘贴的部分结果。
+  if (!result.pasted) {
+    expect(result).toMatchObject({
+      clipboardRestored: true,
+      reason: expect.stringContaining("请手动粘贴"),
+    });
+  }
+  // 无论自动粘贴是否成功，历史项内容都已写回剪贴板，可直接手动粘贴。
   expect(await current()).toMatchObject({
     text: "manual paste",
     html: expect.stringContaining("<b>manual paste</b>"),
   });
+});
+
+test("分离窗口回贴成功后只收起窗口并保留会话", async ({ page, native }) => {
+  const { view, invocationId, sessionId } = await install(page, native);
+  await set(native, { text: "detached paste" });
+  const item = await ready(view, invocationId, "detached paste");
+  const stop = await target(native);
+  try {
+    await page.waitForTimeout(600); // 让后台跟踪记录目标应用，再切到分离窗口。
+    await invoke(page, "plugin_control", { sessionId, action: "detach" });
+    let shell: Page | undefined;
+    await expect
+      .poll(() => {
+        shell = native.browser
+          .contexts()[0]!
+          .pages()
+          .find((candidate) => candidate.url().includes(`sessionId=${sessionId}`));
+        return !!shell;
+      })
+      .toBe(true);
+    const label = `plugin-window-${sessionId}`;
+    await expect
+      .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label }))
+      .toBe(true);
+    // 外壳出现早于会话迁移完成；等到分离会话可用后再回贴。
+    await expect
+      .poll(async () => {
+        try {
+          return (await invoke<PluginSessionInfo>(shell!, "plugin_session", { sessionId }))
+            .presentation;
+        } catch {
+          return null;
+        }
+      })
+      .toBe("detached");
+    const result = await ok<PasteResult>(view, invocationId, "clipboard.paste", {
+      itemId: item.id,
+    });
+    expect(result, result.reason).toMatchObject({ pasted: true, clipboardRestored: true });
+    expect(await pasted(native)).toMatchObject({ text: "detached paste" });
+    // 非固定分离窗口回贴后收起，但会话与页面保留。
+    await expect
+      .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label }))
+      .toBe(false);
+    expect(view.isClosed()).toBe(false);
+    await expect
+      .poll(async () => {
+        try {
+          return (await invoke<PluginSessionInfo>(shell!, "plugin_session", { sessionId }))
+            .presentation;
+        } catch {
+          return null;
+        }
+      })
+      .toBe("detached");
+  } finally {
+    await stop();
+  }
+});
+
+test("固定分离窗口回贴成功后保持可见置顶，目标失效失败也不隐藏", async ({ page, native }) => {
+  const { view, invocationId, sessionId } = await install(page, native);
+  await set(native, { text: "pinned window paste" });
+  const item = await ready(view, invocationId, "pinned window paste");
+  await invoke(page, "plugin_control", { sessionId, action: "detach" });
+  let header: Page | undefined;
+  await expect
+    .poll(() => {
+      header = native.browser
+        .contexts()[0]!
+        .pages()
+        .find((candidate) => candidate.url().includes(`sessionId=${sessionId}`));
+      return !!header;
+    })
+    .toBe(true);
+  const label = `plugin-window-${sessionId}`;
+  // 外壳页面出现早于会话完成迁移；重试到宿主接受该窗口的 pin 请求。
+  await expect
+    .poll(async () => {
+      try {
+        await invoke(header!, "plugin_control", { sessionId, action: "pin", value: true });
+        return true;
+      } catch {
+        return false;
+      }
+    })
+    .toBe(true);
+  await expect
+    .poll(() => invoke<boolean>(page, "plugin:window|is_always_on_top", { label }))
+    .toBe(true);
+  const stop = await target(native);
+  try {
+    const result = await ok<PasteResult>(view, invocationId, "clipboard.paste", {
+      itemId: item.id,
+    });
+    expect(result, result.reason).toMatchObject({ pasted: true, clipboardRestored: true });
+    expect(await pasted(native)).toMatchObject({ text: "pinned window paste" });
+    await page.waitForTimeout(300);
+    expect(await invoke(page, "plugin:window|is_visible", { label })).toBe(true);
+    expect(await invoke(page, "plugin:window|is_always_on_top", { label })).toBe(true);
+    expect(view.isClosed()).toBe(false);
+    expect(await invoke(header!, "plugin_session", { sessionId })).toMatchObject({
+      sessionId,
+      presentation: "detached",
+    });
+    // 停止夹具前先置前 Sol，让 live target 保持为即将关闭的夹具，失败目标才确定。
+    await invoke(page, "window_show");
+    await page.waitForTimeout(600);
+  } finally {
+    await stop();
+  }
+  // 目标关闭后回贴失败：仍报告 pasted=false，固定窗口保持可见与置顶，不伪装成成功。
+  const failed = await ok<PasteResult>(view, invocationId, "clipboard.paste", { itemId: item.id });
+  expect(failed, failed.reason).toMatchObject({ pasted: false, clipboardRestored: true });
+  await page.waitForTimeout(300);
+  expect(await invoke(page, "plugin:window|is_visible", { label })).toBe(true);
+  expect(await invoke(page, "plugin:window|is_always_on_top", { label })).toBe(true);
+  expect(view.isClosed()).toBe(false);
 });
 
 test("快照保存中断后重启标记部分完成，保留已保存文件并拒绝部分回贴", async ({ page, native }) => {
@@ -520,6 +647,8 @@ test("原文件删除后回贴文件对象并保持原名和字节；历史删�
         name: "original.txt",
         availability: "available",
         snapshotAssetId: expect.any(String),
+        byteSize: bytes.length,
+        modifiedAt: expect.any(Number),
       },
     ],
   });
@@ -542,6 +671,12 @@ test("原文件删除后回贴文件对象并保持原名和字节；历史删�
       { name: "original.txt", bytes: bytes.toString("base64"), directory: false },
     ]);
     const lease = received.files[0]!.path;
+    // 回贴写入的租约文件不应被监听线程录成新的文件记录。
+    await expect
+      .poll(async () =>
+        (await history(current.view, current.invocationId)).items.map((entry) => entry.id),
+      )
+      .toEqual([item.id]);
     await ok(current.view, current.invocationId, "clipboard.history.remove", {
       itemIds: [item.id],
     });
@@ -571,7 +706,12 @@ test("图像、文本和富格式同时写入，实际目标接收富文本与�
       return item?.snapshotState;
     })
     .toBe("ready");
-  expect(item!.content.primary).toMatchObject({ kind: "image", width: 30, height: 30 });
+  expect(item!.content.primary).toMatchObject({
+    kind: "image",
+    width: 30,
+    height: 30,
+    byteSize: expect.any(Number),
+  });
   expect(item!.content.alternatives).toEqual([
     expect.objectContaining({ kind: "text", text: "image and text" }),
   ]);
@@ -592,6 +732,68 @@ test("图像、文本和富格式同时写入，实际目标接收富文本与�
       text: "image and text",
       image: { width: 30, height: 30 },
     });
+  } finally {
+    await stop();
+  }
+});
+
+test("单图片文件按图片入库并可回贴图像，不保留临时文件引用", async ({ page, native }) => {
+  const { view, invocationId } = await install(page, native);
+  await set(native, { files: [image] });
+  let item: ClipboardHistoryItem | undefined;
+  await expect
+    .poll(async () => {
+      item = (await history(view, invocationId)).items[0];
+      return item?.snapshotState;
+    })
+    .toBe("ready");
+  expect(item!.content.primary).toMatchObject({
+    kind: "image",
+    width: 30,
+    height: 30,
+    byteSize: expect.any(Number),
+  });
+  expect(item!.content.alternatives).toEqual([]);
+  const stop = await target(native);
+  try {
+    const restored = await open(page, native);
+    const result = await ok<PasteResult>(restored.view, restored.invocationId, "clipboard.paste", {
+      itemId: item!.id,
+    });
+    expect(result, result.reason).toMatchObject({ pasted: true, clipboardRestored: true });
+    expect(await pasted(native)).toMatchObject({ image: { width: 30, height: 30 } });
+    expect(await current()).toMatchObject({ files: [], image: { width: 30, height: 30 } });
+  } finally {
+    await stop();
+  }
+});
+
+test("同时提供图片与临时文件的复制（如微信）仍按图片入库", async ({ page, native }) => {
+  const { view, invocationId } = await install(page, native);
+  await set(native, { files: [image], image });
+  let item: ClipboardHistoryItem | undefined;
+  await expect
+    .poll(async () => {
+      item = (await history(view, invocationId)).items[0];
+      return item?.snapshotState;
+    })
+    .toBe("ready");
+  expect(item!.content.primary).toMatchObject({
+    kind: "image",
+    width: 30,
+    height: 30,
+    byteSize: expect.any(Number),
+  });
+  expect(item!.content.alternatives).toEqual([]);
+  const stop = await target(native);
+  try {
+    const restored = await open(page, native);
+    const result = await ok<PasteResult>(restored.view, restored.invocationId, "clipboard.paste", {
+      itemId: item!.id,
+    });
+    expect(result, result.reason).toMatchObject({ pasted: true, clipboardRestored: true });
+    expect(await pasted(native)).toMatchObject({ image: { width: 30, height: 30 } });
+    expect(await current()).toMatchObject({ files: [], image: { width: 30, height: 30 } });
   } finally {
     await stop();
   }
@@ -738,4 +940,388 @@ test("持久文件与图像历史进入备份，恢复并重新授权后资产�
   );
   await ok(view, invocationId, "clipboard.write", { content: restoredImage.content });
   expect((await current()).image).toMatchObject({ width: 30, height: 30 });
+});
+
+test("真实剪贴板插件的分离窗口可以直接回贴", async ({ page, native }) => {
+  const pkg = fileURLToPath(new URL("../../../plugins/clipboard/", import.meta.url));
+  const draft = await invoke<PluginInstallDraft>(page, "plugins_prepare", { path: pkg });
+  await invoke(page, "plugins_install", {
+    token: draft.token,
+    permissions: draft.permissions,
+  });
+  await set(native, { text: "detached ui paste" });
+  const { sessionId } = await invoke<{ sessionId: string }>(page, "plugins_run", {
+    request: { commandId: "com.sol.clipboard:history" },
+  });
+  let view: Page | undefined;
+  await expect
+    .poll(() => {
+      view = native.browser
+        .contexts()[0]!
+        .pages()
+        .find((candidate) => candidate.url().includes("com.sol.clipboard/dist/index.html"));
+      return !!view;
+    })
+    .toBe(true);
+  const item = view!.locator('button[aria-label^="粘贴文本"]').first();
+  await expect(item).toBeVisible();
+  await invoke(page, "plugin_control", { sessionId, action: "detach" });
+  const label = `plugin-window-${sessionId}`;
+  await expect.poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label })).toBe(true);
+  let shell: Page | undefined;
+  await expect
+    .poll(() => {
+      shell = native.browser
+        .contexts()[0]!
+        .pages()
+        .find((candidate) => candidate.url().includes(`sessionId=${sessionId}`));
+      return !!shell;
+    })
+    .toBe(true);
+  // 关闭按钮只收起分离窗口；重新运行同一指令恢复后再回贴。
+  await invoke(shell!, "plugin_control", { sessionId, action: "hide" });
+  await expect.poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label })).toBe(false);
+  await invoke(page, "plugins_run", {
+    request: { commandId: "com.sol.clipboard:history" },
+  });
+  await expect.poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label })).toBe(true);
+  await expect(item).toBeVisible();
+  const stop = await target(native);
+  try {
+    await page.waitForTimeout(600); // 让后台跟踪记录回贴目标。
+    await item.click();
+    await expect
+      .poll(async () => {
+        try {
+          return JSON.parse(await readFile(join(native.root, "target.paste.json"), "utf8")).text;
+        } catch {
+          return null;
+        }
+      })
+      .toBe("detached ui paste");
+    // 非固定分离窗口回贴后收起，页面仍保留。
+    await expect
+      .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label }))
+      .toBe(false);
+  } finally {
+    await stop();
+  }
+  // Header 回车与点击一致：直接粘贴当前选中项。用新的前台目标夹具保证焦点确定。
+  await rm(join(native.root, "target.ready"), { force: true });
+  await rm(join(native.root, "target.paste.json"), { force: true });
+  const stopAgain = await target(native);
+  try {
+    await page.waitForTimeout(600);
+    await invoke(page, "plugins_run", {
+      request: { commandId: "com.sol.clipboard:history" },
+    });
+    await expect
+      .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label }))
+      .toBe(true);
+    await shell!.getByPlaceholder("搜索剪贴板文本、文件名或路径…", { exact: true }).press("Enter");
+    await expect
+      .poll(async () => {
+        try {
+          return JSON.parse(await readFile(join(native.root, "target.paste.json"), "utf8")).text;
+        } catch {
+          return null;
+        }
+      })
+      .toBe("detached ui paste");
+  } finally {
+    await stopAgain();
+  }
+});
+
+test("剪贴板快捷键直接唤起后 ESC 隐藏启动器", async ({ page, native }) => {
+  const pkg = fileURLToPath(new URL("../../../plugins/clipboard/", import.meta.url));
+  const draft = await invoke<PluginInstallDraft>(page, "plugins_prepare", { path: pkg });
+  await invoke(page, "plugins_install", {
+    token: draft.token,
+    permissions: draft.permissions,
+  });
+  const current = await nativeSettings(page);
+  await invoke(page, "settings_save", {
+    request: {
+      value: {
+        ...current.value,
+        quickActions: [
+          {
+            id: "qa-e2e-clipboard",
+            accelerator: "Ctrl+Alt+Shift+F8",
+            kind: "command",
+            commandId: "com.sol.clipboard:history",
+            query: null,
+            target: null,
+            title: null,
+            enabled: true,
+          },
+        ],
+      },
+      expectedRevision: current.revision,
+    },
+  });
+  await invoke(page, "window_hide");
+  await expect
+    .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
+    .toBe(false);
+  await execute(
+    "powershell.exe",
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      "$shell = New-Object -ComObject WScript.Shell; $shell.SendKeys('^%+{F8}')",
+    ],
+    { windowsHide: true, timeout: 15_000 },
+  );
+  await expect
+    .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
+    .toBe(true);
+  let view: Page | undefined;
+  await expect
+    .poll(() => {
+      view = native.browser
+        .contexts()[0]!
+        .pages()
+        .find(
+          (candidate) =>
+            candidate.url().includes("com.sol.clipboard/dist/index.html") && !candidate.isClosed(),
+        );
+      return !!view;
+    })
+    .toBe(true);
+  // 没有来路：直接快捷键唤起的插件 ESC 隐藏整个启动器。
+  await view!.keyboard.press("Escape");
+  await expect
+    .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
+    .toBe(false);
+  // 再次快捷键唤起：内容页必须重新可见，不能只显示外壳（白屏）。
+  await execute(
+    "powershell.exe",
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      "$shell = New-Object -ComObject WScript.Shell; $shell.SendKeys('^%+{F8}')",
+    ],
+    { windowsHide: true, timeout: 15_000 },
+  );
+  await expect
+    .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
+    .toBe(true);
+  await expect.poll(() => view!.evaluate(() => document.visibilityState)).toBe("visible");
+  // Header ESC 不转发给插件回调，避免 window.close 抢先返回搜索。
+  await view!.evaluate(() => {
+    const transport = (
+      globalThis as unknown as {
+        __SOL_TRANSPORT__: {
+          subscribe(callback: (event: { type: string; payload: { key?: string } }) => void): void;
+          invoke(request: { requestId: string; method: string }): Promise<unknown>;
+        };
+      }
+    ).__SOL_TRANSPORT__;
+    transport.subscribe((event) => {
+      if (event.type === "header-key" && event.payload.key === "Escape") {
+        void transport.invoke({ requestId: "legacy-header-close", method: "window.close" });
+      }
+    });
+  });
+  await page.getByPlaceholder("搜索剪贴板文本、文件名或路径…", { exact: true }).press("Escape");
+  await expect
+    .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
+    .toBe(false);
+  await execute(
+    "powershell.exe",
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      "$shell = New-Object -ComObject WScript.Shell; $shell.SendKeys('^%+{F8}')",
+    ],
+    { windowsHide: true, timeout: 15_000 },
+  );
+  await expect.poll(() => view!.evaluate(() => document.visibilityState)).toBe("visible");
+  // 旧版插件还在隐藏输入框的 target 阶段消费 ESC，宿主必须先决定导航。
+  await view!.evaluate(() => {
+    const proxy = document.querySelector<HTMLInputElement>('[aria-label="搜索剪贴板历史"]')!;
+    proxy.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      void window.__TAURI_INTERNALS__.invoke("plugin_bridge", {
+        request: { requestId: "legacy-proxy-close", method: "window.close" },
+      });
+    });
+    proxy.focus();
+  });
+  await view!.keyboard.press("Escape");
+  await expect
+    .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
+    .toBe(false);
+  const latest = await nativeSettings(page);
+  await invoke(page, "settings_save", {
+    request: {
+      value: { ...latest.value, quickActions: [] },
+      expectedRevision: latest.revision,
+    },
+  });
+});
+
+test("窗口交互按直觉退栈、重置并按隐藏来源恢复", async ({ page, native }) => {
+  const pkg = fileURLToPath(new URL("../../../plugins/clipboard/", import.meta.url));
+  const draft = await invoke<PluginInstallDraft>(page, "plugins_prepare", { path: pkg });
+  await invoke(page, "plugins_install", {
+    token: draft.token,
+    permissions: draft.permissions,
+  });
+  const snapshot = await nativeSettings(page);
+  await invoke(page, "settings_save", {
+    request: {
+      value: {
+        ...snapshot.value,
+        quickActions: [
+          {
+            id: "qa-e2e-window-flow",
+            accelerator: "Ctrl+Alt+Shift+F8",
+            kind: "command",
+            commandId: "com.sol.clipboard:history",
+            query: null,
+            target: null,
+            title: null,
+            enabled: true,
+          },
+        ],
+      },
+      expectedRevision: snapshot.revision,
+    },
+  });
+  const shortcut = () =>
+    execute(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "$shell = New-Object -ComObject WScript.Shell; $shell.SendKeys('^%+{F8}')",
+      ],
+      { windowsHide: true, timeout: 15_000 },
+    );
+  const visible = (label: string) => invoke<boolean>(page, "plugin:window|is_visible", { label });
+  const minimized = (label: string) =>
+    invoke<boolean>(page, "plugin:window|is_minimized", { label });
+  const content = () =>
+    native.browser
+      .contexts()[0]!
+      .pages()
+      .find(
+        (candidate) =>
+          candidate.url().includes("com.sol.clipboard/dist/index.html") && !candidate.isClosed(),
+      );
+  const hasContent = () => content() !== undefined;
+  const searchBox = page.getByRole("combobox", { name: "搜索应用", exact: true });
+  const mainShortcut = () =>
+    execute(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "$shell = New-Object -ComObject WScript.Shell; $shell.SendKeys('^%+{F11}')",
+      ],
+      { windowsHide: true, timeout: 15_000 },
+    );
+  const ready = async () => {
+    await expect.poll(hasContent).toBe(true);
+    await expect.poll(() => visible("main")).toBe(true);
+    await expect.poll(() => content()!.evaluate(() => document.visibilityState)).toBe("visible");
+    await expect(searchBox).toBeHidden();
+  };
+
+  // 1. 搜索 → 设置 → 剪贴板快捷键 → ESC 回设置 → ESC 回搜索。
+  await invoke(page, "commands_run", { commandId: "sol:settings" });
+  await expect(page.getByRole("button", { name: "常规", exact: true })).toBeVisible();
+  await shortcut();
+  await ready();
+  await content()!.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: "常规", exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(searchBox).toBeVisible();
+
+  // 2/5. 快捷键直接唤起 → ESC 隐藏。
+  await invoke(page, "window_hide");
+  await shortcut();
+  await ready();
+  await content()!.keyboard.press("Escape");
+  await expect.poll(() => visible("main")).toBe(false);
+
+  // 3/6. 从搜索打开剪贴板 → 剪贴板快捷键隐藏 → 主快捷键回到搜索。
+  await invoke(page, "window_show");
+  await invoke(page, "plugins_run", {
+    request: { commandId: "com.sol.clipboard:history" },
+  });
+  await ready();
+  await shortcut();
+  await expect.poll(() => visible("main")).toBe(false);
+  await mainShortcut();
+  await expect.poll(() => visible("main")).toBe(true);
+  await expect(searchBox).toBeVisible();
+
+  // 7. 快捷键唤起 → 主快捷键隐藏/恢复插件 → ESC 回搜索。
+  await invoke(page, "window_hide");
+  await shortcut();
+  await ready();
+  await mainShortcut();
+  await expect.poll(() => visible("main")).toBe(false);
+  await mainShortcut();
+  await ready();
+  await content()!.keyboard.press("Escape");
+  await expect(searchBox).toBeVisible();
+  await expect.poll(() => visible("main")).toBe(true);
+
+  // 6. 直接唤起后同一工具快捷键收起，再用主快捷键回到搜索。
+  await invoke(page, "window_hide");
+  await shortcut();
+  await ready();
+  await shortcut();
+  await expect.poll(() => visible("main")).toBe(false);
+  await mainShortcut();
+  await expect(searchBox).toBeVisible();
+
+  // 已有搜索来路的剪贴板最小化后，由插件快捷键重新唤起，ESC 应直接隐藏。
+  await invoke(page, "plugins_run", {
+    request: { commandId: "com.sol.clipboard:history" },
+  });
+  await ready();
+  await invoke(page, "window_control", { target: "main", action: "minimize" });
+  await expect.poll(() => minimized("main")).toBe(true);
+  await shortcut();
+  await ready();
+  await expect.poll(() => minimized("main")).toBe(false);
+  await content()!.keyboard.press("Escape");
+  await expect.poll(() => visible("main")).toBe(false);
+  await mainShortcut();
+  await expect(searchBox).toBeVisible();
+
+  // 分离设置作为来路：快捷键打开展开插件后 ESC 回到分离设置；分离设置 ESC 最小化。
+  await invoke(page, "commands_run", { commandId: "sol:plugins" });
+  const created = native.browser.contexts()[0]!.waitForEvent("page");
+  await page.getByRole("button", { name: "分离窗口", exact: true }).click();
+  const settings = await created;
+  await expect(settings.getByRole("navigation", { name: "设置", exact: true })).toBeVisible();
+  await expect.poll(() => visible("main")).toBe(false);
+  await shortcut();
+  await ready();
+  await content()!.keyboard.press("Escape");
+  await expect.poll(() => visible("main")).toBe(false);
+  await expect.poll(() => visible("settings")).toBe(true);
+  await settings.keyboard.press("Escape");
+  await expect.poll(() => minimized("settings")).toBe(true);
+
+  const latest = await nativeSettings(page);
+  await invoke(page, "settings_save", {
+    request: {
+      value: { ...latest.value, quickActions: [] },
+      expectedRevision: latest.revision,
+    },
+  });
 });

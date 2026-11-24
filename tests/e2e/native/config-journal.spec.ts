@@ -31,8 +31,11 @@ async function install(native: NativeSession) {
     await cp(join(fixture, name), join(path, name), { recursive: true });
   const file = join(path, "sol.plugin.json");
   const manifest = JSON.parse(await readFile(file, "utf8"));
-  manifest.settingsSchema.properties.entries = { type: "array" };
-  manifest.settingsDefaults.entries = entries;
+  manifest.settingsSchema.fields.push({
+    key: "entries",
+    type: "list",
+    item: { fields: [{ key: "name", type: "input" }] },
+  });
   manifest.commandTemplates = [
     {
       code: "entry",
@@ -46,6 +49,12 @@ async function install(native: NativeSession) {
   await writeFile(file, JSON.stringify(manifest));
   const draft = await invoke<PluginInstallDraft>(native.page, "plugins_prepare", { path });
   await invoke(native.page, "plugins_install", { token: draft.token, permissions: [] });
+  // 字段 DSL 的 list 没有默认值，安装后显式写入初始动态指令配置。
+  await invoke(native.page, "plugins_settings_save", {
+    pluginId,
+    values: { prefix: "", entries },
+    expectedRevision: (await snapshot(native.page)).settings.revision,
+  });
   return path;
 }
 
@@ -291,7 +300,9 @@ test("损坏日志阻止恢复但保留原文件，其他插件和宿主设置�
       },
     });
     expect(
-      (await invoke<PluginSummary[]>(page, "plugins_list")).some((plugin) => plugin.official),
+      (await invoke<PluginSummary[]>(page, "plugins_list")).some(
+        (plugin) => plugin.id === pluginId,
+      ),
     ).toBe(true);
   } finally {
     db.close();

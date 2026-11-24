@@ -59,7 +59,6 @@ const sourceRank = { app: 0, file: 1, directory: 2, command: 3 };
 const titleCollator = new Intl.Collator("zh-CN");
 function compareResults(left: SearchResult, right: SearchResult): number {
   return (
-    Number(Boolean(right.preferred)) - Number(Boolean(left.preferred)) ||
     matchTier(right.baseScore) - matchTier(left.baseScore) ||
     right.score - left.score ||
     sourceRank[left.kind] - sourceRank[right.kind] ||

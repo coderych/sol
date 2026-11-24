@@ -15,6 +15,7 @@ import { join, toNamespacedPath } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { DEFAULT_PLUGIN_PREFERENCES } from "@sol/core";
 import type {
   BackupPreview,
   BackupStatus,
@@ -103,11 +104,7 @@ async function plugin(
   const manifest = JSON.parse(await readFile(join(path, "sol.plugin.json"), "utf8"));
   manifest.id = pluginId;
   manifest.permissions.push("secrets:read", "screen:record");
-  manifest.settingsSchema.properties.token = {
-    type: "string",
-    writeOnly: true,
-    "x-sol-secret": true,
-  };
+  manifest.settingsSchema.fields.push({ key: "token", type: "password", label: "服务密钥" });
   await writeFile(join(path, "sol.plugin.json"), JSON.stringify(manifest));
   const draft = await invoke<PluginInstallDraft>(page, "plugins_prepare", { path });
   await invoke(page, "plugins_install", {
@@ -247,8 +244,10 @@ test("真实备份包含 WAL 数据与资产，排除凭据和授权；恢复保
     await readFile(join(native.root, `plugin-settings/${pluginId}.json`), "utf8"),
   );
   await invoke(page, "plugins_enable", { pluginId, enabled: false });
+  // 基线 fixture 还会自动安装官方插件，预览的插件数等于当前已安装行数。
+  const installedCount = (await invoke<PluginSummary[]>(page, "plugins_list")).length;
   const preview = await invoke<BackupPreview>(page, "backups_prepare", { path });
-  expect(preview).toMatchObject({ plugins: 1, assets: 1 });
+  expect(preview).toMatchObject({ plugins: installedCount, assets: 1 });
   expect(
     (await invoke<BackupStatus>(page, "backups_schedule", { token: preview.token })).queued,
   ).toBe(true);
@@ -323,6 +322,20 @@ test("真实备份包含 WAL 数据与资产，排除凭据和授权；恢复保
 test("备份重启恢复仍持有已封装录制资产，不恢复屏幕授权且不丢待保存结果", async ({ native }) => {
   let page = native.page;
   await plugin(page, native.root, ["screen:record"]);
+  // 关闭嵌入页只会回到搜索，会话由保活时长回收；设为立即回收以便观察会话资产清理。
+  const host = await nativeSettings(page);
+  await invoke(page, "settings_save", {
+    request: {
+      value: {
+        ...host.value,
+        pluginPreferences: {
+          ...host.value.pluginPreferences,
+          [pluginId]: { ...DEFAULT_PLUGIN_PREFERENCES, sessionIdleMinutes: "immediate" },
+        },
+      },
+      expectedRevision: host.revision,
+    },
+  });
   const assetId = `asset-${randomUUID()}`;
   const taskId = `record-task-${randomUUID()}`;
   const bytes = redGif();
@@ -424,6 +437,7 @@ test("备份重启恢复仍持有已封装录制资产，不恢复屏幕授权�
     }),
   ).toMatchObject({ ok: true });
   await invoke(page, "plugin_control", { sessionId, action: "close" });
+  // 取消录制后任务行已删除，会话回收时资产不再被外键持有，本地临时文件应被清理。
   await expect
     .poll(() =>
       access(join(native.root, "assets", assetId)).then(
@@ -433,7 +447,10 @@ test("备份重启恢复仍持有已封装录制资产，不恢复屏幕授权�
     )
     .toBe(false);
   const preview = await invoke<BackupPreview>(page, "backups_prepare", { path });
-  expect(preview).toMatchObject({ plugins: 1, assets: 1 });
+  expect(preview).toMatchObject({
+    plugins: (await invoke<PluginSummary[]>(page, "plugins_list")).length,
+    assets: 1,
+  });
   await invoke(page, "backups_schedule", { token: preview.token });
   page = await native.restart();
   expect(await invoke<BackupStatus>(page, "backups_status", { cancel: false })).toMatchObject({
@@ -548,12 +565,14 @@ test("设置界面通过真实保存和打开对话框导出、预览、排队�
   await openSettings(page);
   const panel = page.getByTestId("backup-settings");
   const path = join(native.root, "ui-backup.zip");
+  const installedCount = (await invoke<PluginSummary[]>(page, "plugins_list")).length;
   await panel.getByRole("button", { name: "导出备份", exact: true }).click();
   await selectBackup(native.pid, path);
-  await expect(panel.getByRole("status")).toContainText("备份已保存");
+  // 页面同时可能显示恢复状态与导出提示，按文案收窄到导出结果。
+  await expect(panel.getByRole("status").filter({ hasText: "备份已保存" })).toBeVisible();
   await panel.getByRole("button", { name: "选择恢复备份", exact: true }).click();
   await selectBackup(native.pid, path);
-  await expect(panel.getByText(/0 个插件/)).toBeVisible();
+  await expect(panel.getByText(`${installedCount} 个插件`, { exact: false })).toBeVisible();
   expect((await invoke<BackupStatus>(page, "backups_status", { cancel: false })).queued).toBe(
     false,
   );
@@ -565,4 +584,69 @@ test("设置界面通过真实保存和打开对话框导出、预览、排队�
   expect((await invoke<BackupStatus>(page, "backups_status", { cancel: false })).queued).toBe(
     false,
   );
+});
+
+test("旧备份恢复宿主设置并报告跳过的旧插件", async ({ page: initial, native }) => {
+  let page = initial;
+  const installed = await plugin(page, native.root);
+  await invoke(page, "plugins_settings_save", {
+    pluginId,
+    values: { prefix: "备份内配置" },
+    expectedRevision: installed.settings.revision,
+  });
+  const host = await nativeSettings(page);
+  await invoke(page, "settings_save", {
+    request: {
+      value: { ...host.value, placeholder: "备份内宿主设置" },
+      expectedRevision: host.revision,
+    },
+  });
+  await native.terminate();
+  // 把安装行改写成硬切前的清单：隐藏字段会让备份校验只跳过该插件。
+  const database = new DatabaseSync(join(native.root, "sol.db"));
+  try {
+    const row = database
+      .prepare("SELECT manifest_json FROM installed_plugin WHERE id=?")
+      .get(pluginId) as { manifest_json: string };
+    const manifest = JSON.parse(row.manifest_json) as Record<string, unknown>;
+    delete manifest.engines;
+    Object.assign(manifest, {
+      schemaVersion: 1,
+      apiVersion: 1,
+      settingsVersion: 1,
+      minHostVersion: "0.0.0",
+    });
+    database
+      .prepare("UPDATE installed_plugin SET manifest_json=? WHERE id=?")
+      .run(JSON.stringify(manifest), pluginId);
+  } finally {
+    database.close();
+  }
+  page = await native.restart();
+  const path = join(native.root, "legacy-backup.zip");
+  await invoke(page, "backups_export", { path });
+  const changed = await nativeSettings(page);
+  await invoke(page, "settings_save", {
+    request: {
+      value: { ...changed.value, placeholder: "备份后被本机修改" },
+      expectedRevision: changed.revision,
+    },
+  });
+  const preview = await invoke<BackupPreview>(page, "backups_prepare", { path });
+  // 只有测试插件的旧清单被跳过；自动安装的官方插件仍然有效并计入预览。
+  expect(preview.plugins).toBe((await invoke<PluginSummary[]>(page, "plugins_list")).length - 1);
+  expect(preview.skippedPlugins).toEqual([pluginId]);
+  await invoke(page, "backups_schedule", { token: preview.token });
+  page = await native.restart();
+  const status = await invoke<BackupStatus>(page, "backups_status", { cancel: false });
+  expect(status).toMatchObject({ outcome: "restored", skippedPlugins: [pluginId] });
+  expect((await nativeSettings(page)).value.placeholder).toBe("备份内宿主设置");
+  expect(
+    (await invoke<PluginSummary[]>(page, "plugins_list")).some((plugin) => plugin.id === pluginId),
+  ).toBe(false);
+  expect(
+    await readFile(join(native.root, "plugin-settings", `${pluginId}.json`), "utf8").catch(
+      () => null,
+    ),
+  ).toBeNull();
 });

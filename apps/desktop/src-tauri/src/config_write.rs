@@ -104,6 +104,19 @@ pub fn ensure_clear(root: &Path, item: Item<'_>) -> HostResult<()> {
     Ok(())
 }
 
+/// 卸载再也无法加载的插件时丢弃待恢复配置；目标配置本身会被删除。
+pub fn discard(root: &Path, item: Item<'_>) -> HostResult<()> {
+    let _mutation = MUTATION.lock().unwrap_or_else(|error| error.into_inner());
+    let connection = writer(root)?;
+    connection
+        .execute(
+            "DELETE FROM config_write_journal WHERE item_key=?1",
+            [item.key()?],
+        )
+        .map_err(io)?;
+    Ok(())
+}
+
 fn confirm(connection: &mut Connection, key: &str, raw: &str) -> HostResult<()> {
     let transaction = connection.transaction().map_err(io)?;
     let removed = transaction.execute(

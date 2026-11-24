@@ -41,7 +41,7 @@ async function install(page: Page, native: NativeSession, grants: string[]) {
       const created=bridge.invoke({requestId:"create",invocationId,method:"screen.createSelection",params:{selection:{sourceId:"fake",mode:"region",rect:{x:0,y:0,width:10,height:10}}}});
       bridge.send({type:"complete",invocationId,result:{data:{selected,created}}});
     });
-    bridge.invoke({requestId:"ready",method:"commands.ready",params:{apiVersion:1,handlers:["copyInput"]}});
+    bridge.invoke({requestId:"ready",method:"commands.ready",params:{handlers:["copyInput"]}});
   })();`,
   );
   const prepared = await invoke<{ token: string }>(page, "plugins_prepare", { path });

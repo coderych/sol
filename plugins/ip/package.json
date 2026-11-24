@@ -1,0 +1,17 @@
+{
+  "name": "@sol/ip",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vp test --passWithNoTests",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@sol/sdk": "catalog:"
+  },
+  "devDependencies": {
+    "typescript": "~6.0.0",
+    "vite-plus": "catalog:"
+  }
+}

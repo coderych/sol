@@ -36,6 +36,7 @@ beforeEach(() => {
     outcome: null,
     message: null,
     snapshotPath: null,
+    skippedPlugins: [],
   });
   mocks.backupsPick.mockResolvedValue("C:/backup.zip");
   mocks.backupsPrepare.mockResolvedValue({
@@ -45,6 +46,7 @@ beforeEach(() => {
     files: 4,
     plugins: 1,
     assets: 1,
+    skippedPlugins: [],
   });
 });
 afterEach(() => {
@@ -64,6 +66,7 @@ describe("备份与恢复界面", () => {
       outcome: "pending",
       message: "下次启动恢复",
       snapshotPath: null,
+      skippedPlugins: [],
     });
     button("下次启动恢复").click();
     await flush();
@@ -101,5 +104,46 @@ describe("备份与恢复界面", () => {
     await flush();
     expect(mocks.backupsDiscard).toHaveBeenCalledWith("late");
     expect(mocks.backupsSchedule).not.toHaveBeenCalled();
+  });
+  it("恢复完成但跳过旧插件时提示重新安装并保留宿主设置结果", async () => {
+    mocks.backupsStatus.mockResolvedValue({
+      queued: false,
+      outcome: "restored",
+      message: "备份已恢复，原数据快照已保留",
+      snapshotPath: null,
+      skippedPlugins: ["com.sol.legacy"],
+    });
+    await mount();
+    expect(root.querySelector('[data-testid="backup-restored-skipped"]')?.textContent).toContain(
+      "1 个旧插件需重新安装",
+    );
+    expect(root.textContent).toContain("com.sol.legacy");
+    expect(root.textContent).toContain("备份已恢复");
+  });
+  it("预览与导出会提示将被跳过的旧插件配置", async () => {
+    mocks.backupsPrepare.mockResolvedValue({
+      token: "preview",
+      appVersion: "0.1.0",
+      createdAt: 1000,
+      files: 4,
+      plugins: 0,
+      assets: 1,
+      skippedPlugins: ["com.sol.legacy"],
+    });
+    await mount();
+    button("选择恢复备份").click();
+    await flush();
+    expect(root.querySelector('[data-testid="backup-preview-skipped"]')?.textContent).toContain(
+      "com.sol.legacy",
+    );
+    mocks.backupsExport.mockResolvedValue({
+      path: "C:/backup.zip",
+      files: 3,
+      bytes: 10,
+      skippedPlugins: ["com.sol.legacy"],
+    });
+    button("导出备份").click();
+    await flush();
+    expect(root.textContent).toContain("已跳过 1 个旧插件配置");
   });
 });

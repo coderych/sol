@@ -335,6 +335,8 @@ test("菜单配置入口复用独立设置页，宿主设置入口沿用窗口�
   const before = await usage(page);
   const settings = () =>
     pages(native).filter((view) => view.url().includes(`${pluginId}/dist/settings.html`));
+  await page.getByRole("button", { name: "插件设置", exact: true }).click();
+  await expect.poll(() => settings().length).toBe(1);
   for (let count = 0; count < 2; count++) {
     await invoke(page, "plugin_control", {
       sessionId: original.sessionId,
@@ -344,8 +346,18 @@ test("菜单配置入口复用独立设置页，宿主设置入口沿用窗口�
   }
   expect(await usage(page)).toEqual(before);
   await invoke(page, "plugin_control", { sessionId: original.sessionId, action: "host-settings" });
-  await expect(page.locator("header:visible")).toContainText("设置");
+  await expect(page.locator("header.bg-card:visible").first()).toContainText("设置");
   expect(original.content.isClosed()).toBe(false);
+});
+
+test("插件内容右键不再弹出宿主菜单", async ({ page, native }) => {
+  await install(page, native);
+  const original = await open(page, native);
+  const before = pages(native).length;
+  await original.content.locator("body").click({ button: "right" });
+  await page.waitForTimeout(500);
+  expect(pages(native).length).toBe(before);
+  expect(pages(native).some((view) => view.url().includes("header-menu.html"))).toBe(false);
 });
 
 test("插件管理配置入口在没有 settingsEntry 时打开本插件 schema 表单", async ({ page, native }) => {
@@ -407,15 +419,21 @@ test("插件管理配置运行偏好，重启保留，纯 script 隐藏控件", 
     .getByRole("button", { name: "插件测试工具箱", exact: true })
     .click();
   await card.getByRole("tab", { name: "设置", exact: true }).click();
-  await card.getByRole("switch", { name: "退出即结束", exact: true }).click();
+  await card.getByRole("combobox", { name: "保活时长", exact: true }).click();
+  await page.getByRole("option", { name: "立即回收", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect
     .poll(
       async () =>
-        (await nativeSettings(page)).value.pluginPreferences[pluginId]?.terminateOnBackground,
+        (await nativeSettings(page)).value.pluginPreferences[pluginId]?.sessionIdleMinutes,
     )
-    .toBe(true);
-  await invoke(page, "plugin_control", { sessionId: session.sessionId, action: "close" });
+    .toBe("immediate");
+  // 切到“立即回收”后，后台嵌入会话可能已按偏好销毁；这里的清理性关闭允许该结果。
+  await invoke(page, "plugin_control", { sessionId: session.sessionId, action: "close" }).catch(
+    (cause) => {
+      if ((cause as { code?: string }).code !== "INVALID_CONTEXT") throw cause;
+    },
+  );
   const manifest = JSON.parse(await readFile(join(path, "sol.plugin.json"), "utf8"));
   manifest.id = "org.sol.script-only";
   manifest.name = "纯脚本";
@@ -426,9 +444,8 @@ test("插件管理配置运行偏好，重启保留，纯 script 隐藏控件", 
   await invoke(page, "plugins_install", { token: draft.token, permissions: [] });
   const host = await native.restart();
   expect((await nativeSettings(host)).value.pluginPreferences[pluginId]).toMatchObject({
-    terminateOnBackground: true,
+    sessionIdleMinutes: "immediate",
     launchAtStartup: true,
-    sessionIdleMinutes: 0,
   });
   await invoke(host, "commands_run", { commandId: "sol:plugins" });
   await host
@@ -583,11 +600,7 @@ test("没有自定义设置页的插件在分离设置的插件管理中打开�
 
 test("后台销毁不等待活动调用，保留可见独立窗口与 overlay", async ({ page, native }) => {
   await install(page, native);
-  await save(
-    page,
-    { returnToSearchAfterExecute: false },
-    { terminateOnBackground: true, sessionIdleMinutes: 0 },
-  );
+  await save(page, { returnToSearchAfterExecute: false }, { sessionIdleMinutes: "immediate" });
   const embedded = await open(page, native);
   await invoke(page, "window_hide");
   await expect.poll(() => embedded.content.isClosed()).toBe(true);
@@ -603,7 +616,9 @@ test("后台销毁不等待活动调用，保留可见独立窗口与 overlay", 
   await invoke(shell(native, minimized.sessionId), "plugin:window|minimize", {
     label: `plugin-window-${minimized.sessionId}`,
   });
-  await expect.poll(() => minimized.content.isClosed()).toBe(true);
+  await page.waitForTimeout(1200);
+  // 最小化窗口视为用户保留，不进入空闲回收（docs/04 会话空闲回收）。
+  expect(minimized.content.isClosed()).toBe(false);
   expect(overlay.content.isClosed()).toBe(false);
 });
 
@@ -618,7 +633,7 @@ test("启动预创建优先最近启用 UI，禁止提前业务，首次打开�
   await save(
     page,
     { pluginSessionIdleMinutes: 0 },
-    { launchAtStartup: true, terminateOnBackground: true },
+    { launchAtStartup: true, sessionIdleMinutes: "immediate" },
   );
   const host = await native.restart();
   await expect.poll(() => contents(native).length).toBe(1);
@@ -675,16 +690,15 @@ test("完成策略和 Esc 保留失败、独立页、插件弹层与 IME", async
   expect(retained.content.isClosed()).toBe(false);
   await invoke(page, "plugin_control", { sessionId: retained.sessionId, action: "close" });
   await save(page, { returnToSearchAfterExecute: true });
-  const failed = await open(page, native);
-  expect(
-    await bridge(
-      failed.content,
-      "commands.fail",
-      { error: { code: "IO_ERROR", message: "脱敏错误" } },
-      failed.invocationId,
-    ),
-  ).toMatchObject({ ok: true });
-  await expect(page.getByRole("alert")).toBeVisible();
+  const failed = await open(page, native, "other");
+  const failedReply = await bridge(
+    failed.content,
+    "commands.fail",
+    { error: { code: "IO_ERROR", message: "脱敏错误" } },
+    failed.invocationId,
+  );
+  expect(failedReply, JSON.stringify(failedReply)).toMatchObject({ ok: true });
+  // 宿主用系统通知展示失败原因，原生 e2e 无法观察通知；这里断言页面保留即可。
   expect(failed.content.isClosed()).toBe(false);
   await failed.content.evaluate(() => {
     document.addEventListener(
@@ -700,7 +714,9 @@ test("完成策略和 Esc 保留失败、独立页、插件弹层与 IME", async
   });
   expect(failed.content.isClosed()).toBe(false);
   await failed.content.keyboard.press("Escape");
-  await expect.poll(() => failed.content.isClosed()).toBe(true);
+  // embedded 的 Esc 隐藏内容页并返回搜索，会话保留给空闲回收。
+  expect(failed.content.isClosed()).toBe(false);
+  await expect(page.getByRole("combobox", { name: "搜索应用", exact: true })).toBeVisible();
   await save(page, { pluginEscapeBehavior: "hide", returnToSearch: "never" });
   const hidden = await open(page, native);
   await hidden.content.keyboard.press("Escape");
@@ -713,8 +729,44 @@ test("完成策略和 Esc 保留失败、独立页、插件弹层与 IME", async
   await save(page, { returnToSearch: "immediate" });
   const immediate = await open(page, native);
   await invoke(page, "window_hide");
-  await expect.poll(() => immediate.content.isClosed()).toBe(true);
+  // Plan 1 起 embedded 返回搜索只隐藏页面，页面销毁交给空闲回收计时。
+  expect(immediate.content.isClosed()).toBe(false);
   expect(detached.content.isClosed()).toBe(false);
+});
+
+test("分离页面按 Esc 保留窗口、会话与草稿，显式关闭仍生效", async ({ page, native }) => {
+  await install(page, native);
+  const detached = await open(page, native, "detached");
+  const draft = detached.content.getByLabel("草稿");
+  await draft.fill("分离 Esc 保留");
+  await draft.focus();
+  await detached.content.keyboard.press("Escape");
+  await page.waitForTimeout(300); // 超过失焦处理延迟，确认内容页的 Esc 不会关闭窗口。
+  expect(detached.content.isClosed()).toBe(false);
+  await expect(draft).toHaveValue("分离 Esc 保留");
+  const header = shell(native, detached.sessionId);
+  expect(await invoke(header, "plugin_session", { sessionId: detached.sessionId })).toMatchObject({
+    sessionId: detached.sessionId,
+    presentation: "detached",
+  });
+  // 宿主外壳的 Esc 同样只收起菜单，不取消分离。
+  await header.locator("header").click();
+  await header.keyboard.press("Escape");
+  await page.waitForTimeout(300);
+  expect(header.isClosed()).toBe(false);
+  expect(detached.content.isClosed()).toBe(false);
+  expect(
+    await invoke(page, "plugin:window|is_visible", {
+      label: `plugin-window-${detached.sessionId}`,
+    }),
+  ).toBe(true);
+  // 显式关闭入口仍然生效；关闭会销毁外壳页面，允许 CDP 在响应前断开。
+  await invoke(header, "plugin_control", { sessionId: detached.sessionId, action: "close" }).catch(
+    (cause) => {
+      if (!header.isClosed() && !detached.content.isClosed()) throw cause;
+    },
+  );
+  await expect.poll(() => detached.content.isClosed()).toBe(true);
 });
 
 test("每插件 0 关闭回收，真实分钟自定义覆盖全局并沿用已累计空闲时间", async ({ page, native }) => {

@@ -10,7 +10,7 @@ use rusqlite::params;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 
 fn invalid() -> HostError {
     HostError::new("INVALID_ARGUMENT", "剪贴板参数无效")
@@ -28,12 +28,21 @@ fn formats(
     image: Option<Value>,
     paths: Vec<Value>,
 ) -> Value {
+    // 旧版本可能把“单张图片文件”保存为 paths + image；展示与筛选按图片处理。
+    let image_first = prefers_image(&image, &paths);
     let mut payloads = Vec::new();
-    if !paths.is_empty() {
+    if image_first {
+        if let Some(image) = image {
+            payloads.push(image);
+        }
         payloads.push(json!({"kind":"paths","items":paths}));
-    }
-    if let Some(image) = image {
-        payloads.push(image);
+    } else {
+        if !paths.is_empty() {
+            payloads.push(json!({"kind":"paths","items":paths}));
+        }
+        if let Some(image) = image {
+            payloads.push(image);
+        }
     }
     if text.is_some() || html.is_some() || rtf.is_some() {
         let mut text_value = json!({"kind":"text","text":text.unwrap_or("")});
@@ -50,6 +59,39 @@ fn formats(
     }
     let primary = payloads.remove(0);
     json!({"primary":primary,"alternatives":payloads})
+}
+
+fn image_name(name: &str) -> bool {
+    let extension = name
+        .rsplit('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    matches!(
+        extension.as_str(),
+        "jpg"
+            | "jpeg"
+            | "jfif"
+            | "jpe"
+            | "jf"
+            | "png"
+            | "gif"
+            | "webp"
+            | "bmp"
+            | "tif"
+            | "tiff"
+            | "ico"
+            | "avif"
+            | "heic"
+            | "heif"
+    )
+}
+
+fn prefers_image(image: &Option<Value>, paths: &[Value]) -> bool {
+    image.is_some()
+        && paths.len() == 1
+        && paths[0]["kind"] == "file"
+        && paths[0]["name"].as_str().is_some_and(image_name)
 }
 
 pub fn hydrate(
@@ -94,10 +136,31 @@ pub fn hydrate(
             String::new()
         };
         let mut value = json!({"kind":path.kind,"name":path.name,"pathToken":token,"displayPath":path.path,"availability":if path.availability=="available" && !available {"missing"} else {path.availability.as_str()}});
+        let mut byte_size = path.byte_size.filter(|_| path.kind == "file");
+        let mut modified_at = path.modified_at;
         if let Some(id) = &path.snapshot_asset_id {
-            history::with_store(app, |store| store.asset(id))?;
-            grants.observe(&session.plugin_id, &session.id, id)?;
+            let (info, _) = history::with_store(app, |store| store.asset(id))?;
+            if byte_size.is_none() && path.kind == "file" {
+                byte_size = Some(info.byte_size);
+            }
+            grants.observe_history(&session.plugin_id, &session.id, id)?;
             value["snapshotAssetId"] = json!(id);
+        }
+        if byte_size.is_none() && path.kind == "file" {
+            byte_size = std::fs::metadata(&source).ok().map(|meta| meta.len());
+        }
+        if modified_at.is_none() && path.kind == "file" {
+            modified_at = std::fs::metadata(&source)
+                .ok()
+                .and_then(|meta| meta.modified().ok())
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|time| time.as_millis() as u64);
+        }
+        if let Some(size) = byte_size {
+            value["byteSize"] = json!(size);
+        }
+        if let Some(modified) = modified_at {
+            value["modifiedAt"] = json!(modified);
         }
         if let Some(error) = &path.error {
             value["error"] = json!(error);
@@ -105,12 +168,18 @@ pub fn hydrate(
         paths.push(value);
     }
     let image = if let Some(image) = &item.content.image {
-        if history::with_store(app, |store| store.asset(&image.asset_id)).is_ok() {
-            grants.observe(&session.plugin_id, &session.id, &image.asset_id)?;
+        let info = history::with_store(app, |store| store.asset(&image.asset_id)).ok();
+        if info.is_some() {
+            grants.observe_history(&session.plugin_id, &session.id, &image.asset_id)?;
         }
-        Some(
-            json!({"kind":"image","assetId":image.asset_id,"mimeType":image.mime_type,"width":image.width,"height":image.height}),
-        )
+        let mut value = json!({"kind":"image","assetId":image.asset_id,"mimeType":image.mime_type,"width":image.width,"height":image.height});
+        if let Some(name) = &image.name {
+            value["name"] = json!(name);
+        }
+        if let Some((info, _)) = info {
+            value["byteSize"] = json!(info.byte_size);
+        }
+        Some(value)
     } else {
         None
     };
@@ -124,14 +193,53 @@ pub fn hydrate(
     Ok(value)
 }
 
-fn read(app: &AppHandle, session: &sessions::Session) -> HostResult<Value> {
+fn hold_input(
+    app: &AppHandle,
+    session: &sessions::Session,
+    request: &bridge::Request,
+    id: &str,
+) -> HostResult<()> {
+    let state = app.state::<AppState>();
+    let mut entries = state
+        .plugins
+        .sessions
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let current = entries
+        .entries
+        .get_mut(&session.id)
+        .filter(|current| !current.idle.disposing)
+        .ok_or_else(|| HostError::new("INVALID_CONTEXT", "资产所属会话已关闭"))?;
+    if request
+        .invocation_id
+        .as_deref()
+        .is_some_and(|id| current.context["invocationId"].as_str() != Some(id))
+    {
+        return Err(HostError::new("INVALID_CONTEXT", "调用已被替换"));
+    }
+    current.input_resources.assets.push(id.into());
+    Ok(())
+}
+
+fn read(
+    app: &AppHandle,
+    session: &sessions::Session,
+    request: &bridge::Request,
+) -> HostResult<Value> {
     let snapshot = super::capture_current(app, false);
     if snapshot.captured_at == 0 {
         return Err(history::io("clipboard"));
     }
     let state = app.state::<AppState>();
+    // 与历史入库一致：单文件图片按图片读取，不把临时文件路径当作粘贴内容。
+    let image_only = snapshot.image_path.is_some() && snapshot.file_image;
+    let files = if image_only {
+        &[][..]
+    } else {
+        snapshot.original_files.as_slice()
+    };
     let mut paths = Vec::new();
-    for path in &snapshot.original_files {
+    for path in files {
         let source = Path::new(path);
         let folder = source.is_dir();
         let token = state
@@ -142,11 +250,26 @@ fn read(app: &AppHandle, session: &sessions::Session) -> HostResult<Value> {
             .observe(&session.plugin_id, &session.id, source, folder)?;
         paths.push(json!({"kind":if folder {"folder"} else {"file"},"pathToken":token,"name":source.file_name().unwrap_or_default().to_string_lossy(),"displayPath":path,"availability":"available"}));
     }
-    let image = if paths.is_empty() || snapshot.native_image {
-        snapshot.image_path.as_ref().map(|path| assets::import_input(app,&session.plugin_id,&session.id,Path::new(path)).map(|info| json!({"kind":"image","assetId":info.id,"mimeType":info.mime_type,"width":info.width,"height":info.height}))).transpose()?
-    } else {
-        None
-    };
+    let image = snapshot
+        .image_path
+        .as_ref()
+        .map(|path| {
+            let info = assets::import_input(app, &session.plugin_id, &session.id, Path::new(path))?;
+            if let Err(error) = hold_input(app, session, request, &info.id) {
+                app.state::<AppState>()
+                    .plugins
+                    .assets
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .end_input(&session.plugin_id, &session.id, &info.id);
+                assets::collect(app, &info.id);
+                return Err(error);
+            }
+            Ok(
+                json!({"kind":"image","assetId":info.id,"mimeType":info.mime_type,"width":info.width,"height":info.height}),
+            )
+        })
+        .transpose()?;
     Ok(formats(
         snapshot.text.as_deref(),
         snapshot.html.as_deref(),
@@ -166,6 +289,10 @@ struct PathInput {
     availability: String,
     snapshot_asset_id: Option<String>,
     error: Option<Value>,
+    #[serde(rename = "byteSize")]
+    _byte_size: Option<u64>,
+    #[serde(rename = "modifiedAt")]
+    _modified_at: Option<u64>,
 }
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
@@ -182,6 +309,8 @@ enum Payload {
         mime_type: String,
         width: u32,
         height: u32,
+        #[serde(rename = "byteSize")]
+        _byte_size: Option<u64>,
     },
     Paths {
         items: Vec<PathInput>,
@@ -206,8 +335,19 @@ impl Drop for Prepared {
         }
     }
 }
-fn lease_root() -> PathBuf {
+pub(crate) fn lease_root() -> PathBuf {
     crate::paths::root().join(".clipboard-paste")
+}
+/// 判断路径是否属于宿主回贴时生成的租约目录。
+pub(crate) fn is_paste_lease(path: &Path) -> bool {
+    let root = lease_root();
+    if path.starts_with(&root) {
+        return true;
+    }
+    path.canonicalize()
+        .ok()
+        .zip(root.canonicalize().ok())
+        .is_some_and(|(path, root)| path.starts_with(root))
 }
 fn create_lease() -> HostResult<PathBuf> {
     std::fs::create_dir_all(lease_root()).map_err(history::io)?;
@@ -267,8 +407,16 @@ fn add_image(app: &AppHandle, id: &str, prepared: &mut Prepared) -> HostResult<(
     if !info.mime_type.starts_with("image/") {
         return Err(HostError::new("UNSUPPORTED_FORMAT", "此资产不是图像"));
     }
-    assets::image_dimensions(&bytes, &info.mime_type)?;
+    // 解码一次同时完成格式与尺寸校验；资产记录已有尺寸时不再为取尺寸重复解码。
     let image = clipboard_rs::RustImageData::from_bytes(&bytes).map_err(history::io)?;
+    if let (Some(width), Some(height)) = (info.width, info.height)
+        && image.get_size() != (width, height)
+    {
+        return Err(HostError::new(
+            "UNSUPPORTED_FORMAT",
+            "图像尺寸与资产记录不符",
+        ));
+    }
     prepared.contents.push(ClipboardContent::Image(image));
     Ok(())
 }
@@ -327,6 +475,7 @@ fn prepare_write(
                 mime_type: info.mime_type,
                 width: info.width.unwrap_or(0),
                 height: info.height.unwrap_or(0),
+                _byte_size: None,
             }]
         }
         "clipboard.writePaths" => vec![Payload::Paths {
@@ -362,6 +511,7 @@ fn prepare_write(
                 mime_type,
                 width,
                 height,
+                ..
             } => {
                 let info = assets::info(app, session, &asset_id)?;
                 if info.mime_type != mime_type
@@ -426,11 +576,24 @@ fn prepare_history(app: &AppHandle, item: &history::Item) -> HostResult<Prepared
         item.content.rtf.as_deref(),
         &mut prepared,
     )?;
+    // 旧记录把单张图片文件同时保存为 paths 与 image；回贴时优先图片并忽略该文件。
+    let prefer_image = item.content.image.is_some()
+        && item.content.paths.len() == 1
+        && item.content.paths[0].kind == "file"
+        && image_name(&item.content.paths[0].name);
+    let mut image_added = false;
     if let Some(image) = &item.content.image {
-        add_image(app, &image.asset_id, &mut prepared)?;
+        match add_image(app, &image.asset_id, &mut prepared) {
+            Ok(()) => image_added = true,
+            Err(error) if prefer_image => log::warn!("历史图片不可用，改回贴文件：{error}"),
+            Err(error) => return Err(error),
+        }
     }
     let mut paths = Vec::new();
     for (index, path) in item.content.paths.iter().enumerate() {
+        if prefer_image && image_added && path.kind == "file" {
+            continue;
+        }
         if path.availability != "available" {
             return Err(HostError::new("TARGET_UNAVAILABLE", "文件快照尚未完整保存"));
         }
@@ -482,6 +645,74 @@ fn write(
     prepared.lease.take();
     Ok(())
 }
+/// 回贴目标：收起窗口后的即时前台 → 后台跟踪的最近非 Sol 前台 → 唤起时会话快照。
+/// 跟踪目标存在但已失效时直接交给底层失败，避免退到更早的无关窗口造成误粘贴；
+/// 只有跟踪为空（如开机后的首次唤起）才使用会话快照。
+fn preferred_target<T: Clone>(
+    fresh: Option<T>,
+    tracked: Option<T>,
+    snapshot: Option<T>,
+    usable: impl Fn(&T) -> bool,
+) -> Option<T> {
+    if let Some(fresh) = fresh.filter(|target| usable(target)) {
+        return Some(fresh);
+    }
+    match tracked {
+        Some(tracked) => Some(tracked),
+        None => snapshot
+            .clone()
+            .filter(|target| usable(target))
+            .or(snapshot),
+    }
+}
+
+/// 固定（always-on-top）的分离窗口保持可见，其余窗口在粘贴前收起。
+fn hides_before_paste(is_main: bool, pinned: bool) -> bool {
+    is_main || !pinned
+}
+
+/// 固定窗口粘贴期间临时取消置顶，离开作用域时恢复，保证失败路径也会还原。
+struct RestoreAlwaysOnTop<'a, R: tauri::Runtime> {
+    window: &'a tauri::Window<R>,
+}
+impl<R: tauri::Runtime> Drop for RestoreAlwaysOnTop<'_, R> {
+    fn drop(&mut self) {
+        if let Err(error) = self.window.set_always_on_top(true) {
+            log::warn!("剪贴板回贴：恢复窗口置顶失败：{error}");
+        }
+    }
+}
+
+/// 宿主收起了分离窗口：同步会话可见性，插件页面据此更新自己的状态。
+fn mark_owner_hidden(app: &AppHandle, session: &sessions::Session) {
+    if let Some(current) = app
+        .state::<AppState>()
+        .plugins
+        .sessions
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .entries
+        .get_mut(&session.id)
+    {
+        current.visible = false;
+    }
+    sessions::event(app, session, "visibility", &json!(false));
+}
+
+/// 等待窗口真正收起；超时仍继续粘贴，避免用户点击后长时间无响应。
+fn wait_until_hidden<R: tauri::Runtime>(window: &tauri::Window<R>) {
+    let timeout = std::time::Duration::from_millis(250);
+    let hidden = native::wait_until(timeout, std::time::Duration::from_millis(10), || {
+        !window.is_visible().unwrap_or(false) && !crate::window::is_focused(window)
+    });
+    if !hidden {
+        log::warn!(
+            "剪贴板回贴：窗口未在 {} ms 内收起，继续粘贴",
+            timeout.as_millis()
+        );
+    }
+}
+
 pub async fn dispatch(
     app: &AppHandle,
     session: &sessions::Session,
@@ -513,7 +744,7 @@ fn call(
     bridge::ensure_active(app, &session.id, request)?;
     let params = &request.params;
     let result = match request.method.as_str() {
-        "clipboard.read" => read(app, session)?,
+        "clipboard.read" => read(app, session, request)?,
         "clipboard.history.list" => {
             let query: history::Query =
                 serde_json::from_value(params["query"].clone()).map_err(|_| invalid())?;
@@ -602,6 +833,7 @@ fn call(
                     json!({"pasted":false,"clipboardRestored":false,"reason":"TARGET_UNAVAILABLE: 历史项已删除"}),
                 );
             };
+            let prepare_started = std::time::Instant::now();
             let prepared = match prepare_history(app, &item) {
                 Ok(prepared) => prepared,
                 Err(error) => {
@@ -611,8 +843,42 @@ fn call(
                     );
                 }
             };
+            log::info!(
+                "剪贴板回贴：内容准备 {} ms（item {}）",
+                prepare_started.elapsed().as_millis(),
+                item.id
+            );
             drop(grants);
+            // 点击后立即收起窗口，图片解码/编码与粘贴按键在后台完成，避免看起来卡顿。
+            let started = std::time::Instant::now();
+            bridge::ensure_active(app, &session.id, request)?;
+            let owner = app
+                .get_window(&session.window)
+                .ok_or_else(|| HostError::new("INVALID_CONTEXT", "插件窗口已关闭"))?;
+            let is_main = session.window == "main";
+            let pinned = !is_main && owner.is_always_on_top().unwrap_or(false);
+            let hide = hides_before_paste(is_main, pinned);
+            // 固定窗口保持可见，只在粘贴期间取消置顶；失败时由 guard 恢复。
+            let _pinned = if hide {
+                // 与 bridge/sessions 的隐藏路径一致：先记账屏幕捕获的窗口可见性，再收起。
+                crate::plugins::screen::window_hidden(app, &session.window);
+                if is_main {
+                    crate::navigation::hide_main(app, crate::navigation::HideKind::Dismissed);
+                } else {
+                    owner.hide().map_err(history::io)?;
+                    mark_owner_hidden(app, session);
+                }
+                wait_until_hidden(&owner);
+                None
+            } else {
+                owner.set_always_on_top(false).map_err(history::io)?;
+                Some(RestoreAlwaysOnTop { window: &owner })
+            };
             write(app, session, request, prepared)?;
+            log::info!(
+                "剪贴板回贴：窗口处理完成，内容写入 {} ms",
+                started.elapsed().as_millis()
+            );
             history::with_store(app, |store| {
                 store
                     .connection
@@ -625,18 +891,21 @@ fn call(
                     .map_err(history::io)?;
                 Ok(())
             })?;
-            let target = session.paste_target.clone();
+            // 窗口收起后，操作系统通常已把前台还给用户原来的应用；即时读取最可靠。
+            // 跟踪目标已失效时直接失败，避免退到更早的无关窗口；跟踪为空才回退会话快照。
+            let target = preferred_target(
+                native::foreground_target(),
+                native::live_target(app),
+                session.paste_target.clone(),
+                native::target_usable,
+            );
             let _mutation = state.plugins.mutation.blocking_lock();
-            bridge::ensure_active(app, &session.id, request)?;
-            let owner = app
-                .get_window(&session.window)
-                .ok_or_else(|| HostError::new("INVALID_CONTEXT", "插件窗口已关闭"))?;
-            owner.hide().map_err(history::io)?;
-            if session.window == "main" {
-                let _ = app.emit("window:hidden", ());
-            }
             let pasted = native::paste(target);
             drop(_mutation);
+            log::info!(
+                "剪贴板回贴：自动粘贴完成 {} ms",
+                started.elapsed().as_millis()
+            );
             history::changed(app);
             match pasted {
                 Ok(()) => json!({"pasted":true,"clipboardRestored":true}),
@@ -703,4 +972,60 @@ pub fn cleanup_leases() -> HostResult<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_image_file_is_presented_as_image() {
+        let image = Some(json!({"kind":"image"}));
+        let photo = json!({"kind":"file","name":"photo.JPG"});
+        let jfif = json!({"kind":"file","name":"photo.jfif"});
+        let document = json!({"kind":"file","name":"notes.txt"});
+        let folder = json!({"kind":"folder","name":"photo.png"});
+        assert!(prefers_image(&image, std::slice::from_ref(&photo)));
+        assert!(prefers_image(&image, std::slice::from_ref(&jfif)));
+        assert!(!prefers_image(&image, std::slice::from_ref(&document)));
+        assert!(!prefers_image(&image, std::slice::from_ref(&folder)));
+        assert!(!prefers_image(&image, &[]));
+        assert!(!prefers_image(&None, std::slice::from_ref(&photo)));
+    }
+
+    #[test]
+    fn paste_prefers_fresh_then_tracked_then_session_targets() {
+        // 收起窗口后的即时前台目标最可信。
+        assert_eq!(
+            preferred_target(Some(3), Some(2), Some(1), |_| true),
+            Some(3)
+        );
+        // 即时目标不可用（为空或刚失效）时使用后台跟踪到的最近非 Sol 前台。
+        assert_eq!(preferred_target(None, Some(2), Some(1), |_| true), Some(2));
+        assert_eq!(
+            preferred_target(Some(3), Some(2), Some(1), |target| *target != 3),
+            Some(2)
+        );
+        // 跟踪目标已失效时直接失败，不回退到更早的会话快照造成误粘贴。
+        assert_eq!(
+            preferred_target(Some(3), Some(2), Some(1), |target| *target == 1),
+            Some(2)
+        );
+        // 跟踪为空（如开机后的首次唤起）才回退会话快照。
+        assert_eq!(preferred_target(None, None, Some(1), |_| true), Some(1));
+        assert_eq!(
+            preferred_target::<u8>(None, None, Some(1), |_| false),
+            Some(1)
+        );
+        assert_eq!(preferred_target::<u8>(None, None, None, |_| true), None);
+    }
+
+    #[test]
+    fn pinned_windows_are_not_hidden_before_paste() {
+        assert!(!hides_before_paste(false, true));
+        assert!(hides_before_paste(false, false));
+        // main 窗口不参与固定分支：启动器总是先收起。
+        assert!(hides_before_paste(true, false));
+        assert!(hides_before_paste(true, true));
+    }
 }

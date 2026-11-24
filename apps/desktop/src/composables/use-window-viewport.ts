@@ -1,27 +1,48 @@
 import { onBeforeUnmount, onMounted } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
-/** WebView2 在非整数 DPI 下可能多报视口像素，外壳按原生客户区布局。 */
+/** 外壳同时受原生客户区和 WebView 可见区域约束，兼容 DPI 与页面缩放。 */
 export function useWindowViewport(): void {
   const windowHandle = getCurrentWindow();
   let unlisten: (() => void) | undefined;
   let disposed = false;
   let generation = 0;
+  const timers = new Set<ReturnType<typeof setTimeout>>();
   async function sync(): Promise<void> {
     const current = ++generation;
-    const [size, scale] = await Promise.all([windowHandle.innerSize(), windowHandle.scaleFactor()]);
+    const size = await windowHandle.innerSize();
     if (disposed || current !== generation) return;
+    const scale = window.devicePixelRatio;
     const root = document.documentElement;
-    root.style.width = `${size.width / scale}px`;
-    root.style.height = `${size.height / scale}px`;
+    root.style.width = `${Math.min(size.width / scale, window.innerWidth)}px`;
+    root.style.height = `${Math.min(size.height / scale, window.innerHeight)}px`;
   }
+  // 原生改尺寸后 WebView 视口可能晚一拍更新，innerWidth 上限会把外壳锁在旧尺寸；
+  // 因此 resize 后补几次同步，等视口追上再收敛。
+  function schedule(delay: number): void {
+    const timer = setTimeout(() => {
+      timers.delete(timer);
+      void sync();
+    }, delay);
+    timers.add(timer);
+  }
+  const onResize = () => {
+    void sync();
+    void new Promise<void>((resolve) => requestAnimationFrame(() => resolve())).then(() => sync());
+    schedule(120);
+    schedule(400);
+  };
   onMounted(async () => {
-    unlisten = await windowHandle.onResized(() => void sync());
+    window.addEventListener("resize", onResize);
+    unlisten = await windowHandle.onResized(onResize);
     if (disposed) unlisten();
     else await sync();
   });
   onBeforeUnmount(() => {
     disposed = true;
+    for (const timer of timers) clearTimeout(timer);
+    timers.clear();
+    window.removeEventListener("resize", onResize);
     unlisten?.();
   });
 }

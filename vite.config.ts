@@ -13,7 +13,10 @@ export default defineConfig({
   run: {
     cache: true,
     tasks: {
-      "dev:desktop": { command: "vp -C apps/desktop exec tauri dev", cache: false },
+      "dev:desktop": {
+        command: ["vp run market:package", "vp -C apps/desktop exec tauri dev"],
+        cache: false,
+      },
       "test:e2e": { command: "vp -C tests run test:e2e", cache: false },
       "test:e2e:native": { command: "vp -C tests run test:e2e:native", cache: false },
       "test:e2e:all": { command: "vp -C tests run test:e2e:all", cache: false },
@@ -25,6 +28,11 @@ export default defineConfig({
       "packages/core/vite.config.ts",
       "packages/sdk/vite.config.ts",
       "plugins/sdk-demo/vite.config.ts",
+      "plugins/ip/vite.config.ts",
+      "plugins/clipboard/vite.config.ts",
+      "plugins/search/vite.config.ts",
+      "plugins/kill/vite.config.ts",
+      "plugins/translate/vite.config.ts",
     ],
   },
 });

@@ -7,7 +7,8 @@ import SettingsPanel from "../../components/SettingsPanel.vue";
 const mocks = vi.hoisted(() => ({
   open: vi.fn(),
   control: vi.fn(),
-  back: vi.fn(),
+  escape: vi.fn(),
+  search: vi.fn(),
   save: vi.fn(),
   transferState: null as any,
   snapshot: null as any,
@@ -26,6 +27,8 @@ vi.mock("@/lib/host", () => ({
       return view;
     },
     windowControl: mocks.control,
+    windowEscape: async () => mocks.escape(),
+    windowSearch: async () => mocks.search(),
     windowSetSize: async () => {},
     hotkeySetRecording: async () => false,
   },
@@ -60,7 +63,7 @@ vi.mock("@/components/AppHeader.vue", async () => {
     default: {
       setup: () => ({ controller: useHeaderContext() }),
       methods: { focusSearch() {} },
-      template: `<div><span data-header-context>{{ controller.context.value.contextLabel }}</span><input data-header-search :value="controller.context.value.subInput.value" @input="controller.subInput($event.target.value, false)"/><button data-separate @click="controller.action('separate')"/><button data-attach @click="controller.action('attach')"/><button data-close @click="controller.action('window:close')"/></div>`,
+      template: `<div><span data-header-context>{{ controller.context.value.contextLabel }}</span><input data-header-search :value="controller.context.value.subInput.value" @input="controller.subInput($event.target.value, false)"/><button data-back @click="controller.action('back')"/><button data-separate @click="controller.action('separate')"/><button data-attach @click="controller.action('attach')"/><button data-close @click="controller.action('window:close')"/></div>`,
     },
   };
 });
@@ -126,11 +129,19 @@ afterEach(() => {
 });
 
 function mount(detached = false, active = false): void {
-  app = createApp(SettingsPanel, { active, detached, onBack: mocks.back });
+  app = createApp(SettingsPanel, { active, detached });
   app.mount(root);
 }
 
 describe("settings window separation", () => {
+  it("标题栏返回沿宿主导航退回上一页", async () => {
+    mount(false, true);
+    await nextTick();
+    root.querySelector<HTMLButtonElement>("[data-back]")!.click();
+    expect(mocks.escape).toHaveBeenCalledOnce();
+    expect(mocks.search).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])("当前栏目同步到 Header 上下文 (detached=%s)", async (detached) => {
     mount(detached, true);
     await nextTick();
@@ -156,7 +167,7 @@ describe("settings window separation", () => {
       [...root.querySelectorAll<HTMLElement>("[data-slot='scroll-area-viewport']")].at(-1)!;
     content.scrollTop = 180;
     root.querySelector<HTMLButtonElement>("[data-separate]")!.click();
-    await vi.waitFor(() => expect(mocks.back).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(mocks.open).toHaveBeenCalledOnce());
     expect(mocks.transferState.search).toBe("热键");
     expect(mocks.transferState.scrolls.general).toBe(180);
     mocks.transferState.value.placeholder = "尚未保存的草稿";
@@ -170,7 +181,7 @@ describe("settings window separation", () => {
     await vi.waitFor(() => expect(mocks.transferState?.value.placeholder).toBe("尚未保存的草稿"));
   });
   it.each([false, true])(
-    "consumes Escape without hiding the window (detached=%s)",
+    "routes Escape to the host for pop or minimize (detached=%s)",
     async (detached) => {
       mount(detached, true);
       await nextTick();
@@ -178,13 +189,13 @@ describe("settings window separation", () => {
       document.addEventListener("keydown", otherHandler, true);
       try {
         document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-        expect(mocks.back).toHaveBeenCalledTimes(detached ? 0 : 1);
+        expect(mocks.escape).toHaveBeenCalledOnce();
         expect(mocks.control).not.toHaveBeenCalled();
         expect(otherHandler).not.toHaveBeenCalled();
         document.dispatchEvent(
           new KeyboardEvent("keydown", { key: "Escape", repeat: true, bubbles: true }),
         );
-        expect(mocks.back).toHaveBeenCalledTimes(detached ? 0 : 1);
+        expect(mocks.escape).toHaveBeenCalledOnce();
       } finally {
         document.removeEventListener("keydown", otherHandler, true);
       }
@@ -309,7 +320,7 @@ describe("settings window separation", () => {
     },
   );
 
-  it("transfers the draft and returns the main window to the launcher only after separation succeeds", async () => {
+  it("transfers the draft and waits for separation to succeed", async () => {
     let finish!: () => void;
     mocks.open.mockReturnValue(
       new Promise<void>((resolve) => {
@@ -320,9 +331,8 @@ describe("settings window separation", () => {
     root.querySelector<HTMLButtonElement>("[data-separate]")!.click();
     expect(mocks.open).toHaveBeenCalledOnce();
     expect(mocks.transferState.revision).toBe(3);
-    expect(mocks.back).not.toHaveBeenCalled();
     finish();
-    await vi.waitFor(() => expect(mocks.back).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(mocks.transferState?.revision).toBe(3));
   });
 
   it("keeps the embedded settings open and displays the error when separation fails", async () => {
@@ -330,13 +340,11 @@ describe("settings window separation", () => {
     mount();
     root.querySelector<HTMLButtonElement>("[data-separate]")!.click();
     await vi.waitFor(() => expect(root.textContent).toContain("separation failed"));
-    expect(mocks.back).not.toHaveBeenCalled();
   });
 
   it("closes only the detached settings window without navigating the launcher", () => {
     mount(true);
     root.querySelector<HTMLButtonElement>("[data-close]")!.click();
     expect(mocks.control).toHaveBeenCalledWith("settings", "close");
-    expect(mocks.back).not.toHaveBeenCalled();
   });
 });

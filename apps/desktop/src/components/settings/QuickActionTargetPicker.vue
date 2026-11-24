@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from "vue";
+import { PhWarningCircle as CircleAlert } from "@phosphor-icons/vue";
 import {
   searchColumnar,
   normalizeQuery,
@@ -12,7 +13,7 @@ import {
   type QuickActionKind,
   type UsageRecord,
 } from "@sol/core";
-import { Input, ScrollArea } from "@sol/ui";
+import { Input, ScrollArea, Tooltip, TooltipContent, TooltipTrigger } from "@sol/ui";
 import { useI18n } from "@/composables/use-i18n";
 import { host, listenHost, asHostError } from "@/lib/host";
 import { hostCommandDescriptors } from "@/lib/host-commands";
@@ -23,6 +24,7 @@ interface ActionOption {
   target: string | null;
   title: string;
   subtitle: string | null;
+  iconUrl?: string | null;
 }
 
 const BUILTINS: readonly QuickActionKind[] = ["show", "settings", "toggle-display", "search"];
@@ -122,6 +124,7 @@ const options = computed<ActionOption[]>(() => {
         target: result.commandId,
         title: result.title,
         subtitle: result.subtitle,
+        iconUrl: result.iconUrl,
       });
     } else if (result.kind === "file" || result.kind === "directory") {
       results.push({
@@ -150,6 +153,7 @@ const options = computed<ActionOption[]>(() => {
         target: command.id,
         title: command.name,
         subtitle: null,
+        iconUrl: command.iconUrl,
       }));
   return [...builtins, ...results, ...pluginOptions]
     .filter((option) => {
@@ -163,6 +167,55 @@ const options = computed<ActionOption[]>(() => {
     .slice(0, 20);
 });
 const optionsHeight = computed(() => Math.min(240, Math.max(60, options.value.length * 48 + 8)));
+const popupStyle = ref<Record<string, string>>({});
+const popupHeight = ref(60);
+
+function updatePopupPosition(): void {
+  const element = input.value?.$el as HTMLElement | undefined;
+  if (!element) return;
+  const rect = element.getBoundingClientRect();
+  if (rect.bottom < 0 || rect.top > window.innerHeight) {
+    close();
+    return;
+  }
+  const desired = optionsHeight.value;
+  const spaceBelow = window.innerHeight - rect.bottom - 8;
+  const spaceAbove = rect.top - 8;
+  const openUp = spaceBelow < Math.min(desired, 180) && spaceAbove > spaceBelow;
+  popupHeight.value = Math.max(60, Math.min(desired, openUp ? spaceAbove : spaceBelow));
+  popupStyle.value = {
+    position: "fixed",
+    left: `${rect.left}px`,
+    width: `${rect.width}px`,
+    height: `${popupHeight.value}px`,
+    zIndex: "100",
+    ...(openUp
+      ? { bottom: `${window.innerHeight - rect.top + 4}px` }
+      : { top: `${rect.bottom + 4}px` }),
+  };
+}
+
+function addPopupListeners(): void {
+  window.addEventListener("scroll", updatePopupPosition, true);
+  window.addEventListener("resize", updatePopupPosition);
+}
+
+function removePopupListeners(): void {
+  window.removeEventListener("scroll", updatePopupPosition, true);
+  window.removeEventListener("resize", updatePopupPosition);
+}
+
+watch(open, (value) => {
+  if (value) {
+    addPopupListeners();
+    void nextTick(updatePopupPosition);
+  } else {
+    removePopupListeners();
+  }
+});
+watch(optionsHeight, () => {
+  if (open.value) updatePopupPosition();
+});
 
 function kindLabel(kind: QuickActionKind): string {
   return t(`shortcuts.quick.${kind}`);
@@ -182,6 +235,7 @@ function close(): void {
 
 function openDropdown(): void {
   clearTimeout(closeTimer);
+  updatePopupPosition();
   open.value = true;
 }
 
@@ -345,41 +399,61 @@ onBeforeUnmount(() => {
   disposed = true;
   for (const unlisten of unlisteners) unlisten();
   clearTimeout(closeTimer);
+  removePopupListeners();
 });
 </script>
 
 <template>
-  <div class="relative w-full min-w-0">
-    <p v-if="unavailable" role="status" class="mb-1 text-xs text-muted-foreground">
-      {{ t("plugins.shortcutUnavailable") }}
-    </p>
-    <Input
-      ref="input"
-      v-model="query"
-      class="pr-10"
-      :placeholder="selectedLabel"
-      :aria-label="t('shortcuts.quick.targetSearch')"
-      role="combobox"
-      :aria-expanded="open"
-      :aria-controls="optionsId"
-      :aria-activedescendant="open && options.length ? `${optionsId}-${selectedIndex}` : undefined"
-      @focus="openDropdown"
-      @blur="scheduleClose"
-      @keydown="onKeydown"
-    />
-    <span
-      v-if="!BUILTINS.includes(props.action.kind)"
-      class="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-muted-foreground"
-    >
-      {{ kindLabel(props.action.kind) }}
-    </span>
+  <div class="w-full min-w-0">
+    <div class="relative w-full min-w-0">
+      <Input
+        ref="input"
+        v-model="query"
+        :class="unavailable ? 'pr-24' : 'pr-10'"
+        :placeholder="selectedLabel"
+        :aria-label="t('shortcuts.quick.targetSearch')"
+        role="combobox"
+        :aria-expanded="open"
+        :aria-controls="optionsId"
+        :aria-activedescendant="
+          open && options.length ? `${optionsId}-${selectedIndex}` : undefined
+        "
+        @focus="openDropdown"
+        @blur="scheduleClose"
+        @keydown="onKeydown"
+      />
+      <span class="pointer-events-none absolute inset-y-0 right-2 flex items-center gap-1">
+        <span
+          v-if="!BUILTINS.includes(props.action.kind)"
+          class="text-[10px] text-muted-foreground"
+        >
+          {{ kindLabel(props.action.kind) }}
+        </span>
+        <Tooltip v-if="unavailable">
+          <TooltipTrigger
+            type="button"
+            class="pointer-events-auto shrink-0 rounded-sm text-destructive focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--focus-border)]"
+            :aria-label="t('plugins.shortcutUnavailable')"
+          >
+            <CircleAlert class="size-3.5" aria-hidden="true" />
+          </TooltipTrigger>
+          <TooltipContent>
+            <span class="min-w-0">
+              {{ t("plugins.shortcutUnavailable") }}
+              <span class="block break-all opacity-70">{{ action.commandId }}</span>
+            </span>
+          </TooltipContent>
+        </Tooltip>
+      </span>
+    </div>
 
     <div
       v-if="open"
-      class="absolute left-0 top-9 z-30 w-full overflow-hidden rounded-lg border border-border bg-card"
+      :style="popupStyle"
+      class="overflow-hidden rounded-lg border border-border bg-card"
       @mousedown.prevent
     >
-      <ScrollArea type="auto" :style="{ height: `${optionsHeight}px` }">
+      <ScrollArea type="auto" class="h-full">
         <div
           :id="optionsId"
           class="p-2"
@@ -420,6 +494,7 @@ onBeforeUnmount(() => {
                   ? (option.target ?? undefined)
                   : undefined
               "
+              :src="option.iconUrl ?? undefined"
               :size="24"
               :alt="option.title"
             />

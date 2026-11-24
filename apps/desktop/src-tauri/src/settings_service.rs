@@ -333,6 +333,9 @@ fn apply_inner(
     drop(current);
 
     apply_log_level(&next.log_level);
+    if previous.window_top != next.window_top {
+        window::refresh_default_positions(app);
+    }
     if previous.theme != next.theme || previous.animations_enabled != next.animations_enabled {
         crate::plugins::theme::refresh(app, None);
     }
@@ -344,6 +347,17 @@ fn apply_inner(
 
     let snapshot = current_snapshot(state);
     settings::emit_changed(app, &snapshot);
+    if previous.language != next.language {
+        if let Err(error) = crate::plugins::reproject_all(app) {
+            log::warn!("语言切换后重新投影插件指令失败：{}", error.code);
+        }
+        crate::plugins::sessions::broadcast_all_plugins(
+            app,
+            "locale",
+            &serde_json::json!(&next.language),
+        );
+        let _ = app.emit("plugins:changed", ());
+    }
     if previous.command_preferences != next.command_preferences {
         let _ = app.emit("plugins:changed", ());
     }
@@ -352,13 +366,7 @@ fn apply_inner(
 }
 
 pub(crate) fn apply_log_level(level: &str) {
-    let filter = match level {
-        "error" => log::LevelFilter::Error,
-        "warn" => log::LevelFilter::Warn,
-        "debug" => log::LevelFilter::Debug,
-        _ => log::LevelFilter::Info,
-    };
-    log::set_max_level(filter);
+    crate::logging::set_level(level);
 }
 
 pub fn current_snapshot(state: &AppState) -> SettingsSnapshot {

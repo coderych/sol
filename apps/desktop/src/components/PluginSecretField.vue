@@ -2,6 +2,7 @@
 import { onBeforeUnmount, ref, watch } from "vue";
 import { Input } from "@sol/ui";
 import type { JsonObject, SettingsSnapshot } from "@sol/core";
+import { useI18n } from "@/composables/use-i18n";
 import { asHostError, host } from "@/lib/host";
 
 const props = defineProps<{
@@ -11,6 +12,7 @@ const props = defineProps<{
   inputId?: string;
   required?: boolean;
 }>();
+const { t } = useI18n();
 const emit = defineEmits<{ change: [snapshot: SettingsSnapshot<JsonObject>] }>();
 const value = ref("");
 const configured = ref<boolean | null>(null);
@@ -101,7 +103,7 @@ async function save(): Promise<void> {
       :aria-label="label"
       :aria-required="required || undefined"
       :aria-invalid="!!error || undefined"
-      :placeholder="configured ? '••••••••' : undefined"
+      :placeholder="configured ? '••••••••' : t('plugins.fieldPlaceholder', { title: label })"
       :disabled="configured === null"
       @update:model-value="update"
       @blur="save"

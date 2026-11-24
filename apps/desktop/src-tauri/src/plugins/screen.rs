@@ -372,7 +372,7 @@ pub fn revoke(app: &AppHandle, session: &str) {
         .unwrap_or_else(|e| e.into_inner())
         .revoke(session);
 }
-pub(super) fn window_hidden(app: &AppHandle, label: &str) {
+pub(crate) fn window_hidden(app: &AppHandle, label: &str) {
     app.state::<AppState>()
         .plugins
         .screen

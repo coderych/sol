@@ -31,31 +31,6 @@ afterEach(() => {
 });
 
 describe("SDK 桥", () => {
-  it("屏幕选择只显式传递光标模式，并将选择期限交给宿主", async () => {
-    await sol.screen.select("region", { invocationId: "captured" });
-    expect(invoke).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        method: "screen.select",
-        params: { mode: "region" },
-        timeoutMs: 30000,
-      }),
-    );
-    for (const includeCursor of [true, false]) {
-      await sol.screen.select("window", {
-        invocationId: "captured",
-        includeCursor,
-        timeoutMs: 60000,
-      });
-      expect(invoke).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          invocationId: "captured",
-          method: "screen.select",
-          params: { mode: "window", includeCursor },
-          timeoutMs: 60000,
-        }),
-      );
-    }
-  });
   it("程序调用将期限交给宿主，同步 script 桥也能终止超时目标", async () => {
     await sol.commands.call(
       "com.example.target:run",
@@ -77,6 +52,75 @@ describe("SDK 桥", () => {
     expect(invoke).toHaveBeenLastCalledWith(
       expect.objectContaining({ method: "commands.open", timeoutMs: 120000 }),
     );
+  });
+  it("http.stream 复用 http.request 并携带 timeoutMs，默认 120000，上限 300000", async () => {
+    invoke.mockImplementation((request: BridgeRequest) => ({
+      requestId: request.requestId,
+      ok: true,
+      result: { status: 200, headers: {}, body: "" },
+    }));
+    await sol.http.stream({ url: "https://api.example/sse", stream: true });
+    expect(invoke).toHaveBeenLastCalledWith(
+      expect.objectContaining({ method: "http.request", timeoutMs: 120000 }),
+    );
+    expect(invoke.mock.calls.at(-1)![0].params).toMatchObject({
+      request: { url: "https://api.example/sse", stream: true },
+    });
+    await sol.http.stream({ url: "https://api.example/sse", stream: true }, { timeoutMs: 999_999 });
+    expect(invoke).toHaveBeenLastCalledWith(
+      expect.objectContaining({ method: "http.request", timeoutMs: 300000 }),
+    );
+    // 非流式 http.request 行为不变：不转发 timeoutMs，期限仍由 SDK 本地 30s 默认控制。
+    await sol.http.request({ url: "https://api.example/plain" });
+    expect(invoke).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        method: "http.request",
+        params: { request: { url: "https://api.example/plain" } },
+      }),
+    );
+    expect(invoke.mock.calls.at(-1)![0].timeoutMs).toBeUndefined();
+  });
+  it("http.request 携带 stream:true 时使用流式期限而不是非流式 30s", async () => {
+    invoke.mockImplementation((request: BridgeRequest) => ({
+      requestId: request.requestId,
+      ok: true,
+      result: { status: 200, headers: {}, body: "data: [DONE]\n\n" },
+    }));
+    await sol.http.request({ url: "https://api.example/sse", stream: true });
+    expect(invoke).toHaveBeenLastCalledWith(
+      expect.objectContaining({ method: "http.request", timeoutMs: 120000 }),
+    );
+    await sol.http.request({ url: "https://api.example/sse", stream: true, timeoutMs: 120_000 });
+    expect(invoke).toHaveBeenLastCalledWith(
+      expect.objectContaining({ method: "http.request", timeoutMs: 120000 }),
+    );
+    await sol.http.request({ url: "https://api.example/sse", stream: true }, { timeoutMs: 45_000 });
+    expect(invoke).toHaveBeenLastCalledWith(
+      expect.objectContaining({ method: "http.request", timeoutMs: 45000 }),
+    );
+    // 非流式仍为 30s 本地期限且不向宿主转发 timeoutMs。
+    await sol.http.request({ url: "https://api.example/plain" });
+    expect(invoke.mock.calls.at(-1)![0].timeoutMs).toBeUndefined();
+
+    // 30s 时不取消；只有到达流式期限才发送 bridge.cancel。
+    vi.useFakeTimers();
+    invoke.mockClear();
+    invoke.mockImplementation((request: BridgeRequest) =>
+      request.method === "bridge.cancel"
+        ? { requestId: request.requestId, ok: true, result: null }
+        : new Promise(() => {}),
+    );
+    const pending = sol.http.request({ url: "https://api.example/sse", stream: true });
+    const rejected = expect(pending).rejects.toMatchObject({ code: "TIMEOUT" });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(invoke.mock.calls.some(([request]) => request.method === "bridge.cancel")).toBe(false);
+    await vi.advanceTimersByTimeAsync(90_000);
+    await rejected;
+    expect(invoke.mock.calls[0]![0]).toMatchObject({
+      method: "http.request",
+      timeoutMs: 120000,
+    });
+    expect(invoke.mock.calls.at(-1)![0]).toMatchObject({ method: "bridge.cancel" });
   });
   it("公共入口不要求 DOM 或 Tauri，缺少会话调用返回明确错误", async () => {
     vi.unstubAllGlobals();
@@ -147,7 +191,7 @@ describe("SDK 桥", () => {
     await expect(pending).rejects.toMatchObject({ code: "CANCELLED" });
     expect(invoke.mock.calls.some(([request]) => request.method === "test")).toBe(false);
   });
-  it.each(["ui.confirm", "files.select", "developer.register", "assets.export"])(
+  it.each(["ui.confirm", "files.select", "developer.register", "assets.export", "http.authorize"])(
     "%s 等待用户操作，显式超时仍有效",
     async (method) => {
       vi.useFakeTimers();
@@ -246,5 +290,15 @@ describe("SDK 桥", () => {
       "assets.releaseUrl",
     ]);
     expect(invoke.mock.calls[1]![0].params).toEqual({ token: "lease" });
+  });
+  it("http 授权状态与授权请求使用对应桥方法", async () => {
+    await sol.http.getAuthStatus();
+    expect(invoke).toHaveBeenCalledWith(
+      expect.objectContaining({ method: "http.getStatus", params: {} }),
+    );
+    await sol.http.authorize();
+    expect(invoke).toHaveBeenLastCalledWith(
+      expect.objectContaining({ method: "http.authorize", params: {} }),
+    );
   });
 });

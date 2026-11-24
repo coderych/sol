@@ -3,7 +3,6 @@ import { computed, ref } from "vue";
 import { PhPlus as Plus, PhTrash as Trash2 } from "@phosphor-icons/vue";
 import {
   canonicalAccelerator,
-  isPluginCommandId,
   quickActionConflicts,
   type QuickAction,
   type QuickActionKind,
@@ -21,6 +20,7 @@ import {
   TableRow,
 } from "@sol/ui";
 import QuickActionTargetPicker from "@/components/settings/QuickActionTargetPicker.vue";
+import SettingsGroup from "@/components/settings/SettingsGroup.vue";
 import { useI18n } from "@/composables/use-i18n";
 import { useHotkeyRecording } from "@/composables/use-hotkey-recording";
 
@@ -103,113 +103,118 @@ function startRecording(action: QuickAction): void {
 </script>
 
 <template>
-  <section class="space-y-3">
-    <div class="flex items-center justify-between gap-3 border-b border-border pb-3">
-      <div>
-        <h2 class="text-sm font-semibold">{{ t("shortcuts.quickCenter") }}</h2>
-        <p class="mt-1 text-xs text-muted-foreground">{{ t("shortcuts.quickHint") }}</p>
+  <div class="flex flex-col gap-2">
+    <SettingsGroup :title="t('shortcuts.quickCenter')" :description="t('shortcuts.quickHint')">
+      <div
+        v-if="recordingError || conflicts.length"
+        class="sol-settings-block space-y-1 text-xs text-destructive"
+      >
+        <p v-if="recordingError" role="alert">{{ recordingError }}</p>
+        <p v-if="conflicts.length">
+          {{ t("shortcuts.quick.conflict", { field: conflicts[0]!.field }) }}
+        </p>
       </div>
+
+      <div class="py-1">
+        <Table
+          container-class="overflow-visible"
+          class="w-full table-fixed border-collapse text-sm"
+        >
+          <colgroup>
+            <col class="w-44" />
+            <col />
+            <col class="w-16" />
+            <col class="w-14" />
+          </colgroup>
+          <TableHeader class="text-xs text-muted-foreground">
+            <TableRow class="border-b border-border hover:bg-transparent">
+              <TableHead scope="col" class="px-3 py-2 text-left font-medium">{{
+                t("shortcuts.quick.accelerator")
+              }}</TableHead>
+              <TableHead scope="col" class="px-3 py-2 text-left font-medium">{{
+                t("shortcuts.quickTarget")
+              }}</TableHead>
+              <TableHead scope="col" class="px-2 py-2 text-center font-medium">{{
+                t("shortcuts.quick.enabled")
+              }}</TableHead>
+              <TableHead scope="col" class="px-2 py-2 text-center font-medium">{{
+                t("shortcuts.quick.operations")
+              }}</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            <TableRow
+              v-for="action in draft.quickActions"
+              :key="action.id"
+              class="border-b border-border last:border-b-0 hover:bg-transparent"
+            >
+              <TableCell class="px-3 py-3 align-middle">
+                <button
+                  type="button"
+                  class="flex h-8 w-full items-center justify-center rounded-md border border-border px-2 text-sm transition-colors"
+                  :class="
+                    recording && recordingId === action.id
+                      ? 'border-[var(--focus-border)] bg-[var(--focus-background)]'
+                      : 'hover:bg-hover-background'
+                  "
+                  :aria-label="t('shortcuts.recordAria')"
+                  @click="startRecording(action)"
+                  @blur="stopRecording"
+                >
+                  <span class="truncate">{{
+                    recording && recordingId === action.id
+                      ? preview || t("shortcuts.recording")
+                      : action.accelerator
+                  }}</span>
+                </button>
+              </TableCell>
+              <TableCell class="px-3 py-3 align-middle">
+                <QuickActionTargetPicker
+                  :action="action"
+                  @select="(option) => applySelection(action, option)"
+                />
+                <Input
+                  v-if="action.kind === 'search'"
+                  :model-value="action.query ?? ''"
+                  maxlength="200"
+                  class="mt-2 h-8 w-full"
+                  :placeholder="t('shortcuts.quick.query')"
+                  @update:model-value="(value: string | number) => (action.query = String(value))"
+                  @change="emit('commit')"
+                />
+              </TableCell>
+              <TableCell class="px-2 py-3 text-center align-middle">
+                <Switch
+                  v-model="action.enabled"
+                  :aria-label="t('shortcuts.quick.enabled')"
+                  @update:model-value="emit('commit')"
+                />
+              </TableCell>
+              <TableCell class="px-2 py-3 text-center align-middle">
+                <button
+                  type="button"
+                  class="rounded-md p-1 text-muted-foreground hover:bg-hover-background hover:text-foreground focus-visible:bg-muted"
+                  :aria-label="t('shortcuts.removeQuick')"
+                  @click="removeAction(action.id)"
+                >
+                  <Trash2 class="size-4" />
+                </button>
+              </TableCell>
+            </TableRow>
+            <TableRow v-if="draft.quickActions.length === 0" class="border-0 hover:bg-transparent">
+              <TableCell colspan="4" class="px-3 py-4 text-center text-xs text-muted-foreground">{{
+                t("shortcuts.quickEmpty")
+              }}</TableCell>
+            </TableRow>
+          </TableBody>
+        </Table>
+      </div>
+    </SettingsGroup>
+    <div class="flex justify-start">
       <Button variant="outline" size="sm" @click="addAction">
         <Plus class="size-3.5" />
         {{ t("shortcuts.addQuick") }}
       </Button>
     </div>
-
-    <p v-if="recordingError" role="alert" class="text-xs text-destructive">{{ recordingError }}</p>
-
-    <p v-if="conflicts.length" class="text-xs text-destructive">
-      {{ t("shortcuts.quick.conflict", { field: conflicts[0]!.field }) }}
-    </p>
-
-    <div>
-      <Table container-class="overflow-visible" class="w-full table-fixed border-collapse text-sm">
-        <colgroup>
-          <col class="w-44" />
-          <col />
-          <col class="w-16" />
-          <col class="w-14" />
-        </colgroup>
-        <TableHeader class="text-xs text-muted-foreground [&_tr]:border-0">
-          <TableRow class="border-0">
-            <TableHead scope="col" class="px-3 py-2 text-left font-medium">{{
-              t("shortcuts.quick.accelerator")
-            }}</TableHead>
-            <TableHead scope="col" class="px-3 py-2 text-left font-medium">{{
-              t("shortcuts.quickTarget")
-            }}</TableHead>
-            <TableHead scope="col" class="px-2 py-2 text-center font-medium">{{
-              t("shortcuts.quick.enabled")
-            }}</TableHead>
-            <TableHead scope="col" class="px-2 py-2 text-center font-medium">{{
-              t("shortcuts.quick.operations")
-            }}</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          <TableRow v-for="action in draft.quickActions" :key="action.id" class="border-0">
-            <TableCell class="px-3 py-2 align-middle">
-              <button
-                type="button"
-                class="flex h-8 w-full items-center justify-center rounded-md border border-border px-2 text-sm transition-colors"
-                :class="
-                  recording && recordingId === action.id
-                    ? 'border-[var(--focus-border)] bg-[var(--focus-background)]'
-                    : 'hover:bg-hover-background'
-                "
-                :aria-label="t('shortcuts.recordAria')"
-                @click="startRecording(action)"
-                @blur="stopRecording"
-              >
-                <span class="truncate">{{
-                  recording && recordingId === action.id
-                    ? preview || t("shortcuts.recording")
-                    : action.accelerator
-                }}</span>
-              </button>
-            </TableCell>
-            <TableCell class="px-3 py-2 align-middle">
-              <QuickActionTargetPicker
-                :action="action"
-                @select="(option) => applySelection(action, option)"
-              />
-              <Input
-                v-if="
-                  action.kind === 'search' ||
-                  (action.kind === 'command' && isPluginCommandId(action.commandId ?? ''))
-                "
-                :model-value="action.query ?? ''"
-                maxlength="200"
-                class="mt-2 h-8 w-full"
-                :placeholder="t('shortcuts.quick.query')"
-                @update:model-value="(value: string | number) => (action.query = String(value))"
-                @change="emit('commit')"
-              />
-            </TableCell>
-            <TableCell class="px-2 py-2 text-center align-middle">
-              <Switch
-                v-model="action.enabled"
-                :aria-label="t('shortcuts.quick.enabled')"
-                @update:model-value="emit('commit')"
-              />
-            </TableCell>
-            <TableCell class="px-2 py-2 text-center align-middle">
-              <button
-                type="button"
-                class="rounded-md p-1 text-muted-foreground hover:bg-hover-background hover:text-foreground focus-visible:bg-muted"
-                :aria-label="t('shortcuts.removeQuick')"
-                @click="removeAction(action.id)"
-              >
-                <Trash2 class="size-4" />
-              </button>
-            </TableCell>
-          </TableRow>
-          <TableRow v-if="draft.quickActions.length === 0" class="border-0">
-            <TableCell colspan="4" class="px-3 py-4 text-center text-xs text-muted-foreground">{{
-              t("shortcuts.quickEmpty")
-            }}</TableCell>
-          </TableRow>
-        </TableBody>
-      </Table>
-    </div>
-  </section>
+  </div>
 </template>

@@ -4,7 +4,6 @@ import {
   PhCaretRight as ChevronRight,
   PhDownloadSimple as Download,
   PhPackage as Package,
-  PhArrowClockwise as RefreshCw,
   PhMagnifyingGlass as Search,
   PhSlidersHorizontal as SlidersHorizontal,
 } from "@phosphor-icons/vue";
@@ -25,11 +24,16 @@ import {
 import type {
   PluginInstallDraft,
   PluginMarketEntry,
+  PluginMarketOffer,
   PluginMarketSnapshot,
   PluginSummary,
 } from "@sol/core";
 import PluginMarketSources from "@/components/PluginMarketSources.vue";
+import SettingsGroup from "@/components/settings/SettingsGroup.vue";
+import SettingsRow from "@/components/settings/SettingsRow.vue";
 import { host, asHostError } from "@/lib/host";
+import { sortInstalledPlugins, sortMarketPlugins } from "@/lib/plugins-manager";
+import { compareVersions, isNewerVersion } from "@/lib/plugin-version";
 import { useSettings } from "@/composables/use-settings";
 import { useI18n } from "@/composables/use-i18n";
 
@@ -38,21 +42,28 @@ const props = defineProps<{
   installing: boolean;
   initialPluginId?: string | null;
 }>();
-const emit = defineEmits<{ prepared: [draft: PluginInstallDraft] }>();
+const emit = defineEmits<{
+  prepared: [draft: PluginInstallDraft];
+  stopRunning: [plugin: PluginSummary];
+}>();
 defineSlots<{
   actions(): unknown;
   notices(): unknown;
-  installed(props: { plugin: PluginSummary }): unknown;
+  installed(props: { plugin: PluginSummary; offers: PluginMarketOffer[] }): unknown;
 }>();
 const store = useSettings();
 const { t } = useI18n();
 const market = ref<PluginMarketSnapshot>({ sources: [], plugins: [] });
 const selections = ref<Record<string, string>>({});
 const busy = ref(false);
-const error = ref("");
 const query = ref("");
 const selectedId = ref<string | null>(props.initialPluginId ?? null);
 const showSources = ref(false);
+type DetailTab = "description" | "changelog" | "versions";
+const detailTab = ref<DetailTab>("description");
+function setDetailTab(value: string | number): void {
+  detailTab.value = String(value) as DetailTab;
+}
 function inspect(id: string): void {
   selectedId.value = id;
   showSources.value = false;
@@ -66,9 +77,11 @@ function matches(plugin: { name: string; id: string; description: string | null 
     .toLowerCase()
     .includes(query.value.toLowerCase());
 }
-const filteredInstalled = computed(() => props.installed.filter(matches));
+const filteredInstalled = computed(() => sortInstalledPlugins(props.installed.filter(matches)));
 const filteredMarket = computed(() =>
-  market.value.plugins.filter((plugin) => matches(plugin) && !installed(plugin.id)),
+  sortMarketPlugins(
+    market.value.plugins.filter((plugin) => matches(plugin) && !installed(plugin.id)),
+  ),
 );
 const selectedPlugin = computed(() => {
   const candidates = [...filteredInstalled.value, ...filteredMarket.value];
@@ -87,10 +100,29 @@ function sourceName(id: string): string {
 }
 function allowed(plugin: PluginMarketEntry, sourceId: string): boolean {
   const previous = installed(plugin.id);
+  // 不兼容或加载失败的记录允许从任意来源重装兼容版本。
   return (
-    !previous || (!previous.official && !previous.uninstallPending && previous.source === sourceId)
+    !previous ||
+    Boolean(previous.incompatible) ||
+    Boolean(previous.broken) ||
+    (!previous.uninstallPending && previous.source === sourceId)
   );
 }
+function offersFor(id: string): PluginMarketOffer[] {
+  const plugin = market.value.plugins.find((entry) => entry.id === id);
+  return plugin ? plugin.offers.filter((offer) => allowed(plugin, offer.sourceId)) : [];
+}
+function hasUpdate(plugin: PluginSummary): boolean {
+  return offersFor(plugin.id).some((offer) => isNewerVersion(offer.version, plugin.version));
+}
+const changelogOffers = computed(() =>
+  (detail.value ? offersFor(detail.value.id) : [])
+    .filter((offer) => Boolean(offer.changelog?.trim()))
+    .sort((left, right) => compareVersions(right.version, left.version)),
+);
+const incompatible = computed(() =>
+  market.value.sources.reduce((total, source) => total + source.incompatible, 0),
+);
 function selected(plugin: PluginMarketEntry): string {
   const choice = selections.value[plugin.id];
   return (
@@ -107,11 +139,10 @@ async function load(refresh: boolean): Promise<void> {
     return;
   }
   busy.value = true;
-  error.value = "";
   try {
     market.value = await host.pluginsMarket(refresh);
   } catch (cause) {
-    error.value = asHostError(cause).message;
+    void host.notifyError(asHostError(cause).message).catch(() => {});
   } finally {
     busy.value = false;
     if (pending) {
@@ -123,13 +154,12 @@ async function load(refresh: boolean): Promise<void> {
 async function prepare(plugin: PluginMarketEntry): Promise<void> {
   selectedId.value = plugin.id;
   busy.value = true;
-  error.value = "";
   try {
     const next = await host.pluginsMarketPrepare(selected(plugin));
     if (disposed) await host.pluginsDiscard(next.token);
     else emit("prepared", next);
   } catch (cause) {
-    error.value = asHostError(cause).message;
+    void host.notifyError(asHostError(cause).message).catch(() => {});
   } finally {
     busy.value = false;
     if (pending) {
@@ -138,6 +168,7 @@ async function prepare(plugin: PluginMarketEntry): Promise<void> {
     }
   }
 }
+defineExpose({ refresh: () => load(true) });
 watch(sources, () => {
   market.value = { sources: [], plugins: [] };
   if (mounted) void load(false);
@@ -155,100 +186,118 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="@container flex h-full min-h-0 flex-col">
-    <p v-if="error" role="alert" class="border-b border-border px-4 py-3 text-sm text-destructive">
-      {{ error }}
-    </p>
     <div class="flex min-h-0 flex-1 flex-col @min-[560px]:flex-row">
       <aside
         :aria-label="t('plugins.list')"
         class="flex max-h-[40%] min-h-0 shrink-0 flex-col border-b border-border @min-[560px]:max-h-none @min-[560px]:w-52 @min-[560px]:border-r @min-[560px]:border-b-0"
       >
-        <div class="flex items-center gap-1 border-b border-border px-3 py-3">
+        <div class="flex items-center gap-1 border-b border-border px-3 py-2">
           <div class="relative min-w-0 flex-1">
             <Search
-              class="pointer-events-none absolute top-2.5 left-2.5 size-3.5 text-muted-foreground"
+              class="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground"
             />
             <Input
               v-model="query"
-              class="h-9 rounded-md pl-8 text-xs"
+              class="h-7 rounded-md pl-7 text-xs"
               :placeholder="t('plugins.searchAll')"
               :aria-label="t('plugins.searchAll')"
             />
           </div>
           <slot name="actions" />
         </div>
-        <ScrollArea class="min-h-0 flex-1">
-          <div class="space-y-4 px-2 py-3">
+        <div
+          class="min-h-0 flex-1 overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
+          <div class="space-y-4 px-2 py-2">
             <section :aria-label="t('plugins.market.installed')">
               <div
-                class="mb-1 flex items-center justify-between px-3 py-1 text-[11px] font-medium text-muted-foreground"
+                class="mb-1 flex items-center justify-between px-2 py-1 text-[11px] font-medium text-muted-foreground"
               >
                 <h3>{{ t("plugins.market.installed") }}</h3>
                 <span>{{ filteredInstalled.length }}</span>
               </div>
-              <button
+              <div
                 v-for="plugin in filteredInstalled"
                 :key="plugin.id"
-                type="button"
-                class="relative flex w-full items-center gap-2.5 rounded-md border border-transparent px-2.5 py-1.5 text-left before:absolute before:inset-y-2 before:left-0 before:w-0.5 before:rounded-full focus-visible:border-focus-border"
+                class="relative flex w-full items-center gap-2 rounded-md border border-transparent px-2 py-1 before:absolute before:inset-y-1.5 before:left-0 before:w-0.5 before:rounded-full"
                 :class="
                   !showSources && selectedPlugin?.id === plugin.id
                     ? 'bg-accent text-foreground before:bg-foreground'
                     : 'hover:bg-hover-background'
                 "
-                :aria-current="
-                  !showSources && selectedPlugin?.id === plugin.id ? 'true' : undefined
-                "
-                :aria-label="plugin.name"
-                @click="inspect(plugin.id)"
               >
-                <img :src="plugin.iconUrl" alt="" class="size-7 shrink-0 rounded-md" />
-                <span class="min-w-0 flex-1">
-                  <span class="block truncate text-[13px] leading-5 font-medium">{{
-                    plugin.name
-                  }}</span>
-                  <span class="mt-0.5 block truncate text-[10px] leading-3.5 text-muted-foreground"
-                    >{{ plugin.version }} ·
-                    {{
-                      plugin.source ? sourceName(plugin.source) : t("plugins.market.local")
-                    }}</span
+                <button
+                  type="button"
+                  class="flex min-w-0 flex-1 items-center gap-2 text-left outline-none"
+                  :aria-current="
+                    !showSources && selectedPlugin?.id === plugin.id ? 'true' : undefined
+                  "
+                  :aria-label="plugin.name"
+                  @click="inspect(plugin.id)"
+                >
+                  <img :src="plugin.iconUrl" alt="" class="size-6 shrink-0 rounded-md" />
+                  <span class="min-w-0 flex-1">
+                    <span class="block truncate text-xs leading-4 font-medium">{{
+                      plugin.name
+                    }}</span>
+                    <span
+                      class="mt-0.5 block truncate text-[10px] leading-3.5 text-muted-foreground"
+                      >{{ plugin.version }} ·
+                      {{
+                        plugin.source ? sourceName(plugin.source) : t("plugins.market.local")
+                      }}</span
+                    >
+                  </span>
+                  <span
+                    v-if="hasUpdate(plugin)"
+                    class="shrink-0 rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] leading-none font-medium text-primary"
+                    :title="t('plugins.market.updateAvailable')"
+                    :aria-label="t('plugins.market.updateAvailable')"
+                    >{{ t("plugins.market.updateBadge") }}</span
                   >
-                </span>
-                <span
-                  v-if="!plugin.enabled"
-                  class="size-1.5 shrink-0 rounded-full bg-muted-foreground"
-                  :title="t('plugins.disable')"
-                />
-              </button>
-              <p v-if="!filteredInstalled.length" class="px-3 py-2 text-xs text-muted-foreground">
+                  <span
+                    v-if="!plugin.enabled"
+                    class="size-1.5 shrink-0 rounded-full bg-muted-foreground"
+                    :title="t('plugins.disable')"
+                  />
+                </button>
+                <button
+                  v-if="plugin.running"
+                  type="button"
+                  class="flex size-5 shrink-0 items-center justify-center rounded-full outline-none"
+                  :title="t('plugins.stop')"
+                  :aria-label="t('plugins.running')"
+                  @click="emit('stopRunning', plugin)"
+                >
+                  <span
+                    class="size-1.5 rounded-full bg-emerald-500 shadow-[0_0_0_2px] shadow-emerald-500/20"
+                    aria-hidden="true"
+                  />
+                </button>
+              </div>
+              <p v-if="!filteredInstalled.length" class="px-2 py-2 text-xs text-muted-foreground">
                 {{ t("plugins.noneInstalled") }}
               </p>
             </section>
             <section :aria-label="t('plugins.available')" class="border-t border-border pt-3">
               <div
-                class="mb-1 flex items-center justify-between px-3 py-1 text-[11px] font-medium text-muted-foreground"
+                class="mb-1 flex items-center justify-between px-2 py-1 text-[11px] font-medium text-muted-foreground"
               >
                 <h3>{{ t("plugins.available") }}</h3>
-                <div class="flex items-center gap-2">
-                  <span>{{ filteredMarket.length }}</span>
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    class="size-5"
-                    :disabled="busy"
-                    :aria-label="t(busy ? 'plugins.market.loading' : 'plugins.market.refresh')"
-                    :title="t('plugins.market.refresh')"
-                    @click="load(true)"
-                  >
-                    <RefreshCw class="size-3" :class="{ 'animate-spin': busy }" />
-                  </Button>
-                </div>
+                <span>{{ filteredMarket.length }}</span>
               </div>
+              <p
+                v-if="incompatible"
+                role="status"
+                class="px-2 py-1 text-[11px] leading-relaxed text-muted-foreground"
+              >
+                {{ t("plugins.market.incompatible", { count: incompatible }) }}
+              </p>
               <button
                 v-for="plugin in filteredMarket"
                 :key="plugin.id"
                 type="button"
-                class="relative flex w-full items-center gap-2.5 rounded-md border border-transparent px-2.5 py-1.5 text-left before:absolute before:inset-y-2 before:left-0 before:w-0.5 before:rounded-full focus-visible:border-focus-border"
+                class="relative flex w-full items-center gap-2 rounded-md border border-transparent px-2 py-1 text-left before:absolute before:inset-y-1.5 before:left-0 before:w-0.5 before:rounded-full focus-visible:border-focus-border"
                 :class="
                   !showSources && selectedPlugin?.id === plugin.id
                     ? 'bg-accent text-foreground before:bg-foreground'
@@ -260,12 +309,19 @@ onBeforeUnmount(() => {
                 :aria-label="plugin.name"
                 @click="inspect(plugin.id)"
               >
+                <img
+                  v-if="plugin.icon"
+                  :src="plugin.icon"
+                  alt=""
+                  class="size-6 shrink-0 rounded-md object-cover"
+                />
                 <span
-                  class="flex size-7 shrink-0 items-center justify-center rounded-md bg-accent text-xs font-semibold"
+                  v-else
+                  class="flex size-6 shrink-0 items-center justify-center rounded-md bg-accent text-[10px] font-semibold"
                   >{{ plugin.name.slice(0, 1) }}</span
                 >
                 <span class="min-w-0 flex-1">
-                  <span class="block truncate text-[13px] leading-5 font-medium">{{
+                  <span class="block truncate text-xs leading-4 font-medium">{{
                     plugin.name
                   }}</span>
                   <span class="mt-0.5 block truncate text-[10px] leading-3.5 text-muted-foreground"
@@ -276,7 +332,7 @@ onBeforeUnmount(() => {
               <p
                 v-if="!filteredMarket.length"
                 role="status"
-                class="px-3 py-2 text-xs leading-relaxed text-muted-foreground"
+                class="px-2 py-2 text-xs leading-relaxed text-muted-foreground"
               >
                 {{
                   t(
@@ -290,10 +346,10 @@ onBeforeUnmount(() => {
               </p>
             </section>
           </div>
-        </ScrollArea>
+        </div>
         <button
           type="button"
-          class="flex shrink-0 items-center gap-3 border-t border-border px-4 py-3 text-left focus-visible:bg-focus-background"
+          class="flex shrink-0 items-center gap-3 border-t border-border px-4 py-2 text-left focus-visible:bg-focus-background"
           :class="showSources ? 'bg-accent' : 'hover:bg-hover-background'"
           :aria-label="t('plugins.sources.manage')"
           :aria-current="showSources ? 'true' : undefined"
@@ -316,166 +372,194 @@ onBeforeUnmount(() => {
           <ChevronRight class="size-3.5 text-muted-foreground" />
         </button>
       </aside>
-      <ScrollArea class="min-h-0 min-w-0 flex-1 bg-card">
-        <div class="mx-auto max-w-5xl space-y-5 px-5 py-5 @min-[760px]:px-6">
-          <slot name="notices" />
-          <PluginMarketSources
-            v-show="showSources"
-            :statuses="market.sources"
-            :loading="busy"
-            @changed="load(false)"
-            @refresh="load(true)"
-          />
-          <template v-if="!showSources">
-            <template v-if="installedDetail">
-              <slot name="installed" :plugin="installedDetail" />
-              <section
-                v-if="detail"
-                class="space-y-3 border-t border-border pt-4"
-                :aria-label="t('plugins.market.checkUpdate')"
-              >
-                <h3 class="text-sm font-medium">{{ t("plugins.market.checkUpdate") }}</h3>
-                <div class="flex flex-wrap items-center gap-2">
-                  <Select
-                    :model-value="selected(detail)"
-                    :disabled="busy || installing"
-                    @update:model-value="(value) => (selections[detail!.id] = String(value))"
-                  >
-                    <SelectTrigger
-                      :aria-label="t('plugins.market.version')"
-                      class="min-w-0 flex-1 basis-36 text-xs"
-                      ><SelectValue :placeholder="t('plugins.market.boundUnavailable')"
-                    /></SelectTrigger>
-                    <SelectContent
-                      ><SelectItem
-                        v-for="offer in detail.offers"
-                        :key="offer.offerId"
-                        :value="offer.offerId"
-                        :disabled="!allowed(detail, offer.sourceId)"
-                        >{{ offer.version }} · {{ sourceName(offer.sourceId) }}</SelectItem
-                      ></SelectContent
-                    >
-                  </Select>
-                  <Button
-                    size="sm"
-                    :disabled="busy || installing || !selected(detail)"
-                    @click="prepare(detail)"
-                    ><Download class="size-3.5" />{{ t("plugins.market.checkUpdate") }}</Button
-                  >
-                </div>
-                <p class="text-xs text-muted-foreground">{{ t("plugins.market.boundHint") }}</p>
-              </section>
-            </template>
-            <article v-else-if="detail" class="space-y-6">
-              <div class="space-y-4">
-                <div class="flex items-center gap-3">
-                  <span
-                    class="flex size-10 shrink-0 items-center justify-center rounded-lg bg-background"
-                    ><Package class="size-5"
-                  /></span>
-                  <div class="min-w-0 flex-1">
-                    <div class="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-                      <h2 class="text-xl font-semibold tracking-tight">{{ detail.name }}</h2>
-                      <span class="text-xs text-muted-foreground">{{ detail.version }}</span>
-                    </div>
-                    <p class="mt-1 text-xs text-muted-foreground">
-                      {{ sourceName(detail.offers[0]?.sourceId ?? "") }}
-                    </p>
+      <div class="flex min-h-0 min-w-0 flex-1 flex-col bg-card">
+        <ScrollArea v-show="showSources" class="min-h-0 flex-1">
+          <div class="mx-auto max-w-5xl space-y-5 px-5 py-5 @min-[760px]:px-6">
+            <slot name="notices" />
+            <PluginMarketSources
+              :statuses="market.sources"
+              :loading="busy"
+              @changed="load(false)"
+              @refresh="load(true)"
+            />
+          </div>
+        </ScrollArea>
+        <template v-if="!showSources">
+          <template v-if="installedDetail">
+            <slot
+              name="installed"
+              :plugin="installedDetail"
+              :offers="offersFor(installedDetail.id)"
+            />
+          </template>
+          <article v-else-if="detail" class="flex h-full min-h-0 flex-col">
+            <div class="mx-auto w-full max-w-5xl shrink-0 space-y-4 px-5 pt-5 @min-[760px]:px-6">
+              <div class="flex items-center gap-3">
+                <img
+                  v-if="detail.icon"
+                  :src="detail.icon"
+                  alt=""
+                  class="size-10 shrink-0 rounded-lg object-cover"
+                />
+                <span
+                  v-else
+                  class="flex size-10 shrink-0 items-center justify-center rounded-lg bg-background"
+                  ><Package class="size-5"
+                /></span>
+                <div class="min-w-0 flex-1">
+                  <div class="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                    <h2 class="text-xl font-semibold tracking-tight">{{ detail.name }}</h2>
+                    <span class="text-xs text-muted-foreground">{{ detail.version }}</span>
                   </div>
                 </div>
-                <div class="flex flex-wrap items-center gap-2">
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    :disabled="busy || installing || !selected(detail)"
-                    @click="prepare(detail)"
-                    ><Download class="size-3" />{{ t("plugins.market.checkInstall") }}</Button
-                  >
-                </div>
               </div>
-              <Tabs :key="detail.id" default-value="description" class="gap-5">
+              <div class="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="xs"
+                  :disabled="busy || installing || !selected(detail)"
+                  @click="prepare(detail)"
+                  ><Download class="size-3" />{{ t("plugins.market.checkInstall") }}</Button
+                >
+              </div>
+            </div>
+            <Tabs
+              :key="detail.id"
+              :model-value="detailTab"
+              class="mt-5 min-h-0 flex-1 gap-0"
+              @update:model-value="setDetailTab"
+            >
+              <div class="mx-auto w-full max-w-5xl shrink-0 px-5 @min-[760px]:px-6">
                 <TabsList :aria-label="t('plugins.market.details')">
                   <TabsTrigger value="description">{{
                     t("plugins.market.description")
                   }}</TabsTrigger>
+                  <TabsTrigger value="changelog">{{ t("plugins.market.changelog") }}</TabsTrigger>
                   <TabsTrigger value="versions">{{ t("plugins.market.version") }}</TabsTrigger>
                 </TabsList>
-                <TabsContent
-                  value="description"
-                  force-mount
-                  class="space-y-6 data-[state=inactive]:hidden"
-                >
-                  <section class="space-y-3" :aria-label="t('plugins.market.description')">
-                    <h3 class="text-sm font-semibold">{{ t("plugins.detail.introduction") }}</h3>
-                    <p class="whitespace-pre-line text-sm leading-7 text-muted-foreground">
-                      {{ detail.description || t("plugins.detail.noDescription") }}
-                    </p>
-                  </section>
-                  <section class="space-y-3" :aria-label="t('plugins.detail.info')">
-                    <h3 class="text-sm font-semibold">{{ t("plugins.detail.info") }}</h3>
-                    <dl class="divide-y divide-border border-y border-border text-xs">
-                      <div class="flex flex-wrap justify-between gap-x-4 gap-y-1 py-3">
-                        <dt class="text-muted-foreground">
-                          {{ t("plugins.market.pluginVersion") }}
-                        </dt>
-                        <dd>{{ detail.version }}</dd>
-                      </div>
-                      <div class="flex flex-wrap justify-between gap-x-4 gap-y-1 py-3">
-                        <dt class="text-muted-foreground">{{ t("plugins.market.source") }}</dt>
-                        <dd class="break-all text-right">
-                          {{ sourceName(detail.offers[0]?.sourceId ?? "") }}
-                        </dd>
-                      </div>
-                      <div class="flex flex-wrap justify-between gap-x-4 gap-y-1 py-3">
-                        <dt class="text-muted-foreground">{{ t("plugins.market.identifier") }}</dt>
-                        <dd class="break-all text-right text-muted-foreground">{{ detail.id }}</dd>
-                      </div>
-                    </dl>
-                  </section>
-
-                  <p class="text-xs leading-relaxed text-muted-foreground">
-                    {{ t("plugins.market.trust") }}
-                  </p>
-                </TabsContent>
-                <TabsContent
-                  value="versions"
-                  force-mount
-                  class="space-y-3 data-[state=inactive]:hidden"
-                >
-                  <h3 class="text-sm font-medium">{{ t("plugins.market.version") }}</h3>
-                  <Select
-                    :model-value="selected(detail)"
-                    :disabled="busy || installing"
-                    @update:model-value="(value) => (selections[detail!.id] = String(value))"
-                  >
-                    <SelectTrigger
-                      :aria-label="t('plugins.market.version')"
-                      class="w-52 max-w-full min-w-0 text-xs"
-                      ><SelectValue :placeholder="t('plugins.market.boundUnavailable')"
-                    /></SelectTrigger>
-                    <SelectContent
-                      ><SelectItem
-                        v-for="offer in detail.offers"
-                        :key="offer.offerId"
-                        :value="offer.offerId"
-                        :disabled="!allowed(detail, offer.sourceId)"
-                        >{{ offer.version }} · {{ sourceName(offer.sourceId) }}</SelectItem
-                      ></SelectContent
+              </div>
+              <TabsContent
+                value="description"
+                force-mount
+                class="min-h-0 flex-1 data-[state=inactive]:hidden"
+              >
+                <ScrollArea class="h-full">
+                  <div class="mx-auto max-w-5xl space-y-5 px-5 pt-5 pb-5 @min-[760px]:px-6">
+                    <SettingsGroup
+                      :level="3"
+                      :title="t('plugins.detail.introduction')"
+                      :aria-label="t('plugins.market.description')"
                     >
-                  </Select>
-                </TabsContent>
-              </Tabs>
-            </article>
-            <div
-              v-else
-              class="flex min-h-64 flex-col items-center justify-center gap-3 text-center text-muted-foreground"
-            >
-              <Package class="size-9 opacity-50" />
-              <p class="text-sm">{{ t(query ? "plugins.market.empty" : "plugins.empty") }}</p>
-            </div>
-          </template>
-        </div>
-      </ScrollArea>
+                      <div class="sol-settings-block">
+                        <p class="whitespace-pre-line text-sm leading-7 text-muted-foreground">
+                          {{ detail.description || t("plugins.detail.noDescription") }}
+                        </p>
+                      </div>
+                    </SettingsGroup>
+                    <SettingsGroup
+                      :level="3"
+                      :title="t('plugins.detail.info')"
+                      :aria-label="t('plugins.detail.info')"
+                    >
+                      <SettingsRow>
+                        <template #label>
+                          <p class="text-sm text-muted-foreground">
+                            {{ t("plugins.market.pluginVersion") }}
+                          </p>
+                        </template>
+                        <span class="text-sm">{{ detail.version }}</span>
+                      </SettingsRow>
+                      <div class="sol-settings-row flex items-center justify-between gap-4">
+                        <span class="shrink-0 text-sm text-muted-foreground">{{
+                          t("plugins.market.source")
+                        }}</span>
+                        <span class="min-w-0 break-all text-right text-xs">{{
+                          sourceName(detail.offers[0]?.sourceId ?? "")
+                        }}</span>
+                      </div>
+                      <div class="sol-settings-row flex items-center justify-between gap-4">
+                        <span class="shrink-0 text-sm text-muted-foreground">{{
+                          t("plugins.market.identifier")
+                        }}</span>
+                        <span class="min-w-0 break-all text-right text-xs text-muted-foreground">{{
+                          detail.id
+                        }}</span>
+                      </div>
+                    </SettingsGroup>
+                  </div>
+                </ScrollArea>
+              </TabsContent>
+              <TabsContent
+                value="changelog"
+                force-mount
+                class="min-h-0 flex-1 data-[state=inactive]:hidden"
+              >
+                <ScrollArea class="h-full">
+                  <div class="mx-auto max-w-5xl space-y-5 px-5 pt-5 pb-5 @min-[760px]:px-6">
+                    <SettingsGroup
+                      :level="3"
+                      v-for="offer in changelogOffers"
+                      :key="offer.offerId"
+                      :title="offer.version"
+                      :description="sourceName(offer.sourceId)"
+                    >
+                      <div class="sol-settings-block">
+                        <p class="whitespace-pre-line text-sm leading-7 text-muted-foreground">
+                          {{ offer.changelog }}
+                        </p>
+                      </div>
+                    </SettingsGroup>
+                    <p v-if="!changelogOffers.length" class="text-sm text-muted-foreground">
+                      {{ t("plugins.market.noChangelog") }}
+                    </p>
+                  </div>
+                </ScrollArea>
+              </TabsContent>
+              <TabsContent
+                value="versions"
+                force-mount
+                class="min-h-0 flex-1 data-[state=inactive]:hidden"
+              >
+                <ScrollArea class="h-full">
+                  <div class="mx-auto max-w-5xl px-5 pt-5 pb-5 @min-[760px]:px-6">
+                    <SettingsGroup :level="3" :title="t('plugins.market.version')">
+                      <div class="sol-settings-block flex justify-end">
+                        <Select
+                          :model-value="selected(detail)"
+                          :disabled="busy || installing"
+                          @update:model-value="(value) => (selections[detail!.id] = String(value))"
+                        >
+                          <SelectTrigger
+                            :aria-label="t('plugins.market.version')"
+                            class="h-8 w-52 max-w-full min-w-0 text-xs"
+                            ><SelectValue :placeholder="t('plugins.market.boundUnavailable')"
+                          /></SelectTrigger>
+                          <SelectContent
+                            ><SelectItem
+                              v-for="offer in detail.offers"
+                              :key="offer.offerId"
+                              :value="offer.offerId"
+                              :disabled="!allowed(detail, offer.sourceId)"
+                              >{{ offer.version }} · {{ sourceName(offer.sourceId) }}</SelectItem
+                            ></SelectContent
+                          >
+                        </Select>
+                      </div>
+                    </SettingsGroup>
+                  </div>
+                </ScrollArea>
+              </TabsContent>
+            </Tabs>
+          </article>
+          <div
+            v-else
+            class="flex min-h-64 flex-1 flex-col items-center justify-center gap-3 text-center text-muted-foreground"
+          >
+            <Package class="size-9 opacity-50" />
+            <p class="text-sm">{{ t(query ? "plugins.market.empty" : "plugins.empty") }}</p>
+          </div>
+        </template>
+      </div>
     </div>
   </div>
 </template>

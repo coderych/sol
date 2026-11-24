@@ -122,22 +122,49 @@ pub(super) fn remember() -> HostResult<Option<Target>> {
     verify(&connection, &target)?;
     Ok(Some(target))
 }
-fn modifiers(connection: &NativeConnection, root: Window) -> HostResult<()> {
-    let mask = connection
+/// 当前活动的 X11 窗口；Wayland 会话没有可跟踪的目标，返回 None。
+pub(super) fn foreground_id() -> Option<u32> {
+    let (connection, root, _) = connect().ok()?;
+    property(&connection, root, "_NET_ACTIVE_WINDOW", AtomEnum::WINDOW).ok()
+}
+/// 每个阶段重新计时的连接期限：修饰键与前台恢复可能各消耗近 1 秒，
+/// 不能让最初 3 秒的固定预算提前耗尽，把后续校验/按键误报为超时。
+const CONNECTION_DEADLINE: Duration = Duration::from_secs(3);
+fn arm(connection: &NativeConnection) {
+    connection
+        .stream()
+        .arm(std::time::Instant::now() + CONNECTION_DEADLINE);
+}
+fn modifiers_down(connection: &NativeConnection, root: Window) -> bool {
+    connection
         .query_pointer(root)
-        .map_err(io)?
-        .reply()
-        .map_err(io)?
-        .mask;
-    if mask
-        .intersects(KeyButMask::SHIFT | KeyButMask::CONTROL | KeyButMask::MOD1 | KeyButMask::MOD4)
-    {
-        return Err(HostError::new(
+        .map_err(io)
+        .and_then(|cookie| cookie.reply().map_err(io))
+        .map(|reply| {
+            reply.mask.intersects(
+                KeyButMask::SHIFT | KeyButMask::CONTROL | KeyButMask::MOD1 | KeyButMask::MOD4,
+            )
+        })
+        // 读取不到修饰位（含连接期限超时）按“仍按下”处理：等待结束后统一报告
+        // 修饰键未松开，而不是把等待期间的超时误报成“目标不可用”。
+        .unwrap_or(true)
+}
+/// 用户仍按着快捷键时等待松开，避免输入被组合成其他系统操作。
+fn wait_modifiers(
+    connection: &NativeConnection,
+    root: Window,
+    timeout: Duration,
+) -> HostResult<()> {
+    if super::wait_modifiers_released(timeout, Duration::from_millis(20), || {
+        modifiers_down(connection, root)
+    }) {
+        Ok(())
+    } else {
+        Err(HostError::new(
             "TARGET_UNAVAILABLE",
-            "组合键仍按下，无法发送粘贴按键",
-        ));
+            "组合键仍按下，请松开修饰键后重试",
+        ))
     }
-    Ok(())
 }
 fn keys(connection: &NativeConnection) -> HostResult<(u8, u8)> {
     let setup = connection.setup();
@@ -181,7 +208,10 @@ pub(super) fn paste(target: Option<Target>) -> HostResult<()> {
         return Err(unavailable());
     }
     verify(&connection, &target)?;
-    modifiers(&connection, root)?;
+    // 每次长时间等待前重新计时，避免固定连接预算在多次等待后被耗尽。
+    arm(&connection);
+    wait_modifiers(&connection, root, Duration::from_millis(1000))?;
+    arm(&connection);
     connection
         .xtest_get_version(2, 2)
         .map_err(io)?
@@ -204,14 +234,19 @@ pub(super) fn paste(target: Option<Target>) -> HostResult<()> {
         .check()
         .map_err(io)?;
     connection.flush().map_err(io)?;
-    for _ in 0..30 {
+    for _ in 0..50 {
         if property(&connection, root, "_NET_ACTIVE_WINDOW", AtomEnum::WINDOW)? == target.window {
             break;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+    // 修饰键等待放在 grab 之前：grab 期间休眠会冻结所有其他 X 客户端。
+    arm(&connection);
+    wait_modifiers(&connection, root, Duration::from_millis(500))?;
     // Freeze other clients' focus/remapping requests only for the final checks
     // and key sequence. Drop always releases the server, including on failure.
+    // 冻结前再重置期限：grab 内的校验与按键不能再被等待耗尽预算。
+    arm(&connection);
     connection.grab_server().map_err(io)?.check().map_err(io)?;
     struct Grab<'a>(&'a NativeConnection);
     impl Drop for Grab<'_> {
@@ -235,40 +270,58 @@ pub(super) fn paste(target: Option<Target>) -> HostResult<()> {
     {
         return Err(unavailable());
     }
-    modifiers(&connection, root)?;
+    // grab 期间不能休眠等待（会冻结其他 X 客户端），这里只做一次不等待的最终校验。
+    wait_modifiers(&connection, root, Duration::ZERO)?;
+    // 发送 XTEST 前重置期限，保证最终按键序列有一个完整的响应预算。
+    arm(&connection);
     let (control, v) = keys(&connection)?;
-    let result = (|| {
-        for (kind, key) in [
-            (KEY_PRESS_EVENT, control),
-            (KEY_PRESS_EVENT, v),
-            (KEY_RELEASE_EVENT, v),
-            (KEY_RELEASE_EVENT, control),
-        ] {
-            connection
-                .xtest_fake_input(kind, key, x11rb::CURRENT_TIME, root, 0, 0, 0)
-                .map_err(io)?
-                .check()
-                .map_err(io)?;
-        }
-        connection.flush().map_err(io)
-    })();
-    if result.is_err() {
-        connection
-            .stream()
-            .arm(std::time::Instant::now() + Duration::from_secs(1));
-        // Always release our keys after a partial request sequence.
-        for key in [v, control] {
-            let _ = connection.xtest_fake_input(
-                KEY_RELEASE_EVENT,
-                key,
-                x11rb::CURRENT_TIME,
-                root,
-                0,
-                0,
-                0,
-            );
-        }
-        let _ = connection.flush();
+    let result = press(&connection, root, control, v);
+    if result.is_ok() {
+        return result;
     }
-    result
+    // 只释放本次可能残留的按键，确认目标仍是活动窗口后整体重试一次。
+    release(&connection, root, control, v);
+    std::thread::sleep(Duration::from_millis(20));
+    arm(&connection);
+    let attributes = connection
+        .get_window_attributes(target.window)
+        .map_err(io)?
+        .reply()
+        .map_err(io)?;
+    if attributes.map_state != MapState::VIEWABLE
+        || property(&connection, root, "_NET_ACTIVE_WINDOW", AtomEnum::WINDOW)? != target.window
+    {
+        return Err(unavailable());
+    }
+    let retried = press(&connection, root, control, v);
+    if retried.is_err() {
+        release(&connection, root, control, v);
+    }
+    retried
+}
+fn press(connection: &NativeConnection, root: Window, control: u8, v: u8) -> HostResult<()> {
+    for (kind, key) in [
+        (KEY_PRESS_EVENT, control),
+        (KEY_PRESS_EVENT, v),
+        (KEY_RELEASE_EVENT, v),
+        (KEY_RELEASE_EVENT, control),
+    ] {
+        connection
+            .xtest_fake_input(kind, key, x11rb::CURRENT_TIME, root, 0, 0, 0)
+            .map_err(io)?
+            .check()
+            .map_err(io)?;
+    }
+    connection.flush().map_err(io)
+}
+/// 释放可能残留的按键，避免失败后系统仍认为组合键按下。
+fn release(connection: &NativeConnection, root: Window, control: u8, v: u8) {
+    connection
+        .stream()
+        .arm(std::time::Instant::now() + Duration::from_secs(1));
+    for key in [v, control] {
+        let _ =
+            connection.xtest_fake_input(KEY_RELEASE_EVENT, key, x11rb::CURRENT_TIME, root, 0, 0, 0);
+    }
+    let _ = connection.flush();
 }

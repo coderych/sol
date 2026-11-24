@@ -7,10 +7,11 @@ const installedPlugin: PluginSummary = {
   name: "本地工具",
   description: "已经安装的工具插件",
   version: "0.1.0",
+  changelog: "已安装版本说明",
   enabled: true,
   permissions: ["clipboard:write"],
   iconUrl: "/app-icon.png",
-  official: false,
+  source: "local",
   behaviorAvailability: { autoDetach: false, launchAtStartup: false },
   commands: [
     {
@@ -20,7 +21,12 @@ const installedPlugin: PluginSummary = {
       type: "script",
       role: null,
       variantId: null,
-      matches: [{ type: "keyword", value: "tool" }],
+      iconUrl:
+        "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7' fill='%23ea4335'/%3E%3C/svg%3E",
+      matches: [
+        { type: "keyword", value: "tool" },
+        { type: "keyword", value: "tool", mode: "fuzzy" },
+      ],
     },
     {
       id: "com.sol.installed:inspect",
@@ -29,6 +35,7 @@ const installedPlugin: PluginSummary = {
       type: "ui",
       role: null,
       variantId: null,
+      iconUrl: "/app-icon.png",
       matches: [{ type: "keyword", value: "inspect" }, { type: "text" }, { type: "image" }],
     },
     {
@@ -41,40 +48,55 @@ const installedPlugin: PluginSummary = {
       matches: [{ type: "keyword", value: "search" }, { type: "text" }],
     },
   ],
-  settingsSchema: {
-    type: "object",
-    required: ["prefix"],
-    properties: {
-      prefix: { type: "string", title: "复制前缀", description: "添加在复制内容前的文字。" },
-      display: {
-        type: "string",
-        title: "展示方式",
-        enum: ["简洁", "详细"],
+  settingsForm: {
+    fields: [
+      {
+        key: "prefix",
+        type: "input",
+        label: "复制前缀",
+        description: "添加在复制内容前的文字。",
+        required: true,
+      },
+      {
+        key: "display",
+        type: "select",
+        label: "展示方式",
         description: "选择结果的展示方式。",
+        options: [
+          { label: "简洁", value: "简洁" },
+          { label: "详细", value: "详细" },
+        ],
       },
-      notify: { type: "boolean", title: "完成后通知", description: "指令完成后显示通知。" },
-      demoSecret: {
-        type: "string",
-        title: "演示密钥",
-        writeOnly: true,
-        "x-sol-secret": true,
-        description: "演示密钥的特殊说明。",
-      },
-      connection: {
+      { key: "notify", type: "boolean", label: "完成后通知", description: "指令完成后显示通知。" },
+      { key: "demoSecret", type: "password", label: "演示密钥" },
+      {
+        key: "connection",
         type: "object",
-        title: "服务连接",
-        properties: {
-          endpoint: { type: "string", title: "服务地址", description: "用于连接工具的服务。" },
-          timeout: { type: "integer", title: "请求超时（秒）", minimum: 1, maximum: 60 },
-        },
+        label: "服务连接",
+        fields: [
+          {
+            key: "endpoint",
+            type: "input",
+            label: "服务地址",
+            description: "用于连接工具的服务。",
+          },
+          {
+            key: "timeout",
+            type: "integer",
+            label: "请求超时（秒）",
+            min: 1,
+            max: 60,
+          },
+        ],
       },
-      templates: {
-        type: "array",
-        title: "常用短语",
+      {
+        key: "templates",
+        type: "list",
+        label: "常用短语",
         description: "保存常用的复制内容。",
-        items: { type: "string" },
+        item: { fields: [{ key: "value", type: "input", label: "常用短语" }] },
       },
-    },
+    ],
   },
   settings: {
     revision: 0,
@@ -83,13 +105,13 @@ const installedPlugin: PluginSummary = {
       display: "简洁",
       notify: false,
       connection: { endpoint: "https://example.com", timeout: 15 },
-      templates: ["已完成"],
+      templates: [{ id: "item-1", value: "已完成" }],
     },
   },
   settingsEntry: null,
 };
 const market: PluginMarketSnapshot = {
-  sources: [{ sourceId: "local", refreshedAt: 1, error: null }],
+  sources: [{ sourceId: "local", refreshedAt: 1, error: null, incompatible: 0 }],
   plugins: [
     ["com.sol.sdk-demo", "SDK 能力演示", "演示插件的输入、设置与宿主能力。"],
     ["com.sol.developer-tools", "开发者工具", "创建、检查和调试插件项目。"],
@@ -105,10 +127,35 @@ const market: PluginMarketSnapshot = {
         version: "1.0.0",
         url: "plugin.zip",
         sha256: "a".repeat(64),
+        changelog: `${name!} 的更新说明`,
       },
     ],
   })),
 };
+market.plugins.push({
+  id: "com.sol.installed",
+  name: "本地工具",
+  description: "已经安装的工具插件",
+  version: "0.2.0",
+  offers: [
+    {
+      offerId: "com.sol.installed-0.2.0",
+      sourceId: "local",
+      version: "0.2.0",
+      url: "plugin.zip",
+      sha256: "a".repeat(64),
+      changelog: "0.2.0 更新说明",
+    },
+    {
+      offerId: "com.sol.installed-0.1.0",
+      sourceId: "local",
+      version: "0.1.0",
+      url: "plugin.zip",
+      sha256: "a".repeat(64),
+      changelog: "0.1.0 更新说明",
+    },
+  ],
+});
 
 test.beforeEach(async ({ page }) => {
   await page.evaluate(
@@ -124,7 +171,26 @@ test.beforeEach(async ({ page }) => {
       const original = window.__TAURI_INTERNALS__.invoke;
       const secrets = new Map<string, string>();
       window.__TAURI_INTERNALS__.invoke = async (command, args = {}) => {
-        if (command === "plugins_list") return [structuredClone(installedPlugin)] as never;
+        if (command === "plugins_list")
+          return [
+            structuredClone(installedPlugin),
+            {
+              id: "com.sol.installed.two",
+              name: "第二工具",
+              description: "另一个已安装插件",
+              version: "0.1.0",
+              changelog: "第二工具更新说明",
+              enabled: true,
+              permissions: [],
+              iconUrl: "/app-icon.png",
+              source: "local",
+              behaviorAvailability: { autoDetach: false, launchAtStartup: false },
+              commands: [],
+              settingsForm: { fields: [] },
+              settings: { revision: 0, values: {} },
+              settingsEntry: null,
+            },
+          ] as never;
         if (command === "plugins_secret") {
           const field = String(args.field);
           if (args.action === "has") return secrets.has(field) as never;
@@ -155,22 +221,28 @@ test.beforeEach(async ({ page }) => {
         }
         if (command === "plugins_market_prepare") {
           state.calls.push({ command, args });
-          const plugin = market.plugins.find(
-            (plugin) => plugin.offers[0]!.offerId === args.offerId,
+          const plugin = market.plugins.find((plugin) =>
+            plugin.offers.some((offer) => offer.offerId === args.offerId),
           )!;
+          const offer = plugin.offers.find((offer) => offer.offerId === args.offerId)!;
           return {
             token: plugin.id,
             id: plugin.id,
             name: plugin.name,
-            version: plugin.version,
+            version: offer.version,
             permissions: [],
             scopes: null,
-            digest: plugin.offers[0]!.sha256,
+            digest: offer.sha256,
             source: state.settings.value.pluginSources[0],
           } as never;
         }
         if (command === "plugins_discard") {
           state.calls.push({ command, args });
+          return undefined as never;
+        }
+        if (command === "plugins_enable") {
+          state.calls.push({ command, args });
+          installedPlugin.enabled = Boolean(args.enabled);
           return undefined as never;
         }
         return original(command, args);
@@ -183,6 +255,30 @@ test.beforeEach(async ({ page }) => {
     .getByRole("navigation", { name: "设置", exact: true })
     .getByRole("button", { name: "插件管理", exact: true })
     .click();
+});
+
+test("插件侧栏搜索左右间距为 12px", async ({ page }) => {
+  const list = page.getByRole("complementary", { name: "插件列表", exact: true });
+  const input = list.getByPlaceholder("搜索插件", { exact: true });
+  const gear = list.getByRole("button", { name: "插件配置", exact: true });
+  const row = list.getByRole("button", { name: "本地工具", exact: true });
+  const header = list
+    .getByRole("region", { name: "已安装", exact: true })
+    .getByRole("heading", { name: "已安装", exact: true });
+  const icon = row.locator("img");
+  const [listBox, inputBox, gearBox, headerBox, iconBox] = await Promise.all([
+    list.boundingBox(),
+    input.boundingBox(),
+    gear.boundingBox(),
+    header.boundingBox(),
+    icon.boundingBox(),
+  ]);
+  // 搜索框与齿轮左右各留 12px；分组标题与条目图标共用 16px 内容线。
+  expect(Math.abs(inputBox!.x - (listBox!.x + 12))).toBeLessThanOrEqual(1);
+  expect(
+    Math.abs(gearBox!.x + gearBox!.width - (listBox!.x + listBox!.width - 12)),
+  ).toBeLessThanOrEqual(1);
+  expect(Math.abs(headerBox!.x - iconBox!.x)).toBeLessThanOrEqual(1);
 });
 
 test("市场列表常驻，搜索切换详情，安装预览保持选中插件", async ({ page }) => {
@@ -225,11 +321,72 @@ test("市场列表常驻，搜索切换详情，安装预览保持选中插件",
   await expect(first).toHaveAttribute("aria-current", "true");
   await expect(title).toHaveText("SDK 能力演示");
   await page.getByRole("button", { name: "检查安装", exact: true }).click();
-  await expect(page.getByText("SHA-256: " + "a".repeat(64), { exact: true })).toBeVisible();
+  await expect(page.getByText("SHA-256 " + "a".repeat(64), { exact: true })).toBeVisible();
   expect((await calls(page, "plugins_market_prepare"))[0]!.args.offerId).toBe("com.sol.sdk-demo");
   await page.getByRole("button", { name: "取消", exact: true }).click();
   await expect(title).toHaveText("SDK 能力演示");
   await expect(first).toHaveAttribute("aria-current", "true");
+});
+
+test("详情可查看已安装版本与可用版本的更新日志", async ({ page }) => {
+  const list = page.getByRole("complementary", { name: "插件列表", exact: true });
+  await list.getByRole("button", { name: "本地工具", exact: true }).click();
+  await page.getByRole("tab", { name: "更新日志", exact: true }).click();
+  await expect(page.getByText("已安装版本说明", { exact: true })).toBeVisible();
+  await expect(page.getByText("0.2.0 更新说明", { exact: true })).toBeVisible();
+
+  await list.getByRole("button", { name: /SDK 能力演示/ }).click();
+  await page.getByRole("tab", { name: "更新日志", exact: true }).click();
+  await expect(page.getByText("SDK 能力演示 的更新说明", { exact: true })).toBeVisible();
+});
+
+test("切换插件保留当前详情标签", async ({ page }) => {
+  const list = page.getByRole("complementary", { name: "插件列表", exact: true });
+  const changelog = page.getByRole("tab", { name: "更新日志", exact: true });
+  await list.getByRole("button", { name: "本地工具", exact: true }).click();
+  await changelog.click();
+  await expect(page.getByText("已安装版本说明", { exact: true })).toBeVisible();
+  await list.getByRole("button", { name: "第二工具", exact: true }).click();
+  await expect(changelog).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByText("第二工具更新说明", { exact: true })).toBeVisible();
+});
+
+test("插件详情只滚动标签内容，标题与标签栏保持固定", async ({ page }) => {
+  await page.setViewportSize({ width: 1080, height: 640 });
+  await page.evaluate(() => {
+    document.documentElement.style.width = "1080px";
+    document.documentElement.style.height = "640px";
+  });
+  const list = page.getByRole("complementary", { name: "插件列表", exact: true });
+  await list.getByRole("button", { name: "本地工具", exact: true }).click();
+  await page.getByRole("tab", { name: "设置", exact: true }).click();
+  const panel = page.locator("[data-plugin-settings]");
+  await expect(panel).toBeVisible();
+  const viewport = panel.locator('xpath=ancestor::*[@data-slot="scroll-area-viewport"][1]');
+  const heading = page.getByRole("heading", { level: 2, name: "本地工具", exact: true });
+  const tab = page.getByRole("tab", { name: "设置", exact: true });
+  const [headingBox, tabBox] = await Promise.all([heading.boundingBox(), tab.boundingBox()]);
+  const metrics = await viewport.evaluate((element) => ({
+    scrollHeight: element.scrollHeight,
+    clientHeight: element.clientHeight,
+  }));
+  expect(metrics.scrollHeight).toBeGreaterThan(metrics.clientHeight);
+  await viewport.evaluate((element) => {
+    element.scrollTop = 120;
+  });
+  await expect.poll(() => viewport.evaluate((element) => element.scrollTop)).toBe(120);
+  const [scrolledHeading, scrolledTab] = await Promise.all([
+    heading.boundingBox(),
+    tab.boundingBox(),
+  ]);
+  expect(Math.abs(scrolledHeading!.y - headingBox!.y)).toBeLessThanOrEqual(1);
+  expect(Math.abs(scrolledTab!.y - tabBox!.y)).toBeLessThanOrEqual(1);
+});
+
+test("已安装插件存在更高版本时显示更新标识", async ({ page }) => {
+  const list = page.getByRole("complementary", { name: "插件列表", exact: true });
+  const installed = list.getByRole("button", { name: "本地工具", exact: true });
+  await expect(installed.getByText("有更新", { exact: true })).toBeVisible();
 });
 
 test("窄窗口上下排列，键盘选择插件且详情不横向溢出", async ({ page }) => {
@@ -259,11 +416,17 @@ test("详情横线标签切换内容，设置自动保存且支持键盘导航",
   const description = page.getByRole("tab", { name: "描述", exact: true });
   await expect(
     page.getByRole("tablist", { name: "插件详情", exact: true }).getByRole("tab"),
-  ).toHaveText(["描述", "指令", "设置", "权限"]);
+  ).toHaveText(["描述", "更新日志", "指令", "设置", "权限"]);
   await expect(description).toHaveAttribute("aria-selected", "true");
   await expect(page.getByText("已经安装的工具插件", { exact: true })).toBeVisible();
   await page.getByRole("tab", { name: "指令", exact: true }).click();
   await expect(page.getByRole("switch", { name: "启用 运行工具", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "设为首选文本搜索", exact: true })).toHaveCount(0);
+  await expect(
+    page.locator('[data-command-id="com.sol.installed:run"]').getByText("tool", { exact: true }),
+  ).toHaveCount(1);
+  await expect(page.locator('[data-command-id="com.sol.installed:run"] img')).toHaveCount(1);
+  await expect(page.locator('[data-command-id="com.sol.installed:inspect"] img')).toHaveCount(1);
   await expect(page.getByText("已经安装的工具插件", { exact: true })).toBeHidden();
   await page
     .locator(".settings-panel")
@@ -326,28 +489,39 @@ test("配置自动保存，数组增删和嵌套设置持续保存且没有保�
   await expect(page.getByRole("button", { name: "取消", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "打开独立设置页", exact: true })).toHaveCount(0);
   await prefix.fill("保存后的前缀");
-  const phrases = page.getByRole("group", { name: "常用短语", exact: true });
-  await phrases.getByRole("button", { name: "添加项目", exact: true }).click();
-  await phrases.getByRole("textbox", { name: "第 2 项", exact: true }).fill("请稍候");
+  const phrases = page.getByRole("textbox", { name: "常用短语", exact: true });
+  await expect(phrases).toHaveCount(1);
+  await page.getByRole("button", { name: "添加项目", exact: true }).click();
+  await phrases.last().fill("请稍候");
   await expect
     .poll(async () => (await calls(page, "plugins_settings_save")).at(-1)?.args.values)
-    .toMatchObject({ prefix: "保存后的前缀", templates: ["已完成", "请稍候"] });
+    .toMatchObject({
+      prefix: "保存后的前缀",
+      templates: [
+        { id: expect.any(String), value: "已完成" },
+        { id: expect.any(String), value: "请稍候" },
+      ],
+    });
   await expect(prefix).toBeVisible();
   await expect(prefix).toHaveValue("保存后的前缀");
   await prefix.fill("再次保存");
-  await phrases.getByRole("button", { name: "删除项目", exact: true }).last().click();
-  await expect(phrases.getByRole("textbox")).toHaveCount(1);
+  await page.getByRole("button", { name: "删除项目", exact: true }).last().click();
+  await expect(phrases).toHaveCount(1);
   const timeout = page.getByRole("spinbutton", { name: "请求超时（秒）", exact: true });
   await expect(timeout).toHaveAttribute("min", "1");
   await expect(timeout).toHaveAttribute("max", "60");
   await timeout.fill("30");
   await expect
     .poll(async () => (await calls(page, "plugins_settings_save")).at(-1)?.args.values)
-    .toMatchObject({ prefix: "再次保存", templates: ["已完成"], connection: { timeout: 30 } });
+    .toMatchObject({
+      prefix: "再次保存",
+      templates: [{ id: expect.any(String), value: "已完成" }],
+      connection: { timeout: 30 },
+    });
   await expect(page.locator("[data-plugin-settings]").getByRole("status")).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "插件行为", exact: true })).toBeVisible();
   await expect(page.locator("[data-plugin-settings] details")).toHaveCount(0);
-  await expect(page.getByRole("switch", { name: "退出即结束", exact: true })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "保活时长", exact: true })).toBeVisible();
   await page.locator('[data-slot="scroll-area-viewport"]').evaluateAll((elements) => {
     for (const element of elements) element.scrollTop = 0;
   });
@@ -493,9 +667,9 @@ test("添加菜单保留两种导入方式，分组无需切换页面", async ({
     page.getByRole("heading", { name: "本地工具", exact: true, level: 2 }),
   ).toBeVisible();
   await expect(page.getByRole("button", { name: "安装插件包", exact: true })).toHaveCount(0);
-  const add = page.getByRole("button", { name: "添加插件", exact: true });
+  const add = page.getByRole("button", { name: "插件配置", exact: true });
   await add.click();
-  await expect(page.getByRole("menuitem")).toHaveCount(2);
+  await expect(page.getByRole("menuitem")).toHaveCount(6);
   await page.evaluate(() => {
     window.__SOL_E2E__.state.settings.value.theme = "light";
     window.__SOL_E2E__.emit("settings:changed", window.__SOL_E2E__.state.settings);
@@ -511,6 +685,75 @@ test("添加菜单保留两种导入方式，分组无需切换页面", async ({
   await page.getByRole("menuitem", { name: "导入构建目录", exact: true }).click();
   await expect(add).toBeEnabled();
   expect((await calls(page, "plugins_pick"))[1]!.args.directory).toBe(true);
+});
+
+test("已安装插件显示目标版本并展开版本面板", async ({ page }) => {
+  const list = page.getByRole("complementary", { name: "插件列表", exact: true });
+  await list.getByRole("button", { name: "本地工具", exact: true }).click();
+  const update = page.getByRole("button", { name: "更新到 0.2.0", exact: true });
+  await expect(update).toBeVisible();
+  await update.click();
+  const search = page.getByRole("textbox", { name: "选择要下载的版本", exact: true });
+  await expect(search).toBeFocused();
+  const picker = page.getByRole("listbox", { name: "选择版本", exact: true });
+  await expect(picker.getByRole("option", { name: /0\.2\.0/ })).toContainText("最新");
+  await expect(picker.getByRole("option", { name: /0\.1\.0/ })).toContainText("当前");
+  await search.fill("0.2");
+  await expect(picker.getByRole("option")).toHaveCount(1);
+  await search.fill("");
+  await picker.getByRole("option", { name: /0\.1\.0/ }).click();
+  await expect.poll(async () => (await calls(page, "plugins_market_prepare")).length).toBe(1);
+  await expect(page.getByRole("heading", { name: "安装插件", exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await update.click();
+  await expect(picker).toBeVisible();
+  await page.evaluate(() =>
+    (
+      window as unknown as { __SOL_E2E__: { emit: (event: string, payload: null) => void } }
+    ).__SOL_E2E__.emit("window:hidden", null),
+  );
+  await expect(picker).toHaveCount(0);
+});
+
+test("设置菜单提供刷新、批量启停与更新入口", async ({ page }) => {
+  const settings = page.getByRole("button", { name: "插件配置", exact: true });
+  await settings.click();
+  for (const name of ["刷新市场", "禁用全部", "启用全部", "更新全部"]) {
+    await expect(page.getByRole("menuitem", { name, exact: true })).toBeVisible();
+  }
+  await page.getByRole("menuitem", { name: "禁用全部", exact: true }).click();
+  await expect
+    .poll(async () => (await calls(page, "plugins_enable")).at(-1)?.args.enabled)
+    .toBe(false);
+  await settings.click();
+  await page.getByRole("menuitem", { name: "启用全部", exact: true }).click();
+  await expect
+    .poll(async () => (await calls(page, "plugins_enable")).at(-1)?.args.enabled)
+    .toBe(true);
+});
+
+test("新增来源在填写地址前保持草稿，不触发校验错误", async ({ page }) => {
+  await page.getByRole("button", { name: "管理插件源", exact: true }).click();
+  await page.getByRole("button", { name: "添加来源", exact: true }).click();
+  await page.getByRole("combobox", { name: "来源类型", exact: true }).click();
+  await page.getByRole("option", { name: "Git 仓库", exact: true }).click();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect
+    .poll(
+      async () =>
+        await page.evaluate(() => window.__SOL_E2E__.state.settings.value.pluginSources.length),
+    )
+    .toBe(1);
+  const address = page.getByRole("textbox", { name: "来源地址", exact: true });
+  await address.fill("https://example.com/repo.git");
+  await address.press("Tab");
+  await expect
+    .poll(
+      async () =>
+        await page.evaluate(() => window.__SOL_E2E__.state.settings.value.pluginSources.length),
+    )
+    .toBe(2);
+  await expect(page.getByRole("alert")).toHaveCount(0);
 });
 
 test("来源卡片显示状态，展开编辑、停用和移除即时保存", async ({ page }) => {

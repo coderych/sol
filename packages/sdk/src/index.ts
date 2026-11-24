@@ -12,15 +12,12 @@ import { icons } from "./api/icons.js";
 import { assets } from "./api/assets.js";
 import { clipboard } from "./api/clipboard.js";
 import { network } from "./api/network.js";
-import { browser } from "./api/browser.js";
 import { http } from "./api/http.js";
 import { process } from "./api/process.js";
 import { system } from "./api/system.js";
-import { screen } from "./api/screen.js";
 import { ocr } from "./api/ocr.js";
 import { log } from "./api/log.js";
 
-export const SDK_VERSION = "0.1.0";
 export const sol = {
   host,
   commands,
@@ -36,11 +33,9 @@ export const sol = {
   assets,
   clipboard,
   network,
-  browser,
   http,
   process,
   system,
-  screen,
   ocr,
   log,
 };
@@ -60,10 +55,8 @@ export type * from "./api/icons.js";
 export type * from "./api/assets.js";
 export type * from "./api/clipboard.js";
 export type * from "./api/network.js";
-export type * from "./api/browser.js";
 export type * from "./api/http.js";
 export type * from "./api/process.js";
 export type * from "./api/system.js";
-export type * from "./api/screen.js";
 export type * from "./api/ocr.js";
 export type * from "./api/log.js";

@@ -162,6 +162,8 @@ async function installHost(page: Page, settings: SolSettings): Promise<void> {
             case "backups_status":
               result = { queued: false, outcome: null, message: null, snapshotPath: null };
               break;
+            case "plugin_shell_ready":
+              break;
             case "plugin:event|listen": {
               const event = String(args.event);
               if (!listeners.has(event)) listeners.set(event, new Set());
@@ -294,6 +296,10 @@ async function installHost(page: Page, settings: SolSettings): Promise<void> {
             case "window_show":
               state.visible = true;
               emit("window:shown");
+              break;
+            case "window_escape":
+            case "window_search":
+              emit("nav:search");
               break;
             case "window_show_settings":
               emit("nav:settings");

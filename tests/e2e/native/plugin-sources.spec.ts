@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { readFile } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
-import { SETTINGS_VERSION, type PluginMarketSource } from "@sol/core";
+import { OFFICIAL_SOURCE_ID, SETTINGS_VERSION, type PluginMarketSource } from "@sol/core";
 import { test, expect, invoke, nativeSettings } from "../support/native-host";
 
 test("市场来源保存完整身份与禁用状态，16 项上限拒绝整个保存且重启保留", async ({
@@ -9,7 +9,15 @@ test("市场来源保存完整身份与禁用状态，16 项上限拒绝整个�
   native,
 }) => {
   const before = await nativeSettings(page);
-  expect(before.value.pluginSources).toEqual([]);
+  expect(before.value.pluginSources).toEqual([
+    {
+      id: OFFICIAL_SOURCE_ID,
+      name: "官方插件",
+      kind: "directory",
+      url: "sol://official-market",
+      enabled: true,
+    },
+  ]);
   const sources: PluginMarketSource[] = [
     {
       id: "public",
@@ -63,40 +71,31 @@ test("市场来源保存完整身份与禁用状态，16 项上限拒绝整个�
   });
 });
 
-test("真实 SQLite v7 设置日志恢复补齐市场来源，保持 revision 并在下次保存写入当前版本", async ({
-  page,
-  native,
-}) => {
+test("非当前版本的设置日志不再迁移，保留原设置与版本", async ({ page, native }) => {
   const before = await nativeSettings(page);
-  const values: Record<string, unknown> = { ...before.value, placeholder: "v7 恢复" };
-  delete values.pluginSources;
-  delete values.clipboardHistory;
   const revision = before.revision + 1;
   await native.terminate();
   const db = new DatabaseSync(join(native.root, "sol.db"));
   try {
     db.prepare(
       "INSERT INTO config_write_journal(item_key,config_json,sync_effect_json) VALUES('settings',?,'null')",
-    ).run(JSON.stringify({ schemaVersion: 7, revision, values }));
+    ).run(
+      JSON.stringify({
+        schemaVersion: 7,
+        revision,
+        values: { ...before.value, placeholder: "v7 恢复" },
+      }),
+    );
   } finally {
     db.close();
   }
   const host = await native.restart();
   const restored = await nativeSettings(host);
-  expect(restored).toMatchObject({
-    revision,
-    value: { placeholder: "v7 恢复", pluginSources: [] },
-    diagnostics: [],
-  });
-  await invoke(host, "settings_save", {
-    request: {
-      value: { ...restored.value, placeholder: "当前版本保存" },
-      expectedRevision: revision,
-    },
-  });
+  expect(restored.revision).toBe(before.revision);
+  expect(restored.value.placeholder).toBe(before.value.placeholder);
   expect(JSON.parse(await readFile(join(native.root, "settings.json"), "utf8"))).toMatchObject({
     schemaVersion: SETTINGS_VERSION,
-    revision: revision + 1,
-    values: { placeholder: "当前版本保存", pluginSources: [] },
+    revision: before.revision,
+    values: { placeholder: before.value.placeholder },
   });
 });

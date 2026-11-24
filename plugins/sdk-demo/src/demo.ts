@@ -4,31 +4,31 @@ import {
   SolError,
   type AssetUrl,
   type CallOptions,
-  type CaptureSelection,
-  type CaptureSource,
   type ClipboardContent,
   type ClipboardHistoryItem,
   type InvocationContext,
   type PathItem,
+  type PluginWindowState,
   type ProcessEntry,
-  type RecordingSnapshot,
-  type ScrollCaptureState,
-  type Unsubscribe,
 } from "@sol/sdk";
 
 export const eventMethods = [
   "host.onThemeChange",
+  "host.onLocaleChange",
   "lifecycle.onEnter",
-  "lifecycle.onVisibilityChange",
-  "lifecycle.onPresentationChange",
+  "lifecycle.onShow",
+  "lifecycle.onHide",
+  "lifecycle.onDetached",
+  "lifecycle.onAttached",
   "lifecycle.onLeave",
   "lifecycle.onDispose",
   "ui.onSubInput",
+  "ui.onHeaderKey",
+  "ui.onDefaultAction",
   "settings.onChange",
   "clipboard.onChange",
   "clipboard.history.onChange",
-  "screen.scroll.onProgress",
-  "screen.record.onProgress",
+  "window.onStateChange",
 ];
 export const scriptMethods = ["commands.register", "commands.ready"];
 export interface DemoAction {
@@ -53,39 +53,21 @@ export function useDemo() {
   const clipboard = ref<ClipboardContent | null>(null);
   const history = ref<ClipboardHistoryItem[]>([]);
   const processes = ref<ProcessEntry[]>([]);
-  const sources = ref<CaptureSource[]>([]);
-  const selection = ref<CaptureSelection | null>(null);
-  const recording = ref<RecordingSnapshot | null>(null);
-  const scroll = ref<ScrollCaptureState | null>(null);
+  const windowState = ref<PluginWindowState | null>(null);
   const form = reactive({
     text: "Hello from Sol SDK",
     secret: "",
     httpUrl: "https://httpbin.org/get",
-    browserUrl: "https://example.com",
-    feature: "screen:capture",
+    feature: "files:read",
     relativePath: "sol-sdk-demo.txt",
     historyId: "",
     processIndex: "",
-    sourceId: "",
-    selectMode: "region" as "region" | "window" | "display",
-    format: "mp4" as "mp4" | "gif",
-    systemAudio: false,
-    microphone: false,
-    systemDevice: "",
-    microphoneDevice: "",
-    x: 0,
-    y: 0,
     projectId: "com.example.sdk-sample",
     registeredId: "",
     template: "mixed" as "script" | "ui" | "mixed",
-    escapeEnabled: true,
-    pinned: false,
   });
-  const devices = ref<Awaited<ReturnType<typeof sol.screen.record.devices>>>([]);
   let currentUrl: AssetUrl | null = null;
   const retained = new Set<string>();
-  let scrollSubscription: Unsubscribe | undefined;
-  let recordSubscription: Unsubscribe | undefined;
   let controller: AbortController | undefined;
   const note = (name: string, data?: unknown) => {
     events.value.unshift(
@@ -104,16 +86,13 @@ export function useDemo() {
       throw new SolError("INVALID_ARGUMENT", message);
     return value as T;
   };
-  const asset = () => required(imageId.value, "先创建图片、截图或选择图片输入。");
+  const asset = () => required(imageId.value, "先创建图片或选择图片输入。");
   const root = () => required(paths.value[0], "先选择文件或目录。").pathToken;
-  const target = () => required(selection.value, "先选择捕获目标。");
   const historyItem = () =>
     required(
       history.value.find((item) => item.id === form.historyId),
       "先读取历史并选择一项。",
     );
-  const task = () => required(recording.value, "先启动或恢复录制。").taskId;
-  const scrollTask = () => required(scroll.value, "先启动滚动截图。").taskId;
   async function showAsset(id: string) {
     currentUrl?.release();
     currentUrl = null;
@@ -125,8 +104,6 @@ export function useDemo() {
   const clean = () => {
     currentUrl?.release();
     currentUrl = null;
-    scrollSubscription?.();
-    recordSubscription?.();
     controller?.abort();
     for (const id of retained) void sol.assets.release(id).catch(() => {});
     retained.clear();
@@ -141,10 +118,10 @@ export function useDemo() {
         });
       if (next.input?.kind === "paths") paths.value = next.input.items;
     }),
-    sol.lifecycle.onVisibilityChange((visible) => note("lifecycle.onVisibilityChange", visible)),
-    sol.lifecycle.onPresentationChange((presentation) =>
-      note("lifecycle.onPresentationChange", presentation),
-    ),
+    sol.lifecycle.onShow(() => note("lifecycle.onShow")),
+    sol.lifecycle.onHide(() => note("lifecycle.onHide")),
+    sol.lifecycle.onDetached(() => note("lifecycle.onDetached")),
+    sol.lifecycle.onAttached(() => note("lifecycle.onAttached")),
     sol.lifecycle.onLeave((reason) => {
       note("lifecycle.onLeave", reason);
       context.value = null;
@@ -155,10 +132,19 @@ export function useDemo() {
       clean();
     }),
     sol.host.onThemeChange((theme) => note("host.onThemeChange", theme)),
+    sol.host.onLocaleChange((locale) => note("host.onLocaleChange", locale)),
     sol.ui.onSubInput((event) => {
       form.text = event.value;
       note("ui.onSubInput", event);
     }),
+    sol.ui.onHeaderKey((event) => note("ui.onHeaderKey", event)),
+    sol.ui.onDefaultAction((event) =>
+      note("ui.onDefaultAction", {
+        action: event.action,
+        source: event.source,
+        defaultPrevented: event.defaultPrevented,
+      }),
+    ),
     sol.settings.onChange((snapshot) => note("settings.onChange", { revision: snapshot.revision })),
     sol.clipboard.onChange(() => note("clipboard.onChange")),
     sol.clipboard.history.onChange(() => note("clipboard.history.onChange")),
@@ -166,18 +152,6 @@ export function useDemo() {
   onBeforeUnmount(() => {
     clean();
     for (const unsubscribe of unsubscribers) unsubscribe();
-  });
-  const tracks = () => ({
-    systemAudio: {
-      enabled: form.systemAudio,
-      ...(form.systemDevice ? { deviceId: form.systemDevice } : {}),
-      volume: 1,
-    },
-    microphone: {
-      enabled: form.microphone,
-      ...(form.microphoneDevice ? { deviceId: form.microphoneDevice } : {}),
-      volume: 1,
-    },
   });
   const actions: DemoAction[] = [
     {
@@ -202,15 +176,13 @@ export function useDemo() {
           "clipboard:history",
           "clipboard:paste",
           "network:interfaces",
-          "browser:open",
           "http",
           "process:list",
           "process:terminate",
           "system:lock",
           "system:sleep",
           "system:empty-recycle-bin",
-          "screen:capture",
-          "screen:record",
+          "system:open-url",
           "ocr:recognize",
           "commands:call",
         ])),
@@ -278,18 +250,79 @@ export function useDemo() {
     { id: "window.detach", label: "分离当前页面", execute: () => sol.window.detach() },
     {
       id: "window.setAlwaysOnTop",
-      label: "应用置顶开关（分离窗口）",
-      execute: () => sol.window.setAlwaysOnTop(form.pinned),
+      label: "切换窗口固定",
+      execute: async () => {
+        const current = await sol.window.getState();
+        windowState.value = current;
+        return sol.window.setAlwaysOnTop(!current.alwaysOnTop);
+      },
+    },
+    {
+      id: "window.getState",
+      label: "读取窗口状态",
+      execute: async () => (windowState.value = await sol.window.getState()),
+    },
+    {
+      id: "window.minimize",
+      label: "最小化窗口",
+      execute: () => sol.window.minimize(),
+    },
+    {
+      id: "window.maximize",
+      label: "最大化窗口",
+      execute: () => sol.window.maximize(),
+    },
+    {
+      id: "window.unmaximize",
+      label: "还原窗口",
+      execute: () => sol.window.unmaximize(),
+    },
+    {
+      id: "window.setFullscreen",
+      label: "切换全屏",
+      execute: async () => {
+        const current = await sol.window.getState();
+        return sol.window.setFullscreen(!current.fullscreen);
+      },
+    },
+    {
+      id: "window.setResizable",
+      label: "切换可缩放",
+      execute: async () => {
+        const current = await sol.window.getState();
+        return sol.window.setResizable(!current.resizable);
+      },
+    },
+    {
+      id: "window.startDragging",
+      label: "开始拖动窗口",
+      execute: () => sol.window.startDragging(),
+    },
+    {
+      id: "window.setBounds",
+      label: "设置窗口边界",
+      execute: () => sol.window.setBounds({ x: 40, y: 40, width: 720, height: 520 }),
+    },
+    {
+      id: "window.setTitle",
+      label: "修改窗口标题",
+      execute: () => sol.window.setTitle(form.text),
+    },
+    {
+      id: "window.setHeader",
+      label: "切换宿主 Header",
+      execute: async () => {
+        const current = await sol.window.getState();
+        return sol.window.setHeader({ visible: current.header === "none" });
+      },
     },
     {
       id: "window.setEscapeEnabled",
-      label: "应用 Esc 开关",
-      execute: () => sol.window.setEscapeEnabled(form.escapeEnabled),
-    },
-    {
-      id: "window.pinImage",
-      label: "图片贴图",
-      execute: () => sol.window.pinImage(asset(), options()),
+      label: "切换 Esc 行为",
+      execute: async () => {
+        const current = await sol.window.getState();
+        return sol.window.setEscapeEnabled(!current.escapeEnabled);
+      },
     },
     { id: "settings.get", label: "读取配置", execute: () => sol.settings.get() },
     {
@@ -609,14 +642,28 @@ export function useDemo() {
       execute: () => sol.network.getLocalIp({ family: "ipv4" }, options()),
     },
     {
-      id: "browser.open",
-      label: "用默认浏览器打开 URL",
-      execute: () => sol.browser.open(form.browserUrl, options()),
-    },
-    {
       id: "http.request",
       label: "发送 HTTP 请求",
       execute: () => sol.http.request({ url: form.httpUrl, responseType: "json" }, options()),
+    },
+    {
+      id: "http.stream",
+      label: "发送流式 HTTP 请求",
+      execute: () =>
+        sol.http.stream(
+          { url: form.httpUrl, stream: true, responseType: "text" },
+          { ...options(), onEvent: (data) => note("http-stream", data) },
+        ),
+    },
+    {
+      id: "http.getAuthStatus",
+      label: "读取网络授权状态",
+      execute: () => sol.http.getAuthStatus(options()),
+    },
+    {
+      id: "http.authorize",
+      label: "请求网络授权",
+      execute: () => sol.http.authorize(options()),
     },
     {
       id: "process.list",
@@ -648,167 +695,10 @@ export function useDemo() {
       execute: () => sol.system.run(systemAction.value, options()),
     },
     {
-      id: "screen.sources",
-      label: "枚举捕获来源",
-      execute: async () => (sources.value = await sol.screen.sources(options())),
-    },
-    {
-      id: "screen.select",
-      label: "交互选择捕获目标",
-      execute: async () => (selection.value = await sol.screen.select(form.selectMode, options())),
-    },
-    {
-      id: "screen.createSelection",
-      label: "签发所选来源边界",
-      execute: async () => {
-        const source = required(
-          sources.value.find((item) => item.id === form.sourceId),
-          "先枚举并选择来源。",
-        );
-        selection.value = await sol.screen.createSelection(
-          { sourceId: source.id, mode: source.kind, rect: source.bounds },
-          options(),
-        );
-        return selection.value;
-      },
-    },
-    {
-      id: "screen.capture",
-      label: "截图",
-      execute: async () => {
-        const image = await sol.screen.capture(
-          { selection: target(), includeCursor: true },
-          options(),
-        );
-        await showAsset(image.assetId);
-        return image;
-      },
-    },
-    {
-      id: "screen.pickColor",
-      label: "读取图片坐标颜色",
-      execute: () => sol.screen.pickColor(asset(), { x: Number(form.x), y: Number(form.y) }),
-    },
-    {
-      id: "screen.scroll.start",
-      label: "启动手动滚动截图",
-      execute: async () => {
-        scrollSubscription?.();
-        scroll.value = await sol.screen.scroll.start(
-          { selection: target(), mode: "manual" },
-          options(),
-        );
-        scrollSubscription = sol.screen.scroll.onProgress(scroll.value.taskId, (state) => {
-          scroll.value = state;
-          note("screen.scroll.onProgress", state);
-        });
-        return scroll.value;
-      },
-    },
-    {
-      id: "screen.scroll.get",
-      label: "读取滚动截图状态",
-      execute: async () => (scroll.value = await sol.screen.scroll.get(scrollTask())),
-    },
-    {
-      id: "screen.scroll.finish",
-      label: "结束滚动截图",
-      execute: async () => {
-        const image = await sol.screen.scroll.finish(scrollTask(), options());
-        await showAsset(image.assetId);
-        scrollSubscription?.();
-        return image;
-      },
-    },
-    {
-      id: "screen.scroll.cancel",
-      label: "取消滚动截图",
-      execute: async () => {
-        await sol.screen.scroll.cancel(scrollTask());
-        scrollSubscription?.();
-        scroll.value = null;
-      },
-    },
-    {
-      id: "screen.record.devices",
-      label: "枚举音频设备",
-      execute: async () => (devices.value = await sol.screen.record.devices()),
-    },
-    {
-      id: "screen.record.start",
-      label: "启动 MP4 / GIF 录制",
-      execute: async () => {
-        recordSubscription?.();
-        recording.value = await sol.screen.record.start(
-          { selection: target(), format: form.format, fps: 15, ...tracks(), includeCursor: true },
-          options(),
-        );
-        watchRecording();
-        return recording.value;
-      },
-    },
-    {
-      id: "screen.record.getCurrent",
-      label: "恢复当前录制",
-      execute: async () => {
-        recording.value = await sol.screen.record.getCurrent();
-        if (recording.value) watchRecording();
-        return recording.value;
-      },
-    },
-    {
-      id: "screen.record.get",
-      label: "读取录制状态",
-      execute: async () => (recording.value = await sol.screen.record.get(task())),
-    },
-    {
-      id: "screen.record.setAudio",
-      label: "应用双音源开关",
-      execute: async () => (recording.value = await sol.screen.record.setAudio(task(), tracks())),
-    },
-    {
-      id: "screen.record.setAnnotations",
-      label: "设置录制标注",
-      execute: () =>
-        sol.screen.record.setAnnotations(task(), [
-          {
-            kind: "text",
-            point: { x: 20, y: 20 },
-            text: "SDK Demo",
-            color: "#ffffff",
-            fontSize: 24,
-          },
-        ]),
-    },
-    {
-      id: "screen.record.pause",
-      label: "暂停录制",
-      execute: async () => (recording.value = await sol.screen.record.pause(task())),
-    },
-    {
-      id: "screen.record.resume",
-      label: "继续录制",
-      execute: async () => (recording.value = await sol.screen.record.resume(task())),
-    },
-    {
-      id: "screen.record.stop",
-      label: "停止并预览录制",
-      execute: async () => {
-        const result = await sol.screen.record.stop(task(), options());
-        await showAsset(result.asset.id);
-        recordSubscription?.();
-        recording.value = await sol.screen.record.get(result.taskId);
-        return result;
-      },
-    },
-    {
-      id: "screen.record.cancel",
-      label: "取消录制",
-      execute: async () => {
-        await sol.screen.record.cancel(task());
-        recordSubscription?.();
-        recording.value = null;
-      },
+      id: "system.openUrl",
+      label: "用默认浏览器打开链接",
+      confirm: "将在默认浏览器打开上方 HTTP 地址。",
+      execute: () => sol.system.openUrl(form.httpUrl, options()),
     },
     {
       id: "ocr.recognize",
@@ -822,13 +712,6 @@ export function useDemo() {
     })),
   ];
   const systemAction = ref<"lock" | "sleep" | "empty-recycle-bin">("lock");
-  function watchRecording() {
-    recordSubscription?.();
-    recordSubscription = sol.screen.record.onProgress(task(), (state) => {
-      recording.value = state;
-      note("screen.record.onProgress", { state: state.state, elapsedMs: state.elapsedMs });
-    });
-  }
   async function run(action: DemoAction) {
     if (busy.value) return;
     busy.value = action.id;
@@ -844,6 +727,13 @@ export function useDemo() {
       }
       const result = await action.execute();
       output.value = JSON.stringify(result ?? { ok: true }, null, 2);
+      if (action.id.startsWith("window.")) {
+        try {
+          windowState.value = await sol.window.getState();
+        } catch {
+          // 关闭或最小化后状态读取失败不影响本次操作结果。
+        }
+      }
       note(action.id, { ok: true });
     } catch (cause) {
       error.value = cause instanceof SolError ? `${cause.code}: ${cause.message}` : String(cause);
@@ -889,12 +779,8 @@ export function useDemo() {
     clipboard,
     history,
     processes,
-    sources,
-    selection,
-    recording,
-    scroll,
+    windowState,
     form,
-    devices,
     actions,
     run,
     selectFiles,

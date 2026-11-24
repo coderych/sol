@@ -101,8 +101,8 @@ interface ContextMenuState {
 const contextMenu = ref<ContextMenuState | null>(null);
 
 function pinnedToResult(entry: PinnedEntry): SearchResult {
-  const setting =
-    entry.kind === "command" && entry.target.startsWith("sol:system:")
+  const command =
+    entry.kind === "command"
       ? commandDescriptors.value.find((command) => command.id === entry.target)
       : undefined;
   const app =
@@ -115,7 +115,7 @@ function pinnedToResult(entry: PinnedEntry): SearchResult {
   return {
     id: entry.key,
     kind: entry.kind,
-    title: setting?.name ?? app?.name ?? entry.title,
+    title: command?.name ?? app?.name ?? entry.title,
     subtitle: entry.kind === "command" ? null : entry.target,
     target: entry.target,
     section: "recent",
@@ -125,6 +125,7 @@ function pinnedToResult(entry: PinnedEntry): SearchResult {
     lastUsedAt: null,
     appId: app?.id ?? null,
     commandId: entry.kind === "command" ? entry.target : null,
+    iconUrl: command?.iconUrl ?? null,
   };
 }
 async function loadPinned(): Promise<void> {
@@ -208,18 +209,6 @@ const commandDescriptors = computed<CommandDescriptor[]>(() => [
   ...hostCommandDescriptors(t, language.value),
   ...pluginCommands.value,
 ]);
-const preferredWarning = computed(() => {
-  const id = settings.value.preferredTextSearchCommandId;
-  return id &&
-    !commandDescriptors.value.some(
-      (command) =>
-        command.id === id &&
-        command.role === "text-search" &&
-        settings.value.commandPreferences[id]?.enabled !== false,
-    )
-    ? t("plugins.preferredUnavailable")
-    : null;
-});
 
 async function loadPlugins(): Promise<void> {
   try {
@@ -405,6 +394,7 @@ function focusInput(): void {
     );
   });
 }
+defineExpose({ focusInput });
 
 let indexRevision = -1;
 let filesRevision = -1;
@@ -511,7 +501,6 @@ function searchSnapshot(
     showHostCommands: settings.value.showHostCommands,
     showRecent: settings.value.showRecent,
     commandPreferences: settings.value.commandPreferences,
-    preferredTextSearchCommandId: settings.value.preferredTextSearchCommandId,
     limit: settings.value.maxResults,
     requestId,
     signal: searchController?.signal,
@@ -1117,6 +1106,7 @@ async function execute(index: number): Promise<void> {
     executingId.value = null;
     return;
   }
+  const clearQuery = settings.value.clearQueryAfterLaunch;
   try {
     if (
       result.kind === "command" &&
@@ -1125,7 +1115,7 @@ async function execute(index: number): Promise<void> {
       const text = capsuleItems.value.find((item) => item.kind === "text");
       const image = capsuleItems.value.find((item) => item.kind === "image");
       const paths = capsuleItems.value.filter((item) => item.kind === "files");
-      if (image && !image.token) throw new Error("图片输入已失效，请重新粘贴");
+      if (image && !image.token) throw new Error(t("search.imageExpired"));
       const input: PluginLauncherInput | undefined = image
         ? { kind: "image", pathToken: image.token! }
         : text
@@ -1150,8 +1140,17 @@ async function execute(index: number): Promise<void> {
               }
             : undefined;
       const outcome = await host.pluginsRun(result.commandId!, query.value, input);
+      if (clearQuery) {
+        resetQuery();
+        clearCapsule();
+      }
       await loadUsage();
-      if (outcome.type === "script" && outcome.afterSuccess === "hide") await host.windowHide();
+      if (clearQuery) scheduleSearch();
+      if (outcome.type === "script" && outcome.afterSuccess === "hide") {
+        await host.windowHide();
+      } else if (outcome.type === "script" && props.active) {
+        focusInput();
+      }
       return;
     }
     if (result.kind === "app") {
@@ -1168,20 +1167,18 @@ async function execute(index: number): Promise<void> {
         await host.commandsRun(result.commandId!, commandQuery(result), result.title);
       }
     }
-    if (
-      settings.value.clearQueryAfterLaunch &&
-      (result.kind === "app" || result.kind === "file" || result.kind === "directory")
-    ) {
+    const hide =
+      result.kind === "app" ||
+      result.kind === "file" ||
+      result.kind === "directory" ||
+      (result.commandId !== null && hideAfterCommand(result.commandId));
+    if (clearQuery) {
       resetQuery();
       clearCapsule();
     }
     await loadUsage();
-    if (
-      result.kind === "app" ||
-      result.kind === "file" ||
-      result.kind === "directory" ||
-      (result.commandId !== null && hideAfterCommand(result.commandId))
-    ) {
+    if (clearQuery && !hide) scheduleSearch();
+    if (hide) {
       await host.windowHide();
     } else if (
       result.kind === "command" &&
@@ -1461,7 +1458,6 @@ watch(
     settings.value.fileSearchEnabled,
     settings.value.fileSearchDirectories,
     settings.value.commandPreferences,
-    settings.value.preferredTextSearchCommandId,
   ],
   () => scheduleSearch(),
 );
@@ -1561,7 +1557,7 @@ onBeforeUnmount(() => {
       "
     >
       <div
-        class="flex h-[var(--search-height)] items-center gap-3 pl-5 pr-4"
+        class="flex h-[var(--search-height)] items-center gap-3 pl-6 pr-2"
         data-tauri-drag-region="deep"
       >
         <span class="sol-search-icon shrink-0" :data-expanded="expanded" aria-hidden="true">
@@ -1637,13 +1633,6 @@ onBeforeUnmount(() => {
         >
           <ScrollArea class="sol-results-scroll h-full" type="auto">
             <div class="p-2">
-              <p
-                v-if="preferredWarning"
-                role="status"
-                class="px-2 py-2 text-xs text-muted-foreground"
-              >
-                {{ preferredWarning }}
-              </p>
               <div
                 v-if="status === 'loading'"
                 class="flex h-24 items-center justify-center gap-2 text-sm text-muted-foreground"
@@ -1700,6 +1689,7 @@ onBeforeUnmount(() => {
                 :expanded-groups="expandedGroups"
                 :columns="columns"
                 :query="query"
+                :show-path="settings.showResultPath"
                 @hover="select($event, true)"
                 @execute="execute"
                 @toggle-group="toggleGroup"

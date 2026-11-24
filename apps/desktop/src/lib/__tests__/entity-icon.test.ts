@@ -85,6 +85,55 @@ it("更换图片时清除旧底色，并在新图片加载后适配新颜色", a
   expect(background()).toBe("rgb(21, 183, 76)");
 });
 
+it("插件指令优先使用结果携带的 iconUrl", async () => {
+  root = document.createElement("div");
+  document.body.append(root);
+  app = createApp({
+    render: () =>
+      h(EntityIcon, {
+        kind: "command",
+        commandId: "com.sol.ip:copy",
+        src: "http://sol-plugin.localhost/com.sol.ip/assets/icon.png",
+      }),
+  });
+  app.mount(root);
+  await nextTick();
+  expect(root.querySelector("img")?.getAttribute("src")).toBe(
+    "http://sol-plugin.localhost/com.sol.ip/assets/icon.png",
+  );
+  expect(root.querySelector("img")?.hasAttribute("crossorigin")).toBe(false);
+  expect(root.querySelector(".sol-entity-icon--plugin")).not.toBeNull();
+});
+
+it("插件窗口 iconUrl 使用 data URL 时铺满圆角区域", async () => {
+  root = document.createElement("div");
+  document.body.append(root);
+  app = createApp({
+    render: () =>
+      h(EntityIcon, {
+        kind: "asset",
+        src: "data:image/png;base64,AAAA",
+      }),
+  });
+  app.mount(root);
+  await nextTick();
+  expect(root.querySelector(".sol-entity-icon--plugin")).not.toBeNull();
+  expect(root.querySelector(".sol-entity-icon--tile")).toBeNull();
+});
+
+it("内置指令使用与插件一致的彩色圆角底板", async () => {
+  root = document.createElement("div");
+  document.body.append(root);
+  app = createApp({
+    render: () => h(EntityIcon, { kind: "command", commandId: "sol:settings" }),
+  });
+  app.mount(root);
+  await nextTick();
+  const wrapper = root.querySelector<HTMLElement>(".sol-entity-icon")!;
+  expect(wrapper.style.getPropertyValue("--icon-background")).toBe("#4f46e5");
+  expect(wrapper.querySelector("svg")).not.toBeNull();
+});
+
 it("系统设置显示 Windows 原生图标，复用组件切换命令时更新图标", async () => {
   const commandId = ref("sol:settings");
   root = document.createElement("div");

@@ -355,6 +355,35 @@ impl UsageStore {
             .map_err(|error| HostError::with_detail(USAGE_IO, "指令使用记录格式异常", error))
     }
 
+    /// 各插件最近一次运行时间（毫秒），取该插件所有指令使用记录的最大值。
+    pub fn last_used_by_plugin(&self) -> HostResult<std::collections::BTreeMap<String, u64>> {
+        let connection = self
+            .connection
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut statement = connection
+            .prepare(
+                "SELECT target, MAX(last_used_at) FROM usage_records
+                 WHERE kind='command' GROUP BY target",
+            )
+            .map_err(|error| HostError::with_detail(USAGE_IO, "无法读取指令使用记录", error))?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(|error| HostError::with_detail(USAGE_IO, "无法读取指令使用记录", error))?;
+        let mut plugins = std::collections::BTreeMap::new();
+        for row in rows {
+            let (target, last_used_at) = row
+                .map_err(|error| HostError::with_detail(USAGE_IO, "指令使用记录格式异常", error))?;
+            if let Some((plugin_id, _)) = target.split_once(':') {
+                let entry = plugins.entry(plugin_id.to_owned()).or_insert(0u64);
+                *entry = (*entry).max(last_used_at as u64);
+            }
+        }
+        Ok(plugins)
+    }
+
     /// 只在执行成功后调用；失败不会计数。
     pub fn record(&self, entry: &UsageRecordRequest) -> HostResult<UsageRecord> {
         let now = now_millis();
@@ -699,5 +728,37 @@ mod tests {
         assert!(!opened.diagnostics.is_empty());
         drop(opened);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn last_used_by_plugin_uses_the_latest_command_record() {
+        let store = crate::usage::test_store(Path::new(":memory:"));
+        {
+            let connection = store.connection.lock().unwrap();
+            for (key, target, time) in [
+                ("command:alpha:run", "com.sol.alpha:run", 100i64),
+                ("command:alpha:other", "com.sol.alpha:other", 300),
+                ("command:beta:run", "com.sol.beta:run", 200),
+            ] {
+                connection
+                    .execute(
+                        "INSERT INTO usage_records(key,kind,title,target,use_count,last_used_at)
+                         VALUES(?1,'command','t',?2,1,?3)",
+                        params![key, target, time],
+                    )
+                    .unwrap();
+            }
+            connection
+                .execute(
+                    "INSERT INTO usage_records(key,kind,title,target,use_count,last_used_at)
+                     VALUES('app','app','t','C:/x.exe',1,999)",
+                    [],
+                )
+                .unwrap();
+        }
+        let used = store.last_used_by_plugin().unwrap();
+        assert_eq!(used.get("com.sol.alpha"), Some(&300));
+        assert_eq!(used.get("com.sol.beta"), Some(&200));
+        assert_eq!(used.len(), 2);
     }
 }

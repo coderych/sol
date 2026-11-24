@@ -49,6 +49,8 @@ pub struct ClipboardSnapshot {
     pub original_files: Vec<String>,
     #[serde(skip)]
     pub native_image: bool,
+    #[serde(skip)]
+    pub file_image: bool,
 }
 
 fn now_millis() -> u64 {
@@ -138,10 +140,25 @@ fn write_image(
 }
 
 fn copied_image(files: &[String]) -> Option<clipboard_rs::RustImageData> {
+    use std::io::Read;
     if files.len() != 1 {
         return None;
     }
-    clipboard_rs::RustImageData::from_path(&files[0]).ok()
+    let path = Path::new(&files[0]);
+    if !path.is_file() {
+        return None;
+    }
+    let size = std::fs::metadata(path).ok()?.len();
+    if size == 0 || size > 128 * 1024 * 1024 {
+        return None;
+    }
+    // 只对内容确实是图片的文件做解码，避免为普通文件复制读取整个文件。
+    let mut header = [0u8; 32];
+    let read = std::fs::File::open(path).ok()?.read(&mut header).ok()?;
+    image::guess_format(&header[..read]).ok()?;
+    // 微信等应用会写出扩展名与内容不一致的临时图片（如 .jfif 实际是 PNG），按内容识别。
+    let bytes = std::fs::read(path).ok()?;
+    clipboard_rs::RustImageData::from_bytes(&bytes).ok()
 }
 
 fn read_format<T>(
@@ -154,6 +171,88 @@ fn read_format<T>(
         .then(read)
         .transpose()
         .map_err(history::io)
+}
+
+/// 将不带文件头的 DIB（CF_DIB/CF_DIBV5）解码为 PNG；兼容少量应用附带的 BMP 文件头。
+fn dib_to_png(owned: &[u8]) -> Option<Vec<u8>> {
+    use std::io::Cursor;
+    let image = if owned.starts_with(b"BM") {
+        image::load_from_memory(owned).ok()?
+    } else {
+        let decoder =
+            image::codecs::bmp::BmpDecoder::new_without_file_header(Cursor::new(owned)).ok()?;
+        image::DynamicImage::from_decoder(decoder).ok()?
+    };
+    let mut png = Cursor::new(Vec::new());
+    image.write_to(&mut png, image::ImageFormat::Png).ok()?;
+    Some(png.into_inner())
+}
+
+/// 直接从 CF_DIBV5/CF_DIB 解码 PNG。clipboard-rs 的 has(Image) 只检查 CF_DIB，
+/// 部分应用（如微信）只声明 DIBV5，因而需要在宿主侧兜底读取。
+#[cfg(windows)]
+fn windows_dib_png() -> Option<Vec<u8>> {
+    use windows_sys::Win32::{
+        Foundation::HANDLE,
+        System::{
+            DataExchange::{GetClipboardData, IsClipboardFormatAvailable, OpenClipboard},
+            Memory::{GlobalLock, GlobalSize, GlobalUnlock},
+        },
+    };
+
+    const CF_DIB: u32 = 8;
+    const CF_DIBV5: u32 = 17;
+    let format = if unsafe { IsClipboardFormatAvailable(CF_DIBV5) } != 0 {
+        CF_DIBV5
+    } else if unsafe { IsClipboardFormatAvailable(CF_DIB) } != 0 {
+        CF_DIB
+    } else {
+        return None;
+    };
+    let mut opened = false;
+    for _ in 0..8 {
+        if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 {
+            opened = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if !opened {
+        return None;
+    }
+    struct Open;
+    impl Drop for Open {
+        fn drop(&mut self) {
+            unsafe {
+                windows_sys::Win32::System::DataExchange::CloseClipboard();
+            }
+        }
+    }
+    let _open = Open;
+    let handle = unsafe { GetClipboardData(format) };
+    if handle.is_null() {
+        return None;
+    }
+    let handle = handle as HANDLE;
+    let size = unsafe { GlobalSize(handle) };
+    if size == 0 {
+        return None;
+    }
+    let pointer = unsafe { GlobalLock(handle) };
+    if pointer.is_null() {
+        return None;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(pointer.cast::<u8>(), size) };
+    let owned = bytes.to_vec();
+    unsafe {
+        GlobalUnlock(handle);
+    }
+    dib_to_png(&owned)
+}
+
+#[cfg(not(windows))]
+fn windows_dib_png() -> Option<Vec<u8>> {
+    None
 }
 
 fn read_snapshot(
@@ -180,9 +279,12 @@ fn read_snapshot(
             .into_iter()
             .filter(|path| !path.trim().is_empty())
             .collect();
-    let png = read_format(&context, ContentFormat::Other("PNG".into()), || {
+    let mut png = read_format(&context, ContentFormat::Other("PNG".into()), || {
         context.get_buffer("PNG")
     })?;
+    if png.is_none() {
+        png = windows_dib_png();
+    }
     let mut native = png
         .as_deref()
         .and_then(|bytes| clipboard_rs::RustImageData::from_bytes(bytes).ok());
@@ -190,8 +292,30 @@ fn read_snapshot(
         native = read_format(&context, ContentFormat::Image, || context.get_image())?
             .filter(|image| !image.is_empty());
     }
+    if native.is_none()
+        && let Ok(formats) = context.available_formats()
+    {
+        let image_formats: Vec<_> = formats
+            .into_iter()
+            .filter(|format| {
+                format.contains("DIB")
+                    || format.contains("Bitmap")
+                    || format.contains("PNG")
+                    || format.contains("image/")
+            })
+            .collect();
+        if !image_formats.is_empty() {
+            log::warn!("剪贴板图片格式未能解析：{image_formats:?}");
+        }
+    }
     let native_image = native.is_some();
-    let image = native.or_else(|| copied_image(&files));
+    let file_image = if files.len() == 1 {
+        copied_image(&files)
+    } else {
+        None
+    };
+    let file_is_image = file_image.is_some();
+    let image = native.or(file_image);
     let (image_path, image_thumb_path, image_width, image_height) = image
         .map(|image| {
             write_image(
@@ -249,6 +373,7 @@ fn read_snapshot(
         file_tokens,
         original_files,
         native_image,
+        file_image: file_is_image,
     })
 }
 
@@ -272,7 +397,7 @@ fn capture_current(app: &AppHandle, baseline: bool) -> ClipboardSnapshot {
         .clipboard_capture
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    for _ in 0..3 {
+    for attempt in 0..10 {
         let sequence = current_sequence();
         #[cfg(target_os = "linux")]
         if sequence == 0 {
@@ -298,6 +423,11 @@ fn capture_current(app: &AppHandle, baseline: bool) -> ClipboardSnapshot {
         let next = match read_snapshot(app, sequence, previous.revision + 1, baseline) {
             Ok(next) => next,
             Err(_) => {
+                // 微信等应用写入后可能短暂占用剪贴板；释放前后各重试再判定不可用。
+                if attempt < 9 {
+                    std::thread::sleep(std::time::Duration::from_millis(40));
+                    continue;
+                }
                 return ClipboardSnapshot {
                     sequence,
                     baseline,
@@ -366,6 +496,7 @@ pub fn start_monitor(app: AppHandle, baseline_sequence: u64) {
         loop {
             thread::sleep(delay);
             delay = Duration::from_millis(400);
+            crate::clipboard::native::track_foreground(&app);
             if maintained.elapsed() >= Duration::from_secs(60) {
                 if let Err(error) = history::maintain(&app) {
                     log::warn!("剪贴板历史清理失败：{error}");
@@ -524,6 +655,41 @@ pub fn release_cached_asset(state: State<'_, AppState>, path: String) -> HostRes
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dib_without_file_header_decodes_to_png() {
+        let width = 2u32;
+        let height = 2u32;
+        let row = 8usize;
+        let mut dib = vec![0u8; 40 + row * height as usize];
+        dib[0..4].copy_from_slice(&40u32.to_le_bytes());
+        dib[4..8].copy_from_slice(&(width as i32).to_le_bytes());
+        dib[8..12].copy_from_slice(&(height as i32).to_le_bytes());
+        dib[12..14].copy_from_slice(&1u16.to_le_bytes());
+        dib[14..16].copy_from_slice(&24u16.to_le_bytes());
+        dib[20..24].copy_from_slice(&((row * height as usize) as u32).to_le_bytes());
+        // 24bpp BGR，自下而上：底行蓝/绿，顶行红/白。
+        dib[40..46].copy_from_slice(&[255, 0, 0, 0, 255, 0]);
+        dib[48..54].copy_from_slice(&[0, 0, 255, 255, 255, 255]);
+        let png = dib_to_png(&dib).expect("DIB 应能解码");
+        let decoded = image::load_from_memory(&png).unwrap().to_rgba8();
+        assert_eq!(decoded.dimensions(), (width, height));
+        assert_eq!(decoded.get_pixel(0, 0).0, [255, 0, 0, 255]);
+        assert_eq!(decoded.get_pixel(1, 0).0, [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn copied_image_uses_file_content_instead_of_extension() {
+        let path =
+            std::env::temp_dir().join(format!("sol-image-{}.jfif", crate::plugins::id("test")));
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255]))
+            .save_with_format(&path, image::ImageFormat::Png)
+            .unwrap();
+        let copied = copied_image(&[path.to_string_lossy().into_owned()]);
+        let _ = std::fs::remove_file(&path);
+        assert!(copied.is_some());
+    }
+
     #[test]
     fn image_capture_preserves_compressed_input_and_generates_a_pixel_accurate_thumbnail() {
         let image = image::RgbaImage::from_pixel(32, 16, image::Rgba([40, 120, 200, 100]));

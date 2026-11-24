@@ -151,7 +151,7 @@ test("真实 QuickJS 日志进入同一宿主日志文件，日志调用不代�
       }});
       bridge.send({type:"complete",invocationId,result:{data:{logged}}});
     });
-    bridge.invoke({requestId:"ready",method:"commands.ready",params:{apiVersion:1,handlers:["copyInput"]}});
+    bridge.invoke({requestId:"ready",method:"commands.ready",params:{handlers:["copyInput"]}});
   })();`,
   );
   await install(page, path);

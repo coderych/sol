@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Journal {
-    version: String,
     directory: String,
     upgrade: config::Upgrade,
 }
@@ -29,31 +28,48 @@ pub fn ensure_ready(root: &Path, plugin_id: &str) -> HostResult<()> {
     Ok(())
 }
 
+/// 无清单卸载不依赖配置回滚；旧格式或无法恢复的激活日志直接清理，避免永久阻塞卸载。
+pub(super) fn discard_stale(root: &Path, plugin_id: &str) -> HostResult<()> {
+    let file = path(root, plugin_id);
+    if !file.try_exists().map_err(io)? {
+        return Ok(());
+    }
+    if let Ok(value) =
+        serde_json::from_slice::<serde_json::Value>(&std::fs::read(&file).map_err(io)?)
+        && let Some(id) = value
+            .pointer("/upgrade/document/pluginId")
+            .and_then(serde_json::Value::as_str)
+        && id != plugin_id
+    {
+        return Err(HostError::new("CONFLICT", "插件激活恢复记录身份不符"));
+    }
+    std::fs::remove_file(file).map_err(io)
+}
+
 fn checked(journal: &Journal) -> HostResult<()> {
     let id = &journal.upgrade.document.plugin_id;
     if !crate::settings::is_plugin_command(&format!("{id}:check"))
-        || semver::Version::parse(&journal.version).is_err()
         || manifest::relative_path(&journal.directory)?
             .components()
             .count()
             != 1
-        || (journal.directory != journal.version
+        || (journal.directory.starts_with("dev-")
             && !journal
                 .directory
                 .strip_prefix("dev-")
                 .is_some_and(config::valid_reference))
-        || journal.upgrade.previous.as_ref().is_some_and(|previous| {
-            previous.plugin_id != *id && !(journal.upgrade.legacy && previous.plugin_id.is_empty())
-        })
-        || (journal.upgrade.legacy && journal.upgrade.previous.is_none())
+        || journal
+            .upgrade
+            .previous
+            .as_ref()
+            .is_some_and(|previous| previous.plugin_id != *id)
     {
         return Err(HostError::new("INVALID_ARGUMENT", "插件激活恢复记录无效"));
     }
     for document in
         std::iter::once(&journal.upgrade.document).chain(journal.upgrade.previous.iter())
     {
-        if document.settings_version == 0
-            || !document.values.is_object()
+        if !document.values.is_object()
             || document.secret_refs.len() > 128
             || document
                 .secret_refs
@@ -71,17 +87,14 @@ fn checked(journal: &Journal) -> HostResult<()> {
     }
     if let Some(previous) = &journal.upgrade.previous {
         let document = &journal.upgrade.document;
-        let changed = previous.settings_version != document.settings_version
-            || previous.values != document.values;
+        let changed =
+            previous.values != document.values || previous.secret_refs != document.secret_refs;
         let revision = if changed {
             previous.revision.checked_add(1)
         } else {
             Some(previous.revision)
         };
-        if previous.settings_version > document.settings_version
-            || previous.secret_refs != document.secret_refs
-            || revision != Some(document.revision)
-        {
+        if revision != Some(document.revision) {
             return Err(HostError::new("INVALID_ARGUMENT", "插件激活恢复快照不一致"));
         }
     } else if journal.upgrade.document.revision != 0
@@ -123,7 +136,6 @@ pub fn commit(
         ));
     }
     let journal = Journal {
-        version: manifest.version.clone(),
         directory: directory.into(),
         upgrade: upgrade.clone(),
     };
@@ -147,10 +159,15 @@ pub fn commit(
     if std::fs::remove_file(file).is_err() {
         log::warn!("插件已激活，恢复记录将在重启时清理");
     }
+    if upgrade.previous.is_none()
+        && let Err(error) = super::secrets::cleanup(root, &upgrade.document)
+    {
+        log::warn!("插件配置已重置，旧凭据清理失败：{}", error.code);
+    }
     Ok(())
 }
 
-pub fn recover(root: &Path, records: &[InstalledRecord], host_version: &str) -> Vec<HostError> {
+pub fn recover(root: &Path, records: &[InstalledRecord], _host_version: &str) -> Vec<HostError> {
     let directory = root.join("plugin-settings");
     let entries = match std::fs::read_dir(directory) {
         Ok(entries) => entries,
@@ -194,14 +211,12 @@ pub fn recover(root: &Path, records: &[InstalledRecord], host_version: &str) -> 
                         registration.snapshot.as_str()
                     })
             });
-            if installed.is_some_and(|record| record.version == journal.version)
+            if let Some(record) = installed
                 && active_directory == Some(journal.directory.as_str())
             {
-                let package = manifest::load(
-                    &root.join("plugins").join(id).join(&journal.directory),
-                    host_version,
-                )?;
-                if package.manifest.id != *id || package.manifest.version != journal.version {
+                let package =
+                    manifest::load(&root.join("plugins").join(id).join(&journal.directory))?;
+                if package.manifest.id != *id || package.manifest.version != record.version {
                     return Err(HostError::new("CONFLICT", "激活包与恢复记录不符"));
                 }
                 config::validate_document(&package.manifest, &journal.upgrade.document)?;
@@ -212,11 +227,6 @@ pub fn recover(root: &Path, records: &[InstalledRecord], host_version: &str) -> 
                     ));
                 }
                 std::fs::remove_file(entry.path()).map_err(io)
-            } else if active_directory == Some(journal.directory.as_str()) {
-                Err(HostError::new(
-                    "CONFLICT",
-                    "恢复目录属于现有安装，保留恢复记录",
-                ))
             } else {
                 rollback(root, &journal)
             }
@@ -247,13 +257,43 @@ mod tests {
         config::save(&fixture.0, &old, &initial, &json!({"prefix":"saved"}), 0).unwrap();
         let mut next = mixed();
         next["version"] = json!("0.2.0");
-        next["settingsVersion"] = json!(2);
-        next["settingsSchema"]["properties"]["timeout"] = json!({"type":"number"});
-        next["settingsDefaults"]["timeout"] = json!(10);
+        next["settingsSchema"]["fields"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"key":"timeout","type":"number","value":10}));
         fixture.manifest(&next);
         let new = fixture.load().unwrap().manifest;
         let upgrade = config::prepare(&fixture.0, &new).unwrap();
         (fixture, old, new, upgrade)
+    }
+
+    #[test]
+    fn old_shape_configuration_activates_with_a_clean_reset() {
+        let fixture = Fixture::new();
+        fixture.manifest(&mixed());
+        let manifest = fixture.load().unwrap().manifest;
+        let file = config::path(&fixture.0, &manifest.id);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            json!({"pluginId":manifest.id.clone(),"schemaVersion":1,"revision":5,"values":{"prefix":"saved"},"secretRefs":{}})
+                .to_string(),
+        )
+        .unwrap();
+        let upgrade = config::prepare(&fixture.0, &manifest).unwrap();
+        assert!(upgrade.previous.is_none());
+        assert_eq!(upgrade.document.revision, 0);
+        commit(
+            &fixture.0,
+            &manifest,
+            &upgrade,
+            &manifest.version,
+            || Ok(()),
+        )
+        .unwrap();
+        let loaded = config::load(&fixture.0, &manifest).unwrap();
+        assert_eq!(loaded.values, json!({"prefix":""}));
+        assert!(loaded.secret_refs.is_empty());
     }
 
     fn copy_package(root: &Path, manifest: &manifest::Manifest) -> PathBuf {
@@ -273,7 +313,6 @@ mod tests {
         let file = config::path(&fixture.0, &new.id);
         let original = std::fs::read(&file).unwrap();
         let journal = Journal {
-            version: new.version.clone(),
             directory: new.version.clone(),
             upgrade,
         };
@@ -319,37 +358,22 @@ mod tests {
     }
 
     #[test]
-    fn failed_first_or_legacy_activation_preserves_the_original_source() {
-        for legacy in [false, true] {
-            let fixture = Fixture::new();
-            fixture.manifest(&mixed());
-            let manifest = fixture.load().unwrap().manifest;
-            let legacy_file = fixture
-                .0
-                .join("config")
-                .join(format!("{}.json", manifest.id));
-            let bytes =
-                b"{\"settingsVersion\":1,\"revision\":7,\"values\":{\"prefix\":\"legacy\"}}";
-            if legacy {
-                std::fs::create_dir_all(legacy_file.parent().unwrap()).unwrap();
-                std::fs::write(&legacy_file, bytes).unwrap();
-            }
-            let upgrade = config::prepare(&fixture.0, &manifest).unwrap();
-            assert_eq!(
-                commit(&fixture.0, &manifest, &upgrade, &manifest.version, || {
-                    copy_package(&fixture.0, &manifest);
-                    Err(HostError::new("IO_ERROR", "测试拒绝首次激活"))
-                })
-                .unwrap_err()
-                .code,
-                "IO_ERROR"
-            );
-            assert!(!config::path(&fixture.0, &manifest.id).exists());
-            assert!(!path(&fixture.0, &manifest.id).exists());
-            if legacy {
-                assert_eq!(std::fs::read(&legacy_file).unwrap(), bytes);
-            }
-        }
+    fn failed_first_activation_preserves_the_original_source() {
+        let fixture = Fixture::new();
+        fixture.manifest(&mixed());
+        let manifest = fixture.load().unwrap().manifest;
+        let upgrade = config::prepare(&fixture.0, &manifest).unwrap();
+        assert_eq!(
+            commit(&fixture.0, &manifest, &upgrade, &manifest.version, || {
+                copy_package(&fixture.0, &manifest);
+                Err(HostError::new("IO_ERROR", "测试拒绝首次激活"))
+            })
+            .unwrap_err()
+            .code,
+            "IO_ERROR"
+        );
+        assert!(!config::path(&fixture.0, &manifest.id).exists());
+        assert!(!path(&fixture.0, &manifest.id).exists());
     }
 
     #[test]
@@ -361,7 +385,6 @@ mod tests {
                 .plugin_activate(&old, &[], &Value::Null, None, None)
                 .unwrap();
             let journal = Journal {
-                version: new.version.clone(),
                 directory: new.version.clone(),
                 upgrade: upgrade.clone(),
             };
@@ -423,7 +446,6 @@ mod tests {
             .plugin_activate(&old, &[], &Value::Null, None, None)
             .unwrap();
         let mut journal = Journal {
-            version: new.version.clone(),
             directory: "../../dist".into(),
             upgrade: upgrade.clone(),
         };
@@ -489,7 +511,6 @@ mod tests {
     fn oversized_recovery_document_is_not_written_over_the_existing_configuration() {
         let (fixture, old, new, upgrade) = fixture();
         let mut journal = Journal {
-            version: new.version.clone(),
             directory: new.version.clone(),
             upgrade,
         };

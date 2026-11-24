@@ -32,7 +32,7 @@ async function prepare(native: NativeSession, permissions: string[]) {
         const result=bridge.invoke({requestId:"list",method:"process.list",params:{query:{name:query}}});
         bridge.send({type:"complete",invocationId,result:{data:result}});
       });
-      bridge.invoke({requestId:"ready",method:"commands.ready",params:{apiVersion:1,handlers:["copyInput"]}});
+      bridge.invoke({requestId:"ready",method:"commands.ready",params:{handlers:["copyInput"]}});
     })();`,
   );
   return path;
@@ -107,6 +107,7 @@ test("真实进程与 IPv4/IPv6 TCP/UDP 端口快照，权限隔离及 UI/QuickJ
       portsAvailable: true,
       terminationAllowed: true,
     });
+    expect(entry.memoryBytes).toBeGreaterThan(0);
     expect(entry.startedAt).toBe(
       `windows-filetime:${powershell(`(Get-Process -Id ${child.pid}).StartTime.ToUniversalTime().ToFileTimeUtc().ToString()`)}`,
     );

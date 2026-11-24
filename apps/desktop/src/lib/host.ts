@@ -72,6 +72,7 @@ export const host = {
     invoke<void>("plugins_install", { token, permissions }),
   pluginsEnable: (pluginId: string, enabled: boolean) =>
     invoke<void>("plugins_enable", { pluginId, enabled }),
+  pluginsStop: (pluginId: string) => invoke<void>("plugins_stop", { pluginId }),
   pluginsUninstall: (pluginId: string, removeData: boolean) =>
     invoke<void>("plugins_uninstall", { pluginId, removeData }),
   pluginsRun: (commandId: string, query = "", input?: PluginLauncherInput) =>
@@ -80,6 +81,7 @@ export const host = {
       { request: { commandId, query, input } },
     ),
   pluginSession: (sessionId: string) => invoke<PluginSessionInfo>("plugin_session", { sessionId }),
+  pluginShellReady: (sessionId: string) => invoke<void>("plugin_shell_ready", { sessionId }),
   pluginControl: (sessionId: string, action: string, value?: unknown) =>
     invoke<void>("plugin_control", { sessionId, action, value }),
   pluginBounds: (
@@ -162,13 +164,15 @@ export const host = {
   windowSetSize: (width: number, height: number, search = false) =>
     invoke<void>("window_set_size", { width, height, search }),
   windowSearchGeometry: () => invoke<number>("window_search_geometry"),
+  windowEscape: () => invoke<void>("window_escape"),
+  windowSearch: () => invoke<void>("window_search"),
   windowSetBlurSuppressed: (active: boolean) =>
     invoke<void>("window_set_blur_suppressed", { active }),
   windowOpenSettings: () => invoke<void>("window_open_settings"),
   windowShowSettings: () => invoke<void>("window_show_settings"),
   windowControl: (
     target: "main" | "settings",
-    action: "minimize" | "maximize" | "close" | "attach",
+    action: "minimize" | "maximize" | "close" | "attach" | "pin" | "unpin",
   ) => invoke<void>("window_control", { target, action }),
 
   appInfo: () => invoke<AppInfo>("app_info"),

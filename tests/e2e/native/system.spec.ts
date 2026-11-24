@@ -43,7 +43,7 @@ async function open(page: Page, native: NativeSession, permissions: string[], sc
       const system = bridge.invoke({requestId:"system",invocationId,method:"system.run",params:{action:"lock"}});
       bridge.send({type:"complete",invocationId,result:{data:{notification,system}}});
     });
-    bridge.invoke({requestId:"ready",method:"commands.ready",params:{apiVersion:1,handlers:["copyInput"]}});
+    bridge.invoke({requestId:"ready",method:"commands.ready",params:{handlers:["copyInput"]}});
   })();`,
     );
   await writeFile(join(path, "sol.plugin.json"), JSON.stringify(manifest));

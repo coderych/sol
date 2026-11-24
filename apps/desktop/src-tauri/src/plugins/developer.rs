@@ -7,10 +7,6 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter, Manager};
 
-pub const OFFICIAL_ID: &str = "com.sol.developer-tools";
-pub fn is_official_id(id: &str) -> bool {
-    matches!(id, "com.sol.developer-tools" | "com.sol.sdk-demo")
-}
 const TEMPLATES: &str =
     include_str!("../../../../../plugins/developer-tools/templates/projects.json");
 
@@ -118,7 +114,7 @@ async fn read_snapshot(
     root: &Path,
     origin: Option<&str>,
     target: &Path,
-    host_version: &str,
+    _host_version: &str,
 ) -> HostResult<manifest::Package> {
     distribution::copy_build(root, target)?;
     if let Some(origin) = local_origin(origin, cfg!(debug_assertions))? {
@@ -169,7 +165,7 @@ async fn read_snapshot(
             output.sync_all().map_err(io)?;
         }
     }
-    manifest::load(target, host_version)
+    manifest::load(target)
 }
 
 async fn register(
@@ -194,16 +190,21 @@ async fn register(
     let result = async {
         let package = snapshot(root, origin.as_deref(), &target, &app.package_info().version.to_string()).await?;
         super::bridge::ensure_active(app, &session.id, request)?;
-        if is_official_id(&package.manifest.id) || package.manifest.permissions.iter().any(|p| p == "developer:manage") {
-            return Err(HostError::new("PERMISSION_DENIED", "开发注册不能声明官方身份或 developer:manage"));
+        if package.manifest.permissions.iter().any(|p| p == "developer:manage") {
+            return Err(HostError::new("PERMISSION_DENIED", "开发注册不能声明 developer:manage"));
         }
         let configuration = config::prepare(&crate::paths::root(), &package.manifest)?;
         let scopes = super::http::resolve(&package.manifest, &configuration.document.values)?;
         let digest = distribution::tree_digest(&target)?;
         let owner = app.get_window(&session.window).ok_or_else(|| HostError::new("INVALID_CONTEXT", "授权窗口已关闭"))?;
         let _guard = super::bridge::DialogGuard::new(app, &session.window);
+        let name = manifest::localize(
+            &package.manifest.name,
+            &super::active_locale(app),
+            &package.manifest.languages,
+        );
         let message = format!("{} ({})\n版本：{}\n工程：{}\n来源：{}\n\n授予能力：{}\n范围：{}\n\n仅在信任此工程时确认。",
-            package.manifest.name, package.manifest.id, package.manifest.version, root.display(),
+            name, package.manifest.id, package.manifest.version, root.display(),
             origin.as_deref().unwrap_or("本地构建产物"), package.manifest.permissions.join("、"), scopes);
         let (sender, receiver) = tokio::sync::oneshot::channel();
         app.dialog().message(message).title("注册开发插件并授权").parent(&owner)
@@ -218,7 +219,7 @@ async fn register(
         if distribution::tree_digest(&target)? != digest {
             return Err(HostError::new("CONFLICT", "授权中的构建快照已改变，请重新注册"));
         }
-        if super::installed(app, &package.manifest.id).is_ok_and(|plugin| plugin.official || plugin.development.is_none()) {
+        if super::installed(app, &package.manifest.id).is_ok_and(|plugin| plugin.development.is_none()) {
             return Err(HostError::new("CONFLICT", "已有正式安装，请先移除代码再注册开发工程"));
         }
         if config::prepare(&crate::paths::root(), &package.manifest)? != configuration {
@@ -252,7 +253,7 @@ async fn activate(
             "授权期间网络地址已改变，请重新注册",
         ));
     }
-    let commands = super::project(&package, &document.values)?;
+    let commands = super::project(&package, &document.values, &super::active_locale(app))?;
     let permissions = permissions.unwrap_or_else(|| package.manifest.permissions.clone());
     let directory = crate::paths::root()
         .join("plugins")
@@ -297,8 +298,9 @@ async fn activate(
         source: None,
         document,
         commands,
-        official: false,
         development: Some(registration),
+        compatible: true,
+        incompatible: None,
     };
     state
         .plugins
@@ -402,17 +404,40 @@ pub fn project_files(project: &Project) -> HostResult<BTreeMap<String, String>> 
     }
     let mut commands = Vec::new();
     if project.template != "ui" {
-        commands.push(json!({"code":"copy-input","name":"复制输入","type":"script","runtime":"dist/actions.js","handler":"copyInput","matches":[{"type":"text","minLength":1}]}));
+        commands.push(json!({"code":"copy-input","name":"t:command.copyInput","type":"script","runtime":"dist/actions.js","handler":"copyInput","matches":[{"type":"text","minLength":1}]}));
     }
     if project.template != "script" {
-        commands.push(json!({"code":"inspect","name":"查看输入","type":"ui","entry":"dist/index.html","detachable":true,"matches":[{"type":"keyword","value":"inspect","mode":"exact"}]}));
+        commands.push(json!({"code":"inspect","name":"t:command.inspect","type":"ui","entry":"dist/index.html","detachable":true,"matches":[{"type":"keyword","value":"inspect","mode":"exact"}]}));
     }
-    let manifest = json!({"schemaVersion":1,"apiVersion":1,"id":project.id,"name":project.name,"version":"0.1.0","icon":"assets/icon.svg","settingsSchema":{"type":"object","properties":{"prefix":{"type":"string"}},"required":["prefix"],"additionalProperties":false},"settingsVersion":1,"settingsDefaults":{"prefix":""},"commands":commands,"permissions":if project.template == "ui" {vec![]} else {vec!["clipboard:write"]}});
+    let manifest = json!({
+        "id": project.id,
+        "name": "t:name",
+        "version": "0.1.0",
+        "engines": {"sol": "^0.1.0"},
+        "icon": "assets/icon.svg",
+        "languages": {
+            "zh-CN": {
+                "name": project.name,
+                "settings.prefix": "前缀",
+                "command.copyInput": "复制输入",
+                "command.inspect": "查看输入"
+            },
+            "en-US": {
+                "name": project.name,
+                "settings.prefix": "Prefix",
+                "command.copyInput": "Copy input",
+                "command.inspect": "Inspect input"
+            }
+        },
+        "settingsSchema": {"fields": [{"key": "prefix", "type": "input", "label": "t:settings.prefix", "required": true}]},
+        "commands": commands,
+        "permissions": if project.template == "ui" {vec![]} else {vec!["clipboard:write"]}
+    });
     manifest::validate_schema(
         &serde_json::from_str(manifest::SCHEMA).expect("内置清单 schema"),
         &manifest,
     )?;
-    if is_official_id(&project.id) || project.name.trim().is_empty() || project.name.len() > 128 {
+    if project.name.trim().is_empty() || project.name.len() > 128 {
         return Err(HostError::new("INVALID_ARGUMENT", "插件 ID 或名称无效"));
     }
     files.insert(
@@ -524,7 +549,7 @@ fn package(
     std::fs::create_dir_all(&built).map_err(io)?;
     let result = (|| {
         distribution::copy_build(root, &built)?;
-        let manifest = manifest::load(&built, &app.package_info().version.to_string())?.manifest;
+        let manifest = manifest::load(&built)?.manifest;
         let filename = format!("{}-{}.zip", manifest.id, manifest.version);
         let destination = || {
             app.state::<crate::state::AppState>()
@@ -599,20 +624,19 @@ pub async fn execute(
     }
     if let Some(project) = project {
         let mut files = project_files(&project)?;
-        let official = super::installed(app, OFFICIAL_ID)?;
-        let dependencies = manifest::resolve(&official.package.root, "dist/template-deps.json")?;
-        files.extend(
-            serde_json::from_slice::<BTreeMap<String, String>>(
-                &std::fs::read(dependencies).map_err(io)?,
-            )
-            .map_err(io)?,
-        );
+        let dependencies = super::files::checked(
+            &super::market::official_market_dir()?.join("template-deps.json"),
+        )?;
+        let bytes = std::fs::read(dependencies).map_err(io)?;
+        if bytes.len() > 128 * 1024 * 1024 {
+            return Err(HostError::new("QUOTA_EXCEEDED", "模板依赖超过大小上限"));
+        }
+        files.extend(serde_json::from_slice::<BTreeMap<String, String>>(&bytes).map_err(io)?);
         create(&root, &files)?;
         Ok(Value::Null)
     } else {
         // 与安装、加载和打包使用同一校验，开发依赖不参与产物检查。
-        let result = manifest::load(&root, &app.package_info().version.to_string())
-            .and_then(|_| distribution::build_entries(&root));
+        let result = manifest::load(&root).and_then(|_| distribution::build_entries(&root));
         match result {
             Ok(_) => Ok(json!([])),
             Err(error) => {
@@ -624,53 +648,4 @@ pub async fn execute(
             }
         }
     }
-}
-
-pub fn load_official(app: &AppHandle) -> HostResult<()> {
-    load_bundled(app, "developer-tools", OFFICIAL_ID)?;
-    load_bundled(app, "sdk-demo", "com.sol.sdk-demo")
-}
-
-fn load_bundled(app: &AppHandle, directory: &str, id: &str) -> HostResult<()> {
-    let root = app
-        .path()
-        .resource_dir()
-        .map_err(io)?
-        .join("plugins")
-        .join(directory);
-    #[cfg(debug_assertions)]
-    let root = if root.join("sol.plugin.json").is_file() {
-        root
-    } else {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../plugins")
-            .join(directory)
-    };
-    let package = manifest::load(&root, &app.package_info().version.to_string())?;
-    if package.manifest.id != id {
-        return Err(HostError::new(
-            "PERMISSION_DENIED",
-            "随应用分发的官方插件身份不符",
-        ));
-    }
-    let document = super::config::load(&crate::paths::root(), &package.manifest)?;
-    let commands = super::project(&package, &document.values)?;
-    let plugin = super::Installed {
-        permissions: package.manifest.permissions.clone(),
-        scopes: super::http::resolve(&package.manifest, &document.values)?,
-        package,
-        document,
-        commands,
-        enabled: true,
-        source: None,
-        official: true,
-        development: None,
-    };
-    app.state::<crate::state::AppState>()
-        .plugins
-        .installed
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .insert(id.into(), plugin);
-    Ok(())
 }

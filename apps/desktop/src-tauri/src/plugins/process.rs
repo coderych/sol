@@ -103,7 +103,7 @@ mod windows {
         Foundation::*,
         NetworkManagement::IpHelper::*,
         Networking::WinSock::{AF_INET, AF_INET6},
-        System::{Diagnostics::ToolHelp::*, Threading::*},
+        System::{Diagnostics::ToolHelp::*, ProcessStatus::*, Threading::*},
         UI::WindowsAndMessaging::*,
     };
 
@@ -116,16 +116,25 @@ mod windows {
         }
     }
     fn open(pid: u32, force: bool) -> Option<Handle> {
-        let handle = unsafe {
-            OpenProcess(
-                PROCESS_QUERY_LIMITED_INFORMATION
-                    | PROCESS_SYNCHRONIZE
-                    | if force { PROCESS_TERMINATE } else { 0 },
-                0,
-                pid,
-            )
+        let access = PROCESS_QUERY_LIMITED_INFORMATION
+            | PROCESS_SYNCHRONIZE
+            | if force { PROCESS_TERMINATE } else { 0 };
+        // 内存计数需要 VM_READ；权限不足时退回基础权限，至少保留进程名与结束入口。
+        let handle = unsafe { OpenProcess(access | PROCESS_VM_READ, 0, pid) };
+        let handle = if handle.is_null() {
+            unsafe { OpenProcess(access, 0, pid) }
+        } else {
+            handle
         };
         (!handle.is_null()).then_some(Handle(handle))
+    }
+    fn memory(handle: &Handle) -> Option<u64> {
+        let mut counters = PROCESS_MEMORY_COUNTERS {
+            cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+            ..Default::default()
+        };
+        (unsafe { GetProcessMemoryInfo(handle.0, &mut counters, counters.cb) } != 0)
+            .then_some(counters.WorkingSetSize as u64)
     }
     fn birth(handle: &Handle) -> HostResult<u64> {
         let mut created = FILETIME::default();
@@ -342,7 +351,8 @@ mod windows {
                 let handle = open(pid, false)?;
                 let created = birth(&handle).ok()?;
                 let executable = executable(&handle)?;
-                Some((pid, handle, created, executable))
+                let memory = memory(&handle);
+                Some((pid, handle, created, executable, memory))
             })
             .collect();
         let (mut ports, ports_available) = ports();
@@ -351,7 +361,7 @@ mod windows {
         }
         let name = query.name.unwrap_or_default().to_lowercase();
         let mut result = Vec::new();
-        for (pid, handle, created, executable) in inspected {
+        for (pid, handle, created, executable, memory) in inspected {
             if !executable.to_lowercase().contains(&name) {
                 continue;
             }
@@ -369,7 +379,7 @@ mod windows {
             {
                 continue;
             }
-            result.push(json!({"pid":pid,"startedAt":format!("windows-filetime:{created}"),"name":executable.strip_suffix(".exe").unwrap_or(&executable),"executableName":executable,"ports":entries,"portsAvailable":ports_available,"terminationAllowed":!protected.contains(&pid) && open(pid,true).is_some()}));
+            result.push(json!({"pid":pid,"startedAt":format!("windows-filetime:{created}"),"name":executable.strip_suffix(".exe").unwrap_or(&executable),"executableName":executable,"memoryBytes":memory,"ports":entries,"portsAvailable":ports_available,"terminationAllowed":!protected.contains(&pid) && open(pid,true).is_some()}));
         }
         result.sort_by_key(|entry| entry["pid"].as_u64());
         Ok(json!(result))

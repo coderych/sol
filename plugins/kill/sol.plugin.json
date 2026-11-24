@@ -1,0 +1,89 @@
+{
+  "id": "com.sol.kill",
+  "name": "t:name",
+  "version": "0.1.1",
+  "engines": {
+    "sol": "^0.1.0"
+  },
+  "description": "t:description",
+  "changelog": "t:changelog",
+  "icon": "assets/icon.png",
+  "languages": {
+    "zh-CN": {
+      "name": "进程管理",
+      "description": "按名称、PID 或端口筛选进程并结束；无法结束时提供手动命令",
+      "changelog": "- 结束失败提示改为弹窗展示，不再占用进程列表页面空间。\n- 修复表头与表体列宽不一致导致的错位。\n- 进程列表新增内存占用列，支持按内存排序。\n- 名称、PID 与端口均支持子序列模糊匹配；读取失败改用系统通知。\n- 结束/失败提示改用系统通知；名称支持子序列模糊匹配并在客户端过滤。\n- Header 聚焦时方向键仍可切换选中进程与筛选 tab。\n- 表头固定独立，仅表格 body 在 ScrollArea 内滚动。\n- 恢复表头层级并保留滚动条置顶，表体滚动不再覆盖表头。\n- 进程图标改为分批重试，失败回退窗口图标；滚动条层级高于固定表头。\n- 表头固定，进程行显示原生图标；移除左侧强调条，保留主色激活背景。\n- 表头固定，状态与刷新移至页脚；新增全部/可结束/受保护 tab，左右键切换。\n- 图标改用 Iconify Phosphor 素材。\n- 使用 @sol/ui 表格、对话框与按钮重构页面。\n- 进程列表改为可排序表格，点击行二次确认结束。\n- 移除冗余描述、选中栏与底部操作区。\n- 窗口内直接输入筛选，方向键选择进程。\n- 更新插件图标为 PNG 资源。",
+      "command.processes": "进程管理",
+      "settings.autoRefreshSeconds": "自动刷新间隔（秒，0 为关闭）"
+    },
+    "en-US": {
+      "name": "Process Manager",
+      "description": "Filter processes by name, PID, or port and terminate them; offers a manual command when termination fails",
+      "changelog": "- Termination failure details now appear in a dialog instead of taking up space on the process list page.\n- Fixed misalignment caused by mismatched column widths between the header and body.\n- Added a memory usage column with sorting by memory.\n- Name, PID, and port support subsequence fuzzy matching; read failures now use system notifications.\n- Terminate/failure prompts now use system notifications; names support subsequence fuzzy matching and client-side filtering.\n- Arrow keys still switch the selected process and filter tab while the header is focused.\n- The header is fixed and independent; only the table body scrolls inside the ScrollArea.\n- Restored header layering and kept the scrollbar on top so body scrolling no longer covers the header.\n- Process icons now retry in batches and fall back to the window icon; the scrollbar sits above the fixed header.\n- The header is fixed and process rows show native icons; removed the left accent bar while keeping the primary active background.\n- The header is fixed with status and refresh in the footer; added All/Terminable/Protected tabs switched with the left/right arrow keys.\n- Icons now use Iconify Phosphor assets.\n- Rebuilt the page with @sol/ui table, dialog, and button components.\n- Process list is now a sortable table; clicking a row asks for confirmation before terminating.\n- Removed the redundant description, selection bar, and bottom action area.\n- Type to filter directly in the window and use arrow keys to select a process.\n- Plugin icon updated to a PNG asset.",
+      "command.processes": "Process Manager",
+      "settings.autoRefreshSeconds": "Auto-refresh interval (seconds, 0 disables)"
+    }
+  },
+  "settingsSchema": {
+    "fields": [
+      {
+        "key": "autoRefreshSeconds",
+        "type": "integer",
+        "label": "t:settings.autoRefreshSeconds",
+        "min": 0,
+        "max": 30,
+        "value": 5
+      }
+    ]
+  },
+  "commands": [
+    {
+      "code": "processes",
+      "name": "t:command.processes",
+      "type": "ui",
+      "entry": "dist/index.html",
+      "presentation": "embedded",
+      "detachable": true,
+      "instance": "single",
+      "matches": [
+        {
+          "type": "keyword",
+          "value": "进程",
+          "mode": "prefix"
+        },
+        {
+          "type": "keyword",
+          "value": "进程",
+          "mode": "fuzzy"
+        },
+        {
+          "type": "keyword",
+          "value": "进程管理",
+          "mode": "fuzzy"
+        },
+        {
+          "type": "keyword",
+          "value": "process",
+          "mode": "prefix"
+        },
+        {
+          "type": "keyword",
+          "value": "process list",
+          "mode": "fuzzy"
+        },
+        {
+          "type": "keyword",
+          "value": "kill",
+          "mode": "prefix"
+        }
+      ]
+    }
+  ],
+  "permissions": [
+    "process:list",
+    "process:terminate",
+    "clipboard:write",
+    "icons:read",
+    "notifications:show"
+  ]
+}
