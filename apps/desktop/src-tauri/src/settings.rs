@@ -1070,7 +1070,8 @@ fn write_atomic(
 ) -> HostResult<()> {
     let envelope =
         json!({ "schemaVersion": SETTINGS_VERSION, "revision": revision, "values": value });
-    crate::config_write::update_settings(file.parent().unwrap(), |current| {
+    let root = file.parent().unwrap();
+    crate::config_write::update_settings(root, |current| {
         if external.is_some_and(|expected| current.as_ref() != Some(expected))
             || (external.is_none()
                 && current

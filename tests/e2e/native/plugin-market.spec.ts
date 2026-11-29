@@ -22,7 +22,6 @@ const packScript = fileURLToPath(new URL("../../fixtures/market-package.ps1", im
 const pluginId = "com.sol.test-toolbox";
 const OFFICIAL_PLUGIN_IDS = [
   "com.sol.clipboard",
-  "com.sol.developer-tools",
   "com.sol.ip",
   "com.sol.kill",
   "com.sol.sdk-demo",
@@ -330,7 +329,7 @@ test("更新保留旧版本目录，可切换回旧版本", async ({ page, nativ
   ]);
 });
 
-test("官方市场快照包含全部 7 个插件，无 schemaVersion 索引可刷新", async ({ page }) => {
+test("官方市场快照包含全部 6 个插件，无 schemaVersion 索引可刷新", async ({ page }) => {
   const snapshot = await market(page);
   expect(snapshot.plugins.map((plugin) => plugin.id).sort()).toEqual(
     [...OFFICIAL_PLUGIN_IDS].sort(),

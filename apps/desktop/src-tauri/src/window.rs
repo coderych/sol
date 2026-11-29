@@ -2,7 +2,9 @@ use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use tauri::{AppHandle, Emitter, Manager, Monitor, PhysicalPosition, Window, WindowEvent};
+use tauri::{
+    AppHandle, Emitter, Manager, Monitor, PhysicalPosition, PhysicalSize, Window, WindowEvent,
+};
 
 use crate::error::{HostError, HostResult, WINDOW_FAILED};
 use crate::state::AppState;
@@ -150,9 +152,42 @@ fn main_window<R: tauri::Runtime>(app: &AppHandle<R>) -> HostResult<tauri::Windo
         .ok_or_else(|| HostError::new(WINDOW_FAILED, "主窗口不存在"))
 }
 
-fn cursor_monitor<R: tauri::Runtime>(window: &tauri::Window<R>) -> Option<Monitor> {
+#[cfg(target_os = "macos")]
+fn cursor_point<R: tauri::Runtime>(_window: &tauri::Window<R>) -> Option<(f64, f64)> {
+    // tao 的 cursor_position 会把逻辑点按主屏缩放换算，而 monitor_from_point
+    // 按全局逻辑点命中，两者跨屏时不一致；直接读取同一坐标系的 Quartz 光标。
+    let event = objc2_core_graphics::CGEvent::new(None)?;
+    let point = objc2_core_graphics::CGEvent::location(Some(&event));
+    Some((point.x, point.y))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn cursor_point<R: tauri::Runtime>(window: &tauri::Window<R>) -> Option<(f64, f64)> {
     let cursor = window.cursor_position().ok()?;
-    window.monitor_from_point(cursor.x, cursor.y).ok().flatten()
+    Some((cursor.x, cursor.y))
+}
+
+fn cursor_monitor<R: tauri::Runtime>(window: &tauri::Window<R>) -> Option<Monitor> {
+    let (x, y) = cursor_point(window)?;
+    let mut nearest: Option<(f64, Monitor)> = None;
+    for monitor in window.available_monitors().ok()? {
+        let ratio = if cfg!(target_os = "macos") {
+            let scale = monitor.scale_factor();
+            if scale > 0.0 { scale } else { 1.0 }
+        } else {
+            1.0
+        };
+        let area = WorkArea::from_monitor(&monitor);
+        if area.contains_point(x, y, ratio) {
+            return Some(monitor);
+        }
+        // 光标位于菜单栏或任务栏等非工作区时，取中心最近的工作区兜底。
+        let distance = area.center_distance(x, y, ratio);
+        if nearest.as_ref().is_none_or(|(best, _)| distance < *best) {
+            nearest = Some((distance, monitor));
+        }
+    }
+    nearest.map(|(_, monitor)| monitor)
 }
 
 fn last_active_monitor<R: tauri::Runtime>(
@@ -228,8 +263,9 @@ fn apply_size<R: tauri::Runtime>(
     height: f64,
 ) {
     if let Some(monitor) = monitor_for(app, window) {
+        let scale = monitor.scale_factor();
         let size = WorkArea::from_monitor(&monitor).fit_size(width, height);
-        let _ = window.set_size(size);
+        let _ = window.set_size(scaled_size(window, size, scale));
     } else {
         let _ = window.set_size(tauri::LogicalSize::new(width, height));
     }
@@ -257,6 +293,67 @@ fn target_size<R: tauri::Runtime>(
 /// Windows 下透明窗口偶尔会回落到白底，显式把原生背景设为全透明。
 fn ensure_transparent<R: tauri::Runtime>(window: &tauri::Window<R>) {
     let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+}
+
+/// macOS 的 set_position/set_size 会按窗口当前缩放把物理值换回逻辑点。
+/// 跨不同 DPI 的显示器时必须先以目标屏缩放还原为逻辑点再投递，
+/// 否则会按当前屏与目标屏的缩放比偏移，甚至落回原屏幕。
+#[cfg(target_os = "macos")]
+fn scale_ratio<R: tauri::Runtime>(window: &tauri::Window<R>, target_scale: f64) -> f64 {
+    if target_scale <= 0.0 {
+        return 1.0;
+    }
+    window.scale_factor().unwrap_or(target_scale) / target_scale
+}
+
+#[cfg(not(target_os = "macos"))]
+fn scale_ratio<R: tauri::Runtime>(_window: &tauri::Window<R>, _target_scale: f64) -> f64 {
+    1.0
+}
+
+fn scaled_position<R: tauri::Runtime>(
+    window: &tauri::Window<R>,
+    position: PhysicalPosition<i32>,
+    target_scale: f64,
+) -> PhysicalPosition<i32> {
+    let ratio = scale_ratio(window, target_scale);
+    if ratio == 1.0 {
+        return position;
+    }
+    PhysicalPosition::new(
+        (position.x as f64 * ratio).round() as i32,
+        (position.y as f64 * ratio).round() as i32,
+    )
+}
+
+fn scaled_size<R: tauri::Runtime>(
+    window: &tauri::Window<R>,
+    size: PhysicalSize<u32>,
+    target_scale: f64,
+) -> PhysicalSize<u32> {
+    let ratio = scale_ratio(window, target_scale);
+    if ratio == 1.0 {
+        return size;
+    }
+    PhysicalSize::new(
+        (size.width as f64 * ratio).round() as u32,
+        (size.height as f64 * ratio).round() as u32,
+    )
+}
+
+/// 启动器需要出现在所有 Space 并允许覆盖全屏应用，否则在别的 Space 唤起时会切回桌面。
+#[cfg(target_os = "macos")]
+fn join_all_spaces<R: tauri::Runtime>(window: &tauri::Window<R>) {
+    use objc2_app_kit::{NSWindow, NSWindowCollectionBehavior};
+    let Ok(raw) = window.ns_window() else {
+        return;
+    };
+    let ns_window = unsafe { &*raw.cast::<NSWindow>() };
+    ns_window.setCollectionBehavior(
+        ns_window.collectionBehavior()
+            | NSWindowCollectionBehavior::CanJoinAllSpaces
+            | NSWindowCollectionBehavior::FullScreenAuxiliary,
+    );
 }
 
 pub(crate) fn hide_window_now<R: tauri::Runtime>(app: &AppHandle<R>, window: &tauri::Window<R>) {
@@ -318,7 +415,7 @@ fn position_main_with<R: tauri::Runtime>(
         .unwrap_or_else(|error| error.into_inner())
         .clone();
     let position = area.position(size, if remember { saved.as_ref() } else { None }, top);
-    let _ = window.set_position(position);
+    let _ = window.set_position(scaled_position(window, position, area.scale));
 }
 
 pub(crate) fn position_default<R: tauri::Runtime>(
@@ -334,9 +431,12 @@ pub(crate) fn position_default<R: tauri::Runtime>(
         .value
         .window_top;
     let area = WorkArea::from_monitor(monitor);
-    window.set_position(area.position(window.outer_size()?, None, top))?;
+    let scale = monitor.scale_factor();
+    let position = area.position(window.outer_size()?, None, top);
+    window.set_position(scaled_position(window, position, scale))?;
     // Moving across monitors may resize the window for the new DPI.
-    window.set_position(area.position(window.outer_size()?, None, top))
+    let position = area.position(window.outer_size()?, None, top);
+    window.set_position(scaled_position(window, position, scale))
 }
 
 pub(crate) fn refresh_default_positions(app: &AppHandle) {
@@ -784,6 +884,8 @@ fn hide_detached_settings<R: tauri::Runtime>(app: &AppHandle<R>, window: &tauri:
 
 pub fn setup<R: tauri::Runtime>(app: &AppHandle<R>) -> HostResult<()> {
     let window = main_window(app)?;
+    #[cfg(target_os = "macos")]
+    join_all_spaces(&window);
     ensure_transparent(&window);
     let state = app.state::<AppState>();
     let pinned = state
@@ -841,8 +943,11 @@ pub async fn window_set_size(app: AppHandle, width: f64, height: f64, search: bo
     };
     if !search {
         position_main(&app, &window);
+        let scale = monitor_for(&app, &window)
+            .map(|monitor| monitor.scale_factor())
+            .unwrap_or(1.0);
         let size = target_size(&app, &window, width, height);
-        let _ = window.set_size(size);
+        let _ = window.set_size(scaled_size(&window, size, scale));
         position_main_with(&app, &window, Some(size));
         nudge_composition(window);
         return;

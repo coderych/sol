@@ -14,7 +14,9 @@ pub(crate) use linux::x11;
 #[cfg(target_os = "linux")]
 pub use linux::{application_dirs, clipboard_sequence, scan_apps};
 #[cfg(target_os = "macos")]
-pub use macos::{application_dirs, clipboard_sequence, scan_apps};
+pub use macos::{
+    application_dirs, catch_exception, clipboard_sequence, scan_apps, warn_if_translocated,
+};
 #[cfg(windows)]
 pub use windows::{application_dirs, clipboard_sequence, icon_png, scan_apps};
 

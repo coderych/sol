@@ -103,7 +103,7 @@ pub(super) fn check_exported(connection: &Connection) -> HostResult<()> {
     if versions(connection)? != versions(&expected)? {
         return Err(HostError::new("INVALID_ARGUMENT", "备份数据库迁移版本无效"));
     }
-    let mut private_tables = vec!["plugin_grant", "development_plugin", "config_write_journal"];
+    let mut private_tables = vec!["plugin_grant", "config_write_journal"];
     if version == 11 {
         private_tables.push("workspace_clipboard_removal");
     } else if version >= 9 {
@@ -125,7 +125,7 @@ pub(super) fn check_exported(connection: &Connection) -> HostResult<()> {
         {
             return Err(HostError::new(
                 "INVALID_ARGUMENT",
-                "备份不得包含授权、开发登记或未确认日志",
+                "备份不得包含授权或未确认日志",
             ));
         }
     }
@@ -145,7 +145,7 @@ fn escape_like(value: &str) -> String {
     escaped
 }
 
-// 恢复与快照共用：删除旧插件的安装记录、授权、开发登记、存储、录制与自有资产，
+// 恢复与快照共用：删除旧插件的安装记录、授权、存储、录制与自有资产，
 // 并清理其命令历史与固定记录。仍被剪贴板引用的资产保留，返回可删除文件的资产相对路径。
 pub(super) fn purge(connection: &mut Connection, ids: &[String]) -> HostResult<Vec<String>> {
     if ids
@@ -190,9 +190,6 @@ pub(super) fn purge(connection: &mut Connection, ids: &[String]) -> HostResult<V
             .map_err(io)?;
         transaction
             .execute("DELETE FROM plugin_grant WHERE plugin_id=?1", [id])
-            .map_err(io)?;
-        transaction
-            .execute("DELETE FROM development_plugin WHERE plugin_id=?1", [id])
             .map_err(io)?;
         transaction
             .execute(

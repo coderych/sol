@@ -13,7 +13,6 @@ pub struct InstalledRecord {
     pub source: Option<String>,
     pub permissions: Vec<String>,
     pub scopes: Value,
-    pub development: Option<super::developer::Registration>,
 }
 
 fn io(_: impl std::fmt::Display) -> HostError {
@@ -119,16 +118,6 @@ impl UsageStore {
                 scopes = serde_json::from_str(&scope).map_err(io)?;
             }
             result.push(InstalledRecord {
-                development: connection
-                    .query_row(
-                        "SELECT registration_json FROM development_plugin WHERE plugin_id=?1",
-                        [&id],
-                        |row| row.get::<_, String>(0),
-                    )
-                    .optional()
-                    .map_err(io)?
-                    .map(|raw| serde_json::from_str(&raw).map_err(io))
-                    .transpose()?,
                 id,
                 version,
                 enabled,
@@ -146,7 +135,6 @@ impl UsageStore {
         permissions: &[String],
         scopes: &Value,
         source: Option<&str>,
-        development: Option<&super::developer::Registration>,
         enabled: Option<bool>,
     ) -> HostResult<()> {
         let mut connection = self
@@ -155,23 +143,6 @@ impl UsageStore {
             .unwrap_or_else(|error| error.into_inner());
         let transaction = connection.transaction().map_err(io)?;
         transaction.execute("INSERT INTO installed_plugin(id,version,enabled,installed_at,source_id,manifest_json) VALUES(?1,?2,coalesce(?6,1),?3,?4,?5) ON CONFLICT(id) DO UPDATE SET version=excluded.version,source_id=excluded.source_id,manifest_json=excluded.manifest_json,enabled=coalesce(?6,installed_plugin.enabled)", params![manifest.id, manifest.version, super::now() as i64, source, serde_json::to_string(&manifest.stored()).map_err(io)?, enabled]).map_err(io)?;
-        transaction
-            .execute(
-                "DELETE FROM development_plugin WHERE plugin_id=?1",
-                [&manifest.id],
-            )
-            .map_err(io)?;
-        if let Some(registration) = development {
-            transaction
-                .execute(
-                    "INSERT INTO development_plugin(plugin_id,registration_json) VALUES(?1,?2)",
-                    params![
-                        manifest.id,
-                        serde_json::to_string(registration).map_err(io)?
-                    ],
-                )
-                .map_err(io)?;
-        }
         transaction
             .execute(
                 "DELETE FROM plugin_grant WHERE plugin_id=?1",
@@ -185,9 +156,11 @@ impl UsageStore {
     }
 
     pub fn plugin_enable(&self, id: &str, enabled: bool) -> HostResult<()> {
-        self.connection
+        let connection = self
+            .connection
             .lock()
-            .unwrap_or_else(|error| error.into_inner())
+            .unwrap_or_else(|error| error.into_inner());
+        connection
             .execute(
                 "UPDATE installed_plugin SET enabled=?2 WHERE id=?1",
                 params![id, enabled],

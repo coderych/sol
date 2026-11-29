@@ -79,11 +79,29 @@ pub(super) async fn request(
                 return Err(error);
             }
         }
+        #[cfg(target_os = "macos")]
+        guide(&feature);
         bridge::ensure_active(&app, &session, &request)
     })
     .await
     .map_err(|_| HostError::new("IO_ERROR", "系统权限请求任务异常结束"))??;
     Ok(options.feature)
+}
+#[cfg(target_os = "macos")]
+fn guide(feature: &str) {
+    // TCC 对已拒绝的权限不再弹系统确认，只能把用户带到可勾选的设置页；
+    // 每次显式请求都打开，用户手动点“打开系统设置”时仍能到达。
+    if feature == "clipboard:paste" && crate::clipboard::native::paste_capability().is_err() {
+        open_settings(
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+        );
+    }
+}
+#[cfg(target_os = "macos")]
+fn open_settings(url: &str) {
+    if let Err(error) = std::process::Command::new("open").arg(url).spawn() {
+        log::warn!("打开系统设置失败：{error}");
+    }
 }
 #[cfg(target_os = "macos")]
 fn native(prompt: Prompt) -> HostResult<()> {

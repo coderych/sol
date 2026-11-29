@@ -1025,7 +1025,6 @@ test("独立 demo 包可安装，官方版脚本、资产和密钥入口可运�
   const draft = await invoke<{ token: string; permissions: string[] }>(page, "plugins_prepare", {
     path: archive,
   });
-  expect(draft.permissions).not.toContain("developer:manage");
   await invoke(page, "plugins_install", { token: draft.token, permissions: [] });
   expect(
     (await invoke<PluginSummary[]>(page, "plugins_list")).find(

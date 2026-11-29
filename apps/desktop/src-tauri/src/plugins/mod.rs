@@ -5,7 +5,6 @@ pub mod bridge;
 pub mod command_calls;
 pub mod config;
 pub mod config_watch;
-pub mod developer;
 pub mod distribution;
 pub mod files;
 pub mod http;
@@ -20,7 +19,7 @@ pub mod market;
 mod media_capabilities;
 pub mod menus;
 pub mod network;
-mod notification;
+pub(crate) mod notification;
 pub(crate) mod ocr;
 mod os_permissions;
 pub mod preferences;
@@ -78,7 +77,6 @@ pub struct Installed {
     pub source: Option<String>,
     pub document: config::Document,
     pub commands: Vec<CommandInfo>,
-    pub development: Option<developer::Registration>,
     /// 清单可解析但 `engines.sol` 不匹配时为 false；运行时禁用且不投影指令。
     pub compatible: bool,
     pub incompatible: Option<Incompatible>,
@@ -335,7 +333,6 @@ pub fn incompatible_installed(package: Package, record: store::InstalledRecord) 
         source: record.source,
         document,
         commands: Vec::new(),
-        development: record.development,
         compatible: false,
         incompatible: Some(Incompatible {
             required,
@@ -507,16 +504,9 @@ pub fn load_all(app: &AppHandle) {
     for record in records {
         let id = record.id.clone();
         let version = record.version.clone();
-        let directory = record
-            .development
-            .as_ref()
-            .map_or(version.clone(), |registration| {
-                registration.snapshot.clone()
-            });
+        let directory = version.clone();
         let load = || -> HostResult<Installed> {
-            if manifest::relative_path(&directory)?.components().count() != 1
-                || (record.development.is_some() && !directory.starts_with("dev-"))
-            {
+            if manifest::relative_path(&directory)?.components().count() != 1 {
                 return Err(HostError::new("INVALID_ARGUMENT", "插件安装位置无效"));
             }
             let package = manifest::load(
@@ -542,7 +532,6 @@ pub fn load_all(app: &AppHandle) {
                 scopes: record.scopes,
                 enabled: record.enabled,
                 source: record.source,
-                development: record.development,
                 compatible: true,
                 incompatible: None,
             })

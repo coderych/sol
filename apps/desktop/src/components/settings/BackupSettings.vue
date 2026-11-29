@@ -3,6 +3,7 @@ import { onBeforeUnmount, onMounted, ref } from "vue";
 import type { BackupPreview, BackupStatus } from "@sol/core";
 import { Button } from "@sol/ui";
 import { useI18n } from "@/composables/use-i18n";
+import { showToast } from "@/composables/use-toast";
 import { asHostError, host } from "@/lib/host";
 import SettingsGroup from "./SettingsGroup.vue";
 
@@ -11,7 +12,6 @@ const preview = ref<BackupPreview | null>(null);
 const status = ref<BackupStatus | null>(null);
 const busy = ref(false);
 const error = ref<string | null>(null);
-const notice = ref<string | null>(null);
 let disposed = false;
 
 async function discard(): Promise<void> {
@@ -29,19 +29,21 @@ async function cancelPreview(): Promise<void> {
 async function select(exporting: boolean): Promise<void> {
   busy.value = true;
   error.value = null;
-  notice.value = null;
   try {
     const path = await host.backupsPick(exporting);
     if (!path || disposed) return;
     if (exporting) {
       const result = await host.backupsExport(path);
-      notice.value =
+      showToast(
         result.skippedPlugins.length > 0
           ? t("general.backupSavedSkipped", {
               path: result.path,
               count: result.skippedPlugins.length,
             })
-          : t("general.backupSaved", { path: result.path });
+          : t("general.backupSaved", { path: result.path }),
+        "success",
+        8000,
+      );
     } else {
       await discard();
       const result = await host.backupsPrepare(path);
@@ -169,9 +171,6 @@ onBeforeUnmount(() => {
       <Button v-if="status?.queued" variant="outline" size="sm" :disabled="busy" @click="cancel">{{
         t("general.backupCancel")
       }}</Button>
-      <p v-if="notice" role="status" class="break-all text-xs text-muted-foreground">
-        {{ notice }}
-      </p>
       <p v-if="error" role="alert" class="text-xs text-destructive">{{ error }}</p>
     </div>
   </SettingsGroup>

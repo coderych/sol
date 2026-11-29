@@ -144,6 +144,9 @@ pub fn run() {
             hotkey::setup(&handle);
             quick_actions::setup(&handle);
             tray::setup(&handle)?;
+            #[cfg(target_os = "macos")]
+            crate::platform::warn_if_translocated(&handle);
+            plugins::notification::prepare(&handle);
             apps::start_monitor(&handle);
             files::start_monitor(&handle);
             plugins::config_watch::start(&handle);

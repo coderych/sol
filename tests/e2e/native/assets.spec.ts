@@ -44,12 +44,12 @@ async function binary(
 
 test("真实 UI 资产字节往返、URL 独立回收与跨页面访问隔离", async ({ page, native }) => {
   await invoke(page, "plugins_run", {
-    request: { commandId: "com.sol.developer-tools:develop", query: "developer" },
+    request: { commandId: "com.sol.sdk-demo:demo", query: "sdk" },
   });
   const view = native.browser
     .contexts()[0]!
     .pages()
-    .find((page) => page.url().includes("com.sol.developer-tools/dist/index.html"))!;
+    .find((page) => page.url().includes("com.sol.sdk-demo/dist/index.html"))!;
   const bytes = await readFile(icon);
   const uploaded = await binary(
     view,
@@ -173,12 +173,12 @@ test("真实 UI 资产字节往返、URL 独立回收与跨页面访问隔离", 
 
 test("图像编辑的原生预览、取色与转码导出使用相同像素", async ({ page, native }) => {
   await invoke(page, "plugins_run", {
-    request: { commandId: "com.sol.developer-tools:develop", query: "image" },
+    request: { commandId: "com.sol.sdk-demo:demo", query: "sdk" },
   });
   const view = native.browser
     .contexts()[0]!
     .pages()
-    .find((page) => page.url().includes("com.sol.developer-tools/dist/index.html"))!;
+    .find((page) => page.url().includes("com.sol.sdk-demo/dist/index.html"))!;
   const source = await view.evaluate(async () => {
     const canvas = document.createElement("canvas");
     canvas.width = 80;

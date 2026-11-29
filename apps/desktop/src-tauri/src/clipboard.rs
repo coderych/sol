@@ -123,6 +123,7 @@ fn write_image(
             .is_ok_and(|pixels| save_png(&original, &pixels).is_ok()),
     };
     if !saved {
+        log::warn!("剪贴板图片未能保存：编码或像素格式不受支持");
         return missing;
     }
     let thumb_path = image

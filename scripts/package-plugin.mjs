@@ -2,13 +2,7 @@ import { spawnSync } from "node:child_process";
 import { stat } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  ensureTemplateDeps,
-  officialPlugins,
-  packagePlugin,
-  syncTemplateDeps,
-  writeOfficialIndex,
-} from "./lib/plugin-package.mjs";
+import { officialPlugins, packagePlugin, writeOfficialIndex } from "./lib/plugin-package.mjs";
 
 const workspace = fileURLToPath(new URL("../", import.meta.url));
 const pluginsRoot = join(workspace, "plugins");
@@ -54,8 +48,6 @@ async function main() {
     return;
   }
 
-  if (directories.includes("developer-tools")) await ensureTemplateDeps(pluginsRoot);
-
   for (const directory of directories) {
     const { manifest, file } = await packagePlugin(pluginsRoot, directory);
     console.log(`Packaged ${manifest.id} ${manifest.version} -> ${relative(workspace, file)}`);
@@ -63,7 +55,6 @@ async function main() {
 
   if (directories.some((directory) => officialPlugins.includes(directory))) {
     await writeOfficialIndex(pluginsRoot);
-    if (directories.includes("developer-tools")) await syncTemplateDeps(pluginsRoot);
     console.log("Updated plugins/index.json");
   }
 }

@@ -92,16 +92,10 @@ pub async fn usage_list(app: AppHandle, limit: usize) -> HostResult<Vec<UsageRec
 
 #[tauri::command]
 pub fn notify_error(app: AppHandle, message: String) -> HostResult<()> {
-    use tauri_plugin_notification::NotificationExt;
-    app.notification()
-        .builder()
-        .title("Sol")
-        .body(message)
-        .show()
-        .map_err(|error| {
-            log::warn!("系统通知发送失败：{error}");
-            HostError::with_detail("notification_failed", "无法发送系统通知", error)
-        })
+    crate::plugins::notification::show_system(&app, "Sol", &message).map_err(|error| {
+        log::warn!("系统通知发送失败：{error:?}");
+        HostError::with_detail("notification_failed", "无法发送系统通知", error)
+    })
 }
 
 #[tauri::command]

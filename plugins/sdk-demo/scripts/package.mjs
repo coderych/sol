@@ -18,9 +18,6 @@ await collect(join(root, "dist"), "dist/");
 await collect(join(root, "assets"), "assets/");
 const manifest = JSON.parse(await readFile(join(root, "sol.plugin.json"), "utf8"));
 manifest.id = "com.example.sdk-demo";
-manifest.permissions = manifest.permissions.filter(
-  (permission) => permission !== "developer:manage",
-);
 manifest.scopes.commands = manifest.scopes.commands.map((id) =>
   id.replace("com.sol.sdk-demo:", "com.example.sdk-demo:"),
 );

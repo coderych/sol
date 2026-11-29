@@ -753,7 +753,6 @@ fn uninstall_sentinel_omits_settings_version() {
         source: None,
         commands: vec![],
         document,
-        development: None,
         compatible: true,
         incompatible: None,
     };
@@ -1584,99 +1583,6 @@ fn file_tokens_recheck_junctions_and_reject_root_replacement() {
 }
 
 #[test]
-fn project_creation_rejects_nonempty_roots_invalid_metadata_and_paths() {
-    let fixture = Fixture::new();
-    let project = developer::Project {
-        root_token: "token".into(),
-        template: "mixed".into(),
-        id: "com.example.generated".into(),
-        name: "生成工程".into(),
-    };
-    let files = developer::project_files(&project).unwrap();
-    assert_eq!(
-        developer::create(&fixture.0, &files).unwrap_err().code,
-        "CONFLICT"
-    );
-    let root = fixture.0.join("empty");
-    std::fs::create_dir(&root).unwrap();
-    let bad = std::collections::BTreeMap::from([("../outside.txt".into(), "outside".into())]);
-    assert!(developer::create(&root, &bad).is_err());
-    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
-    developer::create(&root, &files).unwrap();
-    assert!(root.join("src/commands/actions.ts").is_file());
-    assert!(root.join("src/views/App.vue").is_file());
-    assert!(root.join("assets/icon.svg").is_file());
-    let manifest: Value =
-        serde_json::from_slice(&std::fs::read(root.join("sol.plugin.json")).unwrap()).unwrap();
-    assert_eq!(manifest["id"], project.id);
-    assert_eq!(manifest["commands"].as_array().unwrap().len(), 2);
-    let invalid = developer::Project {
-        id: "../../outside".into(),
-        ..project
-    };
-    assert!(developer::project_files(&invalid).is_err());
-}
-
-#[test]
-fn all_templates_declare_their_actual_build_entries() {
-    for template in ["script", "ui", "mixed"] {
-        let project = developer::Project {
-            root_token: "token".into(),
-            template: template.into(),
-            id: "com.example.generated".into(),
-            name: "工程".into(),
-        };
-        let files = developer::project_files(&project).unwrap();
-        assert_eq!(
-            files.contains_key("src/commands/actions.ts"),
-            template != "ui"
-        );
-        assert_eq!(
-            files.contains_key("src/views/App.vue"),
-            template != "script"
-        );
-        let manifest: Value = serde_json::from_str(&files["sol.plugin.json"]).unwrap();
-        manifest::validate_schema(&serde_json::from_str(manifest::SCHEMA).unwrap(), &manifest)
-            .unwrap();
-        assert!(files["vite.config.ts"].contains("defineConfig"));
-    }
-}
-
-#[test]
-fn development_origins_are_explicit_loopback_only_and_never_probed_in_release() {
-    assert!(developer::local_origin(None, false).unwrap().is_none());
-    for origin in [
-        "http://localhost:5173",
-        "http://127.0.0.1:4000",
-        "http://[::1]:8080",
-    ] {
-        assert!(developer::local_origin(Some(origin), true).is_ok());
-        assert_eq!(
-            developer::local_origin(Some(origin), false)
-                .unwrap_err()
-                .code,
-            "INVALID_CONTEXT"
-        );
-    }
-    for origin in [
-        "https://example.com",
-        "http://localhost.example.com",
-        "http://user@localhost:5173",
-        "http://127.0.0.1:5173/src",
-        "http://localhost?url=x",
-        "http://localhost#hash",
-        "file:///tmp/index.html",
-    ] {
-        assert_eq!(
-            developer::local_origin(Some(origin), true)
-                .unwrap_err()
-                .code,
-            "INVALID_ARGUMENT"
-        );
-    }
-}
-
-#[test]
 fn pending_requests_are_session_bound_and_cancellation_is_sticky() {
     let mut calls = bridge::PendingCalls::default();
     calls.begin("one", "id").unwrap();
@@ -1902,89 +1808,6 @@ fn asset_recovery_removes_crash_leftovers_but_keeps_database_references() {
     assert!(unrelated.is_file());
 }
 
-#[test]
-fn development_reload_preserves_entry_identity_and_cannot_expand_grants() {
-    let fixture = Fixture::new();
-    fixture.manifest(&mixed());
-    let package = fixture.load().unwrap();
-    let old = Installed {
-        permissions: package.manifest.permissions.clone(),
-        scopes: package.manifest.scopes.clone(),
-        document: config::Document {
-            plugin_id: package.manifest.id.clone(),
-            revision: 0,
-            values: json!({"prefix":""}),
-            secret_refs: Default::default(),
-        },
-        package,
-        commands: vec![],
-        enabled: true,
-        source: None,
-        development: None,
-        compatible: true,
-        incompatible: None,
-    };
-    let mut new = old.package.manifest.clone();
-    new.name = "重命名".into();
-    new.version = "0.2.0".into();
-    developer::check_reload(&old, &new).unwrap();
-    new.permissions.push("files:write".into());
-    assert_eq!(
-        developer::check_reload(&old, &new).unwrap_err().code,
-        "PERMISSION_DENIED"
-    );
-    new.permissions.pop();
-    new.scopes = json!({"http":[{"origin":"https://example.com"}]});
-    assert_eq!(
-        developer::check_reload(&old, &new).unwrap_err().code,
-        "PERMISSION_DENIED"
-    );
-    new.scopes = old.scopes.clone();
-    new.commands[0].runtime = Some("dist/other.js".into());
-    assert_eq!(
-        developer::check_reload(&old, &new).unwrap_err().code,
-        "CONFLICT"
-    );
-    new.commands = old.package.manifest.commands.clone();
-    new.id = "com.example.other".into();
-    assert_eq!(
-        developer::check_reload(&old, &new).unwrap_err().code,
-        "CONFLICT"
-    );
-}
-
-#[test]
-fn development_registration_persists_atomically_and_is_removed_on_package_install() {
-    let fixture = Fixture::new();
-    fixture.manifest(&mixed());
-    let manifest = fixture.load().unwrap().manifest;
-    let store = crate::usage::test_store(&fixture.0.join("sol.db"));
-    let registration = developer::Registration {
-        root: fixture.0.clone(),
-        origin: None,
-        snapshot: "dev-test".into(),
-    };
-    store
-        .plugin_activate(
-            &manifest,
-            &manifest.permissions,
-            &manifest.scopes,
-            None,
-            Some(&registration),
-            None,
-        )
-        .unwrap();
-    let records = store.plugin_records().unwrap();
-    assert_eq!(records[0].development.as_ref().unwrap().root, fixture.0);
-    assert_eq!(records[0].permissions, manifest.permissions);
-    store
-        .plugin_activate(&manifest, &[], &manifest.scopes, None, None, None)
-        .unwrap();
-    let records = store.plugin_records().unwrap();
-    assert!(records[0].development.is_none());
-    assert!(records[0].permissions.is_empty());
-}
-
 fn lists() -> Value {
     json!({
         "engines":{"sol":"^0.1.0"},"id":"com.example.providers","name":"列表测试","version":"0.1.0","icon":"assets/icon.png",
@@ -2156,7 +1979,6 @@ fn installed_record(manifest: &manifest::Manifest) -> store::InstalledRecord {
         source: Some("test".into()),
         permissions: manifest.permissions.clone(),
         scopes: manifest.scopes.clone(),
-        development: None,
     }
 }
 
@@ -2209,7 +2031,6 @@ fn ensure_compatible_rejects_incompatible_plugin_and_accepts_loaded_plugin() {
             secret_refs: Default::default(),
         },
         commands: vec![],
-        development: None,
         compatible: true,
         incompatible: None,
     };
@@ -2475,7 +2296,6 @@ fn interrupted_regular_install(
             values: json!({"prefix": ""}),
             secret_refs: Default::default(),
         },
-        development: None,
         compatible: true,
         incompatible: None,
     };

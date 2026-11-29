@@ -69,15 +69,8 @@ impl Target {
     }
 
     pub fn from_record(root: &Path, record: &InstalledRecord) -> HostResult<Self> {
-        let directory = record
-            .development
-            .as_ref()
-            .map_or(record.version.as_str(), |registration| {
-                registration.snapshot.as_str()
-            });
-        if manifest::relative_path(directory)?.components().count() != 1
-            || (record.development.is_some() && !directory.starts_with("dev-"))
-        {
+        let directory = record.version.as_str();
+        if manifest::relative_path(directory)?.components().count() != 1 {
             return Err(HostError::new("INVALID_ARGUMENT", "插件安装位置无效"));
         }
         Ok(Self {
@@ -160,11 +153,6 @@ fn checked(root: &Path, journal: &Journal) -> HostResult<()> {
             .components()
             .count()
             != 1
-        || (journal.directory.starts_with("dev-")
-            && !journal
-                .directory
-                .strip_prefix("dev-")
-                .is_some_and(config::valid_reference))
         || journal.configuration_hash.as_ref().is_some_and(|hash| {
             hash.len() != 64
                 || !hash
@@ -270,13 +258,7 @@ fn rollback(
     record: &InstalledRecord,
     _host_version: &str,
 ) -> HostResult<()> {
-    let active = record
-        .development
-        .as_ref()
-        .map_or(record.version.as_str(), |development| {
-            development.snapshot.as_str()
-        });
-    if record.version != journal.version || active != journal.directory {
+    if record.version != journal.version || record.version != journal.directory {
         return Err(HostError::new("CONFLICT", "安装已改变，保留卸载恢复记录"));
     }
     let source = root.join("plugins").join(&journal.plugin_id);
@@ -530,7 +512,6 @@ mod tests {
             source: None,
             permissions: vec![],
             scopes: json!({}),
-            development: None,
         };
         let plugin = Installed {
             package,
@@ -540,7 +521,6 @@ mod tests {
             source: None,
             commands: vec![],
             document,
-            development: None,
             compatible: true,
             incompatible: None,
         };

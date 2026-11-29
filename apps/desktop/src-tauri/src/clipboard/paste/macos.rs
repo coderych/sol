@@ -197,7 +197,11 @@ pub(super) fn paste(target: Option<Target>) -> HostResult<()> {
     }
     let app = NSRunningApplication::runningApplicationWithProcessIdentifier(target.process)
         .ok_or_else(unavailable)?;
-    if app.isTerminated() || !app.activateWithOptions(NSApplicationActivationOptions::empty()) {
+    // macOS 14 起激活是协作式的；从启动器切回原应用时显式要求忽略其他应用，
+    // 否则目标可能只收到 AXRaise 却始终没有成为前台。
+    #[allow(deprecated)]
+    let options = NSApplicationActivationOptions::ActivateIgnoringOtherApps;
+    if app.isTerminated() || !app.activateWithOptions(options) {
         return Err(unavailable());
     }
     if unsafe { window.0.perform_action(&CFString::from_str("AXRaise")) } != AXError::Success {

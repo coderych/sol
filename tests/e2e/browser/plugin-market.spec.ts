@@ -114,7 +114,7 @@ const market: PluginMarketSnapshot = {
   sources: [{ sourceId: "local", refreshedAt: 1, error: null, incompatible: 0 }],
   plugins: [
     ["com.sol.sdk-demo", "SDK 能力演示", "演示插件的输入、设置与宿主能力。"],
-    ["com.sol.developer-tools", "开发者工具", "创建、检查和调试插件项目。"],
+    ["com.sol.market-two", "市场工具", "另一个可安装插件。"],
   ].map(([id, name, description]) => ({
     id: id!,
     name: name!,
@@ -284,7 +284,7 @@ test("插件侧栏搜索左右间距为 12px", async ({ page }) => {
 test("市场列表常驻，搜索切换详情，安装预览保持选中插件", async ({ page }) => {
   const list = page.getByRole("complementary", { name: "插件列表", exact: true });
   const first = list.getByRole("button", { name: /SDK 能力演示/ });
-  const second = list.getByRole("button", { name: /开发者工具/ });
+  const second = list.getByRole("button", { name: /市场工具/ });
   const title = page.getByRole("heading", { level: 2 });
   await first.click();
   await expect(first).toHaveAttribute("aria-current", "true");
@@ -301,7 +301,7 @@ test("市场列表常驻，搜索切换详情，安装预览保持选中插件",
   await expect(list.getByRole("region", { name: "已安装", exact: true })).toBeVisible();
   await expect(list.getByRole("region", { name: "可安装", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "插件市场", exact: true })).toHaveCount(0);
-  await expect(title).toHaveText("开发者工具");
+  await expect(title).toHaveText("市场工具");
   await expect(page.getByRole("tab", { name: "描述", exact: true })).toHaveAttribute(
     "aria-selected",
     "true",
@@ -395,12 +395,12 @@ test("窄窗口上下排列，键盘选择插件且详情不横向溢出", async
     document.documentElement.style.width = "700px";
   });
   const list = page.getByRole("complementary", { name: "插件列表", exact: true });
-  const second = list.getByRole("button", { name: /开发者工具/ });
+  const second = list.getByRole("button", { name: /市场工具/ });
   await second.focus();
   await page.keyboard.press("Enter");
   await expect(second).toHaveAttribute("aria-current", "true");
   const detail = await page
-    .getByRole("heading", { name: "开发者工具", exact: true, level: 2 })
+    .getByRole("heading", { name: "市场工具", exact: true, level: 2 })
     .boundingBox();
   const bounds = await list.boundingBox();
   expect(detail!.y).toBeGreaterThanOrEqual(bounds!.y + bounds!.height);

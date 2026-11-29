@@ -1215,7 +1215,7 @@ mod tests {
                 .unwrap();
         assert!(index.get("schemaVersion").is_none());
         let directories = index["directories"].as_array().unwrap();
-        assert_eq!(directories.len(), 7);
+        assert_eq!(directories.len(), 6);
         let config: Value =
             serde_json::from_slice(&std::fs::read(manifest_dir.join("tauri.conf.json")).unwrap())
                 .unwrap();

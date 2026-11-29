@@ -8,13 +8,7 @@ const DEFAULT_MAX_TIMEOUT_MS = 120000;
 const STREAM_TIMEOUT_MS = 120000;
 const STREAM_MIN_TIMEOUT_MS = 1000;
 const STREAM_MAX_TIMEOUT_MS = 300000;
-const USER_WAIT_METHODS = [
-  "ui.confirm",
-  "files.select",
-  "developer.register",
-  "assets.export",
-  "http.authorize",
-];
+const USER_WAIT_METHODS = ["ui.confirm", "files.select", "assets.export", "http.authorize"];
 
 export async function call<T>(
   method: string,

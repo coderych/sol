@@ -1,17 +1,8 @@
-import { copyFile, mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
-import { spawnSync } from "node:child_process";
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { zipSync } from "fflate";
 
-export const officialPlugins = [
-  "developer-tools",
-  "sdk-demo",
-  "ip",
-  "clipboard",
-  "search",
-  "kill",
-  "translate",
-];
+export const officialPlugins = ["sdk-demo", "ip", "clipboard", "search", "kill", "translate"];
 
 async function collect(directory, prefix, files) {
   const entries = await readdir(directory, { withFileTypes: true });
@@ -73,27 +64,4 @@ export async function writeOfficialIndex(pluginsRoot) {
     directories.push({ id: manifest.id, path: `${directory}/releases`, publishedAt });
   }
   await writeFile(indexPath, JSON.stringify({ directories }, null, 2) + "\n");
-}
-
-export async function ensureTemplateDeps(pluginsRoot) {
-  const source = join(pluginsRoot, "developer-tools/dist/template-deps.json");
-  try {
-    await stat(source);
-    return source;
-  } catch {
-    // vp build 会清空 dist；子任务缓存回放可能不落盘，缺失时显式重建。
-  }
-  const script = join(pluginsRoot, "developer-tools/scripts/bundle-template-deps.mjs");
-  const result = spawnSync(process.execPath, [script], {
-    cwd: join(pluginsRoot, "developer-tools"),
-    stdio: "inherit",
-  });
-  if (result.error) throw result.error;
-  if (result.status !== 0) throw new Error("生成 template-deps.json 失败");
-  return source;
-}
-
-export async function syncTemplateDeps(pluginsRoot) {
-  const source = await ensureTemplateDeps(pluginsRoot);
-  await copyFile(source, join(pluginsRoot, "template-deps.json"));
 }

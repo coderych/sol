@@ -32,6 +32,24 @@ impl WorkArea {
         }
     }
 
+    /// 光标坐标按 `ratio` 换算到工作区坐标空间后判断命中。
+    /// macOS 光标是全局逻辑点，工作区按所在屏缩放存储，需要传入该屏缩放；
+    /// Windows/Linux 光标与工作区同为物理像素，传入 1。
+    pub fn contains_point(&self, x: f64, y: f64, ratio: f64) -> bool {
+        let left = self.x as f64 / ratio;
+        let top = self.y as f64 / ratio;
+        x >= left
+            && x < left + self.width as f64 / ratio
+            && y >= top
+            && y < top + self.height as f64 / ratio
+    }
+
+    pub fn center_distance(&self, x: f64, y: f64, ratio: f64) -> f64 {
+        let center_x = (self.x as f64 + self.width as f64 / 2.0) / ratio;
+        let center_y = (self.y as f64 + self.height as f64 / 2.0) / ratio;
+        (center_x - x).powi(2) + (center_y - y).powi(2)
+    }
+
     pub fn fit_size(&self, width: f64, height: f64) -> PhysicalSize<u32> {
         let max_width = (self.width as f64 / self.scale - 24.0).max(1.0);
         let max_height = (self.height as f64 / self.scale - 24.0).max(1.0);
@@ -231,6 +249,26 @@ mod tests {
             area.position(PhysicalSize::new(1440, 600), Some(&saved), 120),
             PhysicalPosition::new(2160, 400)
         );
+    }
+
+    #[test]
+    fn cursor_hit_test_maps_logical_points_per_monitor() {
+        let retina = WorkArea {
+            x: -2560,
+            y: -200,
+            width: 2560,
+            height: 1400,
+            scale: 2.0,
+        };
+        // macOS 光标是全局逻辑点：工作区换算为 (-1280..0, -100..600)。
+        assert!(retina.contains_point(-1000.0, 100.0, 2.0));
+        assert!(!retina.contains_point(-2000.0, 100.0, 2.0));
+        // Windows/Linux 光标与工作区同为物理像素。
+        assert!(retina.contains_point(-2000.0, 100.0, 1.0));
+        assert!(!retina.contains_point(10.0, 100.0, 1.0));
+        // 中心距离与命中使用同一坐标空间，供非工作区的最近屏幕兜底。
+        assert_eq!(retina.center_distance(-640.0, 250.0, 2.0), 0.0);
+        assert_eq!(retina.center_distance(-1280.0, 500.0, 1.0), 0.0);
     }
 
     #[test]

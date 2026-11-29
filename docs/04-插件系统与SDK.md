@@ -210,7 +210,7 @@ query/input 保留完整原文，不裁去触发词、空白或捕获组。规�
 - 配置文档固定 4 个字段：`pluginId`、`revision`、`values`、`secretRefs`；不再有 `settingsVersion`。revision 只在 values 或 secretRefs 变化时递增。
 - 旧形状、缺字段或值不符合当前 schema 的配置在 `config::load`/`config::prepare` 时不迁移，记录 warning 后按默认值重建并立即持久化，同时清理旧凭据引用。严格的 `config::read` 仍用于完整性校验，不充当兼容层。
 - endpoint 不能因编辑配置获得额外网络权；使用由声明 originSetting 指向的配置地址时，新增或更改 origin 需要明确授权。只授权受限路径，每次请求及重定向重新校验。
-- `scopes.http` 每项选择 `origin` 或 `originSetting`，后者指向静态普通字符串字段，或带稳定 ID 的列表字段（`providers[].baseUrl`），可存完整服务 URL；授权保存其实际 scheme/host/port。`paths` 区分大小写，支持精确路径（如 `/v1/query`）或末尾 `/*` 的子路径（如 `/v1/*`）；`/*` 覆盖全部路径。拒绝点路径、编码分隔符及歧义的重复编码，不支持其他通配符。安装预览显示实际地址和路径；配置 origin 变化后从插件管理重新确认，取消或授权期间地址再次变化都保留旧授权，开发重载不扩大范围。
+- `scopes.http` 每项选择 `origin` 或 `originSetting`，后者指向静态普通字符串字段，或带稳定 ID 的列表字段（`providers[].baseUrl`），可存完整服务 URL；授权保存其实际 scheme/host/port。`paths` 区分大小写，支持精确路径（如 `/v1/query`）或末尾 `/*` 的子路径（如 `/v1/*`）；`/*` 覆盖全部路径。拒绝点路径、编码分隔符及歧义的重复编码，不支持其他通配符。安装预览显示实际地址和路径；配置 origin 变化后从插件管理重新确认，取消或授权期间地址再次变化都保留旧授权。
 - 原生操作系统权限与插件授权分开。已授予 screen:record 不等于 macOS 屏幕录制或麦克风权限已满足。
 
 插件桥从实际调用来源确定身份，不信任请求里的 pluginId 或 sessionId。`ui` 从实际 WebView、当前来源和会话映射识别；`script` 从宿主创建的 helper 进程句柄识别，进程创建时绑定插件 ID、session 与 invocation。Tauri Capability 只给予隔离 WebView `plugin_bridge` 入口；script 不加载 WebView、不获得 Tauri IPC，只通过宿主提供的 stdin/stdout 桥通信。细粒度能力由 Rust 桥逐次校验。宿主自定义命令纳入 AppManifest ACL，不能把主窗口的高权限授予其所有子 WebView。技术依据见 [Tauri 参考](./reference/tauri.md)。
@@ -369,13 +369,7 @@ ui 页面的 ready/onEnter 接收成功后记录一次使用；后续复制、�
 
 ## 5. 开发与分发
 
-官方 `plugins/developer-tools` 提供创建、导入、开发注册、校验、打包与调试入口。用户选择目标空目录和 script/ui/混合模板，填写元数据后直接生成工程文件；模板内含清单、图标、配置 schema/defaults、模块化源码、构建配置和一条可运行指令。模板跟随开发工具插件维护，生成前校验目录，发生重名拒绝覆盖，失败仅清理本次创建的文件。
-
-开发工具经宿主目录选择器获得限于目标根的 pathToken；宿主对每个相对路径验证真实路径和符号链接，校验并打包已构建的目录。开发注册、打包、重载属于 `developer:manage` 能力；该权限与其他权限一样由用户在安装时勾选授权，宿主不再按插件 ID 或来源做官方判定。开发注册不经过安装授权预览，因此仍拒绝声明 `developer:manage` 的工程。普通文件能力不能注册开发来源或改变安全策略。
-
-生成模板文件属于开发工具产品能力，可使用插件内模板直接写入；Sol 工作区骨架仍按开发规范由生成器建立。生成后展示终端安装、构建命令，由作者显式执行，不静默安装依赖或运行 shell。`developer.createProject` 写入的模板依赖由宿主从应用资源中的 `official-market/template-deps.json` 读取，不依赖 developer-tools 是否安装，也不信任已安装插件提供的文件内容。官方插件（含开发工具）随应用打包但不预装，经官方市场源安装。
-
-参考 [uTools 创建插件](https://www.u-tools.cn/docs/getting-started/create-plugin.html) 的开发工具入口与工程生成流程；Sol 的权限、运行时和清单以本文为准。
+插件工程包含清单、图标、配置 schema/defaults、模块化源码、构建配置和可运行指令。生成前校验目录，发生重名拒绝覆盖，失败仅清理本次创建的文件。
 
 ```text
 plugins/script-example/
@@ -394,11 +388,9 @@ plugins/ui-example/
 
 script 入口必须自包含：SDK 与业务代码打进同一文件，不能依赖 Node 内置模块、原生模块或运行期网络加载。ui 页面可用 Vite 多入口；overlay 页面与普通页面一样是插件包内 HTML，但只由宿主覆盖层窗口加载。清单入口必须与构建后的实际路径一致。
 
-开发来源必须显式登记插件 ID、入口和本机 origin；script 开发同样只加载已登记 bundle，生产只加载已安装包，不探测开发服务器。ui 的 CSP、桥身份与能力校验在开发环境同样有效；script 进程身份、入口路径和桥能力在开发环境同样校验，热更新不能跳过授权。
-
 市场索引提供插件 ID、版本、包地址与摘要，包放 releases/<id>/<version>.zip。来源可以是索引文件、本地/远程目录（读取目录内 `index.json`）或 Git 仓库（浅克隆到 `~/.sol/cache/git-market` 后读取 `index.json`），一个来源可包含多个插件。Git 来源可配置可选的仓库内相对路径 `path`，索引读取自 `<clone>/<path>/index.json`，包必须位于该子目录内；设置按 `url + reference + path` 组合判重，同一仓库不同子目录或分支可并存。宿主可同时配置多个来源，按插件 ID 聚合最高版本并保留全部提供来源；单个来源失败不影响其他来源。相对包地址按索引所在目录或索引 URL 解析。安装经过暂存、压缩路径/清单/schema/入口/摘要校验、授权、原子激活和注册，并把来源 ID 写入安装记录；已从某一来源安装的插件不从另一来源静默替换。用户配置与数据位于包目录之外。摘要保障内容完整性，不能独立证明发布者身份。
 
-官方插件使用同一市场链路：构建期生成根索引 `plugins/index.json`，每个插件的包放在自身目录的 `releases/<version>.zip`（如 `plugins/developer-tools/releases/0.1.0.zip`），模板依赖放 `plugins/template-deps.json`，打包时映射为应用资源中的 `official-market/`。官方市场打包保留已发布版本，根索引使用目录声明，刷新时自动读取目录内的各版本；同一插件的更新/切换必须来自原来源，版本选择采用顶部命令面板式弹窗（搜索 + 版本列表），标注最新/当前版本，选择当前版本即重新安装。旧版本包目录随安装保留，支持切换回旧版本；插件数据位于包目录之外，切换版本不删除用户数据。首次启动时宿主播种一个普通来源（ID `sol-official-market`，URL `sol://official-market`，运行时解析到应用资源目录）；它可编辑、启停、删除，删除后不会自动复活，重置全部设置后恢复默认来源。官方插件不默认安装，是否安装由用户在市场中决定，安装后与第三方插件一样可更新、卸载。
+官方插件使用同一市场链路：构建期生成根索引 `plugins/index.json`，每个插件的包放在自身目录的 `releases/<version>.zip`（如 `plugins/sdk-demo/releases/0.1.0.zip`），打包时映射为应用资源中的 `official-market/`。官方市场打包保留已发布版本，根索引使用目录声明，刷新时自动读取目录内的各版本；同一插件的更新/切换必须来自原来源，版本选择采用顶部命令面板式弹窗（搜索 + 版本列表），标注最新/当前版本，选择当前版本即重新安装。旧版本包目录随安装保留，支持切换回旧版本；插件数据位于包目录之外，切换版本不删除用户数据。首次启动时宿主播种一个普通来源（ID `sol-official-market`，URL `sol://official-market`，运行时解析到应用资源目录）；它可编辑、启停、删除，删除后不会自动复活，重置全部设置后恢复默认来源。官方插件不默认安装，是否安装由用户在市场中决定，安装后与第三方插件一样可更新、卸载。
 
 根索引只包含 `plugins` 与 `directories`，不再有 `schemaVersion`。显式条目必填 `id`、SemVer `version`、`url`、64 位十六进制 `sha256` 与 `engines`，`name`/`description` 可省略，支持本地化对象（如 `{ "zh-CN": "示例插件" }`）但不支持 `t:`（索引没有语言表，`t:` 只会显示去掉前缀的键名）；只有目录模式（读取 zip 内清单）同时支持本地化对象与 `t:`。显式条目与目录声明可带可选的 `publishedAt`（毫秒，上架/更新时间），宿主投影到市场条目用于“可安装”排序；缺失时保持市场索引顺序。一个索引最多包含 4096 个不同的插件版本；同一 ID/version 不能重复，未知字段或非法条目使该来源整次刷新失败。
 
@@ -426,8 +418,8 @@ script 入口必须自包含：SDK 与业务代码打进同一文件，不能依
 {
   "directories": [
     {
-      "id": "com.sol.developer-tools",
-      "path": "developer-tools/releases",
+      "id": "org.sol.example",
+      "path": "example/releases",
       "publishedAt": 1795348686731
     }
   ]
@@ -475,7 +467,6 @@ packages/sdk/src/
 │  ├─ process.ts              进程与端口
 │  ├─ system.ts               固定系统动作
 │  ├─ ocr.ts                  本地识别
-│  ├─ developer.ts            官方开发工具专用能力
 │  └─ log.ts                  结构化日志
 ├─ core/                      桥、传输、错误与调用封装
 │  ├─ bridge.ts               请求、取消、订阅与 webview/script 传输
@@ -810,7 +801,6 @@ GIF 按帧预编码 LZW 后检查 128 MiB 资产预算，包含本地调色板�
 | 会话自有                                | host 基础查询、commands 注册/ready、toast/confirm、settings 普通值、KV、自有/输入已授予资产；ui 另有生命周期、子输入、窗口与 complete/fail |
 | files:read / write                      | 选择范围内读取/定位与受限写入；选择操作本身不授予全盘权限                                                                                  |
 | notifications:show                      | 系统通知                                                                                                                                   |
-| developer:manage                        | 创建、注册、校验、打包与重载开发工程；普通权限，安装时由用户授权；开发注册仍拒绝声明该权限的工程                                           |
 | secrets:read                            | getSecret；HTTP auth 注入只用自己声明的凭据并要求 http scope                                                                               |
 | icons:read                              | icons.resolve，来源为应用/默认浏览器/系统/获准路径及插件标识；process 来源同时要求 process:list                                            |
 | assets:export                           | assets.export                                                                                                                              |
@@ -833,24 +823,19 @@ log.debug/info/warn/error 接收文本与可选 JsonObject，所有会话可用�
 
 当前宿主日志等级默认为 Info，debug 受同一过滤器控制。每条序列化记录最多 4 KiB；滚动一分钟内每插件最多 60 条，宿主合计最多 300 条，跨页面和调用共享。超限记录丢弃，首次提示并按分钟汇总后续丢弃数量，不影响业务结果。记录使用 JSON 转义换行和控制字符，来源从实际会话取得。宿主递归脱敏凭据、认证头、剪贴板与路径字段及字段名中的路径，正文过滤常见凭据形式、URL、绝对路径和当前调用的输入文本；这些过滤不替代插件不得发送敏感内容的要求。
 
-### 6.13 文件、通知与插件开发
+### 6.13 文件与通知
 
-| API                     | 参数与返回                                      | 权限与约束                                                                               |
-| ----------------------- | ----------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| files.select            | FileSelectOptions → PathItem[]                  | ui 用户操作触发原生选择器，取消返回空数组；仅授予所选项及显式目录范围                    |
-| files.readText          | pathToken、relativePath → string                | files:read；读取获准根下 UTF-8 文本，受大小上限约束                                      |
-| files.writeText         | pathToken、relativePath、text、overwrite → void | files:write；默认拒绝覆盖，原子写入，禁止越界及包外符号链接                              |
-| files.reveal            | pathToken → void                                | files:read；在文件管理器定位获准路径，不执行 shell                                       |
-| notification.show       | title、body → void                              | notifications:show；纯文本、速率限制、系统拒绝明确反馈                                   |
-| developer.createProject | rootToken、template、元数据 → void              | developer:manage；空目录、无覆盖、清理本次残留；模板依赖由宿主资源提供                   |
-| developer.register      | rootToken、可选本机 origin → pluginId           | developer:manage；复用宿主清单校验、授权和来源登记                                       |
-| developer.validate      | rootToken → ManifestDiagnostic[]                | developer:manage；检查清单、schema、入口、路径和打包限制                                 |
-| developer.package       | rootToken、destinationToken → assetId           | developer:manage；只打包已构建资源，排除凭据、依赖缓存与源码临时文件；目标存在即拒绝覆盖 |
-| developer.reload        | pluginId → void                                 | developer:manage；只重载显式注册的开发插件，处理活动调用和任务，不扩大授权               |
+| API               | 参数与返回                                      | 权限与约束                                                            |
+| ----------------- | ----------------------------------------------- | --------------------------------------------------------------------- |
+| files.select      | FileSelectOptions → PathItem[]                  | ui 用户操作触发原生选择器，取消返回空数组；仅授予所选项及显式目录范围 |
+| files.readText    | pathToken、relativePath → string                | files:read；读取获准根下 UTF-8 文本，受大小上限约束                   |
+| files.writeText   | pathToken、relativePath、text、overwrite → void | files:write；默认拒绝覆盖，原子写入，禁止越界及包外符号链接           |
+| files.reveal      | pathToken → void                                | files:read；在文件管理器定位获准路径，不执行 shell                    |
+| notification.show | title、body → void                              | notifications:show；纯文本、速率限制、系统拒绝明确反馈                |
 
-files 的令牌由宿主选择器签发并绑定插件、会话、读写模式及目录边界，不接受 displayPath 冒充授权；相对路径必须在真实根内，文件更换或符号链接变化时重新校验。目录生成不使用任意 shell；二进制内容继续经资产服务导出。createProject 的元数据必须符合清单 schema，模板仅使用开发工具内置资源。files.writeText 的覆盖由调用方显式请求且需令牌允许，开发工程生成始终禁止覆盖。
+files 的令牌由宿主选择器签发并绑定插件、会话、读写模式及目录边界，不接受 displayPath 冒充授权；相对路径必须在真实根内，文件更换或符号链接变化时重新校验。目录写入不使用任意 shell；二进制内容继续经资产服务导出。files.writeText 的覆盖由调用方显式请求且需令牌允许。
 
-文件与开发调用均传捕获的 invocationId，宿主先校验调用有效性；读取失败、权限不足、路径变化或磁盘写入失败返回结构化错误。通知不携带私密配置，正文由插件自行脱敏并由宿主限额处理。
+文件调用传捕获的 invocationId，宿主先校验调用有效性；读取失败、权限不足、路径变化或磁盘写入失败返回结构化错误。通知不携带私密配置，正文由插件自行脱敏并由宿主限额处理。
 
 当前通知标题限制 1–80 字符，正文最多 1024 字符，不接收 NUL 或额外字段。每插件每分钟最多 10 条，宿主合计最多 30 条；限额跨页面和调用共享，失败不输出正文。通知提交走原生通知服务，系统的免打扰或展示策略不由插件控制。Windows 的 `system.run` 直接路由三个固定 Win32 动作；各动作使用独立授权，不执行任意 shell。清空回收站前显示宿主确认框，确认后重新检查会话、调用与授权；取消或调用被替换不执行清空。睡眠仅临时启用当前进程已具备的所需权限，提交后恢复原权限。macOS 已接入固定 osascript 系统动作与 pmset 睡眠，Linux 已接入 login1 会话锁定/睡眠与 GIO 回收站清空；共用宿主确认、授权及调用复核。macOS 的自动化用途在 Info.plist 声明，系统拒绝不会被记为成功；两平台已通过完整应用目标检查与链接，系统动作仍待原生实测。
 
@@ -1283,24 +1268,13 @@ export interface OcrOptions {
 }
 ```
 
-### 文件与开发工具类型
+### 文件类型
 
 ```ts
 export interface FileSelectOptions {
   mode: "file" | "directory";
   multiple?: boolean;
   access: "read" | "read-write";
-}
-export interface PluginProjectOptions {
-  rootToken: string;
-  template: "script" | "ui" | "mixed";
-  id: string;
-  name: string;
-}
-export interface ManifestDiagnostic {
-  path: string;
-  message: string;
-  severity: "error" | "warning";
 }
 ```
 
@@ -1326,18 +1300,6 @@ export interface FilesAPI {
 ```ts
 export interface NotificationAPI {
   show(notification: { title: string; body: string }, options: CallOptions): Promise<void>;
-}
-```
-
-### developer/types.ts
-
-```ts
-export interface DeveloperAPI {
-  createProject(project: PluginProjectOptions, options: CallOptions): Promise<void>;
-  register(rootToken: string, origin: string | null, options: CallOptions): Promise<string>;
-  validate(rootToken: string, options: CallOptions): Promise<ManifestDiagnostic[]>;
-  package(rootToken: string, destinationToken: string, options: CallOptions): Promise<string>;
-  reload(pluginId: string, options: CallOptions): Promise<void>;
 }
 ```
 

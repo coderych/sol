@@ -102,9 +102,55 @@ pub fn launch_command(entry: &AppEntry) -> HostResult<Command> {
 
 #[cfg(target_os = "macos")]
 pub fn clipboard_sequence() -> u64 {
-    objc2::rc::autoreleasepool(|_| {
-        objc2_app_kit::NSPasteboard::generalPasteboard().changeCount() as u64
+    catch_exception("读取剪贴板序号", || {
+        objc2::rc::autoreleasepool(|_| {
+            objc2_app_kit::NSPasteboard::generalPasteboard().changeCount() as u64
+        })
     })
+    .unwrap_or(0)
+}
+
+/// 捕获 Objective-C 异常并记录原因：原生框架抛出的异常默认会终止进程，
+/// 对通知、剪贴板这类可选能力必须降级为可忽略的失败。
+#[cfg(target_os = "macos")]
+pub fn catch_exception<R>(label: &str, action: impl FnOnce() -> R) -> Option<R> {
+    match objc2::exception::catch(std::panic::AssertUnwindSafe(action)) {
+        Ok(value) => Some(value),
+        Err(exception) => {
+            let reason = exception
+                .as_ref()
+                .map(|exception| exception.to_string())
+                .filter(|reason| !reason.is_empty())
+                .unwrap_or_else(|| "未知 Objective-C 异常".into());
+            log::error!("macOS {label}触发 Objective-C 异常：{reason}");
+            None
+        }
+    }
+}
+
+/// 下载后未解除隔离的应用会被 macOS 放到临时路径运行，路径每次都变，
+/// 通知与辅助功能授权因此无法保存；发现时提示用户按正常方式安装。
+#[cfg(target_os = "macos")]
+pub fn warn_if_translocated(app: &tauri::AppHandle) {
+    let Some(path) = std::env::current_exe()
+        .ok()
+        .map(|path| path.to_string_lossy().into_owned())
+        .filter(|path| path.contains("/AppTranslocation/"))
+    else {
+        return;
+    };
+    log::warn!("Sol 正从 macOS 临时隔离副本运行：{path}");
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+    app.dialog()
+        .message(
+            "Sol 目前从 macOS 的临时隔离副本中运行，系统无法保存通知和辅助功能授权。\n\n\
+             请把 Sol.app 移到「应用程序」文件夹，然后在终端执行：\n\
+             xattr -cr /Applications/Sol.app\n\
+             再重新打开 Sol。",
+        )
+        .title("请把 Sol 安装到「应用程序」")
+        .buttons(MessageDialogButtons::Ok)
+        .show(|_| {});
 }
 
 #[cfg(test)]

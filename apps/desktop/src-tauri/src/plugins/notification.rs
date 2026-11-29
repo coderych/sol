@@ -10,7 +10,38 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Manager};
+#[cfg(not(target_os = "macos"))]
 use tauri_plugin_notification::NotificationExt;
+
+#[cfg(target_os = "macos")]
+#[path = "notification/macos.rs"]
+mod macos;
+
+/// 系统通知统一入口：macOS 在主线程调用原生 AppKit 接口，
+/// 其余平台继续使用 tauri-plugin-notification。
+pub(crate) fn show_system(app: &AppHandle, title: &str, body: &str) -> HostResult<()> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::show(app, title.to_owned(), body.to_owned())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        app.notification()
+            .builder()
+            .title(title)
+            .body(body)
+            .show()
+            .map_err(|_| HostError::new("IO_ERROR", "系统通知发送失败"))
+    }
+}
+
+/// 启动后安装原生通知委托；仅 macOS 需要提前设置。
+pub(crate) fn prepare(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    macos::prepare(app);
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+}
 
 #[derive(Default)]
 pub struct Quota {
@@ -86,12 +117,7 @@ pub fn execute(app: &AppHandle, session: &Session, request: &bridge::Request) ->
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .reserve(&session.plugin_id, Instant::now())?;
-    app.notification()
-        .builder()
-        .title(notification.title)
-        .body(notification.body)
-        .show()
-        .map_err(|_| HostError::new("IO_ERROR", "系统通知发送失败"))?;
+    show_system(app, &notification.title, &notification.body)?;
     Ok(Value::Null)
 }
 

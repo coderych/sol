@@ -191,7 +191,7 @@ describe("SDK 桥", () => {
     await expect(pending).rejects.toMatchObject({ code: "CANCELLED" });
     expect(invoke.mock.calls.some(([request]) => request.method === "test")).toBe(false);
   });
-  it.each(["ui.confirm", "files.select", "developer.register", "assets.export", "http.authorize"])(
+  it.each(["ui.confirm", "files.select", "assets.export", "http.authorize"])(
     "%s 等待用户操作，显式超时仍有效",
     async (method) => {
       vi.useFakeTimers();

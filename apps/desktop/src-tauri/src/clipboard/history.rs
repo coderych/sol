@@ -324,15 +324,28 @@ pub fn prune(
     now: u64,
 ) -> HostResult<bool> {
     let transaction = connection.transaction().map_err(io)?;
-    let expired = transaction
-        .execute(
-            "DELETE FROM clipboard_item WHERE pinned=0 AND created_at<?1",
-            [now.saturating_sub(settings.retention_days * 86400000) as i64],
-        )
-        .map_err(io)?;
-    let excess = transaction.execute("DELETE FROM clipboard_item WHERE pinned=0 AND id NOT IN (SELECT id FROM clipboard_item WHERE pinned=0 ORDER BY created_at DESC,id DESC LIMIT ?1)",[settings.max_items as i64]).map_err(io)?;
+    let cutoff = now.saturating_sub(settings.retention_days * 86400000) as i64;
+    let ids: Vec<String> = {
+        let mut statement = transaction
+            .prepare(
+                "SELECT id FROM clipboard_item WHERE pinned=0 AND (created_at<?1 OR id NOT IN (
+                   SELECT id FROM clipboard_item WHERE pinned=0 ORDER BY created_at DESC,id DESC LIMIT ?2
+                 ))",
+            )
+            .map_err(io)?;
+        statement
+            .query_map(params![cutoff, settings.max_items as i64], |row| row.get(0))
+            .map_err(io)?
+            .collect::<Result<_, _>>()
+            .map_err(io)?
+    };
+    for id in &ids {
+        transaction
+            .execute("DELETE FROM clipboard_item WHERE id=?1", [id])
+            .map_err(io)?;
+    }
     transaction.commit().map_err(io)?;
-    Ok(expired + excess > 0)
+    Ok(!ids.is_empty())
 }
 
 /// 旧版本会把回贴租约文件当作新复制内容入库；这些记录只指向宿主生成的文件。

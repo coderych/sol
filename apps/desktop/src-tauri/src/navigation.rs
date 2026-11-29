@@ -368,6 +368,23 @@ pub fn hide_main<R: tauri::Runtime + 'static>(app: &AppHandle<R>, kind: HideKind
     }
 }
 
+/// 回贴流程收起主页后失败：立即恢复同一个插件页，让插件显示失败原因与手动粘贴提示。
+pub fn restore_plugin_after_hide(app: &AppHandle, session_id: &str) {
+    let plugin = Frame::Plugin(session_id.to_owned());
+    {
+        let state = app.state::<AppState>();
+        let mut nav = state.nav.lock().unwrap_or_else(|error| error.into_inner());
+        // hide(Dismissed) 已把视图栈重置为搜索；这里把插件页放回搜索之上。
+        nav.frames = vec![Frame::Search, plugin.clone()];
+        nav.hidden = None;
+        nav.bump();
+    }
+    window::show_main(app);
+    if let Err(error) = render_frame(app, &plugin) {
+        log::warn!("恢复回贴前的插件页失败：{}", error.message);
+    }
+}
+
 /// 主快捷键/托盘唤起：暂存则恢复，丢弃则回到搜索。
 pub fn show_main_from_hotkey(app: &AppHandle) {
     let (hidden, frames) = {

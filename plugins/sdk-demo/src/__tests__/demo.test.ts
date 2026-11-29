@@ -67,7 +67,7 @@ describe("SDK 全能力演示", () => {
       ok: false,
       error: { code: "PERMISSION_DENIED", message: "需要授权" },
     }));
-    await demo.run(demo.actions.find((action) => action.id === "developer.validate")!);
+    await demo.run(demo.actions.find((action) => action.id === "files.readText")!);
     expect(demo.error.value).toContain("INVALID_ARGUMENT");
     await demo.run(demo.actions.find((action) => action.id === "network.interfaces")!);
     expect(demo.error.value).toBe("PERMISSION_DENIED: 需要授权");

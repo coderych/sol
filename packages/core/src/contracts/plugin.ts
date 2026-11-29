@@ -473,14 +473,3 @@ export interface FileSelectOptions {
   multiple?: boolean;
   access: "read" | "read-write";
 }
-export interface PluginProjectOptions {
-  rootToken: string;
-  template: "script" | "ui" | "mixed";
-  id: string;
-  name: string;
-}
-export interface ManifestDiagnostic {
-  path: string;
-  message: string;
-  severity: "error" | "warning";
-}

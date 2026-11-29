@@ -235,7 +235,12 @@ pub async fn plugins_prepare(
     path: String,
 ) -> HostResult<Value> {
     super::host_only(&webview)?;
-    tauri::async_runtime::spawn_blocking(move || prepare(&app, Path::new(&path), None))
+    prepare_local(app, PathBuf::from(path)).await
+}
+
+/// 本机安装与宿主安装共用同一草稿校验、来源检查和配置升级逻辑。
+pub(super) async fn prepare_local(app: AppHandle, path: PathBuf) -> HostResult<Value> {
+    tauri::async_runtime::spawn_blocking(move || prepare(&app, &path, None))
         .await
         .map_err(io)?
 }
@@ -479,7 +484,7 @@ fn ensure_update_source(app: &AppHandle, plugin_id: &str, source: Option<&str>) 
     Ok(())
 }
 
-fn discard(app: &AppHandle, token: &str) {
+pub(super) fn discard(app: &AppHandle, token: &str) {
     let prepared = app
         .state::<AppState>()
         .plugins
@@ -511,8 +516,19 @@ pub async fn plugins_install(
     permissions: Vec<String>,
 ) -> HostResult<()> {
     super::host_only(&webview)?;
+    install_prepared(app, token, permissions, || Ok(())).await
+}
+
+/// 提交安装草稿；bridge 调用可在取得安装互斥锁后再次验证调用身份。
+pub(super) async fn install_prepared(
+    app: AppHandle,
+    token: String,
+    permissions: Vec<String>,
+    validate: impl FnOnce() -> HostResult<()>,
+) -> HostResult<()> {
     let state = app.state::<AppState>();
     let _mutation = state.plugins.mutation.lock().await;
+    validate()?;
     let prepared = state
         .plugins
         .staging
@@ -603,7 +619,6 @@ pub async fn plugins_install(
                         &permissions,
                         &prepared.scopes,
                         source_id,
-                        None,
                         prepared.restored_enabled,
                     )
             },
@@ -630,7 +645,6 @@ pub async fn plugins_install(
             source: source_id.map(str::to_owned),
             document,
             commands,
-            development: None,
             compatible: true,
             incompatible: None,
         };

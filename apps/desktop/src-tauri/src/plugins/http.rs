@@ -1134,7 +1134,6 @@ mod tests {
                 secret_refs: BTreeMap::new(),
             },
             commands: vec![],
-            development: None,
             compatible: true,
             incompatible: None,
         };
@@ -1227,7 +1226,6 @@ mod tests {
                 secret_refs: BTreeMap::new(),
             },
             commands: vec![],
-            development: None,
             compatible: true,
             incompatible: None,
         };
@@ -1256,7 +1254,6 @@ mod tests {
                 secret_refs: BTreeMap::new(),
             },
             commands: vec![],
-            development: None,
             compatible: true,
             incompatible: None,
         };

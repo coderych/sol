@@ -217,9 +217,6 @@ test("真实备份包含 WAL 数据与资产，排除凭据和授权；恢复保
       expect(snapshot.prepare("SELECT count(*) AS count FROM plugin_grant").get()).toEqual({
         count: 0,
       });
-      expect(snapshot.prepare("SELECT count(*) AS count FROM development_plugin").get()).toEqual({
-        count: 0,
-      });
     } finally {
       snapshot.close();
     }

@@ -1571,7 +1571,7 @@ describe("搜索快照与输入", () => {
     expect(firstRow()?.title).toContain("Chrome.exe");
   });
 
-  it("applies showResultPath to aggregate cards and tooltips", async () => {
+  it("keeps aggregate card subtitles out of the card body and only in tooltips", async () => {
     mocks.usageRecords.push({
       key: "app:chrome.exe\u0000",
       kind: "app",
@@ -1591,7 +1591,8 @@ describe("搜索快照与输入", () => {
     app.mount(root);
     await vi.advanceTimersByTimeAsync(0);
     await nextTick();
-    expect(firstRow()?.textContent).toContain("Chrome.exe");
+    // 卡片副标题会压成 0 高却仍占间距，导致同行图标错位；路径只走悬停提示。
+    expect(firstRow()?.textContent).not.toContain("Chrome.exe");
     expect(firstRow()?.title).toContain("Chrome.exe");
 
     mocks.settings.value.value.showResultPath = false;

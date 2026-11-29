@@ -82,21 +82,24 @@ fn prepare(contents: Vec<ClipboardContent>) -> HostResult<Vec<Retained<NSPastebo
 }
 
 pub(super) fn write(contents: Vec<ClipboardContent>) -> HostResult<()> {
-    objc2::rc::autoreleasepool(|_| {
-        // 准备全部表示和文件 URL 后才清空，一次提交所有 item；任何失败都反馈。
-        let objects = NSArray::from_retained_slice(
-            &prepare(contents)?
-                .into_iter()
-                .map(ProtocolObject::from_retained)
-                .collect::<Vec<_>>(),
-        );
-        let pasteboard = NSPasteboard::generalPasteboard();
-        pasteboard.clearContents();
-        if !pasteboard.writeObjects(&objects) {
-            return Err(io());
-        }
-        Ok(())
+    crate::platform::catch_exception("写入剪贴板", || {
+        objc2::rc::autoreleasepool(|_| {
+            // 准备全部表示和文件 URL 后才清空，一次提交所有 item；任何失败都反馈。
+            let objects = NSArray::from_retained_slice(
+                &prepare(contents)?
+                    .into_iter()
+                    .map(ProtocolObject::from_retained)
+                    .collect::<Vec<_>>(),
+            );
+            let pasteboard = NSPasteboard::generalPasteboard();
+            pasteboard.clearContents();
+            if !pasteboard.writeObjects(&objects) {
+                return Err(io());
+            }
+            Ok(())
+        })
     })
+    .unwrap_or_else(|| Err(io()))
 }
 
 #[cfg(test)]

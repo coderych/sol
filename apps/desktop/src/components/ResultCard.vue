@@ -64,12 +64,6 @@ const tooltip = computed(() => {
         >{{ part.text }}</span
       >
     </span>
-    <span
-      v-if="props.showPath && props.result.subtitle"
-      class="line-clamp-1 w-full break-all text-[10px] leading-3 text-muted-foreground"
-    >
-      {{ props.result.subtitle }}
-    </span>
   </button>
 </template>
 

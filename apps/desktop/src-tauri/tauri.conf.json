@@ -6,8 +6,8 @@
   "build": {
     "frontendDist": "../dist",
     "devUrl": "http://127.0.0.1:1420",
-    "beforeDevCommand": "vp -C ../../plugins/developer-tools run build && vp -C ../../plugins/sdk-demo run build && vp -C ../../plugins/ip run build && vp -C ../../plugins/clipboard run build && vp -C ../../plugins/search run build && vp -C ../../plugins/kill run build && vp -C ../../plugins/translate run build && vp -C ../.. run market:package && vp dev",
-    "beforeBuildCommand": "vp -C ../../plugins/developer-tools run build && vp -C ../../plugins/sdk-demo run build && vp -C ../../plugins/ip run build && vp -C ../../plugins/clipboard run build && vp -C ../../plugins/search run build && vp -C ../../plugins/kill run build && vp -C ../../plugins/translate run build && vp -C ../.. run market:package && vp run build-only"
+    "beforeDevCommand": "vp -C ../../plugins/sdk-demo run build && vp -C ../../plugins/ip run build && vp -C ../../plugins/clipboard run build && vp -C ../../plugins/search run build && vp -C ../../plugins/kill run build && vp -C ../../plugins/translate run build && vp -C ../.. run market:package && vp dev",
+    "beforeBuildCommand": "vp -C ../../plugins/sdk-demo run build && vp -C ../../plugins/ip run build && vp -C ../../plugins/clipboard run build && vp -C ../../plugins/search run build && vp -C ../../plugins/kill run build && vp -C ../../plugins/translate run build && vp -C ../.. run market:package && vp run build-only"
   },
   "app": {
     "macOSPrivateApi": true,
@@ -72,8 +72,6 @@
     "targets": "all",
     "resources": {
       "../../../plugins/index.json": "official-market/index.json",
-      "../../../plugins/template-deps.json": "official-market/template-deps.json",
-      "../../../plugins/developer-tools/releases/": "official-market/developer-tools/releases/",
       "../../../plugins/sdk-demo/releases/": "official-market/sdk-demo/releases/",
       "../../../plugins/ip/releases/": "official-market/ip/releases/",
       "../../../plugins/clipboard/releases/": "official-market/clipboard/releases/",

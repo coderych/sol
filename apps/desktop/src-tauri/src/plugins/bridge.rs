@@ -153,7 +153,6 @@ pub fn authorize(session: &Session, permissions: &[String], request: &Request) -
         return Err(HostError::new("INVALID_CONTEXT", "调用已被替换"));
     }
     let business = method.starts_with("files.")
-        || method.starts_with("developer.")
         || matches!(
             method,
             "notification.show"
@@ -416,9 +415,6 @@ fn permission(method: &str) -> Option<&'static str> {
     if method.starts_with("clipboard.write") {
         return Some("clipboard:write");
     }
-    if method.starts_with("developer.") {
-        return Some("developer:manage");
-    }
     if method.starts_with("screen.record.") {
         return Some("screen:record");
     }
@@ -607,11 +603,6 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
                 Ok(json!(super::files::read_text(&path)?))
             }
         }
-        "developer.package"
-        | "developer.createProject"
-        | "developer.validate"
-        | "developer.register"
-        | "developer.reload" => super::developer::execute(app, &session, &request).await,
         "commands.ready" => {
             let ready = {
                 let state = app.state::<AppState>();
@@ -732,7 +723,7 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
             };
             ensure_active(app, session_id, &request)?;
             let statuses = json!(features.iter().filter_map(Value::as_str).map(|feature| {
-                let supported=matches!(feature,"http"|"files:read"|"files:write"|"developer:manage"|"assets:export"|"commands:call"|"notifications:show"|"icons:read"|"system:open-url") || (cfg!(windows) && matches!(feature,"clipboard:paste"|"secrets:read"|"network:interfaces"|"process:list"|"process:terminate"|"system:lock"|"system:sleep"|"system:empty-recycle-bin"));
+                let supported=matches!(feature,"http"|"files:read"|"files:write"|"assets:export"|"commands:call"|"notifications:show"|"icons:read"|"system:open-url") || (cfg!(windows) && matches!(feature,"clipboard:paste"|"secrets:read"|"network:interfaces"|"process:list"|"process:terminate"|"system:lock"|"system:sleep"|"system:empty-recycle-bin"));
                 let supported = supported || (matches!(std::env::consts::OS, "macos" | "linux") && matches!(feature, "network:interfaces" | "secrets:read" | "process:list" | "process:terminate" | "system:lock" | "system:sleep" | "system:empty-recycle-bin" | "system:open-url")) || (feature == "ocr:recognize" && ocr.as_ref().is_some_and(Result::is_ok));
                 let media_result = if feature == "clipboard:paste" { paste.as_ref() } else if matches!(feature, "clipboard:read" | "clipboard:write" | "clipboard:history") { clipboard.as_ref() } else { media.get(feature) };
                 let os_denied = media_result.is_some_and(|result| result.as_ref().is_err_and(|error| error.code == "OS_PERMISSION_DENIED"));

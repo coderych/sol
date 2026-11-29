@@ -381,7 +381,10 @@ pub fn remember_target<R: tauri::Runtime>(app: &AppHandle<R>) {
     {
         let target = match paste::remember() {
             Ok(Some(target)) => Some(target),
+            // 前台仍是 Sol 时保留上一次记录；缺少辅助功能权限时也不清空，
+            // 用户授权后无需重新唤起即可继续回贴。
             Ok(None) => return,
+            Err(error) if error.code == "OS_PERMISSION_DENIED" => return,
             Err(_) => None,
         };
         *app.state::<crate::state::AppState>()

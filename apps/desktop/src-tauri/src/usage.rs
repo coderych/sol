@@ -120,13 +120,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
             position INTEGER NOT NULL
         );",
     ),
-    (
-        4,
-        "CREATE TABLE development_plugin (
-            plugin_id TEXT PRIMARY KEY NOT NULL REFERENCES installed_plugin(id) ON DELETE CASCADE,
-            registration_json TEXT NOT NULL CHECK (json_valid(registration_json))
-        );",
-    ),
+    (4, "SELECT 1;"),
     (
         5,
         "CREATE TABLE asset (

@@ -1,7 +1,10 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { createApp, nextTick, type App } from "vue";
+import { dismissToast, useToasts } from "../../composables/use-toast.js";
 import BackupSettings from "../../components/settings/BackupSettings.vue";
+
+const toasts = useToasts();
 
 const mocks = vi.hoisted(() => ({
   backupsStatus: vi.fn(),
@@ -53,6 +56,9 @@ afterEach(() => {
   app?.unmount();
   app = undefined;
   root.remove();
+  for (const toast of toasts.items.value) {
+    dismissToast(toast.id);
+  }
 });
 describe("备份与恢复界面", () => {
   it("选择文件只预览，用户排队后显示重启提示并能取消任务", async () => {
@@ -144,6 +150,8 @@ describe("备份与恢复界面", () => {
     });
     button("导出备份").click();
     await flush();
-    expect(root.textContent).toContain("已跳过 1 个旧插件配置");
+    expect(
+      toasts.items.value.some((toast) => toast.message.includes("已跳过 1 个旧插件配置")),
+    ).toBe(true);
   });
 });

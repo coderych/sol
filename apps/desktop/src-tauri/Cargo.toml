@@ -136,7 +136,8 @@ tauri-plugin-global-shortcut = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = { version = "3.7.0", default-features = false }
-objc2 = "0.6.3"
+# exception 特性用于把 Objective-C 异常转为可记录的错误，避免原生调用直接终止进程。
+objc2 = { version = "0.6.3", features = ["exception"] }
 block2 = "0.6.2"
 dispatch2 = "0.3.1"
 objc2-av-foundation = { version = "0.3.2", default-features = false, features = [
@@ -244,6 +245,17 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
   "NSImage",
   "NSImageRep",
   "NSBitmapImageRep",
+  "NSResponder",
+  "NSWindow",
+] }
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "UNNotification",
+  "UNNotificationContent",
+  "UNNotificationRequest",
+  "UNNotificationTrigger",
+  "UNUserNotificationCenter",
+  "block2",
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

@@ -1,0 +1,39 @@
+name: macOS package
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: voidzero-dev/setup-vp@v1.21.2
+        with:
+          node-version: "24"
+          run-install: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - run: vp install --frozen-lockfile
+      - run: vp -C packages/core pack
+      - run: vp -C apps/desktop exec tauri build --target aarch64-apple-darwin
+      - name: Ad-hoc sign and package
+        run: |
+          APP=apps/desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Sol.app
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          mkdir -p artifacts
+          ditto -c -k --keepParent "$APP" artifacts/Sol-arm64.app.zip
+          hdiutil create -volname Sol -srcfolder "$APP" -ov -format UDZO artifacts/Sol-arm64.dmg
+          ls -lh artifacts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sol-macos-arm64
+          path: artifacts/*
+          if-no-files-found: error
+          retention-days: 7

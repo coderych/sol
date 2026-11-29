@@ -62,9 +62,6 @@ export function useDemo() {
     relativePath: "sol-sdk-demo.txt",
     historyId: "",
     processIndex: "",
-    projectId: "com.example.sdk-sample",
-    registeredId: "",
-    template: "mixed" as "script" | "ui" | "mixed",
   });
   let currentUrl: AssetUrl | null = null;
   const retained = new Set<string>();
@@ -167,7 +164,6 @@ export function useDemo() {
           "files:read",
           "files:write",
           "notifications:show",
-          "developer:manage",
           "secrets:read",
           "icons:read",
           "assets:export",
@@ -408,47 +404,6 @@ export function useDemo() {
       id: "files.reveal",
       label: "在文件管理器显示",
       execute: () => sol.files.reveal(root(), options()),
-    },
-    {
-      id: "developer.createProject",
-      label: "创建插件工程",
-      confirm: "在所选空目录创建示例插件工程。",
-      execute: () =>
-        sol.developer.createProject(
-          { rootToken: root(), id: form.projectId, name: "SDK 示例工程", template: form.template },
-          options(),
-        ),
-    },
-    {
-      id: "developer.validate",
-      label: "校验构建目录",
-      execute: () => sol.developer.validate(root(), options()),
-    },
-    {
-      id: "developer.register",
-      label: "导入构建目录",
-      confirm: "把所选构建注册到本机 Sol。",
-      execute: async () =>
-        (form.registeredId = await sol.developer.register(root(), null, options())),
-    },
-    {
-      id: "developer.reload",
-      label: "重载已注册插件",
-      execute: () =>
-        sol.developer.reload(required(form.registeredId, "先导入构建目录。"), options()),
-    },
-    {
-      id: "developer.package",
-      label: "打包到输出目录",
-      execute: async () => {
-        const id = await sol.developer.package(
-          root(),
-          required(destination.value, "先选择打包输出目录。").pathToken,
-          options(),
-        );
-        imageId.value = id;
-        return { assetId: id };
-      },
     },
     {
       id: "notification.show",

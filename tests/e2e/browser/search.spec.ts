@@ -252,3 +252,61 @@ test("数字、版本和 IP 查询禁用 Alt 数字快选", async ({ page }) => 
     await expect(searchInput(page)).toHaveValue(query);
   }
 });
+
+test("聚合卡片中的应用与命令图标保持同一水平线", async ({ page }) => {
+  await page.addInitScript(() => {
+    const state = window.__SOL_E2E__.state;
+    const now = Date.now();
+    state.usage = [
+      {
+        key: "app:C:\\Sol E2E\\微信.exe\u0000",
+        kind: "app" as const,
+        title: "微信",
+        target: "C:\\Sol E2E\\微信.exe",
+        useCount: 3,
+        lastUsedAt: now,
+      },
+      {
+        key: "command:sol:settings",
+        kind: "command" as const,
+        title: "设置",
+        target: "sol:settings",
+        useCount: 2,
+        lastUsedAt: now - 1000,
+      },
+    ];
+    state.pins = [
+      {
+        key: "app:C:\\Sol E2E\\微信.exe\u0000",
+        kind: "app",
+        title: "微信",
+        target: "C:\\Sol E2E\\微信.exe",
+        args: "",
+      },
+      {
+        key: "command:sol:settings",
+        kind: "command",
+        title: "设置",
+        target: "sol:settings",
+        args: "",
+      },
+    ];
+  });
+  await page.reload();
+  await expect(searchInput(page)).toBeFocused();
+  await expect(searchResults(page).getByRole("option").first()).toBeVisible();
+
+  const iconTops = (group: string) =>
+    page.evaluate((name) => {
+      const section = document.querySelector(`section[aria-label="${name}"]`)!;
+      return Array.from(section.querySelectorAll(".sol-entity-icon")).map(
+        (icon) => icon.getBoundingClientRect().top,
+      );
+    }, group);
+
+  for (const group of ["最近使用", "固定"]) {
+    const tops = await iconTops(group);
+    expect(tops.length).toBeGreaterThan(1);
+    expect(Math.max(...tops) - Math.min(...tops)).toBeLessThanOrEqual(0.5);
+  }
+});

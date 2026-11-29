@@ -12,7 +12,7 @@ Sol 是本地桌面效率启动器，通过全局快捷键唤起，搜索并打�
 - `packages/core`：公共契约、schema 与纯搜索函数。
 - `packages/sdk`：框架无关的插件 SDK，提供生命周期、配置、文件、剪贴板、网络和媒体等能力 API。
 - `packages/ui`：共享基础组件、设计令牌和滚动区域。
-- `plugins`：官方开发工具、SDK 示例，以及本机 IP、剪贴板历史、网页搜索、进程管理与翻译插件。
+- `plugins`：SDK 示例，以及本机 IP、剪贴板历史、网页搜索、进程管理与翻译插件。
 - `tests`：私有测试包 `@sol/tests`，管理端到端测试、宿主 fixtures 和 Playwright 配置。
 - `server`：账号同步的 Supabase 建库 SQL、插件包校验函数及验收脚本，见 [部署与验证](./server/README.md)。
 - `docs`：需求、架构、设计、开发规范与实施记录。

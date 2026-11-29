@@ -713,6 +713,19 @@ fn wait_until_hidden<R: tauri::Runtime>(window: &tauri::Window<R>) {
     }
 }
 
+/// 回贴失败后把被收起的窗口恢复原状：主窗口回到同一插件页，独立窗口重新显示。
+fn restore_after_failed_paste(app: &AppHandle, session: &sessions::Session, is_main: bool) {
+    if is_main {
+        crate::navigation::restore_plugin_after_hide(app, &session.id);
+        return;
+    }
+    if let Ok(current) = sessions::get(app, &session.id)
+        && let Err(error) = sessions::present(app, &current)
+    {
+        log::warn!("剪贴板回贴失败后恢复窗口失败：{error}");
+    }
+}
+
 pub async fn dispatch(
     app: &AppHandle,
     session: &sessions::Session,
@@ -798,18 +811,19 @@ fn call(
                             .execute("DELETE FROM clipboard_item WHERE id=?1", [id])
                             .map_err(history::io)?;
                     }
-                } else if transaction
-                    .execute(
-                        "UPDATE clipboard_item SET pinned=?2 WHERE id=?1",
-                        params![
-                            field(params, "itemId")?,
-                            params["pinned"].as_bool().ok_or_else(invalid)?
-                        ],
-                    )
-                    .map_err(history::io)?
-                    == 0
-                {
-                    return Err(HostError::new("NOT_FOUND", "历史项已删除"));
+                } else {
+                    let item_id = field(params, "itemId")?;
+                    let pinned = params["pinned"].as_bool().ok_or_else(invalid)?;
+                    if transaction
+                        .execute(
+                            "UPDATE clipboard_item SET pinned=?2 WHERE id=?1",
+                            params![item_id, pinned],
+                        )
+                        .map_err(history::io)?
+                        == 0
+                    {
+                        return Err(HostError::new("NOT_FOUND", "历史项已删除"));
+                    }
                 }
                 transaction.commit().map_err(history::io)
             })?;
@@ -853,6 +867,13 @@ fn call(
                 item.id
             );
             drop(grants);
+            // 缺少回贴权限时不要先收起窗口：插件需要留在前台显示授权说明。
+            if let Err(error) = native::paste_capability() {
+                bridge::ensure_active(app, &session.id, request)?;
+                return Ok(
+                    json!({"pasted":false,"clipboardRestored":false,"reason":format!("{}: {}",error.code,error.message)}),
+                );
+            }
             // 点击后立即收起窗口，图片解码/编码与粘贴按键在后台完成，避免看起来卡顿。
             let started = std::time::Instant::now();
             bridge::ensure_active(app, &session.id, request)?;
@@ -914,6 +935,10 @@ fn call(
             match pasted {
                 Ok(()) => json!({"pasted":true,"clipboardRestored":true}),
                 Err(error) => {
+                    // 窗口已为回贴收起：失败时恢复插件页，否则用户看不到原因也无法手动回贴。
+                    if hide {
+                        restore_after_failed_paste(app, session, is_main);
+                    }
                     json!({"pasted":false,"clipboardRestored":true,"reason":format!("{}: {}，请手动粘贴",error.code,error.message)})
                 }
             }

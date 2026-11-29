@@ -101,6 +101,37 @@ test("真实文件打开执行测试程序并记录文件使用历史", async ({
     .toBe(true);
 });
 
+test("新安装的桌面端可直接打开账号登录", async ({ page }) => {
+  await openSettings(page);
+  await expect(page.getByLabel("密码", { exact: true })).toHaveCount(0);
+  const originalSection = page
+    .getByRole("navigation")
+    .getByRole("button", { name: "常规", exact: true });
+  await expect(originalSection).toHaveAttribute("aria-current", "page");
+  const entry = page.getByRole("button", { name: "登录", exact: true });
+  await entry.click();
+  const dialog = page.getByRole("dialog", { name: "登录 Sol 账号" });
+  await expect(dialog.getByRole("button", { name: "使用 GitHub 登录" })).toBeFocused();
+  await expect(dialog.getByLabel("邮箱", { exact: true })).toBeVisible();
+  await dialog.screenshot({ path: test.info().outputPath("account-login.png"), scale: "css" });
+  await dialog.getByRole("button", { name: "创建账号" }).click();
+  const signup = page.getByRole("dialog", { name: "创建 Sol 账号" });
+  await expect(signup.getByLabel("密码", { exact: true })).toHaveAttribute(
+    "autocomplete",
+    "new-password",
+  );
+  await expect(signup.getByRole("button", { name: "使用 GitHub 登录" })).toBeVisible();
+  await signup.getByRole("button", { name: "登录", exact: true }).click();
+  await dialog.getByLabel("密码", { exact: true }).fill("not-a-real-password");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByLabel("密码", { exact: true })).toHaveCount(0);
+  await expect(originalSection).toHaveAttribute("aria-current", "page");
+  await expect(entry).toBeFocused();
+  await entry.press("Enter");
+  await expect(dialog.getByLabel("密码", { exact: true })).toHaveValue("");
+});
+
 test("修改主题和提示写入真实配置，重启后保留", async ({ page, native }) => {
   await openSettings(page);
   await selectSetting(page, "主题", "深色");

@@ -56,7 +56,6 @@
           "files:read",
           "files:write",
           "notifications:show",
-          "developer:manage",
           "secrets:read",
           "icons:read",
           "assets:export",

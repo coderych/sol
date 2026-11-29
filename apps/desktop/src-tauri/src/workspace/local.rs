@@ -108,8 +108,8 @@ pub fn read(app: &AppHandle, area: Area) -> HostResult<Snapshot> {
                 for (id, plugin) in &*installed {
                     let key = vec![id.clone()];
                     if area == Area::Installations {
-                        if !is_portable(plugin) {
-                            // Development registrations and incompatible builds are local to this device.
+                        if !plugin.compatible {
+                            // The host disables an incompatible build locally, not on the user's other devices.
                             result.unavailable.insert(key);
                             continue;
                         }
@@ -183,7 +183,7 @@ pub fn read(app: &AppHandle, area: Area) -> HostResult<Snapshot> {
 }
 
 fn is_portable(plugin: &plugins::Installed) -> bool {
-    plugin.compatible && plugin.development.is_none()
+    plugin.compatible
 }
 
 fn changed() -> HostError {

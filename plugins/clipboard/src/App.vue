@@ -62,13 +62,15 @@ const nextCursor = ref<string | undefined>();
 const loading = ref(false);
 const loadingMore = ref(false);
 const pastingId = ref<string | null>(null);
+const pasteNotice = ref<{ text: string; permission: boolean } | null>(null);
 const actionBusy = ref<string | null>(null);
 const selectedId = ref<string | null>(null);
 const imageUrls = ref<Record<string, string>>({});
 const iconUrls = ref<Record<string, string>>({});
 const failedImages = ref<Record<string, string>>({});
 const now = ref(Date.now());
-const beautifyEnabled = ref(true);
+// 文本默认按原文展示；美化只作为手动开关，避免复制代码或配置时被格式化后误判内容。
+const beautifyEnabled = ref(false);
 const listEl = ref<HTMLElement | null>(null);
 const proxy = ref<HTMLInputElement | null>(null);
 const loadMoreSentinel = ref<HTMLElement | null>(null);
@@ -213,6 +215,33 @@ function callOptions(): { invocationId: string; signal: AbortSignal } | null {
   return { invocationId: current.invocationId, signal: current.signal };
 }
 
+let pastePermissionPrompted = false;
+
+/** macOS 自动回贴依赖辅助功能权限；首次失败时发起系统授权请求并给出指引。 */
+async function ensurePastePermission(options: {
+  invocationId: string;
+  signal: AbortSignal;
+}): Promise<boolean> {
+  try {
+    const [status] = await sol.host.getCapabilities(["clipboard:paste"], options);
+    if (!status || status.osPermission !== "denied") return true;
+    if (!pastePermissionPrompted) {
+      pastePermissionPrompted = true;
+      await sol.host.requestOsPermission("clipboard:paste", options).catch(() => {});
+    }
+    return false;
+  } catch {
+    // 能力查询失败时按可尝试处理，真正的错误由粘贴结果返回。
+    return true;
+  }
+}
+
+function requestPastePermission(): void {
+  const options = callOptions();
+  if (!options) return;
+  void sol.host.requestOsPermission("clipboard:paste", options).catch(() => {});
+}
+
 async function loadSettings(): Promise<void> {
   try {
     const snapshot = await sol.settings.get<{ limit: number }>();
@@ -250,13 +279,16 @@ function releaseImage(itemId: string): void {
 
 function reconcileImages(): void {
   if (disposed) return;
-  const wanted = new Map<string, string>();
+  const wanted = new Map<string, { assetId: string; ready: boolean }>();
   for (const item of items.value) {
     const primary = item.content.primary;
-    if (primary.kind === "image") wanted.set(item.id, primary.assetId);
+    if (primary.kind === "image") {
+      // 宿主可能仍在落盘快照；此时资产尚未登记，提前取 URL 只会得到失败。
+      wanted.set(item.id, { assetId: primary.assetId, ready: item.snapshotState !== "saving" });
+    }
   }
   for (const [itemId, lease] of leases) {
-    if (wanted.get(itemId) !== lease.assetId) releaseImage(itemId);
+    if (wanted.get(itemId)?.assetId !== lease.assetId) releaseImage(itemId);
   }
   const urls = { ...imageUrls.value };
   let urlsChanged = false;
@@ -270,14 +302,18 @@ function reconcileImages(): void {
   const failed = { ...failedImages.value };
   let failedChanged = false;
   for (const itemId of Object.keys(failed)) {
-    if (wanted.get(itemId) !== failed[itemId]) {
+    const entry = wanted.get(itemId);
+    // 保存中的失败不算最终结果：快照完成后必须重新尝试，否则会永久显示“预览不可用”。
+    if (!entry || entry.assetId !== failed[itemId] || !entry.ready) {
       delete failed[itemId];
       failedChanged = true;
     }
   }
   if (failedChanged) failedImages.value = failed;
-  for (const [itemId, assetId] of wanted) {
-    if (leases.has(itemId) || pendingImages.has(itemId) || failed[itemId] === assetId) continue;
+  for (const [itemId, entry] of wanted) {
+    if (!entry.ready || leases.has(itemId) || pendingImages.has(itemId)) continue;
+    if (failed[itemId] === entry.assetId) continue;
+    const assetId = entry.assetId;
     pendingImages.add(itemId);
     void sol.assets
       .getUrl(assetId)
@@ -507,12 +543,25 @@ async function pasteItem(item: ClipboardHistoryItem): Promise<void> {
   if (!options) return;
   selectedId.value = item.id;
   pastingId.value = item.id;
+  pasteNotice.value = null;
   try {
+    if (!(await ensurePastePermission(options))) {
+      pasteNotice.value = {
+        text: "自动粘贴需要“辅助功能”权限。请在“系统设置 → 隐私与安全性 → 辅助功能”中勾选 Sol（若列表中没有，请点“+”添加 Sol.app），完成后回到 Sol 重试。若 Sol 仍在下载目录或磁盘映像中运行，请先移到「应用程序」并解除隔离。",
+        permission: true,
+      };
+      return;
+    }
     const result = await sol.clipboard.paste(item.id, options);
     // 自动粘贴失败时保留完整结果并提示手动粘贴，不静默收起固定窗口。
     if (!result.pasted) {
       const reason = result.reason?.trim();
-      notify(`无法粘贴${reason ? `：${reason}` : ""}。`);
+      pasteNotice.value = {
+        text: `无法自动粘贴${reason ? `：${reason}` : ""}。${
+          result.clipboardRestored ? "内容已写入剪贴板，可直接手动粘贴。" : "请完成授权后重试。"
+        }`,
+        permission: /权限|辅助功能|accessibility/i.test(reason ?? ""),
+      };
     }
     try {
       const state = await sol.window.getState(options);
@@ -521,7 +570,7 @@ async function pasteItem(item: ClipboardHistoryItem): Promise<void> {
       // 窗口状态不可用时保留当前页面，避免吞掉粘贴结果。
     }
   } catch (cause) {
-    notify(messageOf(cause));
+    pasteNotice.value = { text: messageOf(cause), permission: false };
   } finally {
     pastingId.value = null;
     void refresh();
@@ -881,6 +930,29 @@ onBeforeUnmount(() => {
         </span>
       </button>
     </header>
+    <div
+      v-if="pasteNotice"
+      role="status"
+      class="flex shrink-0 items-start gap-2 border-b border-border bg-muted/60 px-3 py-2 text-xs leading-5 text-muted-foreground"
+    >
+      <span class="min-w-0 flex-1">{{ pasteNotice.text }}</span>
+      <button
+        v-if="pasteNotice.permission"
+        type="button"
+        class="shrink-0 rounded px-1.5 py-0.5 font-medium text-foreground hover:bg-hover-background"
+        @click="requestPastePermission"
+      >
+        打开系统设置
+      </button>
+      <button
+        type="button"
+        class="shrink-0 rounded px-1.5 py-0.5 hover:bg-hover-background hover:text-foreground"
+        aria-label="关闭提示"
+        @click="pasteNotice = null"
+      >
+        关闭
+      </button>
+    </div>
     <div class="flex min-h-0 flex-1">
       <div
         class="flex min-h-0 min-w-0 flex-1 flex-col @min-[600px]/clipboard:w-[300px] @min-[600px]/clipboard:flex-none"

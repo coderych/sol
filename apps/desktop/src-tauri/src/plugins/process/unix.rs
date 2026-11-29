@@ -68,7 +68,7 @@ fn system() -> System {
         true,
         ProcessRefreshKind::nothing()
             .with_exe(UpdateKind::Always)
-            .with_memory(UpdateKind::Always),
+            .with_memory(),
     );
     system
 }

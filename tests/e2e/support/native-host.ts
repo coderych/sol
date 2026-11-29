@@ -100,7 +100,7 @@ export async function nativeSettings(page: Page): Promise<HostSettingsSnapshot> 
   return invoke(page, "settings_get");
 }
 
-const OFFICIAL_PLUGINS = ["com.sol.developer-tools", "com.sol.sdk-demo"];
+const OFFICIAL_PLUGINS = ["com.sol.sdk-demo"];
 
 async function ensureOfficialPlugins(page: Page): Promise<void> {
   const installed = await invoke<PluginSummary[]>(page, "plugins_list");
