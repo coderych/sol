@@ -199,6 +199,19 @@ mod vault {
     }
 }
 
+/// 账号会话与插件凭据共用系统凭据服务；命名空间由调用方区分。
+pub(crate) fn vault_read(name: &str) -> HostResult<Option<String>> {
+    vault::read(name)
+}
+
+pub(crate) fn vault_write(name: &str, value: &str) -> HostResult<()> {
+    vault::write(name, value)
+}
+
+pub(crate) fn vault_remove(name: &str) -> HostResult<()> {
+    vault::remove(name)
+}
+
 fn declared(manifest: &Manifest, field: &str) -> HostResult<()> {
     config::secret_schema(&manifest.settings_schema, field)
         .map(|_| ())

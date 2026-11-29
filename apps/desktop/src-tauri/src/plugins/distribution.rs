@@ -16,10 +16,13 @@ pub struct Prepared {
     pub scopes: Value,
     pub configuration: config::Upgrade,
     pub offer: Option<super::market::Offer>,
+    restored_enabled: Option<bool>,
 }
 
 const SIZE_LIMIT: u64 = 128 * 1024 * 1024;
 const ENTRY_LIMIT: usize = 5000;
+pub(super) const ARCHIVE_FILE: &str = ".sol-package.zip";
+pub(super) const HASH_FILE: &str = ".sol-package.sha256";
 const DRAFT_TTL: std::time::Duration = std::time::Duration::from_secs(600);
 
 pub(super) fn build_entries(source: &Path) -> HostResult<Vec<(String, PathBuf, u64)>> {
@@ -75,18 +78,29 @@ pub(super) fn build_entries(source: &Path) -> HostResult<Vec<(String, PathBuf, u
 // 把相对路径、长度和内容一起绑定到用户看到的草稿，移动文件或修改清单都会失效。
 pub(super) fn tree_digest(root: &Path) -> HostResult<String> {
     let mut hash = Sha256::new();
+    let mut files = build_entries(root)?;
     for entry in std::fs::read_dir(root).map_err(io)? {
-        if !matches!(
-            entry.map_err(io)?.file_name().to_str(),
-            Some("sol.plugin.json" | "dist" | "assets")
-        ) {
-            return Err(HostError::new(
-                "INVALID_ARGUMENT",
-                "暂存包包含未声明的构建产物",
-            ));
+        let entry = entry.map_err(io)?;
+        match entry.file_name().to_str() {
+            Some("sol.plugin.json" | "dist" | "assets") => (),
+            Some(name @ (ARCHIVE_FILE | HASH_FILE)) if entry.file_type().map_err(io)?.is_file() => {
+                let path = super::files::checked(&entry.path())?;
+                let size = path.metadata().map_err(io)?.len();
+                if size > SIZE_LIMIT || (name == HASH_FILE && size != 64) {
+                    return Err(io("invalid cached archive"));
+                }
+                files.push((name.to_owned(), path, size));
+            }
+            _ => {
+                return Err(HostError::new(
+                    "INVALID_ARGUMENT",
+                    "暂存包包含未声明的构建产物",
+                ));
+            }
         }
     }
-    for (name, file, size) in build_entries(root)? {
+    files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    for (name, file, size) in files {
         hash.update((name.len() as u64).to_le_bytes());
         hash.update(name.as_bytes());
         hash.update(size.to_le_bytes());
@@ -240,7 +254,20 @@ pub(super) fn prepare(
             copy_build(&source, &target)?;
             String::new()
         } else {
-            extract(&source, &target)?
+            // Keep exactly the bytes that were validated, not a later re-compression of the tree.
+            let archive = target.join(ARCHIVE_FILE);
+            let size = source.metadata().map_err(io)?.len();
+            if size > SIZE_LIMIT {
+                return Err(HostError::new("QUOTA_EXCEEDED", "插件压缩包超过 128 MiB"));
+            }
+            copy_file(
+                &source,
+                size,
+                &mut std::fs::File::create_new(&archive).map_err(io)?,
+            )?;
+            let digest = extract(&archive, &target)?;
+            std::fs::write(target.join(HASH_FILE), &digest).map_err(io)?;
+            digest
         };
         let package = manifest::load(&target)?;
         manifest::check_engines(&package.manifest)?;
@@ -274,6 +301,7 @@ pub(super) fn prepare(
             },
             tree_digest,
             created_at: super::now(),
+            restored_enabled: None,
             offer,
         })
     })();
@@ -576,6 +604,7 @@ pub async fn plugins_install(
                         &prepared.scopes,
                         source_id,
                         None,
+                        prepared.restored_enabled,
                     )
             },
         )?;
@@ -584,13 +613,15 @@ pub async fn plugins_install(
             manifest: package.manifest,
         };
         // 不兼容/加载失败记录的运行时 enabled 不是 DB 意图，重装后按安装记录恢复。
-        let enabled = match &previous {
-            Some(plugin) if !plugin.compatible => {
-                stored_enabled(&app, &package.manifest.id).unwrap_or(plugin.enabled)
-            }
-            Some(plugin) => plugin.enabled,
-            None => stored_enabled(&app, &package.manifest.id).unwrap_or(true),
-        };
+        let enabled = prepared
+            .restored_enabled
+            .unwrap_or_else(|| match &previous {
+                Some(plugin) if !plugin.compatible => {
+                    stored_enabled(&app, &package.manifest.id).unwrap_or(plugin.enabled)
+                }
+                Some(plugin) => plugin.enabled,
+                None => stored_enabled(&app, &package.manifest.id).unwrap_or(true),
+            });
         let plugin = Installed {
             scopes: prepared.scopes.clone(),
             package,
@@ -647,14 +678,33 @@ pub async fn plugins_enable(
     enabled: bool,
 ) -> HostResult<()> {
     super::host_only(&webview)?;
+    set_enabled(&app, &plugin_id, enabled, None)
+        .await
+        .map(|_| ())
+}
+
+pub(crate) async fn set_enabled(
+    app: &AppHandle,
+    plugin_id: &str,
+    enabled: bool,
+    expected: Option<(&str, bool, &str)>,
+) -> HostResult<bool> {
     let state = app.state::<AppState>();
     let _mutation = state.plugins.mutation.lock().await;
-    let plugin = super::installed(&app, &plugin_id)?;
+    let plugin = super::installed(app, plugin_id)?;
+    if let Some((version, current, hash)) = expected
+        && (!plugin.compatible
+            || plugin.package.manifest.version != version
+            || plugin.enabled != current
+            || sync_archive(&plugin.package.root)?.1 != hash)
+    {
+        return Ok(false);
+    }
     if enabled {
         super::ensure_compatible(&plugin)?;
     }
     if !enabled {
-        super::sessions::remove_plugin(&app, &plugin_id).await?;
+        super::sessions::remove_plugin(app, plugin_id).await?;
     }
     state
         .usage
@@ -662,19 +712,19 @@ pub async fn plugins_enable(
         .unwrap_or_else(|error| error.into_inner())
         .as_ref()
         .ok_or_else(|| HostError::new("IO_ERROR", "安装数据库不可用"))?
-        .plugin_enable(&plugin_id, enabled)?;
+        .plugin_enable(plugin_id, enabled)?;
     if let Some(plugin) = state
         .plugins
         .installed
         .lock()
         .unwrap_or_else(|error| error.into_inner())
-        .get_mut(&plugin_id)
+        .get_mut(plugin_id)
     {
         plugin.enabled = enabled;
     }
-    crate::quick_actions::refresh_plugins(&app);
+    crate::quick_actions::refresh_plugins(app);
     let _ = app.emit("plugins:changed", ());
-    Ok(())
+    Ok(true)
 }
 
 #[tauri::command]
@@ -881,4 +931,126 @@ pub fn package(root: &Path, destination: &Path, _host_version: &str) -> HostResu
         let _ = std::fs::remove_file(destination);
     }
     result
+}
+
+/// Directory installs sync only their release files, never settings, grants or a source checkout.
+pub(crate) fn sync_archive(root: &Path) -> HostResult<(PathBuf, String)> {
+    let path = root.join(ARCHIVE_FILE);
+    let marker = root.join(HASH_FILE);
+    let original_exists = path.try_exists().map_err(io)?;
+    if !original_exists {
+        let tmp =
+            tempfile::tempdir_in(root.parent().ok_or_else(|| io("package root"))?).map_err(io)?;
+        let new = tmp.path().join("release.zip");
+        package(root, &new, "")?;
+        std::fs::rename(&new, &path).map_err(io)?;
+    }
+    let path = super::files::checked(&path)?;
+    if original_exists && marker.try_exists().map_err(io)? {
+        let marker = super::files::checked(&marker)?;
+        if marker.metadata().map_err(io)?.len() == 64 {
+            let hash = std::fs::read_to_string(marker).map_err(io)?;
+            if crate::workspace::is_digest(&hash) {
+                return Ok((path, hash));
+            }
+        }
+    }
+    let hash = crate::workspace::digest(&archive_bytes(&path)?);
+    let mut file = tempfile::NamedTempFile::new_in(root).map_err(io)?;
+    file.write_all(hash.as_bytes()).map_err(io)?;
+    file.persist(marker).map_err(io)?;
+    Ok((path, hash))
+}
+
+pub(crate) fn archive_bytes(path: &Path) -> HostResult<Vec<u8>> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(super::files::checked(path)?)
+        .map_err(io)?
+        .take(SIZE_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(io)?;
+    if bytes.is_empty() || bytes.len() as u64 > SIZE_LIMIT {
+        return Err(io("invalid archive size"));
+    }
+    Ok(bytes)
+}
+
+pub(crate) fn prepare_synced(
+    app: &AppHandle,
+    bytes: &[u8],
+    id: &str,
+    version: &str,
+    hash: &str,
+    enabled: bool,
+) -> HostResult<Value> {
+    let mut file = tempfile::NamedTempFile::new().map_err(io)?;
+    file.write_all(bytes).map_err(io)?;
+    let draft = prepare(app, file.path(), None)?;
+    let token = draft["token"].as_str().ok_or_else(|| io("install draft"))?;
+    if draft["id"] != id || draft["version"] != version || draft["digest"] != hash {
+        discard(app, token);
+        return Err(HostError::new("CONFLICT", "云端安装包与同步记录不符"));
+    }
+    app.state::<AppState>()
+        .plugins
+        .staging
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_mut(token)
+        .ok_or_else(|| io("expired draft"))?
+        .restored_enabled = Some(enabled);
+    Ok(draft)
+}
+
+#[cfg(test)]
+mod sync_tests {
+    use super::*;
+    use crate::plugins::tests::Fixture;
+
+    #[test]
+    fn retained_zip_round_trips_and_directory_packaging_excludes_private_files() {
+        let release = Fixture::new();
+        release.load_compatible();
+        std::fs::write(release.0.join(".env"), "local only").unwrap();
+        let (first, hash) = sync_archive(&release.0).unwrap();
+        let bytes = archive_bytes(&first).unwrap();
+        assert_eq!(hash, crate::workspace::digest(&bytes));
+        let restored = tempfile::tempdir().unwrap();
+        assert_eq!(extract(&first, restored.path()).unwrap(), hash);
+        assert!(!restored.path().join(".env").exists());
+        assert!(!restored.path().join(".sol-package.zip").exists());
+        std::fs::copy(first, restored.path().join(".sol-package.zip")).unwrap();
+        let (original, original_hash) = sync_archive(restored.path()).unwrap();
+        assert_eq!(archive_bytes(&original).unwrap(), bytes);
+        assert_eq!(original_hash, hash);
+        let preview = tree_digest(restored.path()).unwrap();
+        std::fs::write(&original, b"changed after preview").unwrap();
+        assert_ne!(tree_digest(restored.path()).unwrap(), preview);
+        std::fs::remove_file(original).unwrap();
+        std::fs::write(
+            restored.path().join("dist/actions.js"),
+            "// other build of the same version",
+        )
+        .unwrap();
+        let (rebuilt, new_hash) = sync_archive(restored.path()).unwrap();
+        assert_ne!(new_hash, hash);
+        assert_eq!(
+            new_hash,
+            crate::workspace::digest(&archive_bytes(&rebuilt).unwrap())
+        );
+    }
+
+    #[test]
+    fn archive_cache_does_not_count_against_the_unpacked_quota() {
+        let fixture = Fixture::new();
+        fixture.load_compatible();
+        let path = fixture.0.join(".sol-package.zip");
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(SIZE_LIMIT)
+            .unwrap();
+        assert!(fixture.load().is_ok());
+        std::fs::rename(path, fixture.0.join("dist/oversize.bin")).unwrap();
+        assert!(fixture.load().is_err());
+    }
 }

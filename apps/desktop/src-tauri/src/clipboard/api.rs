@@ -356,7 +356,7 @@ fn create_lease() -> HostResult<PathBuf> {
     std::fs::create_dir(&lease).map_err(history::io)?;
     Ok(lease)
 }
-fn safe_name(name: &str) -> HostResult<()> {
+pub(crate) fn safe_name(name: &str) -> HostResult<()> {
     if name.is_empty()
         || name.len() > 1024
         || name.ends_with(['.', ' '])
@@ -790,6 +790,10 @@ fn call(
                         return Err(invalid());
                     }
                     for id in ids {
+                        transaction.execute(
+                            "INSERT OR IGNORE INTO workspace_clipboard_removal SELECT id FROM clipboard_item WHERE id=?1 AND primary_kind IN ('text','image')",
+                            [&id],
+                        ).map_err(history::io)?;
                         transaction
                             .execute("DELETE FROM clipboard_item WHERE id=?1", [id])
                             .map_err(history::io)?;

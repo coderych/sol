@@ -12,10 +12,11 @@ const mocks = vi.hoisted(() => ({
   save: vi.fn(),
   transferState: null as any,
   snapshot: null as any,
-  listeners: new Map<string, () => void>(),
+  listeners: new Map<string, (payload?: unknown) => void>(),
 }));
 vi.mock("@/lib/host", () => ({
   host: {
+    workspaceStatus: async () => ({ configured: true, account: null }),
     settingsTransfer: async (target: string, view: unknown) => {
       mocks.transferState = structuredClone(view);
       if (target === "settings") await mocks.open();
@@ -85,6 +86,12 @@ vi.mock("@/components/settings/AboutSettings.vue", () => ({ default: { render: (
 vi.mock("@sol/ui", () => ({
   ScrollArea: { template: '<div data-slot="scroll-area-viewport"><slot /></div>' },
   Button: { template: "<button><slot /></button>" },
+  Input: { template: "<input />" },
+  Dialog: { props: ["open"], template: '<div v-if="open"><slot /></div>' },
+  DialogContent: { template: "<div><slot /></div>" },
+  DialogHeader: { template: "<div><slot /></div>" },
+  DialogTitle: { template: "<h2><slot /></h2>" },
+  DialogDescription: { template: "<p><slot /></p>" },
 }));
 
 let app: App;
@@ -134,6 +141,24 @@ function mount(detached = false, active = false): void {
 }
 
 describe("settings window separation", () => {
+  it("keeps the account entry current even outside the sync page", async () => {
+    mount(false, true);
+    await nextTick();
+    const entry = root.querySelector<HTMLButtonElement>("aside > div:last-child button")!;
+    await vi.waitFor(() => expect(entry.textContent).toContain("workspace.signIn"));
+    mocks.listeners.get("workspace:status")!({
+      configured: true,
+      account: { id: "member", email: "member@example.test" },
+      enabled: true,
+      auto: true,
+      scopes: ["preferences"],
+    });
+    await nextTick();
+    expect(entry.textContent).toContain("member@example.test");
+    expect(entry.textContent).toContain("workspace.syncOn");
+    expect(root.querySelector("[data-header-context]")!.textContent).toBe("nav.general");
+  });
+
   it("标题栏返回沿宿主导航退回上一页", async () => {
     mount(false, true);
     await nextTick();

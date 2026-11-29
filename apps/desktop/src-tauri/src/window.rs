@@ -38,7 +38,7 @@ fn transfer_settings<R: tauri::Runtime>(
     if !matches!(target, MAIN_LABEL | SETTINGS_LABEL)
         || !matches!(
             view.section.as_str(),
-            "general" | "shortcuts" | "plugins" | "about"
+            "general" | "shortcuts" | "plugins" | "sync" | "about"
         )
     {
         return Err(HostError::new(WINDOW_FAILED, "设置迁移目标无效"));

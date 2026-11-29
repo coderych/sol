@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-authenticate"
+description = "Enables the workspace_authenticate command without any pre-configured scope."
+commands.allow = ["workspace_authenticate"]
+
+[[permission]]
+identifier = "deny-workspace-authenticate"
+description = "Denies the workspace_authenticate command without any pre-configured scope."
+commands.deny = ["workspace_authenticate"]

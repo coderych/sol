@@ -33,6 +33,13 @@ import type {
   PluginLauncherInput,
   JsonObject,
 } from "@sol/core";
+import type {
+  WorkspaceChange,
+  WorkspaceDecision,
+  WorkspaceLogin,
+  WorkspaceOverview,
+  WorkspaceStatus,
+} from "./workspace";
 
 export { convertFileSrc };
 
@@ -142,7 +149,7 @@ export const host = {
   performanceMetrics: () => invoke<PerformanceMetrics>("performance_metrics"),
 
   settingsSectionGet: () =>
-    invoke<"general" | "shortcuts" | "plugins" | "about" | null>("settings_section_get"),
+    invoke<"general" | "shortcuts" | "plugins" | "sync" | "about" | null>("settings_section_get"),
   settingsGet: () => invoke<HostSettingsSnapshot>("settings_get"),
   settingsTransfer: (target: "main" | "settings", view: SettingsViewState) =>
     invoke<void>("settings_transfer", { target, view }),
@@ -174,6 +181,20 @@ export const host = {
     target: "main" | "settings",
     action: "minimize" | "maximize" | "close" | "attach" | "pin" | "unpin",
   ) => invoke<void>("window_control", { target, action }),
+
+  workspaceStatus: () => invoke<WorkspaceStatus>("workspace_status"),
+  workspaceOverview: <K extends keyof WorkspaceOverview>(accountId: string, section: K) =>
+    invoke<Pick<WorkspaceOverview, K>>("workspace_overview", { accountId, section }),
+  workspacePreparePlugin: (id: string, revision: number) =>
+    invoke<PluginInstallDraft>("workspace_prepare_plugin", { id, revision }),
+  workspaceAuthenticate: (request: WorkspaceLogin) =>
+    invoke<WorkspaceStatus | null>("workspace_authenticate", { request }),
+  workspaceCancelGithub: (attempt: string) => invoke<void>("workspace_cancel_github", { attempt }),
+  workspaceSignOut: () => invoke<void>("workspace_sign_out"),
+  workspaceUpdate: (accountId: string, change: WorkspaceChange) =>
+    invoke<WorkspaceStatus>("workspace_update", { accountId, change }),
+  workspaceRun: (decision?: WorkspaceDecision) =>
+    invoke<WorkspaceStatus>("workspace_run", { decision }),
 
   appInfo: () => invoke<AppInfo>("app_info"),
   appQuit: () => invoke<void>("app_quit"),

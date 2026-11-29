@@ -1,4 +1,6 @@
-use crate::error::{AUTOSTART_FAILED, HOTKEY_CONFLICT, HostError, HostResult, SETTINGS_CONFLICT};
+use crate::error::{
+    AUTOSTART_FAILED, HOTKEY_CONFLICT, HostError, HostResult, SETTINGS_CONFLICT, SETTINGS_INVALID,
+};
 use crate::settings::{self, SettingsSnapshot};
 use crate::state::AppState;
 use crate::{files, hotkey, quick_actions, window};
@@ -94,6 +96,37 @@ pub fn apply(
     recover_pending(app, state)?;
     reload_external_inner(app, state)?;
     apply_inner(app, state, value, expected_revision, Save::Ordinary)
+}
+
+pub(crate) fn apply_workspace_field(
+    app: &AppHandle,
+    state: &AppState,
+    field: &str,
+    expected: &Value,
+    next: &Value,
+) -> HostResult<bool> {
+    let _mutation = state
+        .settings_mutation
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    recover_pending(app, state)?;
+    reload_external_inner(app, state)?;
+    let (mut values, revision) = {
+        let current = state
+            .settings
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        (serde_json::json!(current.value), current.revision)
+    };
+    if values.get(field) != Some(expected) {
+        return Ok(false);
+    }
+    values[field] = next.clone();
+    if serde_json::json!(settings::validated(&values)?)[field] != *next {
+        return Err(HostError::new(SETTINGS_INVALID, "远端设置不适用于本机"));
+    }
+    apply_inner(app, state, values, revision, Save::Ordinary)?;
+    Ok(true)
 }
 
 pub(crate) fn recover_pending(app: &AppHandle, state: &AppState) -> HostResult<()> {

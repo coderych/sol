@@ -48,6 +48,7 @@ pub struct AppState {
     pub usage_diagnostics: Mutex<Vec<String>>,
     pub metrics: Mutex<Metrics>,
     pub quick_bindings: Mutex<HashMap<String, QuickAction>>,
+    pub workspace: crate::workspace::State,
 }
 
 impl AppState {
@@ -95,6 +96,7 @@ impl AppState {
             usage_diagnostics: Mutex::new(Vec::new()),
             metrics: Mutex::new(Metrics::default()),
             quick_bindings: Mutex::new(HashMap::new()),
+            workspace: crate::workspace::State::default(),
         }
     }
 

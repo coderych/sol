@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-run"
+description = "Enables the workspace_run command without any pre-configured scope."
+commands.allow = ["workspace_run"]
+
+[[permission]]
+identifier = "deny-workspace-run"
+description = "Denies the workspace_run command without any pre-configured scope."
+commands.deny = ["workspace_run"]

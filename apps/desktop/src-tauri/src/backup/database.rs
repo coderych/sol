@@ -67,7 +67,15 @@ pub(super) fn check_exported(connection: &Connection) -> HostResult<()> {
     check(connection)?;
     crate::clipboard::history::validate(connection)?;
     crate::plugins::record::validate(connection)?;
-    let expected = crate::usage::try_open(Path::new(":memory:")).map_err(io)?;
+    let version: i64 = connection
+        .query_row("SELECT MAX(version) FROM schema_migrations", [], |row| {
+            row.get(0)
+        })
+        .map_err(io)?;
+    if !(8..=11).contains(&version) {
+        return Err(HostError::new("INVALID_ARGUMENT", "备份数据库迁移版本无效"));
+    }
+    let expected = crate::usage::backup_schema(version).map_err(io)?;
     let schema = |connection: &Connection| -> HostResult<Vec<(String, String, Option<String>)>> {
         let mut query = connection.prepare("SELECT type,name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name").map_err(io)?;
         query
@@ -95,7 +103,20 @@ pub(super) fn check_exported(connection: &Connection) -> HostResult<()> {
     if versions(connection)? != versions(&expected)? {
         return Err(HostError::new("INVALID_ARGUMENT", "备份数据库迁移版本无效"));
     }
-    for table in ["plugin_grant", "development_plugin", "config_write_journal"] {
+    let mut private_tables = vec!["plugin_grant", "development_plugin", "config_write_journal"];
+    if version == 11 {
+        private_tables.push("workspace_clipboard_removal");
+    } else if version >= 9 {
+        private_tables.extend([
+            "sync_state",
+            "sync_baseline",
+            "sync_outbox",
+            "sync_conflict",
+            "sync_asset_upload",
+            "sync_pending",
+        ]);
+    }
+    for table in private_tables {
         if connection
             .prepare(&format!("SELECT 1 FROM {table} LIMIT 1"))
             .map_err(io)?
@@ -364,8 +385,7 @@ mod tests {
             INSERT INTO plugin_storage VALUES('org.sol.test','data','{\"value\":7}');
             INSERT INTO installed_plugin VALUES('org.sol.test','1.0.0',1,1,'market','{}');
             INSERT INTO plugin_grant VALUES('org.sol.test','secrets:read','{\"private\":true}',1);
-            CREATE TABLE sync_state(token TEXT);
-            INSERT INTO sync_state VALUES('must-not-enter-archive');
+            INSERT INTO workspace_clipboard_removal VALUES('must-not-enter-archive');
             CREATE TABLE unknown_private_data(secret TEXT);
             INSERT INTO unknown_private_data VALUES('another-private-value');").unwrap();
         assert!(directory.0.join("live.db-wal").metadata().unwrap().len() > 0);
@@ -411,7 +431,16 @@ mod tests {
                 .unwrap(),
             0
         );
-        assert!(backed_up.prepare("SELECT * FROM sync_state").is_err());
+        assert_eq!(
+            backed_up
+                .query_row(
+                    "SELECT count(*) FROM workspace_clipboard_removal",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
+            0
+        );
         assert!(
             backed_up
                 .prepare("SELECT * FROM unknown_private_data")
@@ -437,7 +466,7 @@ mod tests {
         let connection = source.connection.lock().unwrap();
         connection
             .execute(
-                "INSERT INTO config_write_journal VALUES('settings','{}','null')",
+                "INSERT INTO config_write_journal(item_key,config_json) VALUES('settings','{}')",
                 [],
             )
             .unwrap();
@@ -459,6 +488,21 @@ mod tests {
                 .unwrap(),
             1
         );
+    }
+
+    #[test]
+    fn recognizes_old_archives_without_importing_old_sync_state() {
+        for version in 8..=11 {
+            check_exported(&crate::usage::backup_schema(version).unwrap()).unwrap();
+        }
+        let archived = crate::usage::backup_schema(10).unwrap();
+        archived
+            .execute(
+                "INSERT INTO sync_state VALUES('account','must-not-restore')",
+                [],
+            )
+            .unwrap();
+        assert!(check_exported(&archived).is_err());
     }
 
     fn keys(connection: &Connection, table: &str) -> Vec<String> {

@@ -25,6 +25,7 @@ mod system_settings;
 mod tray;
 mod usage;
 mod window;
+mod workspace;
 
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -152,6 +153,7 @@ pub fn run() {
             clipboard::start_monitor(handle.clone(), sequence);
             settings_service::reconcile_autostart(&handle);
             settings_watch::start(&handle);
+            workspace::start(&handle);
             let cold_start = started.elapsed().as_millis() as u64;
             app.state::<AppState>()
                 .metrics
@@ -249,6 +251,14 @@ pub fn run() {
             commands::notify_error,
             commands::usage_record,
             commands::commands_run,
+            workspace::workspace_status,
+            workspace::workspace_overview,
+            workspace::workspace_authenticate,
+            workspace::workspace_cancel_github,
+            workspace::workspace_sign_out,
+            workspace::workspace_update,
+            workspace::workspace_run,
+            workspace::workspace_prepare_plugin,
         ])
         .build(tauri::generate_context!())
         .expect("无法启动 Sol")

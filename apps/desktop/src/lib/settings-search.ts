@@ -41,13 +41,16 @@ export function matchesGeneralGroup(
 }
 
 export function matchesSettingsSection(
-  section: "general" | "shortcuts" | "plugins" | "about",
+  section: "general" | "shortcuts" | "plugins" | "sync" | "about",
   query: string,
 ): boolean {
   if (section === "general") {
     return [...Object.keys(generalGroups), "reset"].some((group) =>
       matchesGeneralGroup(group as keyof typeof generalGroups | "reset", query),
     );
+  }
+  if (section === "sync") {
+    return matchesTranslations(query, ["nav.sync", "workspace."]);
   }
   return matchesTranslations(query, [`nav.${section}`, `${section}.`]);
 }

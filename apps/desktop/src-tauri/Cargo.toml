@@ -22,17 +22,20 @@ tauri-build = { version = "2.7.4", features = [] }
 tauri = { version = "2.12.5", features = ["test"] }
 
 [dependencies]
+tempfile = "3"
 serde_json = "1.0"
 semver = "1"
 node-semver = "2"
 regex = "1.13.1"
-reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "system-proxy"] }
 url = "2"
 percent-encoding = "2"
 jsonschema = { version = "0.60.2", default-features = false }
 rquickjs = "0.14.0"
 uuid = { version = "1", features = ["v4"] }
-tokio = { version = "1", features = ["sync", "time", "process", "io-util", "macros"] }
+tokio = { version = "1", features = ["sync", "time", "process", "io-util", "macros", "net"] }
+getrandom = "0.4"
+httparse = "1"
 zip = { version = "9.3.0", default-features = false, features = ["deflate"] }
 quick-xml = "0.42"
 serde = { version = "1.0", features = ["derive"] }
@@ -47,6 +50,7 @@ tauri-runtime = "2.12.2"
 tauri-plugin-log = "2"
 sha2 = "0.11.1"
 base64 = "0.23.1"
+jiff = "0.2"
 walkdir = "2.5.0"
 image = { version = "0.25.10", features = ["png", "jpeg", "gif", "webp", "bmp", "tiff", "ico"] }
 gif = "0.14.2"
@@ -241,9 +245,6 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
   "NSImageRep",
   "NSBitmapImageRep",
 ] }
-
-[target.'cfg(target_os = "macos")'.dev-dependencies]
-tempfile = "3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 wayland-client = "0.31.11"

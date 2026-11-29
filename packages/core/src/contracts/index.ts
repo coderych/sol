@@ -208,7 +208,7 @@ export interface SettingsResetRequest {
 export interface SettingsViewState {
   value: SolSettings;
   revision: number;
-  section: "general" | "shortcuts" | "plugins" | "about";
+  section: "general" | "shortcuts" | "plugins" | "sync" | "about";
   search: string;
   scrolls: Record<string, number>;
   navigationScroll: number;

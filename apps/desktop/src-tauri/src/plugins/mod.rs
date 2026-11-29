@@ -685,7 +685,7 @@ pub fn plugins_commands(app: AppHandle, webview: tauri::Webview) -> HostResult<V
 }
 
 // 调用方持有插件 mutation；恢复、投影与发布共同完成后才能开始下一笔修改。
-pub(super) fn recover_settings(app: &AppHandle, plugin_id: &str) -> HostResult<()> {
+pub(crate) fn recover_settings(app: &AppHandle, plugin_id: &str) -> HostResult<()> {
     let root = crate::paths::root();
     let item = crate::config_write::Item::Plugin(plugin_id);
     let Some(pending) = crate::config_write::pending(&root, item)? else {

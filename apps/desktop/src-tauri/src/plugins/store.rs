@@ -20,7 +20,68 @@ fn io(_: impl std::fmt::Display) -> HostError {
     HostError::new("IO_ERROR", "插件数据库操作失败")
 }
 
+fn write_entry(
+    connection: &mut rusqlite::Connection,
+    id: &str,
+    key: &str,
+    value: Option<&Value>,
+) -> HostResult<()> {
+    let Some(value) = value else {
+        connection
+            .execute(
+                "DELETE FROM plugin_storage WHERE plugin_id=?1 AND key=?2",
+                params![id, key],
+            )
+            .map_err(io)?;
+        return Ok(());
+    };
+    let raw = serde_json::to_string(value).map_err(io)?;
+    if raw.len() > 64 * 1024 {
+        return Err(HostError::new("QUOTA_EXCEEDED", "单项 KV 超过 64 KiB"));
+    }
+    let transaction = connection.transaction().map_err(io)?;
+    let (size, count): (i64, i64) = transaction.query_row(
+        "SELECT COALESCE(SUM(length(CAST(value_json AS BLOB))),0), COUNT(*) FROM plugin_storage WHERE plugin_id=?1 AND key<>?2",
+        params![id,key], |row| Ok((row.get(0)?,row.get(1)?))).map_err(io)?;
+    if size + raw.len() as i64 > 1024 * 1024 || count >= 1000 {
+        return Err(HostError::new("QUOTA_EXCEEDED", "插件 KV 超过存储限额"));
+    }
+    transaction.execute("INSERT INTO plugin_storage(plugin_id,key,value_json) VALUES(?1,?2,?3) ON CONFLICT(plugin_id,key) DO UPDATE SET value_json=excluded.value_json", params![id,key,raw]).map_err(io)?;
+    transaction.commit().map_err(io)
+}
+
 impl UsageStore {
+    pub(crate) fn apply_workspace_entry(
+        &self,
+        id: &str,
+        key: &str,
+        expected: Option<&Value>,
+        value: Option<&Value>,
+    ) -> HostResult<bool> {
+        let mut connection = self
+            .connection
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let current: Option<String> = connection
+            .query_row(
+                "SELECT value_json FROM plugin_storage WHERE plugin_id=?1 AND key=?2",
+                params![id, key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(io)?;
+        let current: Option<Value> = current
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(io)?;
+        if current.as_ref() != expected {
+            return Ok(false);
+        }
+        write_entry(&mut connection, id, key, value)?;
+        Ok(true)
+    }
+
     pub fn plugin_records(&self) -> HostResult<Vec<InstalledRecord>> {
         let connection = self
             .connection
@@ -86,13 +147,14 @@ impl UsageStore {
         scopes: &Value,
         source: Option<&str>,
         development: Option<&super::developer::Registration>,
+        enabled: Option<bool>,
     ) -> HostResult<()> {
         let mut connection = self
             .connection
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let transaction = connection.transaction().map_err(io)?;
-        transaction.execute("INSERT INTO installed_plugin(id,version,enabled,installed_at,source_id,manifest_json) VALUES(?1,?2,1,?3,?4,?5) ON CONFLICT(id) DO UPDATE SET version=excluded.version,source_id=excluded.source_id,manifest_json=excluded.manifest_json", params![manifest.id, manifest.version, super::now() as i64, source, serde_json::to_string(&manifest.stored()).map_err(io)?]).map_err(io)?;
+        transaction.execute("INSERT INTO installed_plugin(id,version,enabled,installed_at,source_id,manifest_json) VALUES(?1,?2,coalesce(?6,1),?3,?4,?5) ON CONFLICT(id) DO UPDATE SET version=excluded.version,source_id=excluded.source_id,manifest_json=excluded.manifest_json,enabled=coalesce(?6,installed_plugin.enabled)", params![manifest.id, manifest.version, super::now() as i64, source, serde_json::to_string(&manifest.stored()).map_err(io)?, enabled]).map_err(io)?;
         transaction
             .execute(
                 "DELETE FROM development_plugin WHERE plugin_id=?1",
@@ -251,33 +313,11 @@ impl UsageStore {
                     .unwrap_or(Ok(Value::Null))
             }
             "storage.set" => {
-                let raw = serde_json::to_string(value).map_err(io)?;
-                if raw.len() > 64 * 1024 {
-                    return Err(HostError::new("QUOTA_EXCEEDED", "单项 KV 超过 64 KiB"));
-                }
-                let transaction = connection.transaction().map_err(io)?;
-                let size: i64 = transaction.query_row("SELECT COALESCE(SUM(length(CAST(value_json AS BLOB))),0) FROM plugin_storage WHERE plugin_id=?1 AND key<>?2", params![id,key], |row| row.get(0)).map_err(io)?;
-                let count: i64 = transaction
-                    .query_row(
-                        "SELECT COUNT(*) FROM plugin_storage WHERE plugin_id=?1 AND key<>?2",
-                        params![id, key],
-                        |row| row.get(0),
-                    )
-                    .map_err(io)?;
-                if size + raw.len() as i64 > 1024 * 1024 || count >= 1000 {
-                    return Err(HostError::new("QUOTA_EXCEEDED", "插件 KV 超过存储限额"));
-                }
-                transaction.execute("INSERT INTO plugin_storage(plugin_id,key,value_json) VALUES(?1,?2,?3) ON CONFLICT(plugin_id,key) DO UPDATE SET value_json=excluded.value_json", params![id,key,raw]).map_err(io)?;
-                transaction.commit().map_err(io)?;
+                write_entry(&mut connection, id, key, Some(value))?;
                 Ok(Value::Null)
             }
             "storage.remove" => {
-                connection
-                    .execute(
-                        "DELETE FROM plugin_storage WHERE plugin_id=?1 AND key=?2",
-                        params![id, key],
-                    )
-                    .map_err(io)?;
+                write_entry(&mut connection, id, key, None)?;
                 Ok(Value::Null)
             }
             "storage.keys" => {

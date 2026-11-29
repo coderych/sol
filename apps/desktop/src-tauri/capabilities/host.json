@@ -87,6 +87,14 @@
     "allow-open-url",
     "allow-maintenance-run",
     "allow-pick-directory",
-    "allow-commands-run"
+    "allow-commands-run",
+    "allow-workspace-status",
+    "allow-workspace-overview",
+    "allow-workspace-authenticate",
+    "allow-workspace-cancel-github",
+    "allow-workspace-sign-out",
+    "allow-workspace-update",
+    "allow-workspace-run",
+    "allow-workspace-prepare-plugin"
   ]
 }

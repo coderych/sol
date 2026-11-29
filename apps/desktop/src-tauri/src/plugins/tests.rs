@@ -1971,13 +1971,14 @@ fn development_registration_persists_atomically_and_is_removed_on_package_instal
             &manifest.scopes,
             None,
             Some(&registration),
+            None,
         )
         .unwrap();
     let records = store.plugin_records().unwrap();
     assert_eq!(records[0].development.as_ref().unwrap().root, fixture.0);
     assert_eq!(records[0].permissions, manifest.permissions);
     store
-        .plugin_activate(&manifest, &[], &manifest.scopes, None, None)
+        .plugin_activate(&manifest, &[], &manifest.scopes, None, None, None)
         .unwrap();
     let records = store.plugin_records().unwrap();
     assert!(records[0].development.is_none());
@@ -2251,7 +2252,7 @@ fn uninstall_broken_record_clears_stale_journals_and_removes_data() {
         .lock()
         .unwrap()
         .execute(
-            "INSERT INTO config_write_journal(item_key,config_json,sync_effect_json) VALUES(?1,?2,'null')",
+            "INSERT INTO config_write_journal(item_key,config_json) VALUES(?1,?2)",
             rusqlite::params![format!("plugin:{}:settings", manifest.id), "{}"],
         )
         .unwrap();
@@ -2312,7 +2313,7 @@ fn reinstall_prepare_discards_stale_journals_for_broken_records() {
         .lock()
         .unwrap()
         .execute(
-            "INSERT INTO config_write_journal(item_key,config_json,sync_effect_json) VALUES(?1,?2,'null')",
+            "INSERT INTO config_write_journal(item_key,config_json) VALUES(?1,?2)",
             rusqlite::params![format!("plugin:{plugin_id}:settings"), "{}"],
         )
         .unwrap();

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-cancel-github"
+description = "Enables the workspace_cancel_github command without any pre-configured scope."
+commands.allow = ["workspace_cancel_github"]
+
+[[permission]]
+identifier = "deny-workspace-cancel-github"
+description = "Denies the workspace_cancel_github command without any pre-configured scope."
+commands.deny = ["workspace_cancel_github"]

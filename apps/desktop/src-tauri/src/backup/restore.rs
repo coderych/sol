@@ -430,6 +430,9 @@ fn finish(
     message: &str,
     skipped: &[String],
 ) -> HostResult<()> {
+    if outcome == "restored" {
+        crate::workspace::pause_after_restore(root)?;
+    }
     let destination = service::staging_root(root)?.join(crate::plugins::id("previous"));
     std::fs::create_dir_all(destination.parent().ok_or_else(invalid)?).map_err(io)?;
     remove(&stage.join("incoming"), root)?;

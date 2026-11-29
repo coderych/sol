@@ -14,10 +14,12 @@ import {
   PhKeyboard as ShortcutsIcon,
   PhPuzzlePiece as PluginsIcon,
   PhSlidersHorizontal as GeneralIcon,
+  PhUserCircle,
 } from "@phosphor-icons/vue";
 import {
   DEFAULT_SETTINGS,
   type HostSettingsSnapshot,
+  type PluginInstallDraft,
   type SolSettings,
   type SettingsViewState,
 } from "@sol/core";
@@ -28,15 +30,19 @@ import { registerHeaderContext, type HeaderContext } from "@/lib/header-context"
 import AppHeader from "@/components/AppHeader.vue";
 import GeneralSettings from "@/components/settings/GeneralSettings.vue";
 import ShortcutSettings from "@/components/settings/ShortcutSettings.vue";
+import WorkspaceSettings from "@/components/settings/WorkspaceSettings.vue";
+import WorkspaceLoginDialog from "@/components/settings/WorkspaceLoginDialog.vue";
 import AboutSettings from "@/components/settings/AboutSettings.vue";
 import PluginsManager from "@/components/PluginsManager.vue";
 import { useI18n } from "@/composables/use-i18n";
 import { useSettings } from "@/composables/use-settings";
 import { setThemeMode } from "@/composables/use-theme";
+import { showToast } from "@/composables/use-toast";
 import { asHostError, host, listenHost } from "@/lib/host";
 import { matchesSettingsSection } from "@/lib/settings-search";
+import { workspaceStateColor, workspaceStateKey, type WorkspaceStatus } from "@/lib/workspace";
 
-type SectionId = "general" | "shortcuts" | "plugins" | "about";
+type SectionId = "general" | "shortcuts" | "plugins" | "sync" | "about";
 
 const props = defineProps<{
   active: boolean;
@@ -54,6 +60,23 @@ function copySettings(value: SolSettings): SolSettings {
 
 const draft = reactive<SolSettings>(copySettings(DEFAULT_SETTINGS));
 const section = ref<SectionId>("general");
+const workspace = ref<WorkspaceStatus>();
+const workspaceError = ref("");
+const loginOpen = ref(false);
+const accountButton = ref<HTMLButtonElement>();
+const lastAccount = ref("");
+let loginTrigger: HTMLElement | null = null;
+const canSignIn = computed(() => workspace.value?.configured && !workspace.value.account);
+const accountLabel = computed(
+  () => workspace.value?.account?.email || workspace.value?.account?.id || t("nav.sync"),
+);
+const pluginsManager = ref<InstanceType<typeof PluginsManager> | null>(null);
+async function reviewPackage(draft: PluginInstallDraft): Promise<void> {
+  section.value = "plugins";
+  await nextTick();
+  if (pluginsManager.value) await pluginsManager.value.reviewDraft(draft);
+  else await host.pluginsDiscard(draft.token);
+}
 const navSearch = ref("");
 watch(
   () => props.sectionRequest,
@@ -150,6 +173,30 @@ const visibleNav = computed(() => {
   return navItems.value.filter((item) => matchesSettingsSection(item.id, navSearch.value));
 });
 
+function openAccount(event: MouseEvent): void {
+  if (canSignIn.value) {
+    loginTrigger = event.currentTarget as HTMLElement;
+    loginOpen.value = true;
+  } else {
+    openSync();
+  }
+}
+
+function openSync(): void {
+  navSearch.value = "";
+  section.value = "sync";
+}
+
+function restoreLoginFocus(): void {
+  if (props.active && !loginOpen.value) {
+    const heading =
+      workspace.value?.account &&
+      contentRoot.value?.querySelector<HTMLElement>("#workspace-identity");
+    (heading || (loginTrigger?.isConnected ? loginTrigger : accountButton.value))?.focus();
+  }
+  loginTrigger = null;
+}
+
 function syncFrom(next: HostSettingsSnapshot): void {
   // 页面也可能在广播之后收到旧保存/重置响应，草稿不能回退。
   const confirmed =
@@ -193,12 +240,14 @@ watch(
 );
 
 watch(visibleNav, (items) => {
+  if (section.value === "sync" && !navSearch.value.trim()) return;
   if (items.length > 0 && !items.some((item) => item.id === section.value)) {
     section.value = items[0]!.id;
   }
 });
 
 watch(section, (next, previous) => {
+  loginOpen.value = false;
   if (restoring) return;
   scrolls[previous] = scrollViewport()?.scrollTop ?? 0;
   void nextTick(() => {
@@ -442,7 +491,7 @@ defineExpose({ focusSearch });
 function overlayOpen(): boolean {
   return (
     document.querySelector(
-      '[data-slot="dropdown-menu-content"],[data-slot="select-content"],[data-slot="alert-dialog-content"],[data-slot="dialog-content"],[data-slot="quick-action-options"]',
+      '[data-slot="dropdown-menu-content"],[data-slot="select-content"],[data-slot="alert-dialog-content"],[data-slot="dialog-content"],[data-slot="quick-action-options"],[data-slot="tooltip-content"]',
     ) !== null
   );
 }
@@ -480,10 +529,50 @@ watch(
   () => props.active,
   (active) => {
     if (!active) {
+      loginOpen.value = false;
       void host.hotkeySetRecording(false).catch(() => undefined);
     }
     void activate();
   },
+);
+
+let disposed = false;
+onMounted(async () => {
+  try {
+    const stop = await listenHost<WorkspaceStatus>("workspace:status", (next) => {
+      workspace.value = next;
+      workspaceError.value = "";
+    });
+    if (disposed) {
+      stop();
+      return;
+    }
+    unlisteners.push(stop);
+  } catch {
+    // Browser previews may have no native event channel.
+  }
+  try {
+    const initial = await host.workspaceStatus();
+    workspace.value ??= initial; // A status event may have arrived during the read.
+  } catch (cause) {
+    if (!workspace.value) workspaceError.value = asHostError(cause).message;
+  }
+});
+watch(
+  () => workspace.value?.account,
+  (account, previous) => {
+    if (account) {
+      lastAccount.value = "";
+      if (loginOpen.value) {
+        loginOpen.value = false;
+        openSync();
+        showToast(t("workspace.signedIn"));
+      }
+    } else if (previous && !workspace.value?.error) {
+      lastAccount.value = previous.email || previous.id;
+    }
+  },
+  { flush: "sync" },
 );
 
 onMounted(async () => {
@@ -522,6 +611,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  disposed = true;
   transferSequence++;
   document.removeEventListener("keydown", onKeydown, true);
   clearTimeout(autoSaveTimer);
@@ -541,8 +631,8 @@ onBeforeUnmount(() => {
       <AppHeader ref="header" />
 
       <div class="flex min-h-0 flex-1">
-        <aside class="w-44 shrink-0 border-r border-border">
-          <ScrollArea class="h-full">
+        <aside class="flex w-44 shrink-0 flex-col border-r border-border">
+          <ScrollArea class="min-h-0 flex-1">
             <nav class="flex flex-col gap-1 p-2" :aria-label="t('nav.settingsTitle')">
               <button
                 v-for="item in visibleNav"
@@ -570,12 +660,51 @@ onBeforeUnmount(() => {
               </p>
             </nav>
           </ScrollArea>
+          <div class="border-t border-border p-2">
+            <button
+              ref="accountButton"
+              type="button"
+              class="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs hover:bg-hover-background"
+              :class="{ 'text-muted-foreground hover:text-foreground': !workspace?.account }"
+              :aria-haspopup="canSignIn ? 'dialog' : undefined"
+              :aria-expanded="canSignIn ? loginOpen : undefined"
+              :aria-current="!canSignIn && section === 'sync' ? 'page' : undefined"
+              :disabled="!workspace && !workspaceError"
+              @click="openAccount"
+            >
+              <template v-if="workspace?.account">
+                <span
+                  aria-hidden="true"
+                  class="grid size-6 shrink-0 place-items-center rounded-full border border-border bg-background text-[10px] font-medium"
+                  >{{ accountLabel.slice(0, 1).toUpperCase() }}</span
+                >
+                <span class="min-w-0 flex-1">
+                  <span class="block truncate font-medium" :title="accountLabel">{{
+                    accountLabel
+                  }}</span>
+                  <span
+                    class="inline-flex max-w-full items-center gap-1 rounded-full bg-muted/60 px-1.5 text-[10px] leading-4"
+                    :class="workspaceStateColor(workspace)"
+                  >
+                    <span aria-hidden="true" class="size-1.5 shrink-0 rounded-full bg-current" />{{
+                      t(workspaceStateKey(workspace))
+                    }}
+                  </span>
+                </span>
+              </template>
+              <template v-else>
+                <PhUserCircle class="size-4" aria-hidden="true" />
+                {{ t(canSignIn ? "workspace.signIn" : "nav.sync") }}
+              </template>
+            </button>
+          </div>
         </aside>
 
         <div class="flex min-w-0 flex-1 flex-col bg-card">
           <div ref="contentRoot" class="min-h-0 flex-1">
             <PluginsManager
               v-if="section === 'plugins'"
+              ref="pluginsManager"
               :key="pluginManagerKey"
               :active="active"
               :settings-plugin-id="pluginSettingsId"
@@ -631,7 +760,18 @@ onBeforeUnmount(() => {
                     @commit="saveNow"
                     @reset="handleReset('hotkey')"
                   />
-                  <AboutSettings v-else />
+                  <AboutSettings v-else-if="section === 'about'" />
+                  <KeepAlive>
+                    <WorkspaceSettings
+                      v-if="section === 'sync'"
+                      v-model:status="workspace"
+                      :last-account="lastAccount"
+                      :load-error="workspaceError"
+                      @login="openAccount"
+                      @prepared="reviewPackage"
+                      @manage-plugins="section = 'plugins'"
+                    />
+                  </KeepAlive>
                 </template>
               </div>
             </ScrollArea>
@@ -639,5 +779,10 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </section>
+    <WorkspaceLoginDialog
+      v-model:open="loginOpen"
+      @authenticated="workspace = $event"
+      @closed="restoreLoginFocus"
+    />
   </div>
 </template>

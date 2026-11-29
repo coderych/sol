@@ -136,7 +136,7 @@ async function freePort(): Promise<number> {
 }
 
 export const test = base.extend<
-  { native: NativeSession; preserveClipboard: boolean },
+  { native: NativeSession; preserveClipboard: boolean; workspaceOrigin: string | undefined },
   { desktopAwake: void }
 >({
   desktopAwake: [
@@ -176,7 +176,8 @@ export const test = base.extend<
     { scope: "worker", auto: true },
   ],
   preserveClipboard: [false, { option: true }],
-  native: async ({ preserveClipboard }, use, testInfo) => {
+  workspaceOrigin: [undefined, { option: true }],
+  native: async ({ preserveClipboard, workspaceOrigin }, use, testInfo) => {
     if (process.platform !== "win32")
       throw new Error("原生 e2e 需要 Windows 和 WebView2；浏览器测试使用 vp run test:e2e。");
     const executable = fileURLToPath(
@@ -235,6 +236,10 @@ export const test = base.extend<
         windowsHide: true,
         env: {
           ...process.env,
+          ...(workspaceOrigin && {
+            SOL_WORKSPACE_URL: workspaceOrigin,
+            SOL_WORKSPACE_PUBLIC_KEY: "sb_publishable_e2e",
+          }),
           SOL_E2E_DATA_DIR: root,
           NO_PROXY: "127.0.0.1,localhost,::1",
           APPDATA: appData,

@@ -268,6 +268,22 @@ mod tests {
     }
 
     #[test]
+    fn restoring_disabled_does_not_enable_or_grant_the_plugin() {
+        let fixture = Fixture::new();
+        let manifest = fixture.load_compatible().manifest;
+        let store = crate::usage::test_store(&fixture.0.join("sol.db"));
+        store
+            .plugin_activate(&manifest, &[], &Value::Null, None, None, Some(false))
+            .unwrap();
+        let record = store.plugin_records().unwrap().pop().unwrap();
+        assert!(!record.enabled && record.permissions.is_empty());
+        store
+            .plugin_activate(&manifest, &[], &Value::Null, None, None, None)
+            .unwrap();
+        assert!(!store.plugin_records().unwrap()[0].enabled);
+    }
+
+    #[test]
     fn old_shape_configuration_activates_with_a_clean_reset() {
         let fixture = Fixture::new();
         fixture.manifest(&mixed());
@@ -333,7 +349,7 @@ mod tests {
         let (fixture, old, new, upgrade) = fixture();
         let store = crate::usage::test_store(&fixture.0.join("sol.db"));
         store
-            .plugin_activate(&old, &[], &Value::Null, None, None)
+            .plugin_activate(&old, &[], &Value::Null, None, None, None)
             .unwrap();
         let failure = commit(&fixture.0, &new, &upgrade, &new.version, || {
             copy_package(&fixture.0, &new);
@@ -382,7 +398,7 @@ mod tests {
             let (fixture, old, new, upgrade) = fixture();
             let store = crate::usage::test_store(&fixture.0.join("sol.db"));
             store
-                .plugin_activate(&old, &[], &Value::Null, None, None)
+                .plugin_activate(&old, &[], &Value::Null, None, None, None)
                 .unwrap();
             let journal = Journal {
                 directory: new.version.clone(),
@@ -411,13 +427,13 @@ mod tests {
         let (fixture, old, new, upgrade) = fixture();
         let store = crate::usage::test_store(&fixture.0.join("sol.db"));
         store
-            .plugin_activate(&old, &[], &Value::Null, None, None)
+            .plugin_activate(&old, &[], &Value::Null, None, None, None)
             .unwrap();
         let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _ = commit(&fixture.0, &new, &upgrade, &new.version, || {
                 copy_package(&fixture.0, &new);
                 store
-                    .plugin_activate(&new, &[], &Value::Null, None, None)
+                    .plugin_activate(&new, &[], &Value::Null, None, None, None)
                     .unwrap();
                 panic!("测试在数据库提交后中断");
             });
@@ -443,7 +459,7 @@ mod tests {
         let (fixture, old, new, upgrade) = fixture();
         let store = crate::usage::test_store(&fixture.0.join("sol.db"));
         store
-            .plugin_activate(&old, &[], &Value::Null, None, None)
+            .plugin_activate(&old, &[], &Value::Null, None, None, None)
             .unwrap();
         let mut journal = Journal {
             directory: "../../dist".into(),

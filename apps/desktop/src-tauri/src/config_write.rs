@@ -63,38 +63,37 @@ fn writer(root: &Path) -> HostResult<Connection> {
     Ok(connection)
 }
 
-fn entry(root: &Path, item: Item<'_>) -> HostResult<Option<(String, Value)>> {
+struct Entry {
+    raw: String,
+    value: Value,
+}
+
+fn entry(root: &Path, item: Item<'_>) -> HostResult<Option<Entry>> {
     let key = item.key()?;
     let Some(connection) = existing(root)? else {
         return Ok(None);
     };
-    let row: Option<(String, String)> = connection
+    // Startup recovery runs before the main database is opened by the host.
+    let raw: Option<String> = connection
         .query_row(
-            "SELECT config_json,sync_effect_json FROM config_write_journal WHERE item_key=?1",
+            "SELECT config_json FROM config_write_journal WHERE item_key=?1",
             [key],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| row.get(0),
         )
         .optional()
         .map_err(io)?;
-    let Some((raw, effect)) = row else {
+    let Some(raw) = raw else {
         return Ok(None);
     };
-    // M2 没有账号同步；未知副作用必须保留，不能当作空操作确认掉。
-    if serde_json::from_str::<Value>(&effect).map_err(io)? != Value::Null {
-        return Err(HostError::new(
-            "CONFLICT",
-            "配置日志包含尚未支持的同步副作用",
-        ));
-    }
     if matches!(item, Item::Plugin(_)) && raw.len() > 1024 * 1024 {
         return Err(HostError::new("QUOTA_EXCEEDED", "插件配置日志超过 1 MiB"));
     }
     let value = serde_json::from_str(&raw).map_err(io)?;
-    Ok(Some((raw, value)))
+    Ok(Some(Entry { raw, value }))
 }
 
 pub fn pending(root: &Path, item: Item<'_>) -> HostResult<Option<Value>> {
-    Ok(entry(root, item)?.map(|(_, value)| value))
+    Ok(entry(root, item)?.map(|entry| entry.value))
 }
 
 pub fn ensure_clear(root: &Path, item: Item<'_>) -> HostResult<()> {
@@ -117,16 +116,17 @@ pub fn discard(root: &Path, item: Item<'_>) -> HostResult<()> {
     Ok(())
 }
 
-fn confirm(connection: &mut Connection, key: &str, raw: &str) -> HostResult<()> {
-    let transaction = connection.transaction().map_err(io)?;
-    let removed = transaction.execute(
-        "DELETE FROM config_write_journal WHERE item_key=?1 AND config_json=?2 AND json(sync_effect_json)='null'",
-        params![key, raw],
-    ).map_err(io)?;
+fn confirm(connection: &Connection, key: &str, raw: &str) -> HostResult<()> {
+    let removed = connection
+        .execute(
+            "DELETE FROM config_write_journal WHERE item_key=?1 AND config_json=?2",
+            params![key, raw],
+        )
+        .map_err(io)?;
     if removed != 1 {
         return Err(HostError::new("CONFLICT", "待提交配置已改变，保留恢复记录"));
     }
-    transaction.commit().map_err(io)
+    Ok(())
 }
 
 pub fn recover(
@@ -135,14 +135,14 @@ pub fn recover(
     validate: impl FnOnce(&Value) -> HostResult<()>,
 ) -> HostResult<Option<Value>> {
     let _mutation = MUTATION.lock().unwrap_or_else(|error| error.into_inner());
-    let Some((raw, value)) = entry(root, item)? else {
+    let Some(entry) = entry(root, item)? else {
         return Ok(None);
     };
-    validate(&value)?;
-    let mut connection = writer(root)?;
-    write_atomic(&item.path(root), &value)?;
-    confirm(&mut connection, &item.key()?, &raw)?;
-    Ok(Some(value))
+    validate(&entry.value)?;
+    let connection = writer(root)?;
+    write_atomic(&item.path(root), &entry.value)?;
+    confirm(&connection, &item.key()?, &entry.raw)?;
+    Ok(Some(entry.value))
 }
 
 pub fn persist(root: &Path, item: Item<'_>, value: &Value) -> HostResult<()> {
@@ -169,15 +169,15 @@ fn persist_locked(root: &Path, item: Item<'_>, value: &Value) -> HostResult<()> 
     if matches!(item, Item::Plugin(_)) && raw.len() > 1024 * 1024 {
         return Err(HostError::new("QUOTA_EXCEEDED", "插件配置超过 1 MiB"));
     }
-    let mut connection = writer(root)?;
-    let transaction = connection.transaction().map_err(io)?;
-    transaction.execute(
-        "INSERT INTO config_write_journal(item_key,config_json,sync_effect_json) VALUES(?1,?2,'null')",
-        params![key, raw],
-    ).map_err(io)?;
-    transaction.commit().map_err(io)?;
+    let connection = writer(root)?;
+    connection
+        .execute(
+            "INSERT INTO config_write_journal(item_key,config_json) VALUES(?1,?2)",
+            params![key, raw],
+        )
+        .map_err(io)?;
     write_atomic(&item.path(root), value)?;
-    confirm(&mut connection, &key, &raw)
+    confirm(&connection, &key, &raw)
 }
 
 pub fn write_atomic(file: &Path, value: &Value) -> HostResult<()> {
@@ -243,7 +243,7 @@ mod tests {
             let transaction = connection.transaction().unwrap();
             transaction
                 .execute(
-                    "INSERT INTO config_write_journal VALUES(?1,?2,'null')",
+                    "INSERT INTO config_write_journal VALUES(?1,?2)",
                     params![item.key().unwrap(), serde_json::to_string(value).unwrap()],
                 )
                 .unwrap();
@@ -380,7 +380,7 @@ mod tests {
     }
 
     #[test]
-    fn invalid_document_or_sync_effect_is_preserved_and_does_not_rewrite_the_file() {
+    fn invalid_document_is_preserved_and_does_not_rewrite_the_file() {
         let fixture = Fixture::new();
         let before = settings(2);
         write_atomic(&Item::Settings.path(&fixture.0), &before).unwrap();
@@ -396,27 +396,6 @@ mod tests {
             before
         );
         assert!(pending(&fixture.0, Item::Settings).unwrap().is_some());
-        let connection = writer(&fixture.0).unwrap();
-        connection
-            .execute(
-                "UPDATE config_write_journal SET sync_effect_json=?1",
-                ["{\"accountId\":\"unknown\"}"],
-            )
-            .unwrap();
-        assert_eq!(
-            recover(&fixture.0, Item::Settings, validate)
-                .unwrap_err()
-                .code,
-            "CONFLICT"
-        );
-        assert!(pending(&fixture.0, Item::Settings).is_err());
-        assert_eq!(
-            serde_json::from_slice::<Value>(
-                &std::fs::read(Item::Settings.path(&fixture.0)).unwrap()
-            )
-            .unwrap(),
-            before
-        );
         assert!(Item::Plugin("../outside").key().is_err());
     }
 

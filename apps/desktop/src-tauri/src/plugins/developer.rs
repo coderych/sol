@@ -284,6 +284,7 @@ async fn activate(
                     &scopes,
                     None,
                     Some(&registration),
+                    None,
                 )
         },
     )?;

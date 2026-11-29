@@ -14,6 +14,7 @@ import { DEFAULT_SETTINGS, type PluginSessionInfo } from "@sol/core";
 import { TooltipProvider } from "@sol/ui";
 import PluginPanel from "@/components/PluginPanel.vue";
 import SearchPanel from "@/components/SearchPanel.vue";
+import Toaster from "@/components/Toaster.vue";
 import WindowResizeHandles from "@/components/WindowResizeHandles.vue";
 import { useSettings } from "@/composables/use-settings";
 import { useWindowViewport } from "@/composables/use-window-viewport";
@@ -53,7 +54,7 @@ const view = ref<"search" | "settings" | "plugin">(
 const settingsMounted = ref(false);
 const pluginSettingsId = ref<string | null>(null);
 const pluginManagerKey = ref(0);
-const sectionRequest = ref<{ section: "general" | "shortcuts" | "plugins" | "about" }>();
+const sectionRequest = ref<{ section: "general" | "shortcuts" | "plugins" | "sync" | "about" }>();
 const { snapshot, ensureLoaded } = useSettings();
 const settings = computed(() => snapshot.value?.value ?? DEFAULT_SETTINGS);
 const searchPanel = ref<InstanceType<typeof SearchPanel> | null>(null);
@@ -115,7 +116,7 @@ onMounted(async () => {
       openSettings();
     }),
     await listenHost<PluginSessionInfo>("nav:plugin", openPlugin),
-    await listenHost<"general" | "shortcuts" | "plugins" | "about">(
+    await listenHost<"general" | "shortcuts" | "plugins" | "sync" | "about">(
       "nav:settings-section",
       (section) => {
         receivedSection = true;
@@ -181,5 +182,6 @@ onBeforeUnmount(() => {
       />
       <WindowResizeHandles v-else-if="resizeHandles && view !== 'plugin'" />
     </div>
+    <Toaster />
   </TooltipProvider>
 </template>

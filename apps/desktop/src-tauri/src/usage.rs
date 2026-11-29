@@ -147,6 +147,8 @@ const MIGRATIONS: &[(i64, &str)] = &[
     ),
     (7, include_str!("../migrations/0007_clipboard_history.sql")),
     (8, include_str!("../migrations/0008_recording_task.sql")),
+    // Versions 9 and 10 belong to the retired sync prototype.
+    (11, include_str!("../migrations/0011_workspace_history.sql")),
 ];
 
 fn now_millis() -> u64 {
@@ -195,9 +197,28 @@ fn configure(connection: &Connection) -> rusqlite::Result<()> {
 }
 
 pub(crate) fn try_open(path: &Path) -> rusqlite::Result<Connection> {
+    open_with_migrations(path, MIGRATIONS)
+}
+
+pub(crate) fn backup_schema(version: i64) -> rusqlite::Result<Connection> {
+    let mut connection = open_with_migrations(
+        Path::new(":memory:"),
+        &MIGRATIONS[..MIGRATIONS.partition_point(|&(v, _)| v <= version)],
+    )?;
+    if (9..=10).contains(&version) {
+        let archived = [
+            (9, include_str!("backup/legacy/v9.sql")),
+            (10, include_str!("backup/legacy/v10.sql")),
+        ];
+        apply_migrations(&mut connection, &archived[..(version - 8) as usize])?;
+    }
+    Ok(connection)
+}
+
+fn open_with_migrations(path: &Path, migrations: &[(i64, &str)]) -> rusqlite::Result<Connection> {
     let mut connection = Connection::open(path)?;
     configure(&connection)?;
-    apply_migrations(&mut connection, MIGRATIONS)?;
+    apply_migrations(&mut connection, migrations)?;
     Ok(connection)
 }
 
@@ -482,6 +503,44 @@ mod tests {
     }
 
     #[test]
+    fn replacing_legacy_sync_preserves_business_rows_and_pending_configuration() {
+        let mut db = backup_schema(10).unwrap();
+        db.execute_batch(
+            "INSERT INTO usage_records VALUES('key','command','title','target',2,42);
+             INSERT INTO plugin_storage VALUES('org.sol.example','key','null');
+             INSERT INTO clipboard_item(id,primary_kind,payload_json,preview,content_hash,snapshot_state,created_at,pinned)
+                 VALUES('clipboard-example','text','{}','local text','hash','ready',1,0);
+             INSERT INTO config_write_journal VALUES('settings','{\"theme\":\"dark\"}','{}');
+             INSERT INTO sync_state VALUES('removed','metadata');",
+        )
+        .unwrap();
+        apply_migrations(&mut db, MIGRATIONS).unwrap();
+        apply_migrations(&mut db, MIGRATIONS).unwrap();
+
+        let value = |sql: &str| {
+            db.query_row(sql, [], |row| row.get::<_, String>(0))
+                .unwrap()
+        };
+        assert_eq!(value("SELECT title FROM usage_records"), "title");
+        assert_eq!(value("SELECT value_json FROM plugin_storage"), "null");
+        assert_eq!(value("SELECT preview FROM clipboard_item"), "local text");
+        assert_eq!(
+            value("SELECT config_json FROM config_write_journal"),
+            "{\"theme\":\"dark\"}"
+        );
+        assert!(
+            db.prepare("SELECT sync_effect_json FROM config_write_journal")
+                .is_err()
+        );
+        assert!(
+            !db.prepare("SELECT 1 FROM sqlite_schema WHERE name GLOB 'sync_*'")
+                .unwrap()
+                .exists([])
+                .unwrap()
+        );
+    }
+
+    #[test]
     fn deleting_usage_is_persistent_and_does_not_remove_other_records() {
         let path = temp_path("delete");
         let store = store_at(&path);
@@ -709,6 +768,21 @@ mod tests {
             .unwrap();
         assert_eq!(version, 0);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_fresh_database_does_not_apply_retired_sync_migrations() {
+        let db = try_open(Path::new(":memory:")).unwrap();
+        assert!(
+            !db.prepare("SELECT 1 FROM schema_migrations WHERE version IN (9,10)")
+                .unwrap()
+                .exists([])
+                .unwrap()
+        );
+        assert!(
+            db.prepare("SELECT clip_id FROM workspace_clipboard_removal")
+                .is_ok()
+        );
     }
 
     #[test]

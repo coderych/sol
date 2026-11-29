@@ -750,8 +750,15 @@ fn scan(root: &Path) -> HostResult<()> {
         .follow_links(false)
         .into_iter()
         .filter_entry(|entry| {
-            entry.depth() == 0
-                || !matches!(entry.file_name().to_str(), Some("node_modules" | ".git"))
+            let name = entry.file_name().to_str();
+            // The host's ZIP and digest are not part of the unpacked release quota.
+            let archive_cache = entry.depth() == 1
+                && entry.file_type().is_file()
+                && matches!(
+                    name,
+                    Some(super::distribution::ARCHIVE_FILE | super::distribution::HASH_FILE)
+                );
+            entry.depth() == 0 || (!archive_cache && !matches!(name, Some("node_modules" | ".git")))
         });
     for (count, entry) in walker.enumerate() {
         let entry = entry.map_err(|_| invalid("插件包无法完整读取"))?;

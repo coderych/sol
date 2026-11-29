@@ -337,13 +337,13 @@ pub fn completion_result(params: &Value) -> HostResult<Value> {
     Ok(result)
 }
 
-pub(super) struct DialogGuard {
+pub(crate) struct DialogGuard {
     app: AppHandle,
     window: String,
     restore_focus: bool,
 }
 impl DialogGuard {
-    pub(super) fn new(app: &AppHandle, window: &str) -> Self {
+    pub(crate) fn new(app: &AppHandle, window: &str) -> Self {
         let state = app.state::<AppState>();
         let mut sessions = state
             .plugins

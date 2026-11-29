@@ -194,6 +194,60 @@ async function installHost(page: Page, settings: SolSettings): Promise<void> {
             case "settings_get":
               result = state.settings;
               break;
+            case "workspace_status":
+              result = {
+                configured: true,
+                account: null,
+                enabled: false,
+                auto: false,
+                clipboardFiles: false,
+                scopes: [],
+                running: false,
+                lastSyncAt: null,
+                issues: [],
+                issueCount: 0,
+                pending: false,
+                pendingAreas: [],
+                error: null,
+              };
+              break;
+            case "workspace_overview": {
+              const overview = {
+                devices: [
+                  {
+                    id: "desk",
+                    name: "Windows 工作站",
+                    platform: "Windows",
+                    version: "0.1.0",
+                    current: true,
+                    lastSeenAt: Date.UTC(2026, 10, 28, 2, 30),
+                  },
+                  {
+                    id: "laptop",
+                    name: "MacBook Air",
+                    platform: "macOS",
+                    version: "0.1.0",
+                    current: false,
+                    lastSeenAt: Date.UTC(2026, 10, 27, 7, 45),
+                  },
+                ],
+                usage: {
+                  payloadBytes: 24576,
+                  imageBytes: 4718592,
+                  fileBytes: 201326592,
+                  attachmentQuota: 1073741824,
+                  packageBytes: 12582912,
+                  clipboardItems: 24,
+                  imageLimit: 10485760,
+                  packageLimit: 134217728,
+                },
+              };
+              const section = args.section;
+              if (section !== "usage" && section !== "devices")
+                throw new Error("Missing overview section");
+              result = { [section]: overview[section] };
+              break;
+            }
             case "settings_save":
             case "settings_reset": {
               const request = args.request as {

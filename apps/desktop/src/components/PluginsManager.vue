@@ -171,6 +171,7 @@ async function install(): Promise<void> {
       draft.value = null;
     });
 }
+defineExpose({ reviewDraft: marketPrepared });
 async function uninstall(): Promise<void> {
   const current = uninstalling.value;
   if (current)
