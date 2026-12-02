@@ -643,7 +643,7 @@ mod tests {
     }
     fn future_manifest(id: &str) -> (manifest::Manifest, Value) {
         let mut raw: Value = serde_json::from_str(include_str!(
-            "../../../../../plugins/test-toolbox/sol.plugin.json"
+            "../../../../../tests/fixtures/test-toolbox/sol.plugin.json"
         ))
         .unwrap();
         raw["id"] = json!(id);
@@ -927,7 +927,7 @@ mod tests {
     fn restore_ignores_legacy_local_config_and_keeps_host_settings() {
         let fixture = Fixture::new();
         let mut raw: Value = serde_json::from_str(include_str!(
-            "../../../../../plugins/test-toolbox/sol.plugin.json"
+            "../../../../../tests/fixtures/test-toolbox/sol.plugin.json"
         ))
         .unwrap();
         raw["engines"] = json!({"sol": "^0.1.0"});
@@ -982,7 +982,7 @@ mod tests {
     fn restored_config_keeps_only_local_secret_references_declared_in_target_schema() {
         let fixture = Fixture::new();
         let mut raw: Value = serde_json::from_str(include_str!(
-            "../../../../../plugins/test-toolbox/sol.plugin.json"
+            "../../../../../tests/fixtures/test-toolbox/sol.plugin.json"
         ))
         .unwrap();
         raw["settingsSchema"] = json!({"fields":[{"key":"prefix","type":"input","value":""},{"key":"token","type":"password"}]});

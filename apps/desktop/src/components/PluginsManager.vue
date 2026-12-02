@@ -8,7 +8,6 @@ import {
   PhFolderOpen as FolderOpen,
   PhGear,
   PhProhibit,
-  PhKeyboard as Keyboard,
   PhPackage as PackageOpen,
   PhMagnifyingGlass as Search,
   PhPlay as Play,
@@ -53,7 +52,6 @@ import PluginSettingsPanel from "@/components/PluginSettingsPanel.vue";
 import PluginHttpScopes from "@/components/PluginHttpScopes.vue";
 import PluginMarket from "@/components/PluginMarket.vue";
 import SettingsGroup from "@/components/settings/SettingsGroup.vue";
-import SettingsRow from "@/components/settings/SettingsRow.vue";
 import { asHostError, host, listenHost } from "@/lib/host";
 import { bulkEnableTargets } from "@/lib/plugins-manager";
 import { compareVersions, isNewerVersion } from "@/lib/plugin-version";
@@ -83,18 +81,20 @@ function setDetailTab(value: string | number): void {
 }
 const uninstalling = ref<PluginSummary | null>(null);
 const removeData = ref(false);
-const updating = ref<{
-  id: string;
-  name: string;
-  currentVersion: string;
+type VersionChoice = {
   offers: PluginMarketOffer[];
-} | null>(null);
+  currentVersion?: string;
+  selectedOfferId?: string;
+  select: (offer: PluginMarketOffer) => void;
+};
+const versionPicker = shallowRef<VersionChoice | null>(null);
+let versionTrigger: HTMLElement | null = null;
 const versionQuery = ref("");
 const versionIndex = ref(0);
 const versionSearch = ref<HTMLInputElement | null>(null);
 const visibleOffers = computed(() => {
   const query = versionQuery.value.trim().toLowerCase();
-  return (updating.value?.offers ?? []).filter((offer) =>
+  return (versionPicker.value?.offers ?? []).filter((offer) =>
     query
       ? `${offer.version} ${marketSourceName(offer.sourceId)}`.toLowerCase().includes(query)
       : true,
@@ -112,7 +112,8 @@ function reportError(cause: unknown): void {
 }
 
 function closeTransientDialogs(): void {
-  updating.value = null;
+  versionPicker.value = null;
+  versionTrigger = null;
   uninstalling.value = null;
   if (draft.value) void discard();
 }
@@ -208,28 +209,26 @@ function updateLabel(plugin: PluginSummary, offers: PluginMarketOffer[]): string
   return target ? t("plugins.update.to", { version: target.version }) : t("plugins.update.choose");
 }
 function openUpdate(plugin: PluginSummary, offers: PluginMarketOffer[]): void {
-  if (!offers.length) return;
-  updating.value = {
-    id: plugin.id,
-    name: plugin.name,
-    currentVersion: plugin.version,
+  openVersions({
     offers,
-  };
+    currentVersion: plugin.version,
+    select: (offer) => void prepareOffer(offer.offerId),
+  });
+}
+function openVersions(choice: VersionChoice): void {
+  versionTrigger = document.activeElement as HTMLElement | null;
+  versionPicker.value = choice;
   versionQuery.value = "";
   versionIndex.value = 0;
   void nextTick(() => versionSearch.value?.focus());
 }
 function closeVersions(): void {
-  updating.value = null;
-  versionQuery.value = "";
+  versionPicker.value = null;
+  versionTrigger?.focus();
+  versionTrigger = null;
 }
 function onVersionKeydown(event: KeyboardEvent): void {
-  if (event.key === "Escape") {
-    event.preventDefault();
-    closeVersions();
-    return;
-  }
-  if (!visibleOffers.value.length) return;
+  if (event.isComposing || !visibleOffers.value.length) return;
   if (event.key === "ArrowDown") {
     event.preventDefault();
     versionIndex.value = (versionIndex.value + 1) % visibleOffers.value.length;
@@ -240,20 +239,20 @@ function onVersionKeydown(event: KeyboardEvent): void {
   } else if (event.key === "Enter") {
     event.preventDefault();
     const offer = visibleOffers.value[versionIndex.value];
-    if (offer) void selectVersion(offer);
+    if (offer) selectVersion(offer);
   }
 }
 function isLatest(offer: PluginMarketOffer): boolean {
-  const current = updating.value?.currentVersion;
-  return (
-    !!current &&
-    updating.value?.offers.find((item) => isNewerVersion(item.version, current))?.offerId ===
-      offer.offerId
+  const current = versionPicker.value?.currentVersion;
+  const latest = versionPicker.value?.offers.find(
+    (item) => !current || isNewerVersion(item.version, current),
   );
+  return latest?.offerId === offer.offerId;
 }
-async function selectVersion(offer: PluginMarketOffer): Promise<void> {
+function selectVersion(offer: PluginMarketOffer): void {
+  const choice = versionPicker.value;
   closeVersions();
-  await prepareOffer(offer.offerId);
+  choice?.select(offer);
 }
 async function prepareOffer(offerId: string): Promise<void> {
   try {
@@ -399,6 +398,7 @@ onBeforeUnmount(() => {
       :initial-plugin-id="settingsPluginId"
       @prepared="marketPrepared"
       @stop-running="requestStop"
+      @choose-version="openVersions"
     >
       <template #actions>
         <DropdownMenu>
@@ -445,48 +445,90 @@ onBeforeUnmount(() => {
           :id="`plugin-card-${plugin.id}`"
           class="flex h-full min-h-0 flex-col"
         >
-          <div class="mx-auto w-full max-w-5xl shrink-0 space-y-4 px-5 pt-5 @min-[760px]:px-6">
-            <div class="flex items-center gap-3">
-              <img :src="plugin.iconUrl" :alt="plugin.name" class="size-10 shrink-0 rounded-lg" />
-              <div class="min-w-0 flex-1">
-                <div class="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-                  <h2 class="text-xl font-semibold tracking-tight">{{ plugin.name }}</h2>
-                  <button
-                    v-if="offers.length"
-                    type="button"
-                    class="inline-flex items-center gap-1 rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-hover-background hover:text-foreground"
-                    :aria-label="updateLabel(plugin, offers)"
-                    @click="openUpdate(plugin, offers)"
-                  >
-                    {{ plugin.version }}
-                    <UpdateIcon v-if="hasUpdate(plugin, offers)" class="size-3.5 text-primary" />
-                  </button>
-                  <span v-else class="text-xs text-muted-foreground">{{ plugin.version }}</span>
-                  <button
-                    v-if="plugin.running"
-                    type="button"
-                    class="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] leading-none text-emerald-600 transition-colors hover:border-emerald-500/60 dark:text-emerald-400"
-                    :title="t('plugins.stop')"
-                    :aria-label="t('plugins.running')"
-                    @click="requestStop(plugin)"
-                  >
-                    <span class="size-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
-                    {{ t("plugins.running") }}
-                  </button>
-                  <span
-                    v-if="plugin.incompatible"
-                    class="rounded-full border border-destructive/40 bg-destructive/10 px-2 py-0.5 text-[11px] leading-none text-destructive"
-                    >{{ t("plugins.incompatible") }}</span
-                  >
-                  <span
-                    v-else-if="plugin.broken"
-                    class="rounded-full border border-destructive/40 bg-destructive/10 px-2 py-0.5 text-[11px] leading-none text-destructive"
-                    >{{ t("plugins.broken") }}</span
-                  >
-                </div>
+          <div
+            class="mx-auto grid w-full max-w-5xl shrink-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1 px-5 pt-5 @min-[760px]:px-6"
+          >
+            <img :src="plugin.iconUrl" :alt="plugin.name" class="size-9 rounded-lg object-cover" />
+            <div class="flex min-w-0 items-center gap-3">
+              <div class="flex min-w-0 flex-1 items-center gap-2">
+                <h2 class="truncate text-[15px] font-semibold" :title="plugin.name">
+                  {{ plugin.name }}
+                </h2>
+                <button
+                  v-if="offers.length"
+                  type="button"
+                  class="inline-flex shrink-0 items-center gap-1 rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-hover-background hover:text-foreground"
+                  :aria-label="updateLabel(plugin, offers)"
+                  aria-haspopup="listbox"
+                  @click="openUpdate(plugin, offers)"
+                >
+                  {{ plugin.version }}
+                  <UpdateIcon v-if="hasUpdate(plugin, offers)" class="size-3.5 text-primary" />
+                </button>
+                <span v-else class="shrink-0 text-xs text-muted-foreground">{{
+                  plugin.version
+                }}</span>
+                <button
+                  v-if="plugin.running"
+                  type="button"
+                  class="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-xs leading-none whitespace-nowrap text-emerald-600 transition-colors hover:border-emerald-500/60 dark:text-emerald-400"
+                  :title="t('plugins.stop')"
+                  :aria-label="t('plugins.running')"
+                  @click="requestStop(plugin)"
+                >
+                  <span class="size-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+                  {{ t("plugins.running") }}
+                </button>
+                <span
+                  v-if="plugin.incompatible"
+                  class="shrink-0 rounded-full border border-destructive/40 bg-destructive/10 px-2 py-0.5 text-xs leading-none whitespace-nowrap text-destructive"
+                  >{{ t("plugins.incompatible") }}</span
+                >
+                <span
+                  v-else-if="plugin.broken"
+                  class="shrink-0 rounded-full border border-destructive/40 bg-destructive/10 px-2 py-0.5 text-xs leading-none whitespace-nowrap text-destructive"
+                  >{{ t("plugins.broken") }}</span
+                >
+              </div>
+              <div v-if="!plugin.uninstallPending" class="flex shrink-0 items-center gap-2">
+                <Button
+                  v-if="
+                    plugin.enabled &&
+                    plugin.commands.some((item) => item.type === 'ui' && enabled(item))
+                  "
+                  size="xs"
+                  :disabled="busy"
+                  @click="openPlugin(plugin)"
+                  ><Play class="size-3" />{{ t("plugins.market.open") }}</Button
+                >
+                <Button
+                  v-if="!plugin.broken"
+                  variant="outline"
+                  size="xs"
+                  :disabled="busy"
+                  @click="toggle(plugin)"
+                  >{{ t(plugin.enabled ? "plugins.disable" : "plugins.enable") }}</Button
+                >
+                <Button
+                  v-if="plugin.broken"
+                  variant="outline"
+                  size="xs"
+                  :disabled="busy || !offers.length"
+                  @click="reinstall(plugin, offers)"
+                  ><UpdateIcon class="size-3" />{{ t("plugins.reinstall") }}</Button
+                >
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  @click="
+                    uninstalling = plugin;
+                    removeData = false;
+                  "
+                  >{{ t("plugins.uninstall") }}</Button
+                >
               </div>
             </div>
-            <p v-if="plugin.incompatible" role="alert" class="text-xs text-destructive">
+            <p v-if="plugin.incompatible" role="alert" class="col-start-2 text-xs text-destructive">
               {{
                 t("plugins.incompatibleReason", {
                   required: plugin.incompatible.required,
@@ -494,46 +536,9 @@ onBeforeUnmount(() => {
                 })
               }}
             </p>
-            <p v-else-if="plugin.broken" role="alert" class="text-xs text-destructive">
+            <p v-else-if="plugin.broken" role="alert" class="col-start-2 text-xs text-destructive">
               {{ plugin.broken.message || t("plugins.brokenReason") }}
             </p>
-            <div v-if="!plugin.uninstallPending" class="flex flex-wrap items-center gap-2">
-              <Button
-                v-if="
-                  plugin.enabled &&
-                  plugin.commands.some((item) => item.type === 'ui' && enabled(item))
-                "
-                size="xs"
-                :disabled="busy"
-                @click="openPlugin(plugin)"
-                ><Play class="size-3" />{{ t("plugins.market.open") }}</Button
-              >
-              <Button
-                v-if="!plugin.broken"
-                variant="outline"
-                size="xs"
-                :disabled="busy"
-                @click="toggle(plugin)"
-                >{{ t(plugin.enabled ? "plugins.disable" : "plugins.enable") }}</Button
-              >
-              <Button
-                v-if="plugin.broken"
-                variant="outline"
-                size="xs"
-                :disabled="busy || !offers.length"
-                @click="reinstall(plugin, offers)"
-                ><UpdateIcon class="size-3" />{{ t("plugins.reinstall") }}</Button
-              >
-              <Button
-                variant="ghost"
-                size="xs"
-                @click="
-                  uninstalling = plugin;
-                  removeData = false;
-                "
-                >{{ t("plugins.uninstall") }}</Button
-              >
-            </div>
           </div>
           <Tabs
             :key="plugin.id"
@@ -563,30 +568,14 @@ onBeforeUnmount(() => {
             >
               <ScrollArea class="h-full">
                 <div class="mx-auto max-w-5xl space-y-5 px-5 pt-5 pb-5 @min-[760px]:px-6">
-                  <SettingsGroup
-                    :level="3"
-                    :title="t('plugins.detail.introduction')"
-                    :aria-label="t('plugins.market.description')"
-                  >
-                    <div class="sol-settings-block">
-                      <p class="whitespace-pre-line text-sm leading-7 text-muted-foreground">
-                        {{ plugin.description || t("plugins.detail.noDescription") }}
-                      </p>
-                    </div>
-                  </SettingsGroup>
+                  <p class="whitespace-pre-line text-sm leading-relaxed text-muted-foreground">
+                    {{ plugin.description || t("plugins.detail.noDescription") }}
+                  </p>
                   <SettingsGroup
                     :level="3"
                     :title="t('plugins.detail.info')"
                     :aria-label="t('plugins.detail.info')"
                   >
-                    <SettingsRow>
-                      <template #label>
-                        <p class="text-sm text-muted-foreground">
-                          {{ t("plugins.market.pluginVersion") }}
-                        </p>
-                      </template>
-                      <span class="text-sm">{{ plugin.version }}</span>
-                    </SettingsRow>
                     <div class="sol-settings-row flex items-center justify-between gap-4">
                       <span class="shrink-0 text-sm text-muted-foreground">{{
                         t("plugins.market.source")
@@ -617,7 +606,7 @@ onBeforeUnmount(() => {
                   <SettingsGroup :level="3" :title="plugin.version">
                     <template #actions>
                       <span
-                        class="mt-0.5 shrink-0 rounded-full border border-border px-1.5 py-0.5 text-[10px] leading-none text-muted-foreground"
+                        class="mt-0.5 shrink-0 rounded-full border border-border px-1.5 py-0.5 text-xs leading-none text-muted-foreground"
                         >{{ t("plugins.market.installed") }}</span
                       >
                     </template>
@@ -681,7 +670,7 @@ onBeforeUnmount(() => {
                               <span class="break-words text-sm font-medium">{{
                                 command.name
                               }}</span>
-                              <span class="text-[11px] text-muted-foreground">{{
+                              <span class="text-xs text-muted-foreground">{{
                                 t(
                                   command.type === "ui"
                                     ? "plugins.detail.uiCommand"
@@ -706,7 +695,7 @@ onBeforeUnmount(() => {
                                   ? `keyword:${match.value}`
                                   : `type:${match.type}`
                               "
-                              class="rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground"
+                              class="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground"
                               :class="match.type === 'keyword' ? 'font-mono text-foreground' : ''"
                             >
                               {{
@@ -717,14 +706,6 @@ onBeforeUnmount(() => {
                             </span>
                           </div>
                         </div>
-                      </div>
-                      <div class="sol-settings-block flex justify-end">
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          @click="host.commandsRun('sol:quick-center')"
-                          ><Keyboard class="size-3.5" />{{ t("plugins.commandShortcuts") }}</Button
-                        >
                       </div>
                     </div>
                   </div>
@@ -809,13 +790,14 @@ onBeforeUnmount(() => {
       </template>
     </PluginMarket>
     <div
-      v-if="updating"
+      v-if="versionPicker"
       class="fixed inset-px z-[60] rounded-xl bg-black/40 backdrop-blur-sm"
       @click="closeVersions"
     />
     <div
-      v-if="updating"
+      v-if="versionPicker"
       class="fixed top-[12%] left-1/2 z-[70] w-[min(640px,calc(100vw-2rem))] -translate-x-1/2 overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-2xl"
+      @keydown.esc.stop.prevent="closeVersions"
     >
       <div class="flex items-center gap-2 border-b border-border px-4 py-2">
         <Search class="size-4 shrink-0 text-muted-foreground" />
@@ -854,13 +836,16 @@ onBeforeUnmount(() => {
             marketSourceName(offer.sourceId)
           }}</span>
           <span
-            v-if="offer.version === updating.currentVersion"
-            class="shrink-0 rounded-full border border-border px-1.5 py-0.5 text-[10px]"
+            v-if="
+              offer.version === versionPicker.currentVersion ||
+              offer.offerId === versionPicker.selectedOfferId
+            "
+            class="shrink-0 rounded-full border border-border px-1.5 py-0.5 text-xs"
             >{{ t("plugins.version.current") }}</span
           >
           <span
             v-else-if="isLatest(offer)"
-            class="shrink-0 rounded-full bg-primary px-1.5 py-0.5 text-[10px] text-primary-foreground"
+            class="shrink-0 rounded-full bg-primary px-1.5 py-0.5 text-xs text-primary-foreground"
             >{{ t("plugins.version.latest") }}</span
           >
         </button>
@@ -880,8 +865,9 @@ onBeforeUnmount(() => {
       <DialogContent class="flex max-h-[85vh] flex-col sm:max-w-lg">
         <DialogHeader class="flex-row flex-wrap items-baseline gap-x-2 gap-y-0">
           <DialogTitle>{{ t("plugins.install.title") }}</DialogTitle>
-          <DialogDescription v-if="draft">
-            {{ draft.name }} · {{ draft.version }}
+          <DialogDescription v-if="draft" class="flex flex-wrap items-baseline gap-x-2">
+            <span>{{ draft.name }}</span>
+            <span class="text-xs">{{ draft.version }}</span>
           </DialogDescription>
         </DialogHeader>
         <div v-if="draft" class="flex min-h-0 flex-1 flex-col gap-4">
@@ -904,12 +890,12 @@ onBeforeUnmount(() => {
                 </p>
                 <p
                   v-if="draft.source"
-                  class="truncate font-mono text-[11px] text-muted-foreground"
+                  class="truncate font-mono text-xs text-muted-foreground"
                   :title="draft.source.url"
                 >
                   {{ draft.source.url }}
                 </p>
-                <p class="break-all font-mono text-[11px] text-muted-foreground">
+                <p class="break-all font-mono text-xs text-muted-foreground">
                   SHA-256 {{ draft.digest }}
                 </p>
               </div>
@@ -920,7 +906,7 @@ onBeforeUnmount(() => {
             <div v-if="draft.commands?.length" class="space-y-2 border-t border-border pt-3">
               <p class="flex items-center gap-2 text-xs font-medium text-muted-foreground">
                 {{ t("plugins.commandScopes") }}
-                <span class="rounded-full border border-border px-1.5 py-px text-[10px]">{{
+                <span class="rounded-full border border-border px-1.5 py-px text-xs">{{
                   draft.commands.length
                 }}</span>
               </p>
@@ -937,7 +923,7 @@ onBeforeUnmount(() => {
             <div v-if="draft.permissions.length" class="space-y-2 border-t border-border pt-3">
               <p class="flex items-center gap-2 text-xs font-medium text-muted-foreground">
                 {{ t("plugins.detail.permissions") }}
-                <span class="rounded-full border border-border px-1.5 py-px text-[10px]">{{
+                <span class="rounded-full border border-border px-1.5 py-px text-xs">{{
                   draft.permissions.length
                 }}</span>
               </p>

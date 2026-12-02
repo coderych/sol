@@ -7,7 +7,6 @@ import type { Page } from "@playwright/test";
 import type { PluginSessionInfo, PluginSummary } from "@sol/core";
 import { expect, invoke, nativeSettings, test, type NativeSession } from "../support/native-host";
 import { inspectNativeMenu } from "../support/native-menu";
-import { headerMenus } from "../support/header-menu";
 
 const execute = promisify(execFile);
 const demoId = "com.sol.sdk-demo";
@@ -139,7 +138,6 @@ test("插件管理精简 Header，导入选择器不隐藏，Esc 返回", async 
   await expect(page.getByRole("button", { name: "更多", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "分离窗口", exact: true })).toBeVisible();
   await expect(page.locator('[data-slot="dropdown-menu-content"]')).toHaveCount(0);
-  expect(headerMenus(native)).toHaveLength(0);
   await page.getByRole("button", { name: "插件配置", exact: true }).click();
   await page.getByRole("menuitem", { name: "导入构建目录", exact: true }).click();
   await page.waitForTimeout(800); // 超过立即失焦隐藏的窗口，确认原生选择器持有保护。
@@ -1065,7 +1063,6 @@ test("SDK 内容右键不弹宿主菜单，Header 直接取消分离保留草稿
   // Plan 1 起插件内容右键只阻止 WebView 默认菜单，不再由宿主代弹“更多”。
   await session.content.getByLabel("演示文字", { exact: true }).click({ button: "right" });
   await page.waitForTimeout(500);
-  expect(headerMenus(native)).toHaveLength(0);
   expect((await inspectNativeMenu(native.pid)).menus).toHaveLength(0);
   expect(pages(native)).toHaveLength(count);
   await expect(session.content.locator("sol-host-menu")).toHaveCount(0);

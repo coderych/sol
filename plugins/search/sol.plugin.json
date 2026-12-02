@@ -12,7 +12,7 @@
     "zh-CN": {
       "name": "网页搜索",
       "description": "输入任意文本后选择引擎用默认浏览器搜索，支持 Google、必应、百度与 DuckDuckGo",
-      "changelog": "- 每条指令使用对应搜索引擎图标。\n- 任意文本同时匹配 Google、必应、百度与 DuckDuckGo 四个引擎。\n- 移除“网页搜索引擎”面板与默认引擎设置，插件仅保留脚本指令。\n- 移除 text-search 角色声明，首选文本搜索由用户直接选择结果。\n- 合并重复的匹配规则标签。",
+      "changelog": "- 在启动器输入关键词，选择 Google、必应、百度或 DuckDuckGo，在默认浏览器中查看搜索结果。",
       "command.google": "使用 Google 搜索",
       "command.bing": "使用 必应 搜索",
       "command.baidu": "使用 百度 搜索",
@@ -26,7 +26,7 @@
     "en-US": {
       "name": "Web Search",
       "description": "Type any text and pick an engine to search with the default browser; supports Google, Bing, Baidu, and DuckDuckGo",
-      "changelog": "- Each command uses the icon of its search engine.\n- Arbitrary text matches all four engines: Google, Bing, Baidu, and DuckDuckGo.\n- Removed the \"web search engine\" panel and default engine setting; the plugin now only ships script commands.\n- Removed the text-search role declaration; users pick their preferred text search result directly.\n- Merged duplicate match-rule labels.",
+      "changelog": "- Type a search in the launcher, then choose Google, Bing, Baidu, or DuckDuckGo to open the results in your default browser.",
       "command.google": "Search with Google",
       "command.bing": "Search with Bing",
       "command.baidu": "Search with Baidu",

@@ -357,7 +357,6 @@ test("插件内容右键不再弹出宿主菜单", async ({ page, native }) => {
   await original.content.locator("body").click({ button: "right" });
   await page.waitForTimeout(500);
   expect(pages(native).length).toBe(before);
-  expect(pages(native).some((view) => view.url().includes("header-menu.html"))).toBe(false);
 });
 
 test("插件管理配置入口在没有 settingsEntry 时打开本插件 schema 表单", async ({ page, native }) => {

@@ -70,7 +70,7 @@ function detail(item: CapsuleItem): string {
         <span class="truncate text-foreground/90">{{ summary(item) }}</span>
         <span
           v-if="item.kind === 'files' && item.paths.length > 1"
-          class="shrink-0 text-[11px] text-muted-foreground"
+          class="shrink-0 text-xs text-muted-foreground"
         >
           {{ t("search.capsuleFiles", { count: item.paths.length }) }}
         </span>

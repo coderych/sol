@@ -17,7 +17,6 @@ mod logging;
 pub mod manifest;
 pub mod market;
 mod media_capabilities;
-pub mod menus;
 pub mod network;
 pub(crate) mod notification;
 pub(crate) mod ocr;
@@ -104,7 +103,6 @@ pub struct Registry {
     pub installed: Mutex<HashMap<String, Installed>>,
     pub sessions: Mutex<sessions::Sessions>,
     preference_dialogs: Mutex<HashMap<String, bridge::DialogGuard>>,
-    menu_dialogs: Mutex<HashMap<String, menus::OpenMenu>>,
     pub staging: Mutex<HashMap<String, distribution::Prepared>>,
     pub market: Mutex<market::State>,
     pub mutation: tokio::sync::Mutex<()>,
@@ -115,8 +113,6 @@ pub struct Registry {
     pub screen: Mutex<screen::Grants>,
     pub(crate) scroll: Mutex<scroll::Tasks>,
     pub(crate) record: Mutex<record::Tasks>,
-    pub screen_picker: tokio::sync::Mutex<()>,
-    pub(crate) pickers: Mutex<HashMap<String, screen::picker::Pending>>,
     pub notifications: Mutex<notification::Quota>,
     logs: Mutex<logging::Quota>,
     os_permission_requests: Mutex<os_permissions::Requests>,

@@ -37,7 +37,7 @@ pub(super) async fn create(app: &AppHandle, task: &Arc<Task>) -> HostResult<()> 
     let setup = json!({"taskId":task.id,"theme":theme.payload()});
     let window =
         WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url.parse().map_err(io)?))
-            .title("Sol · 长图采集")
+            .title("Sol 长图采集")
             .inner_size(360., 176.)
             .visible(false)
             .focused(false)

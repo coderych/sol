@@ -28,7 +28,7 @@
         cancelled: "已取消",
       };
       document.getElementById("status").textContent =
-        `${names[snapshot.state]} · ${snapshot.capturedFrames} 帧 · ${snapshot.height} 像素`;
+        `${names[snapshot.state]}  ${snapshot.capturedFrames} 帧  ${snapshot.height} 像素`;
       document.getElementById("stop").disabled = snapshot.state !== "capturing";
       document.getElementById("restore").disabled = !["completed", "failed"].includes(
         snapshot.state,

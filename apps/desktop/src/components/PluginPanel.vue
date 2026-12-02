@@ -235,9 +235,6 @@ onMounted(async () => {
     syncDraft();
     if (disposed) return;
     unlisteners.push(
-      await listenHost<{ sessionId: string; action: string }>("plugin:menu", (next) => {
-        if (next.sessionId === state.value.sessionId) void action(next.action);
-      }),
       await listenHost<{ sessionId: string; message: string }>("plugin:error", (next) => {
         if (next.sessionId === state.value.sessionId) reportError(next.message);
       }),

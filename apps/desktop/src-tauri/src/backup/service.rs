@@ -670,7 +670,7 @@ mod tests {
             "commands": []
         });
         let mut raw: Value = serde_json::from_str(include_str!(
-            "../../../../../plugins/test-toolbox/sol.plugin.json"
+            "../../../../../tests/fixtures/test-toolbox/sol.plugin.json"
         ))
         .unwrap();
         raw["id"] = json!("com.sol.future");
@@ -729,7 +729,7 @@ mod tests {
         let directory = Directory::new();
         let root = fixture(&directory);
         let mut raw: Value = serde_json::from_str(include_str!(
-            "../../../../../plugins/test-toolbox/sol.plugin.json"
+            "../../../../../tests/fixtures/test-toolbox/sol.plugin.json"
         ))
         .unwrap();
         raw["id"] = json!("com.sol.badengines");

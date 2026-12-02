@@ -106,7 +106,7 @@
       current = snapshot;
       const live = ["recording", "paused"].includes(snapshot.state);
       element("status").textContent =
-        `${saved && snapshot.state === "completed" ? labels.saved : labels[snapshot.state]} · ${[Math.floor(snapshot.elapsedMs / 3_600_000), Math.floor(snapshot.elapsedMs / 60_000) % 60, Math.floor(snapshot.elapsedMs / 1000) % 60].map((value) => String(value).padStart(2, "0")).join(":")} · ${(snapshot.byteSize / 1024 / 1024).toFixed(1)} MiB · ${snapshot.format.toUpperCase()}`;
+        `${saved && snapshot.state === "completed" ? labels.saved : labels[snapshot.state]}  ${[Math.floor(snapshot.elapsedMs / 3_600_000), Math.floor(snapshot.elapsedMs / 60_000) % 60, Math.floor(snapshot.elapsedMs / 1000) % 60].map((value) => String(value).padStart(2, "0")).join(":")}  ${(snapshot.byteSize / 1024 / 1024).toFixed(1)} MiB  ${snapshot.format.toUpperCase()}`;
       element("pause").textContent = snapshot.state === "paused" ? labels.resume : labels.pause;
       element("pause").disabled = busy || !live;
       element("stop").disabled = busy || !live;

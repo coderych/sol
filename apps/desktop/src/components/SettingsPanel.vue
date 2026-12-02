@@ -664,7 +664,7 @@ onBeforeUnmount(() => {
             <button
               ref="accountButton"
               type="button"
-              class="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs hover:bg-hover-background"
+              class="flex w-full items-center gap-2.5 rounded-md px-3 py-1.5 text-left text-xs hover:bg-hover-background"
               :class="{ 'text-muted-foreground hover:text-foreground': !workspace?.account }"
               :aria-haspopup="canSignIn ? 'dialog' : undefined"
               :aria-expanded="canSignIn ? loginOpen : undefined"
@@ -675,7 +675,7 @@ onBeforeUnmount(() => {
               <template v-if="workspace?.account">
                 <span
                   aria-hidden="true"
-                  class="grid size-6 shrink-0 place-items-center rounded-full border border-border bg-background text-[10px] font-medium"
+                  class="grid size-5 shrink-0 place-items-center rounded-full border border-border bg-background text-xs font-medium"
                   >{{ accountLabel.slice(0, 1).toUpperCase() }}</span
                 >
                 <span class="min-w-0 flex-1">
@@ -683,7 +683,7 @@ onBeforeUnmount(() => {
                     accountLabel
                   }}</span>
                   <span
-                    class="inline-flex max-w-full items-center gap-1 rounded-full bg-muted/60 px-1.5 text-[10px] leading-4"
+                    class="inline-flex max-w-full items-center gap-1 rounded-full bg-muted/60 px-1.5 text-xs leading-4"
                     :class="workspaceStateColor(workspace)"
                   >
                     <span aria-hidden="true" class="size-1.5 shrink-0 rounded-full bg-current" />{{

@@ -119,6 +119,7 @@ const market: PluginMarketSnapshot = {
     id: id!,
     name: name!,
     description: description!,
+    icon: id === "com.sol.market-two" ? "/app-icon.png" : undefined,
     version: "1.0.0",
     offers: [
       {
@@ -155,6 +156,13 @@ market.plugins.push({
       changelog: "0.1.0 更新说明",
     },
   ],
+});
+market.plugins[1]!.offers.push({
+  offerId: "com.sol.market-two-0.9.0",
+  sourceId: "local",
+  version: "0.9.0",
+  url: "older.zip",
+  sha256: "b".repeat(64),
 });
 
 test.beforeEach(async ({ page }) => {
@@ -306,9 +314,41 @@ test("市场列表常驻，搜索切换详情，安装预览保持选中插件",
     "aria-selected",
     "true",
   );
-  await page.getByRole("tab", { name: "版本与来源", exact: true }).click();
-  await expect(page.getByRole("combobox", { name: "版本与来源", exact: true })).toBeVisible();
-  await page.getByRole("tab", { name: "描述", exact: true }).click();
+  await expect(page.getByRole("tab", { name: "版本与来源", exact: true })).toHaveCount(0);
+  const version = page.getByRole("button", { name: "选择版本", exact: true });
+  await expect(version).toHaveText("1.0.0");
+  const install = page.getByRole("button", { name: "安装", exact: true });
+  const icon = await page.locator("article img").boundingBox();
+  const heading = await title.boundingBox();
+  const action = await install.boundingBox();
+  const article = await page.locator("article").boundingBox();
+  const versionBox = await version.boundingBox();
+  expect(icon).toMatchObject({ width: 36, height: 36 });
+  const center = icon!.y + icon!.height / 2;
+  for (const item of [heading!, versionBox!, action!]) {
+    expect(item.y + item.height / 2).toBeCloseTo(center, 0);
+  }
+  expect(action!.x).toBeGreaterThan(versionBox!.x + versionBox!.width);
+  expect(article!.x + article!.width - action!.x - action!.width).toBeCloseTo(20, 0);
+
+  await version.click();
+  const versions = page.getByRole("listbox", { name: "选择版本", exact: true });
+  const versionSearch = page.getByRole("textbox", { name: "搜索版本", exact: true });
+  await expect(versionSearch).toBeFocused();
+  await versionSearch.press("ArrowDown");
+  await expect(versions.getByRole("option", { name: /^0\.9\.0/ })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await versionSearch.press("Enter");
+  await expect(version).toHaveText("0.9.0");
+  await expect(version).toBeFocused();
+  expect(await calls(page, "plugins_market_prepare")).toHaveLength(0);
+  await install.click();
+  expect((await calls(page, "plugins_market_prepare"))[0]!.args.offerId).toBe(
+    "com.sol.market-two-0.9.0",
+  );
+  await page.getByRole("button", { name: "取消", exact: true }).click();
   await page
     .locator(".settings-panel")
     .screenshot({ path: test.info().outputPath("market-reference-dark.png") });
@@ -320,9 +360,15 @@ test("市场列表常驻，搜索切换详情，安装预览保持选中插件",
   await search.fill("sdk-demo");
   await expect(first).toHaveAttribute("aria-current", "true");
   await expect(title).toHaveText("SDK 能力演示");
-  await page.getByRole("button", { name: "检查安装", exact: true }).click();
+  await version.click();
+  await expect(versions.getByRole("option")).toHaveCount(1);
+  await versions.getByRole("option", { name: /^1\.0\.0/ }).click();
+  expect(await calls(page, "plugins_market_prepare")).toHaveLength(1);
+  await install.click();
   await expect(page.getByText("SHA-256 " + "a".repeat(64), { exact: true })).toBeVisible();
-  expect((await calls(page, "plugins_market_prepare"))[0]!.args.offerId).toBe("com.sol.sdk-demo");
+  expect((await calls(page, "plugins_market_prepare")).at(-1)!.args.offerId).toBe(
+    "com.sol.sdk-demo",
+  );
   await page.getByRole("button", { name: "取消", exact: true }).click();
   await expect(title).toHaveText("SDK 能力演示");
   await expect(first).toHaveAttribute("aria-current", "true");
@@ -399,20 +445,54 @@ test("窄窗口上下排列，键盘选择插件且详情不横向溢出", async
   await second.focus();
   await page.keyboard.press("Enter");
   await expect(second).toHaveAttribute("aria-current", "true");
-  const detail = await page
-    .getByRole("heading", { name: "市场工具", exact: true, level: 2 })
-    .boundingBox();
+  const title = page.locator("article h2");
+  await expect(title).toHaveText("市场工具");
+  const detail = await title.boundingBox();
   const bounds = await list.boundingBox();
   expect(detail!.y).toBeGreaterThanOrEqual(bounds!.y + bounds!.height);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(700);
   await page
     .locator(".settings-panel")
     .screenshot({ path: test.info().outputPath("market-reference-narrow.png") });
+  const truncated = await title.evaluate((node) => {
+    node.textContent = "很长的插件名称".repeat(12);
+    return node.scrollWidth > node.clientWidth && node.scrollHeight === node.clientHeight;
+  });
+  expect(truncated).toBe(true);
+  const install = page.getByRole("button", { name: "安装", exact: true });
+  const version = page.getByRole("button", { name: "选择版本", exact: true });
+  const [longName, choice, action, card] = await Promise.all([
+    title.boundingBox(),
+    version.boundingBox(),
+    install.boundingBox(),
+    page.locator("article").boundingBox(),
+  ]);
+  expect(action!.y + action!.height / 2).toBeCloseTo(longName!.y + longName!.height / 2, 0);
+  expect(choice!.x + choice!.width).toBeLessThan(action!.x);
+  expect(card!.x + card!.width - action!.x - action!.width).toBeCloseTo(20, 0);
 });
 
 test("详情横线标签切换内容，设置自动保存且支持键盘导航", async ({ page }) => {
   const list = page.getByRole("complementary", { name: "插件列表", exact: true });
   await list.getByRole("button", { name: "本地工具", exact: true }).click();
+  const card = page.locator('[id="plugin-card-com.sol.installed"]');
+  const [icon, name, version, disable, uninstall, article] = await Promise.all([
+    card.getByRole("img", { name: "本地工具", exact: true }).boundingBox(),
+    card.getByRole("heading", { name: "本地工具", exact: true }).boundingBox(),
+    card.getByRole("button", { name: "更新到 0.2.0", exact: true }).boundingBox(),
+    card.getByRole("button", { name: "禁用", exact: true }).boundingBox(),
+    card.getByRole("button", { name: "卸载", exact: true }).boundingBox(),
+    card.boundingBox(),
+  ]);
+  expect(icon!.x + icon!.width).toBeLessThan(name!.x);
+  expect(icon).toMatchObject({ width: 36, height: 36 });
+  const center = icon!.y + icon!.height / 2;
+  for (const item of [name!, version!, disable!, uninstall!]) {
+    expect(item.y + item.height / 2).toBeCloseTo(center, 0);
+  }
+  expect(disable!.x).toBeGreaterThan(version!.x + version!.width);
+  expect(uninstall!.x).toBeGreaterThan(disable!.x + disable!.width);
+  expect(article!.x + article!.width - uninstall!.x - uninstall!.width).toBeCloseTo(20, 0);
   const description = page.getByRole("tab", { name: "描述", exact: true });
   await expect(
     page.getByRole("tablist", { name: "插件详情", exact: true }).getByRole("tab"),
@@ -420,6 +500,7 @@ test("详情横线标签切换内容，设置自动保存且支持键盘导航",
   await expect(description).toHaveAttribute("aria-selected", "true");
   await expect(page.getByText("已经安装的工具插件", { exact: true })).toBeVisible();
   await page.getByRole("tab", { name: "指令", exact: true }).click();
+  await expect(page.getByRole("button", { name: "设置指令快捷键", exact: true })).toHaveCount(0);
   await expect(page.getByRole("switch", { name: "启用 运行工具", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "设为首选文本搜索", exact: true })).toHaveCount(0);
   await expect(
@@ -693,7 +774,7 @@ test("已安装插件显示目标版本并展开版本面板", async ({ page }) 
   const update = page.getByRole("button", { name: "更新到 0.2.0", exact: true });
   await expect(update).toBeVisible();
   await update.click();
-  const search = page.getByRole("textbox", { name: "选择要下载的版本", exact: true });
+  const search = page.getByRole("textbox", { name: "搜索版本", exact: true });
   await expect(search).toBeFocused();
   const picker = page.getByRole("listbox", { name: "选择版本", exact: true });
   await expect(picker.getByRole("option", { name: /0\.2\.0/ })).toContainText("最新");

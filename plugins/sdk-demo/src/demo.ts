@@ -68,7 +68,7 @@ export function useDemo() {
   let controller: AbortController | undefined;
   const note = (name: string, data?: unknown) => {
     events.value.unshift(
-      `${new Date().toLocaleTimeString()} ${name}${data === undefined ? "" : " · " + JSON.stringify(data)}`,
+      `${new Date().toLocaleTimeString()} ${name}${data === undefined ? "" : ": " + JSON.stringify(data)}`,
     );
     events.value = events.value.slice(0, 40);
   };

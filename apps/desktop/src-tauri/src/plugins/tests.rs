@@ -1262,7 +1262,7 @@ fn os_permission_requests_require_current_calls_and_underlying_capability_grants
 #[test]
 fn capture_target_apis_share_capture_or_record_permission_but_not_their_operations() {
     let current = session();
-    for method in ["screen.sources", "screen.select", "screen.createSelection"] {
+    for method in ["screen.sources", "screen.createSelection"] {
         let request: bridge::Request = serde_json::from_value(json!({
             "requestId":"target", "method":method, "invocationId":"current"
         }))

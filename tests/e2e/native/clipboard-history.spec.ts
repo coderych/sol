@@ -18,7 +18,7 @@ import type {
 } from "@sol/core";
 import { expect, invoke, nativeSettings, test, type NativeSession } from "../support/native-host";
 
-const fixture = fileURLToPath(new URL("../../../plugins/test-toolbox/", import.meta.url));
+const fixture = fileURLToPath(new URL("../../fixtures/test-toolbox/", import.meta.url));
 const helper = fileURLToPath(new URL("../../fixtures/clipboard-content.ps1", import.meta.url));
 const targetHelper = fileURLToPath(new URL("../../fixtures/clipboard-target.ps1", import.meta.url));
 const lockHelper = fileURLToPath(new URL("../../fixtures/clipboard-lock.ps1", import.meta.url));
@@ -514,7 +514,64 @@ test("快照保存中断后重启标记部分完成，保留已保存文件并�
   expect((await current()).text).toBe("interrupted sentinel");
 });
 
-test("真实富文本采集、分页和固定；自写不新增历史，重启保持内容", async ({ page, native }) => {
+test("剪贴板默认美化 JSON，收藏不置顶且可单独筛选", async ({ page, native }) => {
+  const pkg = fileURLToPath(new URL("../../../plugins/clipboard/", import.meta.url));
+  const draft = await invoke<PluginInstallDraft>(page, "plugins_prepare", { path: pkg });
+  await invoke(page, "plugins_install", { token: draft.token, permissions: draft.permissions });
+  const original = '{"preview":1}';
+  await set(native, { text: original });
+  await invoke(page, "plugins_run", { request: { commandId: "com.sol.clipboard:history" } });
+  const pages = () => native.browser.contexts()[0]!.pages();
+  const isClipboard = (view: Page) => view.url().includes("com.sol.clipboard/dist/index.html");
+  await expect.poll(() => pages().some(isClipboard)).toBe(true);
+  const view = pages().find(isClipboard)!;
+  const beautify = view.getByRole("button", { name: "美化预览" });
+  await expect(beautify).toHaveAttribute("aria-pressed", "true");
+  await expect(view.locator("pre")).toContainText('"preview": 1');
+  await beautify.click();
+  await expect(beautify).toHaveAttribute("aria-pressed", "false");
+  await expect(view.getByLabel("剪贴板条目预览")).toHaveText(original);
+  const favorite = view.getByRole("button", { name: "收藏", exact: true });
+  await favorite.click();
+  await expect(favorite).toHaveAttribute("aria-pressed", "true");
+
+  await set(native, { text: "new clipboard item" });
+  const rows = view.getByRole("list", { name: "剪贴板历史" }).getByRole("listitem");
+  await expect(rows.first()).toContainText("new clipboard item");
+  await expect(rows.nth(1)).toContainText(original);
+  await expect(rows.nth(1).getByTitle("已收藏")).toBeVisible();
+  await view.getByRole("button", { name: "仅收藏" }).click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText(original);
+
+  await view.getByRole("button", { name: "仅收藏" }).click();
+  for (let index = 0; index < 6; index += 1) {
+    const text = `scroll item ${index}`;
+    await set(native, { text });
+    await expect(rows.first()).toContainText(text);
+  }
+  await view
+    .getByLabel("剪贴板历史列表")
+    .locator('[data-slot="scroll-area-viewport"]')
+    .evaluate((node) => (node.style.maxHeight = "116px"));
+  await rows.first().getByRole("button").click();
+  const list = view.getByRole("list", { name: "剪贴板历史" });
+  const selected = list.locator('[data-selected="true"]');
+  const gap = (edge: "top" | "bottom") =>
+    selected.evaluate((node, edge) => {
+      const frame = node.closest('[data-slot="scroll-area-viewport"]')!.getBoundingClientRect();
+      const row = node.getBoundingClientRect();
+      return edge === "top" ? row.top - frame.top : frame.bottom - row.bottom;
+    }, edge);
+  for (let index = 0; index < 4; index += 1) await list.press("ArrowDown");
+  await expect(selected).toContainText("scroll item 1");
+  expect(await gap("bottom")).toBeGreaterThanOrEqual(7);
+  for (let index = 0; index < 3; index += 1) await list.press("ArrowUp");
+  await expect(selected).toContainText("scroll item 4");
+  expect(await gap("top")).toBeGreaterThanOrEqual(7);
+});
+
+test("真实富文本采集、分页和收藏；自写不新增历史，重启保持内容", async ({ page, native }) => {
   let { view, invocationId } = await install(page, native);
   await set(native, {
     text: "rich clipboard",
@@ -542,10 +599,10 @@ test("真实富文本采集、分页和固定；自写不新增历史，重启�
   await set(native, { text: "second clipboard" });
   await expect.poll(async () => (await history(view, invocationId)).items.length).toBe(2);
   const first = await history(view, invocationId, { limit: 1 });
-  expect(first.items[0]!.id).toBe(rich.id);
+  expect(first.items[0]!.preview).toBe("second clipboard");
   expect(first.nextCursor).toBeTruthy();
   const second = await history(view, invocationId, { limit: 1, cursor: first.nextCursor });
-  expect(second.items[0]!.preview).toBe("second clipboard");
+  expect(second.items[0]!.id).toBe(rich.id);
   expect(
     await call(view, invocationId, "clipboard.history.list", {
       query: { cursor: first.nextCursor, query: "different" },

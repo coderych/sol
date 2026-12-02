@@ -150,7 +150,7 @@ async function reload(): Promise<void> {
   <section class="@container space-y-5" :aria-label="t('plugins.sources.title')">
     <div class="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-3">
       <div>
-        <h2 class="text-xl font-semibold tracking-tight">{{ t("plugins.sources.title") }}</h2>
+        <h2 class="text-[15px] font-semibold tracking-tight">{{ t("plugins.sources.title") }}</h2>
         <p class="mt-1 text-xs text-muted-foreground">{{ draft.length }} / 16</p>
       </div>
       <div class="flex items-center gap-2">
@@ -213,12 +213,14 @@ async function reload(): Promise<void> {
             <span class="block truncate text-sm font-medium">{{
               source.name || t("plugins.market.newSource")
             }}</span>
-            <span class="mt-1 block truncate text-[11px] text-muted-foreground" :title="source.url"
-              >{{ t("plugins.market." + source.kind) }} ·
-              {{ source.url || t("plugins.sources.enterAddress") }}</span
-            >
+            <span class="mt-1 flex gap-2 text-xs text-muted-foreground">
+              <span class="shrink-0">{{ t("plugins.market." + source.kind) }}</span>
+              <span class="truncate" :title="source.url">{{
+                source.url || t("plugins.sources.enterAddress")
+              }}</span>
+            </span>
           </button>
-          <span class="shrink-0 text-[11px] text-muted-foreground">{{ status(source) }}</span>
+          <span class="shrink-0 text-xs text-muted-foreground">{{ status(source) }}</span>
           <Switch
             v-model="source.enabled"
             :aria-label="t('plugins.market.enabled')"

@@ -1599,7 +1599,7 @@ onBeforeUnmount(() => {
         />
         <span
           v-if="settings.showHotkeyHint && !expanded && !capsuleItems.length"
-          class="hidden shrink-0 rounded-md border-[1px] border-border px-1.5 py-0.5 text-[11px] text-muted-foreground sm:inline"
+          class="hidden shrink-0 rounded-md border-[1px] border-border px-1.5 py-0.5 text-xs text-muted-foreground sm:inline"
         >
           {{ settings.hotkey }}
         </span>
@@ -1668,10 +1668,9 @@ onBeforeUnmount(() => {
 
               <div
                 v-else-if="showRecentEmpty"
-                class="flex h-24 flex-col items-center justify-center gap-1 text-center"
+                class="flex h-24 items-center justify-center text-center"
               >
                 <p class="text-sm text-foreground">{{ t("search.recentEmpty.title") }}</p>
-                <p class="text-xs text-muted-foreground">{{ t("search.recentEmpty.hint") }}</p>
               </div>
 
               <div

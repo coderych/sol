@@ -465,7 +465,7 @@ it("lists unfinished sync areas as pending work that can be retried", async () =
   const card = root.querySelector('[aria-label^="待处理"]')!;
   expect(card.textContent).toMatch(/待处理（1）/);
   expect(card.textContent).toContain("剪贴板历史");
-  expect(card.textContent).toMatch(/还有变更待处理/);
+  expect(card.textContent).not.toMatch(/还有变更待处理/);
   card.querySelector<HTMLButtonElement>("article button")!.click();
   await flush();
   expect(mocks.workspaceRun).toHaveBeenCalledOnce();

@@ -184,7 +184,7 @@ function itemLimit(field: SettingsField): number {
           <div class="space-y-1">
             <div class="flex items-center justify-between gap-3">
               <Label class="text-sm leading-5 font-medium">{{ label(field) }}</Label>
-              <span class="text-[11px] text-muted-foreground">{{
+              <span class="text-xs text-muted-foreground">{{
                 t("plugins.detail.itemCount", { count: listItems(field).length })
               }}</span>
             </div>

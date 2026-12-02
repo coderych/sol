@@ -257,7 +257,7 @@ onBeforeUnmount(() => {
       class="flex flex-col items-center gap-2.5 px-6 py-11 text-center"
     >
       <img :src="'/app-icon.png'" alt="" draggable="false" class="size-[52px] rounded-xl" />
-      <h2 class="text-[17px] font-semibold tracking-[-0.01em]">
+      <h2 class="text-[15px] font-semibold tracking-[-0.01em]">
         {{
           t(
             !status.configured
@@ -280,7 +280,7 @@ onBeforeUnmount(() => {
         }}
       </p>
       <template v-if="status.configured">
-        <p v-if="lastAccount" class="max-w-full text-[11px] break-all text-muted-foreground">
+        <p v-if="lastAccount" class="max-w-full text-xs break-all text-muted-foreground">
           {{ t("workspace.lastAccount", { email: lastAccount }) }}
         </p>
         <Button
@@ -291,7 +291,7 @@ onBeforeUnmount(() => {
         >
           {{ t(lastAccount ? "workspace.signInAgain" : "workspace.signIn") }}
         </Button>
-        <p class="mt-0.5 max-w-[300px] text-[11px] text-muted-foreground">
+        <p class="mt-0.5 max-w-[300px] text-xs text-muted-foreground">
           {{ t("workspace.localNote") }}
         </p>
       </template>
@@ -303,7 +303,7 @@ onBeforeUnmount(() => {
             <div class="flex min-w-0 items-center gap-3">
               <span
                 aria-hidden="true"
-                class="grid size-9 shrink-0 place-items-center rounded-full border border-border bg-background text-[13px] font-semibold"
+                class="grid size-9 shrink-0 place-items-center rounded-full border border-border bg-background text-sm font-semibold"
                 >{{ identity.slice(0, 1).toUpperCase() }}</span
               >
               <div class="min-w-0">
@@ -328,7 +328,6 @@ onBeforeUnmount(() => {
                     :class="workspaceStateColor(status)"
                   />
                   <span class="whitespace-nowrap">{{ stateLabel }}</span>
-                  <span aria-hidden="true" class="text-border">·</span>
                   <span class="whitespace-nowrap">{{ lastSync }}</span>
                 </p>
               </div>
@@ -432,14 +431,14 @@ onBeforeUnmount(() => {
                     <dt>{{ t("workspace.area.installations") }}</dt>
                     <dd>{{ bytes(usage?.packageLimit) }}</dd>
                   </dl>
-                  <p class="text-[11px] leading-relaxed opacity-85">
+                  <p class="text-xs leading-relaxed opacity-85">
                     {{ t("workspace.limitsNote") }}
                   </p>
                 </div>
               </TooltipContent>
             </Tooltip>
           </div>
-          <div class="ms-auto flex flex-wrap items-center justify-end gap-x-2 gap-y-1 text-[11px]">
+          <div class="ms-auto flex flex-wrap items-center justify-end gap-x-2 gap-y-1 text-xs">
             <span class="quota-used whitespace-nowrap tabular-nums text-muted-foreground"
               >{{ bytes(usedBytes) }} / {{ bytes(usage?.attachmentQuota) }}</span
             >
@@ -541,8 +540,9 @@ onBeforeUnmount(() => {
           :key="JSON.stringify([issue.area, issue.key])"
           class="sol-settings-block grid gap-3"
         >
-          <h4 class="font-medium break-all">
-            {{ t(`workspace.area.${issue.area}`) }} · {{ issue.key.join(" / ") }}
+          <h4 class="flex flex-wrap items-baseline gap-x-2 font-medium break-all">
+            <span>{{ t(`workspace.area.${issue.area}`) }}</span>
+            <span class="text-muted-foreground">{{ issue.key.join(" / ") }}</span>
           </h4>
           <div
             v-if="issue.kind === 'conflict' || issue.deviceSummary || issue.cloudSummary"
@@ -553,9 +553,9 @@ onBeforeUnmount(() => {
               :key="side"
               class="grid min-w-0 content-start gap-1.5"
             >
-              <span class="text-[11px] text-muted-foreground">{{ t(`workspace.${side}`) }}</span>
+              <span class="text-xs text-muted-foreground">{{ t(`workspace.${side}`) }}</span>
               <pre
-                class="max-h-28 overflow-auto rounded-lg border border-border bg-background p-2 text-[11px] break-all whitespace-pre-wrap text-muted-foreground"
+                class="max-h-28 overflow-auto rounded-lg border border-border bg-background p-2 text-xs break-all whitespace-pre-wrap text-muted-foreground"
                 >{{ (side === "device" ? issue.deviceSummary : issue.cloudSummary) || "—" }}</pre>
               <Button
                 v-if="issue.kind === 'conflict'"
@@ -569,7 +569,7 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <template v-if="issue.kind !== 'conflict'">
-            <p class="text-[11px] text-muted-foreground">
+            <p class="text-xs text-muted-foreground">
               {{ t(`workspace.issue.${issue.kind}`) }}
             </p>
             <Button
@@ -594,7 +594,6 @@ onBeforeUnmount(() => {
             <component :is="areas[area]" class="size-4 text-muted-foreground" aria-hidden="true" />
             {{ t(`workspace.area.${area}`) }}
           </h4>
-          <p class="text-[11px] text-muted-foreground">{{ t("workspace.pending") }}</p>
           <Button
             variant="outline"
             size="sm"
@@ -647,12 +646,15 @@ onBeforeUnmount(() => {
                 <span class="truncate text-sm" :title="device.name">{{ device.name }}</span
                 ><span
                   v-if="device.current"
-                  class="shrink-0 rounded-full border border-border px-1.5 text-[10px] text-muted-foreground"
+                  class="shrink-0 rounded-full border border-border px-1.5 text-xs text-muted-foreground"
                   >{{ t("workspace.currentDevice") }}</span
                 >
               </div>
-              <p class="mt-1 text-xs wrap-anywhere text-muted-foreground">
-                {{ device.platform }} · Sol {{ device.version }} ·
+              <p
+                class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs wrap-anywhere text-muted-foreground"
+              >
+                <span>{{ device.platform }}</span>
+                <span>Sol {{ device.version }}</span>
                 <time :datetime="new Date(device.lastSeenAt).toISOString()">{{
                   t("workspace.lastSeen", {
                     date: new Date(device.lastSeenAt).toLocaleString(language, {

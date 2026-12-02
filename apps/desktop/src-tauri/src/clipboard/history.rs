@@ -91,7 +91,6 @@ pub struct Query {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Cursor {
-    pinned: bool,
     created_at: u64,
     id: String,
     filter: String,
@@ -268,8 +267,8 @@ pub fn list(connection: &Connection, query: &Query) -> HostResult<(Vec<Item>, Op
     let mut statement = connection.prepare(&format!("SELECT {COLUMNS} FROM clipboard_item
         WHERE (?1=0 OR pinned=1) AND (?2='' OR instr(lower(preview),lower(?2))>0 OR instr(lower(COALESCE(json_extract(payload_json,'$.text'),'')),lower(?2))>0)
         AND (?3='[]' OR ({DISPLAY_KIND_SQL}) IN (SELECT value FROM json_each(?3)))
-        AND (?4=0 OR (pinned,created_at,id)<(?5,?6,?7))
-        ORDER BY pinned DESC,created_at DESC,id DESC LIMIT ?8")).map_err(io)?;
+        AND (?4=0 OR (created_at,id)<(?5,?6))
+        ORDER BY created_at DESC,id DESC LIMIT ?7")).map_err(io)?;
     let rows = statement
         .query_map(
             params![
@@ -277,7 +276,6 @@ pub fn list(connection: &Connection, query: &Query) -> HostResult<(Vec<Item>, Op
                 query.query,
                 serde_json::to_string(&query.kinds).map_err(io)?,
                 cursor.is_some(),
-                cursor.as_ref().is_some_and(|c| c.pinned),
                 cursor.as_ref().map_or(0, |c| c.created_at as i64),
                 cursor.as_ref().map_or("", |c| c.id.as_str()),
                 limit + 1
@@ -302,7 +300,6 @@ pub fn list(connection: &Connection, query: &Query) -> HostResult<(Vec<Item>, Op
         let last = items.last().unwrap();
         Some(
             serde_json::to_vec(&Cursor {
-                pinned: last.pinned,
                 created_at: last.created_at,
                 id: last.id.clone(),
                 filter,
@@ -1210,7 +1207,7 @@ mod tests {
         assert_eq!(remaining, vec!["clipboard-normal".to_string()]);
     }
     #[test]
-    fn keyset_pagination_orders_pins_and_timestamp_ties_and_binds_the_filter() {
+    fn keyset_pagination_orders_by_recency_and_binds_the_filter() {
         let store = crate::usage::test_store(Path::new(":memory:"));
         let connection = store.connection.lock().unwrap();
         let a = insert(&connection, 100, false, "Alpha");
@@ -1221,10 +1218,10 @@ mod tests {
             ..Query::default()
         };
         let (first, cursor) = list(&connection, &query).unwrap();
-        assert_eq!(first[0].id, pin);
+        assert_eq!(first[0].id, std::cmp::max(a.clone(), b.clone()));
         let query = Query { cursor, ..query };
         let (second, cursor) = list(&connection, &query).unwrap();
-        assert_eq!(second[0].id, std::cmp::max(a.clone(), b.clone()));
+        assert_eq!(second[0].id, std::cmp::min(a, b));
         let (third, cursor) = list(
             &connection,
             &Query {
@@ -1236,8 +1233,18 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(third[0].id, std::cmp::min(a, b));
+        assert_eq!(third[0].id, pin);
         assert!(cursor.is_none());
+        let (favorites, _) = list(
+            &connection,
+            &Query {
+                pinned_only: true,
+                ..Query::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(favorites.len(), 1);
+        assert_eq!(favorites[0].id, pin);
         assert!(
             list(
                 &connection,
@@ -1414,7 +1421,7 @@ mod tests {
         let items = list(&connection, &Query::default()).unwrap().0;
         assert_eq!(
             items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
-            vec![pin.as_str(), last.as_str()]
+            vec![last.as_str(), pin.as_str()]
         );
     }
 

@@ -17,7 +17,7 @@ import { test, expect, invoke, nativeSettings } from "../support/native-host";
 import { pluginManifest } from "../support/plugin-manifest";
 
 const execute = promisify(execFile);
-const fixture = fileURLToPath(new URL("../../../plugins/test-toolbox/", import.meta.url));
+const fixture = fileURLToPath(new URL("../../fixtures/test-toolbox/", import.meta.url));
 const packScript = fileURLToPath(new URL("../../fixtures/market-package.ps1", import.meta.url));
 const pluginId = "com.sol.test-toolbox";
 const OFFICIAL_PLUGIN_IDS = [
@@ -460,7 +460,7 @@ test("市场页面即时保存来源、搜索和安装预览，插件页面不�
   await expect(
     page.getByRole("heading", { name: "市场验收插件", exact: true, level: 2 }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "检查安装", exact: true }).click();
+  await page.getByRole("button", { name: "安装", exact: true }).click();
   await expect(page.getByText("SHA-256 " + entry.sha256, { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "安装并授权", exact: true }).click();
   await expect
@@ -498,6 +498,7 @@ test("市场常驻列表、插件详情和已安装功能使用真实清单，�
   const list = page.getByRole("complementary", { name: "插件列表", exact: true });
   const rows = list.getByRole("button", { name: /市场验收插件|第二个演示插件/ });
   await expect(rows).toHaveCount(2);
+  await expect(rows.nth(1)).toBeInViewport();
   const a = await rows.nth(0).boundingBox();
   const b = await rows.nth(1).boundingBox();
   expect(Math.abs(a!.x - b!.x)).toBeLessThan(1);
@@ -509,11 +510,16 @@ test("市场常驻列表、插件详情和已安装功能使用真实清单，�
   ).toBeVisible();
   await rows.filter({ hasText: "市场验收插件" }).click();
   await expect(rows).toHaveCount(2);
-  await page.getByRole("tab", { name: "版本与来源", exact: true }).click();
-  await expect(page.getByRole("combobox", { name: "版本与来源", exact: true })).toContainText(
-    "1.0.0",
-  );
-  await page.getByRole("button", { name: "检查安装", exact: true }).click();
+  await expect(page.getByRole("tab", { name: "版本与来源", exact: true })).toHaveCount(0);
+  const version = page.getByRole("button", { name: "选择版本", exact: true });
+  await expect(version).toHaveText("1.0.0");
+  await version.click();
+  const versions = page.getByRole("listbox", { name: "选择版本", exact: true });
+  await expect(versions.getByRole("option")).toHaveCount(1);
+  await versions.getByRole("option", { name: /^1\.0\.0/ }).click();
+  await expect(versions).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "安装插件", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "安装", exact: true }).click();
   await page.getByRole("button", { name: "安装并授权", exact: true }).click();
   await page.getByRole("tab", { name: "指令", exact: true }).click();
   await expect(

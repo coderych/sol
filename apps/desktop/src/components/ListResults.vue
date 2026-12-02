@@ -88,7 +88,7 @@ function groupLabel(id: string): string {
           >
         </span>
       </span>
-      <span class="shrink-0 text-[10px] text-muted-foreground">
+      <span class="shrink-0 text-xs text-muted-foreground">
         {{ groupLabel(result.section) }}
       </span>
       <LoaderCircle

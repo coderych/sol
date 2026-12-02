@@ -12,7 +12,7 @@
     "zh-CN": {
       "name": "本机 IP",
       "description": "确认后复制本机 IP 到剪贴板并发送系统通知，成功后隐藏启动器",
-      "changelog": "- 图标改用 Iconify Phosphor 素材。\n- 更新插件图标为 PNG 资源。\n- 初始版本：确认后复制本机 IP、发送系统通知并隐藏启动器。\n- 支持 v4/v6 与公网/内网选择。",
+      "changelog": "- 将本机 IP 地址复制到剪贴板，成功后发送系统通知。\n- 支持 IPv4 和 IPv6，可按公网或内网地址筛选。",
       "command.copy": "复制本机 IP",
       "settings.family": "地址族",
       "settings.scope": "地址范围",
@@ -26,7 +26,7 @@
     "en-US": {
       "name": "Local IP",
       "description": "Copy this machine's IP to the clipboard and send a system notification, then hide the launcher",
-      "changelog": "- Icons now use Iconify Phosphor assets.\n- Plugin icon updated to a PNG asset.\n- Initial release: copy the local IP on confirm, send a system notification, and hide the launcher.\n- Supports IPv4/IPv6 and public/private address selection.",
+      "changelog": "- Copy the local IP address to the clipboard and get a system notification.\n- Choose IPv4 or IPv6 and filter for public or private addresses.",
       "command.copy": "Copy Local IP",
       "settings.family": "Address family",
       "settings.scope": "Address scope",

@@ -28,22 +28,16 @@ body {
 .sol-markdown h1,
 .sol-markdown h2,
 .sol-markdown h3,
-.sol-markdown h4 {
+.sol-markdown h4,
+.sol-markdown h5,
+.sol-markdown h6 {
   margin: 0.9rem 0 0.4rem;
   font-weight: 600;
   line-height: 1.4;
 }
-.sol-markdown h1 {
-  font-size: 1.05rem;
-}
+.sol-markdown h1,
 .sol-markdown h2 {
-  font-size: 0.98rem;
-}
-.sol-markdown h3 {
-  font-size: 0.92rem;
-}
-.sol-markdown h4 {
-  font-size: 0.88rem;
+  font-size: 1rem;
 }
 .sol-markdown ul,
 .sol-markdown ol {
@@ -73,7 +67,7 @@ body {
   border-radius: 0.3rem;
   background: var(--muted);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 0.85em;
+  font-size: 0.75rem;
 }
 .sol-markdown pre {
   margin: 0.5rem 0;
@@ -87,7 +81,6 @@ body {
   padding: 0;
   border-radius: 0;
   background: transparent;
-  font-size: 0.82em;
 }
 .sol-markdown blockquote {
   margin: 0.5rem 0;
@@ -109,7 +102,7 @@ body {
   width: 100%;
   margin: 0.5rem 0;
   border-collapse: collapse;
-  font-size: 0.85em;
+  font-size: 0.75rem;
 }
 .sol-markdown th,
 .sol-markdown td {

@@ -12,7 +12,7 @@
     "zh-CN": {
       "name": "SDK 能力演示",
       "description": "逐项演示 Sol SDK，展示权限、返回值、事件与资源释放",
-      "changelog": "- 图标改为与官方插件一致的 PNG 圆角图标。",
+      "changelog": "- 交互演示 Sol SDK 的窗口、设置、剪贴板和网络接口，可查看调用结果与事件。\n- 提供脚本指令、指令互调和多种窗口布局示例，展示权限使用与资源释放。",
       "command.demo": "SDK 能力演示",
       "command.echo": "SDK 脚本演示",
       "command.child": "SDK 子调用演示",
@@ -30,7 +30,7 @@
     "en-US": {
       "name": "SDK Capability Demo",
       "description": "Demonstrates the Sol SDK step by step: permissions, return values, events, and resource release",
-      "changelog": "- Icon changed to a rounded PNG matching the official plugins.",
+      "changelog": "- Try the Sol SDK APIs for windows, settings, clipboard, and networking, and inspect their results and events.\n- Explore script commands, calls between commands, and window layouts, with examples of permission handling and resource cleanup.",
       "command.demo": "SDK Capability Demo",
       "command.echo": "SDK Script Demo",
       "command.child": "SDK Sub-call Demo",

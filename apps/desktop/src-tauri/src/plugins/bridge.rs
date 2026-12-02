@@ -166,7 +166,6 @@ pub fn authorize(session: &Session, permissions: &[String], request: &Request) -
                 | "system.run"
                 | "system.openUrl"
                 | "ocr.recognize"
-                | "screen.select"
                 | "screen.createSelection"
                 | "screen.capture"
                 | "screen.scroll.start"
@@ -199,7 +198,6 @@ pub fn authorize(session: &Session, permissions: &[String], request: &Request) -
                     | "assets.getUrl"
                     | "commands.complete"
                     | "commands.fail"
-                    | "screen.select"
                     | "screen.createSelection"
             ))
     {
@@ -216,10 +214,8 @@ pub fn authorize(session: &Session, permissions: &[String], request: &Request) -
         permission(method)
     };
     if required.is_some_and(|required| !permissions.iter().any(|granted| granted == required))
-        && !(matches!(
-            method,
-            "screen.sources" | "screen.select" | "screen.createSelection"
-        ) && permissions.iter().any(|granted| granted == "screen:record"))
+        && !(matches!(method, "screen.sources" | "screen.createSelection")
+            && permissions.iter().any(|granted| granted == "screen:record"))
     {
         return Err(HostError::new("PERMISSION_DENIED", "插件未获此能力授权"));
     }
@@ -365,11 +361,6 @@ impl DialogGuard {
             window: window.into(),
             restore_focus: true,
         }
-    }
-
-    pub(super) fn without_focus(mut self) -> Self {
-        self.restore_focus = false;
-        self
     }
 }
 impl Drop for DialogGuard {
@@ -556,7 +547,7 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
         | "screen.scroll.get"
         | "screen.scroll.finish"
         | "screen.scroll.cancel" => super::scroll::execute(app, &session, &request).await,
-        "screen.sources" | "screen.select" | "screen.createSelection" | "screen.capture" => {
+        "screen.sources" | "screen.createSelection" | "screen.capture" => {
             super::screen::execute(app, &session, &request).await
         }
         "network.interfaces" | "network.getLocalIp" => {
@@ -1092,16 +1083,11 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
             );
             Ok(Value::Null)
         }
-        "window.menu" => {
-            super::menus::show_at(app, &session, params)?;
-            Ok(Value::Null)
-        }
         "window.detach" => {
             sessions::detach(app, &session)?;
             Ok(Value::Null)
         }
         "window.toggleDetached" => {
-            super::menus::dismiss(app, &session)?;
             if session.presentation == "embedded" {
                 sessions::detach(app, &session)?;
             } else if sessions::info(app, &session)?.attachable {

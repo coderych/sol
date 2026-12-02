@@ -57,16 +57,6 @@ pub(super) fn sources() -> HostResult<Vec<Source>> {
     }
     x11::sources().map(|sources| sources.into_iter().map(Source::from).collect())
 }
-pub(super) async fn select(
-    kind: Kind,
-    cursor: bool,
-    deadline: Instant,
-    active: &impl Fn() -> HostResult<()>,
-) -> HostResult<Option<(Source, RgbaImage)>> {
-    portal::select(kind, cursor, deadline, active)
-        .await
-        .map(|source| source.map(|(source, image)| (Source::from(source), image)))
-}
 pub(super) fn probe_input(manual: bool) -> HostResult<()> {
     if wayland() {
         return Err(HostError::new(

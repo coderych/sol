@@ -51,7 +51,7 @@ pub(super) async fn request(
     {
         return Err(HostError::new(
             "UNSUPPORTED_FEATURE",
-            "Wayland 门户按来源授权，请使用 screen.select 明确选择共享来源",
+            "Wayland 门户按来源授权，当前版本未提供共享来源选择",
         ));
     }
     let app = app.clone();

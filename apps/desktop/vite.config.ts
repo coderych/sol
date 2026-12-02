@@ -47,8 +47,6 @@ export default defineConfig({
     rolldownOptions: {
       input: {
         main: fileURLToPath(new URL("./index.html", import.meta.url)),
-        capture: fileURLToPath(new URL("./capture.html", import.meta.url)),
-        "header-menu": fileURLToPath(new URL("./header-menu.html", import.meta.url)),
       },
     },
   },

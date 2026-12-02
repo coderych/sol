@@ -59,8 +59,6 @@
         "host",
         "plugin",
         "plugin-shell",
-        "header-menu",
-        "screen-picker",
         "image-pin",
         "scroll-control",
         "record-control"

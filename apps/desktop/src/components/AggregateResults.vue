@@ -51,14 +51,14 @@ function flatIndex(id: string, groupId: string): number {
         @contextmenu.prevent="$emit('groupContextmenu', group.id, $event)"
       >
         <p
-          class="flex items-center gap-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground"
+          class="flex items-center gap-1 text-xs font-medium uppercase tracking-wide text-muted-foreground"
         >
           {{ groupLabel(group.id) }}
         </p>
         <button
           v-if="group.results.length > props.columns"
           type="button"
-          class="flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-hover-background focus-visible:bg-muted"
+          class="flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-hover-background focus-visible:bg-muted"
           :aria-expanded="props.expandedGroups.includes(group.id)"
           @click="$emit('toggleGroup', group.id)"
         >

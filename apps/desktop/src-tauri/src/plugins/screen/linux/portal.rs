@@ -1,30 +1,26 @@
 use super::{Kind, Rect, pixels, unavailable};
 use crate::error::{HostError, HostResult};
-use futures_util::{FutureExt, StreamExt};
 use gstreamer::{self as gst, prelude::*};
 use gstreamer_app::AppSink;
 use image::RgbaImage;
 use std::{
     collections::HashMap,
-    future::Future,
     os::fd::{AsRawFd, OwnedFd},
     sync::{
         Arc, LazyLock, Mutex, Weak,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
 };
 use zbus::{
     Connection, Proxy,
-    zvariant::{OwnedObjectPath, OwnedValue, Value},
+    zvariant::{OwnedObjectPath, Value},
 };
 
 const SERVICE: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 const SCREENCAST: &str = "org.freedesktop.portal.ScreenCast";
-type Values = HashMap<String, OwnedValue>;
 type Options = HashMap<&'static str, Value<'static>>;
-static NEXT: AtomicU64 = AtomicU64::new(0);
 static GRANTS: LazyLock<Mutex<Vec<Weak<Grant>>>> = LazyLock::new(Mutex::default);
 
 fn io(_: impl std::fmt::Display) -> HostError {
@@ -41,144 +37,6 @@ fn dbus(error: zbus::Error) -> HostError {
         }
     }
     io(error)
-}
-fn token() -> String {
-    format!(
-        "sol_{}_{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    )
-}
-fn object(connection: &Connection, section: &str, token: &str) -> HostResult<OwnedObjectPath> {
-    let owner = connection
-        .unique_name()
-        .ok_or_else(|| io("bus identity"))?
-        .as_str()
-        .trim_start_matches(':')
-        .replace('.', "_");
-    OwnedObjectPath::try_from(format!("{PATH}/{section}/{owner}/{token}")).map_err(io)
-}
-async fn poll<T>(
-    future: impl Future<Output = HostResult<T>>,
-    deadline: Instant,
-    active: &impl Fn() -> HostResult<()>,
-) -> HostResult<T> {
-    let mut future = std::pin::pin!(future);
-    loop {
-        active()?;
-        if Instant::now() >= deadline {
-            return Err(HostError::new("TIMEOUT", "屏幕门户等待已超时"));
-        }
-        tokio::select! { result = &mut future => return result, _ = tokio::time::sleep(Duration::from_millis(25)) => {} }
-    }
-}
-async fn close(connection: &Connection, path: &OwnedObjectPath, interface: &str) {
-    let _ = tokio::time::timeout(Duration::from_secs(3), async {
-        if let Ok(proxy) = Proxy::new(connection, SERVICE, path, interface).await {
-            let _ = proxy.call::<_, _, ()>("Close", &()).await;
-        }
-    })
-    .await;
-}
-async fn request<B: serde::Serialize + zbus::zvariant::DynamicType>(
-    proxy: &Proxy<'_>,
-    method: &'static str,
-    body: B,
-    path: OwnedObjectPath,
-    deadline: Instant,
-    active: &impl Fn() -> HostResult<()>,
-) -> HostResult<Values> {
-    let connection = proxy.connection();
-    let request = Proxy::new(connection, SERVICE, &path, "org.freedesktop.portal.Request")
-        .await
-        .map_err(dbus)?;
-    let mut signals = request.receive_signal("Response").await.map_err(dbus)?;
-    let result = poll(
-        async {
-            let returned: OwnedObjectPath = proxy.call(method, &body).await.map_err(dbus)?;
-            if returned != path {
-                close(connection, &returned, "org.freedesktop.portal.Request").await;
-                return Err(io("request identity"));
-            }
-            let message = signals
-                .next()
-                .await
-                .ok_or_else(|| io("portal response ended"))?;
-            let (code, values): (u32, Values) = message.body().deserialize().map_err(dbus)?;
-            match code {
-                0 => Ok(values),
-                1 => Err(HostError::new("USER_CANCELLED", "已取消系统屏幕选择")),
-                _ => Err(HostError::new(
-                    "PROVIDER_ERROR",
-                    "系统门户无法完成此次屏幕选择",
-                )),
-            }
-        },
-        deadline,
-        active,
-    )
-    .await;
-    if result.is_err() {
-        close(connection, &path, "org.freedesktop.portal.Request").await;
-    }
-    result
-}
-struct StreamInfo {
-    node: u32,
-    size: Option<(i32, i32)>,
-    name: String,
-}
-fn streams(mut values: Values, kind: Kind) -> HostResult<StreamInfo> {
-    let streams: Vec<(u32, Values)> = values
-        .remove("streams")
-        .ok_or_else(|| io("missing streams"))?
-        .try_into()
-        .map_err(io)?;
-    if streams.len() != 1 || streams[0].0 == 0 {
-        return Err(io("stream count"));
-    }
-    let (node, mut properties) = streams.into_iter().next().unwrap();
-    let expected = if kind == Kind::Display { 1 } else { 2 };
-    if let Some(value) = properties.remove("source_type") {
-        let actual: u32 = value.try_into().map_err(io)?;
-        if actual != expected {
-            return Err(io("source type"));
-        }
-    }
-    let size = properties
-        .remove("size")
-        .map(|size| size.try_into())
-        .transpose()
-        .map_err(io)?;
-    let name = properties
-        .remove("name")
-        .and_then(|name| String::try_from(name).ok())
-        .filter(|name| !name.is_empty() && name.len() <= 1024)
-        .unwrap_or_else(|| {
-            if kind == Kind::Display {
-                "门户选择的显示器".into()
-            } else {
-                "门户选择的窗口".into()
-            }
-        });
-    Ok(StreamInfo { node, size, name })
-}
-fn scale(size: Option<(i32, i32)>, pixels: (u32, u32)) -> HostResult<f64> {
-    let Some((width, height)) = size else {
-        return Ok(1.);
-    };
-    if width <= 0 || height <= 0 {
-        return Err(io("portal logical size"));
-    }
-    let x = f64::from(pixels.0) / f64::from(width);
-    let y = f64::from(pixels.1) / f64::from(height);
-    if !x.is_finite() || !(0.25..=8.).contains(&x) || (x - y).abs() > x * 0.01 {
-        return Err(HostError::new(
-            "UNSUPPORTED_FORMAT",
-            "门户图像与来源尺寸的比例不一致",
-        ));
-    }
-    Ok(x)
 }
 fn wait_frame<T>(mut next: impl FnMut() -> HostResult<Option<T>>) -> HostResult<T> {
     loop {
@@ -253,7 +111,7 @@ impl Source {
         if cursor != self.cursor {
             return Err(HostError::new(
                 "UNSUPPORTED_FEATURE",
-                "请使 includeCursor 与 screen.select 时选择的光标模式一致",
+                "请使 includeCursor 与门户授权时的光标模式一致",
             ));
         }
         // Open a fresh PipeWire connection on every capture/resume; duplicating an old
@@ -301,8 +159,8 @@ pub(super) fn sources() -> HostResult<Vec<Source>> {
     });
     if sources.is_empty() {
         return Err(HostError::new(
-            "OS_PERMISSION_DENIED",
-            "请先调用 screen.select，在系统门户中选择屏幕来源",
+            "UNSUPPORTED_FEATURE",
+            "Wayland 门户屏幕来源尚未支持",
         ));
     }
     Ok(sources)
@@ -321,91 +179,6 @@ async fn remote(connection: &Connection, session: &OwnedObjectPath) -> HostResul
     .map_err(dbus)?;
     Ok(fd.into())
 }
-pub(super) async fn select(
-    kind: Kind,
-    cursor: bool,
-    deadline: Instant,
-    active: &impl Fn() -> HostResult<()>,
-) -> HostResult<Option<(Source, RgbaImage)>> {
-    active()?;
-    let connection = poll(
-        async { Connection::session().await.map_err(dbus) },
-        deadline.min(Instant::now() + Duration::from_secs(3)),
-        active,
-    )
-    .await?;
-    let session_token = token();
-    let session = object(&connection, "session", &session_token)?;
-    let result = async {
-        let proxy = Proxy::new(&connection, SERVICE, PATH, SCREENCAST).await.map_err(dbus)?;
-        let types: u32 = poll(async { proxy.get_property("AvailableSourceTypes").await.map_err(dbus) }, deadline, active).await?;
-        let modes: u32 = poll(async { proxy.get_property("AvailableCursorModes").await.map_err(dbus) }, deadline, active).await?;
-        let source_type = if kind == Kind::Display { 1u32 } else { 2u32 };
-        let cursor_mode = if cursor { 2u32 } else { 1u32 };
-        if types & source_type == 0 || modes & cursor_mode == 0 { return Err(HostError::new("UNSUPPORTED_FEATURE", "系统门户不支持所选来源或光标模式")); }
-        let handle = token();
-        let create = Options::from([("handle_token", Value::from(handle.clone())), ("session_handle_token", Value::from(session_token.clone()))]);
-        let response = request(&proxy, "CreateSession", (create,), object(&connection, "request", &handle)?, deadline, active).await?;
-        let value = response.get("session_handle").ok_or_else(|| io("session response"))?;
-        let returned = OwnedObjectPath::try_from(value.try_clone().map_err(io)?).or_else(|_| String::try_from(value.try_clone()?).and_then(OwnedObjectPath::try_from)).map_err(io)?;
-        if returned != session { close(&connection, &returned, "org.freedesktop.portal.Session").await; return Err(io("session identity")); }
-        let session_proxy = Proxy::new(&connection, SERVICE, &session, "org.freedesktop.portal.Session").await.map_err(dbus)?;
-        let mut ended = session_proxy.receive_signal("Closed").await.map_err(dbus)?;
-        let handle = token();
-        let select = Options::from([("handle_token", Value::from(handle.clone())), ("types", Value::from(source_type)), ("multiple", Value::from(false)), ("cursor_mode", Value::from(cursor_mode))]);
-        request(&proxy, "SelectSources", (&session, select), object(&connection, "request", &handle)?, deadline, active).await?;
-        let handle = token();
-        let start = Options::from([("handle_token", Value::from(handle.clone()))]);
-        let response = request(&proxy, "Start", (&session, "", start), object(&connection, "request", &handle)?, deadline, active).await?;
-        let StreamInfo { node, size: logical_size, name } = streams(response, kind)?;
-        let remote = poll(remote(&connection, &session), deadline, active).await?;
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let stopped = cancelled.clone();
-        let mut measure = tokio::task::spawn_blocking(move || {
-            let mut transport = Transport::new(remote, node)?;
-            let first_deadline = deadline.min(Instant::now() + Duration::from_secs(3));
-            let frame = wait_frame(|| transport.next(first_deadline, &|| if stopped.load(Ordering::Acquire) { Err(HostError::new("CANCELLED", "门户选择已取消")) } else { Ok(()) }))?;
-            transport.stop()?;
-            Ok::<_, HostError>(frame.0)
-        });
-        let image = match poll(async { (&mut measure).await.map_err(io)? }, deadline, active).await {
-            Ok(image) => image,
-            Err(error) => { cancelled.store(true, Ordering::Release); if !measure.is_finished() { let _ = measure.await; } return Err(error); }
-        };
-        active()?;
-        if ended.next().now_or_never().is_some() { return Err(HostError::new("OS_PERMISSION_DENIED", "门户共享已结束或权限已撤回")); }
-        let scale_factor = scale(logical_size, image.dimensions())?;
-        let closed = Arc::new(AtomicBool::new(false));
-        let (stop, mut stopped) = tokio::sync::oneshot::channel();
-        let monitor_connection = connection.clone();
-        let monitor_session = session.clone();
-        let state = closed.clone();
-        tokio::spawn(async move {
-            tokio::select! { _ = ended.next() => {}, _ = &mut stopped => {}, _ = monitor_connection.closed() => {} }
-            state.store(true, Ordering::Release);
-            close(&monitor_connection, &monitor_session, "org.freedesktop.portal.Session").await;
-            let _ = monitor_connection.close().await;
-        });
-        let grant = Arc::new(Grant { connection: connection.clone(), session: session.clone(), runtime: tokio::runtime::Handle::current(), closed, stop: Mutex::new(Some(stop)), node, kind, name, bounds: Rect { x: 0, y: 0, width: image.width(), height: image.height() }, scale_factor, cursor });
-        let mut grants = GRANTS.lock().unwrap_or_else(|error| error.into_inner());
-        grants.retain(|grant| grant.upgrade().is_some_and(|grant| !grant.closed.load(Ordering::Acquire)));
-        grants.push(Arc::downgrade(&grant));
-        Ok((Source::new(grant), image))
-    }.await;
-    match result {
-        Ok(source) => Ok(Some(source)),
-        Err(error) => {
-            close(&connection, &session, "org.freedesktop.portal.Session").await;
-            let _ = connection.close().await;
-            if error.code == "USER_CANCELLED" {
-                Ok(None)
-            } else {
-                Err(error)
-            }
-        }
-    }
-}
-
 struct Transport {
     pipeline: gst::Pipeline,
     sink: AppSink,
@@ -606,88 +379,5 @@ mod tests {
                 .is_none()
         );
         transport.stop().unwrap();
-    }
-    fn response(streams: Vec<(u32, Values)>) -> Values {
-        HashMap::from([(
-            "streams".into(),
-            OwnedValue::try_from(Value::from(streams)).unwrap(),
-        )])
-    }
-    #[test]
-    fn stream_metadata_requires_one_nonzero_node_and_matching_source_type() {
-        let properties = Values::from([
-            ("source_type".into(), 2u32.into()),
-            (
-                "size".into(),
-                OwnedValue::try_from(Value::from((800i32, 600i32))).unwrap(),
-            ),
-            (
-                "name".into(),
-                OwnedValue::try_from(Value::from("Editor")).unwrap(),
-            ),
-        ]);
-        let stream = streams(response(vec![(42, properties.clone())]), Kind::Window).unwrap();
-        assert_eq!(
-            (stream.node, stream.size, stream.name.as_str()),
-            (42, Some((800, 600)), "Editor")
-        );
-        for values in [
-            Values::new(),
-            response(vec![]),
-            response(vec![(0, properties.clone())]),
-            response(vec![(42, properties.clone()), (43, properties.clone())]),
-            response(vec![(
-                42,
-                Values::from([("source_type".into(), 1u32.into())]),
-            )]),
-            response(vec![(42, Values::from([("size".into(), 12u32.into())]))]),
-            Values::from([("streams".into(), 12u32.into())]),
-        ] {
-            assert!(streams(values, Kind::Window).is_err());
-        }
-        assert_eq!(
-            streams(response(vec![(42, Values::new())]), Kind::Display)
-                .unwrap()
-                .name,
-            "门户选择的显示器"
-        );
-    }
-    #[test]
-    fn source_scale_uses_logical_size_without_assuming_desktop_coordinates() {
-        assert_eq!(scale(Some((800, 600)), (1600, 1200)).unwrap(), 2.);
-        assert_eq!(scale(None, (1600, 1200)).unwrap(), 1.);
-        for (logical, pixels) in [
-            (Some((0, 600)), (1600, 1200)),
-            (Some((-800, 600)), (1600, 1200)),
-            (Some((800, 600)), (1600, 1100)),
-            (Some((800, 600)), (0, 0)),
-            (Some((800, 600)), (8000, 6000)),
-        ] {
-            assert!(scale(logical, pixels).is_err());
-        }
-    }
-    #[tokio::test]
-    async fn cancelled_and_expired_portal_waits_do_not_poll_the_operation() {
-        for (deadline, code) in [
-            (Instant::now() + Duration::from_secs(1), "CANCELLED"),
-            (Instant::now() - Duration::from_secs(1), "TIMEOUT"),
-        ] {
-            let future = async {
-                panic!("a cancelled operation was polled");
-                #[allow(unreachable_code)]
-                Ok::<(), HostError>(())
-            };
-            let active = || {
-                if code == "CANCELLED" {
-                    Err(HostError::new("CANCELLED", "cancelled"))
-                } else {
-                    Ok(())
-                }
-            };
-            assert_eq!(
-                poll(future, deadline, &active).await.unwrap_err().code,
-                code
-            );
-        }
     }
 }

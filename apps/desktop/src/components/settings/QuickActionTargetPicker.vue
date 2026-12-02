@@ -423,10 +423,7 @@ onBeforeUnmount(() => {
         @keydown="onKeydown"
       />
       <span class="pointer-events-none absolute inset-y-0 right-2 flex items-center gap-1">
-        <span
-          v-if="!BUILTINS.includes(props.action.kind)"
-          class="text-[10px] text-muted-foreground"
-        >
+        <span v-if="!BUILTINS.includes(props.action.kind)" class="text-xs text-muted-foreground">
           {{ kindLabel(props.action.kind) }}
         </span>
         <Tooltip v-if="unavailable">
@@ -500,13 +497,13 @@ onBeforeUnmount(() => {
             />
             <span class="min-w-0 flex-1">
               <span class="block truncate">{{ option.title }}</span>
-              <span v-if="option.subtitle" class="block truncate text-[11px] text-muted-foreground">
+              <span v-if="option.subtitle" class="block truncate text-xs text-muted-foreground">
                 {{ option.subtitle }}
               </span>
             </span>
             <span
               v-if="!BUILTINS.includes(option.kind)"
-              class="shrink-0 text-[10px] text-muted-foreground"
+              class="shrink-0 text-xs text-muted-foreground"
             >
               {{ kindLabel(option.kind) }}
             </span>

@@ -920,12 +920,6 @@ pub(super) fn shell(app: &AppHandle, session: &Session) -> HostResult<tauri::Win
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&id);
-            state
-                .plugins
-                .menu_dialogs
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&id);
         }
     });
     // 覆盖层铺满屏幕完成捕获交互，不提供窗口缩放。
@@ -1506,7 +1500,6 @@ fn remove_current(
         sessions.entries.remove(id)
     };
     if let Some(session) = session {
-        super::menus::close(app, &session);
         app.state::<AppState>()
             .plugins
             .preference_dialogs
@@ -1659,7 +1652,6 @@ pub fn attach(app: &AppHandle, session: &Session) -> HostResult<()> {
     if !matches!(receiver.recv(), Ok(Ok(()))) {
         return Err(HostError::new("IO_ERROR", "取消分离失败，保留独立窗口"));
     }
-    super::menus::close(app, session);
     let moved = {
         let state = app.state::<AppState>();
         let mut sessions = state
@@ -1686,7 +1678,6 @@ pub fn attach(app: &AppHandle, session: &Session) -> HostResult<()> {
 }
 
 fn move_detached(app: &AppHandle, session: &Session, return_to_search: bool) -> HostResult<()> {
-    super::menus::close(app, session);
     let mut moved = session.clone();
     moved.window = format!("plugin-window-{}", session.id);
     let original = app
@@ -2079,9 +2070,6 @@ pub async fn plugin_control(
         drop(mutation);
         return open_settings(&app, session.plugin_id).await;
     }
-    if action == "escape" && super::menus::dismiss(&app, &session)? {
-        return Ok(());
-    }
     if matches!(action.as_str(), "close" | "escape" | "back") {
         drop(mutation);
         let reason = if action == "back" { "back" } else { "returned" };
@@ -2089,7 +2077,6 @@ pub async fn plugin_control(
     }
     match action.as_str() {
         "host-settings" => crate::window::show_settings(&app)?,
-        "menu" => super::menus::show_at(&app, &session, &value.unwrap_or(Value::Null))?,
         "plugin-manage" => manage_plugin(&app, &session.plugin_id)?,
         "preferences" => {
             let open = value
@@ -2158,9 +2145,7 @@ pub async fn plugin_control(
                 .as_str()
                 .filter(|action| matches!(*action, "escape" | "toggleDetached"))
                 .ok_or_else(|| HostError::new("INVALID_ARGUMENT", "未知的默认动作"))?;
-            if action == "escape"
-                && (!session.escape_enabled || super::menus::dismiss(&app, &session)?)
-            {
+            if action == "escape" && !session.escape_enabled {
                 return Ok(());
             }
             event(

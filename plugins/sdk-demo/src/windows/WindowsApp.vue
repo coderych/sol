@@ -31,7 +31,7 @@ const contentStyle = computed(() => {
 });
 const summary = computed(() =>
   state.value
-    ? `${state.value.chrome} chrome · ${state.value.header} header · ${Math.round(state.value.bounds.width)}×${Math.round(state.value.bounds.height)}`
+    ? `${state.value.chrome} chrome  ${state.value.header} header  ${Math.round(state.value.bounds.width)}×${Math.round(state.value.bounds.height)}`
     : "读取窗口状态",
 );
 
@@ -126,7 +126,7 @@ onBeforeUnmount(() => {
         <div>
           <h1 class="text-lg font-semibold">{{ title }}</h1>
           <p class="mt-1 text-xs text-muted-foreground">
-            {{ context?.commandCode || "window" }} · {{ summary }}
+            {{ context?.commandCode || "window" }} {{ summary }}
           </p>
         </div>
 

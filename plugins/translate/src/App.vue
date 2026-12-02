@@ -475,7 +475,7 @@ void sol.commands.ready();
               >
                 <span class="flex w-full items-center justify-between gap-3">
                   <span class="min-w-0 truncate">{{ option.config.name }}</span>
-                  <span v-if="!option.usable" class="text-[10px] text-muted-foreground">
+                  <span v-if="!option.usable" class="text-xs text-muted-foreground">
                     {{ option.reason }}
                   </span>
                 </span>
@@ -492,7 +492,7 @@ void sol.commands.ready();
           <span
             v-if="busy"
             role="status"
-            class="flex items-center gap-1 text-[11px] text-muted-foreground"
+            class="flex items-center gap-1 text-xs text-muted-foreground"
           >
             <PhCircleNotch class="size-3 animate-spin" aria-hidden="true" />{{ modeLabel }}中
           </span>

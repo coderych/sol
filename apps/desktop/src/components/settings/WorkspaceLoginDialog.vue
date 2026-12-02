@@ -91,10 +91,10 @@ async function authenticate(method: WorkspaceLogin["method"]): Promise<void> {
           class="size-11 shrink-0 rounded-[10px]"
         />
         <div class="min-w-0">
-          <DialogTitle class="text-base font-semibold tracking-[-0.01em]">{{
+          <DialogTitle class="text-[15px] font-semibold tracking-[-0.01em]">{{
             t(register ? "workspace.registerTitle" : "workspace.signInTitle")
           }}</DialogTitle>
-          <DialogDescription class="mt-0.5 text-[11px] text-muted-foreground">{{
+          <DialogDescription class="mt-0.5 text-xs text-muted-foreground">{{
             t(register ? "workspace.registerNote" : "workspace.authNote")
           }}</DialogDescription>
         </div>
@@ -111,14 +111,14 @@ async function authenticate(method: WorkspaceLogin["method"]): Promise<void> {
         }}
       </Button>
       <div
-        class="-my-0.5 flex items-center gap-2.5 text-[10px] tracking-[0.08em] text-muted-foreground uppercase"
+        class="-my-0.5 flex items-center gap-2.5 text-xs tracking-[0.08em] text-muted-foreground uppercase"
       >
         <span class="h-px flex-1 bg-border" />{{ t("workspace.orEmail")
         }}<span class="h-px flex-1 bg-border" />
       </div>
       <form class="grid gap-[13px]" @submit.prevent="authenticate('email')">
         <div class="grid gap-1.5">
-          <Label for="workspace-email" class="text-[11px] text-muted-foreground">{{
+          <Label for="workspace-email" class="text-xs text-muted-foreground">{{
             t("workspace.email")
           }}</Label>
           <Input
@@ -134,7 +134,7 @@ async function authenticate(method: WorkspaceLogin["method"]): Promise<void> {
           />
         </div>
         <div class="grid gap-1.5">
-          <Label for="workspace-password" class="text-[11px] text-muted-foreground">{{
+          <Label for="workspace-password" class="text-xs text-muted-foreground">{{
             t("workspace.password")
           }}</Label>
           <Input
@@ -152,14 +152,14 @@ async function authenticate(method: WorkspaceLogin["method"]): Promise<void> {
         <p
           v-if="pending?.method === 'github' || confirmation"
           role="status"
-          class="rounded-lg bg-muted px-2.5 py-2 text-[11px] text-muted-foreground"
+          class="rounded-lg bg-muted px-2.5 py-2 text-xs text-muted-foreground"
         >
           {{ t(confirmation ? "workspace.confirmEmail" : "workspace.githubWaiting") }}
         </p>
         <p
           v-if="error"
           role="alert"
-          class="rounded-lg bg-background px-2.5 py-2 text-[11px] text-destructive"
+          class="rounded-lg bg-background px-2.5 py-2 text-xs text-destructive"
         >
           {{ error }}
         </p>
@@ -173,7 +173,7 @@ async function authenticate(method: WorkspaceLogin["method"]): Promise<void> {
           )
         }}</Button>
       </form>
-      <p class="flex flex-wrap items-center justify-center gap-1 text-[11px] text-muted-foreground">
+      <p class="flex flex-wrap items-center justify-center gap-1 text-xs text-muted-foreground">
         {{ t(register ? "workspace.hasAccount" : "workspace.noAccount") }}
         <button
           type="button"

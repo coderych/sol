@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::HashMap, sync::Arc};
 use tauri::{AppHandle, Listener, Manager};
-pub(crate) mod picker;
 
 #[cfg(windows)]
 #[path = "screen/windows.rs"]
@@ -696,9 +695,6 @@ pub async fn execute(
     session: &Session,
     request: &bridge::Request,
 ) -> HostResult<Value> {
-    if request.method == "screen.select" {
-        return picker::select(app, session, request).await;
-    }
     let input = match request.method.as_str() {
         "screen.sources" => None,
         "screen.createSelection" => {

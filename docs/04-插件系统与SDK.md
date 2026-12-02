@@ -494,7 +494,7 @@ import type { InvocationContext } from "@sol/sdk";
 
 `CallOptions` 接收 invocationId、本地 `AbortSignal` 和 timeoutMs。SDK 为请求分配 requestId，信号通过取消消息通知宿主，不序列化 AbortSignal；宿主针对可取消 I/O 与查询停止工作。取消不会撤销已提交的系统操作。常规请求由宿主设定有限超时，记录停止、视频封装等操作有各自超时预算；插件的 timeoutMs 不能绕过宿主上限。script 环境提供最小 `AbortController`/`setTimeout` 兼容层，长同步计算由宿主超时终止进程。
 
-新的业务调用必须传入捕获的 ctx.invocationId，包括 files、developer、notification.show、commands.open/call、HTTP、IP、剪贴板写入/回贴、进程结束、system.run、screen.select/createSelection/capture/scroll.start/record.start、OCR；宿主拒绝已替换的调用。signal 用于取消但不能代替身份关联，旧异步回调不能从全局当前上下文借用新 ID。配置/主题/UI/窗口/资产读取等是会话自有操作；已存在录制或长图任务的 get/control/subscribe 按 pluginId 与当前 session 授权，不绑定创建任务时的旧 invocation，因此控制器可重建。设置会话的授权 HTTP 测试可没有 invocationId，其余业务入口缺失返回 INVALID_CONTEXT。
+新的业务调用必须传入捕获的 ctx.invocationId，包括 files、developer、notification.show、commands.open/call、HTTP、IP、剪贴板写入/回贴、进程结束、system.run、screen.createSelection/capture/scroll.start/record.start、OCR；宿主拒绝已替换的调用。signal 用于取消但不能代替身份关联，旧异步回调不能从全局当前上下文借用新 ID。配置/主题/UI/窗口/资产读取等是会话自有操作；已存在录制或长图任务的 get/control/subscribe 按 pluginId 与当前 session 授权，不绑定创建任务时的旧 invocation，因此控制器可重建。设置会话的授权 HTTP 测试可没有 invocationId，其余业务入口缺失返回 INVALID_CONTEXT。
 
 宿主以 `{requestId, ok, result}` 或 `{requestId, ok:false, error:{code,message,details}}` 响应。SDK 将脱敏错误重建为 Error 对象，不只依赖编译期类型。
 
@@ -544,7 +544,7 @@ import type { InvocationContext } from "@sol/sdk";
 | lifecycle.onLeave        | replaced/returned/closed/disabled                                     | 仅 ui；清理当前 invocation 工作                                                                                                        |
 | lifecycle.onDispose      | 无参数                                                                | 仅 ui；清理整个 session；崩溃不能保证送达                                                                                              |
 
-host.requestOsPermission 与能力查询共用状态返回，但先复核当前调用及底层插件授权；录制子能力使用 screen:record，滚动子能力使用 screen:capture，自动回贴还须 clipboard:history。设置页允许显式申请，预创建或已结束的业务调用拒绝。macOS 使用系统屏幕、麦克风、事件投递和输入监听的权限接口；每种提示在本次宿主运行中只申请一次，用户拒绝后不循环弹窗。Windows 麦克风被系统拒绝时打开固定的隐私设置页，打开设置不表示已获授权。Linux 的权限状态由现有桌面服务决定；Wayland 屏幕共享须使用 screen.select 按来源授权，独立权限申请返回明确的不支持原因。申请结束后重新探测，返回一项 CapabilityStatus，不采纳插件声称的授权状态。
+host.requestOsPermission 与能力查询共用状态返回，但先复核当前调用及底层插件授权；录制子能力使用 screen:record，滚动子能力使用 screen:capture，自动回贴还须 clipboard:history。设置页允许显式申请，预创建或已结束的业务调用拒绝。macOS 使用系统屏幕、麦克风、事件投递和输入监听的权限接口；每种提示在本次宿主运行中只申请一次，用户拒绝后不循环弹窗。Windows 麦克风被系统拒绝时打开固定的隐私设置页，打开设置不表示已获授权。Linux 的权限状态由现有桌面服务决定；Wayland 屏幕共享未提供共享来源选择，独立权限申请返回明确的不支持原因。申请结束后重新探测，返回一项 CapabilityStatus，不采纳插件声称的授权状态。
 
 feature 是本章权限表中的能力名称；screen:capture 与 screen:record 另提供 `screen:scroll-auto`、`screen:scroll-manual`、`record:mp4`、`record:gif`、`record:system-audio`、`record:microphone`、`record:pause` 子能力状态。子能力仍需要父能力授权。
 
@@ -698,21 +698,20 @@ macOS/Linux 的网卡与 IP 查询已接入 getifaddrs，保留接口状态、�
 
 **范围：截图与长图暂缓，OCR 当前可用。** 当前 `@sol/sdk` 未导出 `screen.*` 与录屏 API，`browser.open` 已从 SDK 和权限枚举移除；宿主内部保留原生截屏/录屏实现。以下 `screen.*` 内容描述恢复导出后的契约，只有对应平台真实流程通过后才报告 supported=true；`ocr.recognize` 继续按本节契约提供。
 
-| API                      | 参数与返回                                       | 约束                                                                                          |
-| ------------------------ | ------------------------------------------------ | --------------------------------------------------------------------------------------------- |
-| screen.sources           | → CaptureSource[]                                | screen:capture 或 screen:record；列显示器/可捕获窗口                                          |
-| screen.select            | region/window/display → CaptureSelection 或 null | 宿主覆盖层，隐藏捕获相关窗口；取消返回 null                                                   |
-| screen.createSelection   | CaptureSelectionRequest → CaptureSelection       | 仅 ui 用户操作触发；screen:capture 或 screen:record；校验实际来源与物理矩形后签发会话绑定句柄 |
-| screen.capture           | CaptureOptions → ImageInput                      | screen:capture；捕获已选择且有效目标；包括窗口/全屏/区域                                      |
-| screen.pickColor         | assetId/point → Color                            | 只读取获准图像，越界 INVALID_ARGUMENT                                                         |
-| screen.scroll.start      | ScrollCaptureOptions → state                     | screen:capture；auto/manual，创建原生拼接任务，超出上限停止并反馈                             |
-| screen.scroll.get        | taskId → state                                   | 仅本插件任务；用于重建页面                                                                    |
-| screen.scroll.finish     | taskId → ImageInput                              | 停止采集并完成拼接；重复 finish 返回同结果，不追加帧                                          |
-| screen.scroll.cancel     | taskId → void                                    | 取消并释放临时帧，幂等                                                                        |
-| screen.scroll.onProgress | taskId/state 回调                                | 帧数/高度/状态，不传原始帧                                                                    |
-| ocr.recognize            | assetId/OcrOptions → OcrResult                   | ocr:recognize；本地引擎，返回文本、块 ID、bounds、可选 confidence                             |
+| API                      | 参数与返回                                 | 约束                                                                                          |
+| ------------------------ | ------------------------------------------ | --------------------------------------------------------------------------------------------- |
+| screen.sources           | → CaptureSource[]                          | screen:capture 或 screen:record；列显示器/可捕获窗口                                          |
+| screen.createSelection   | CaptureSelectionRequest → CaptureSelection | 仅 ui 用户操作触发；screen:capture 或 screen:record；校验实际来源与物理矩形后签发会话绑定句柄 |
+| screen.capture           | CaptureOptions → ImageInput                | screen:capture；捕获已选择且有效目标；包括窗口/全屏/区域                                      |
+| screen.pickColor         | assetId/point → Color                      | 只读取获准图像，越界 INVALID_ARGUMENT                                                         |
+| screen.scroll.start      | ScrollCaptureOptions → state               | screen:capture；auto/manual，创建原生拼接任务，超出上限停止并反馈                             |
+| screen.scroll.get        | taskId → state                             | 仅本插件任务；用于重建页面                                                                    |
+| screen.scroll.finish     | taskId → ImageInput                        | 停止采集并完成拼接；重复 finish 返回同结果，不追加帧                                          |
+| screen.scroll.cancel     | taskId → void                              | 取消并释放临时帧，幂等                                                                        |
+| screen.scroll.onProgress | taskId/state 回调                          | 帧数/高度/状态，不传原始帧                                                                    |
+| ocr.recognize            | assetId/OcrOptions → OcrResult             | ocr:recognize；本地引擎，返回文本、块 ID、bounds、可选 confidence                             |
 
-截图/录屏插件可以使用 `presentation: "overlay"` 的 ui 指令自定义选区、标注工具栏和控制条。宿主创建 overlay 窗口并管理多屏、DPI、焦点、Esc、超时与销毁；插件只在内容区绘制，像素捕获、目标句柄和录制任务仍通过 `screen.*` 获取。overlay 不代表插件获得直接读屏或创建任意窗口的能力；关闭 overlay 不结束宿主录制任务，插件必须使用任务查询与恢复接口。自定义选区通过 `screen.sources` 取得来源，将选区转换为桌面物理像素后调用 `screen.createSelection({sourceId, mode, rect}, {invocationId})`；宿主校验能力/系统权限、当前来源与坐标后签发 CaptureSelection，再交 capture、scroll 或 record 使用。region 的 rect 必须完整位于来源 bounds 内，window/display 的 mode 须与来源类型一致且 rect 等于完整 bounds；来源失效返回 TARGET_UNAVAILABLE，越界或类型不符返回 INVALID_ARGUMENT，不接受任意 targetId 或修改已签发矩形。捕获时仍按既有隐藏相关窗口与目标有效性规则处理。若插件不需要自定义覆盖层，可调用 `screen.select` 使用宿主提供的选择界面，或在 embedded/detached 页面内基于截图预览实现自定义选区。
+截图/录屏插件可以使用 `presentation: "overlay"` 的 ui 指令自定义选区、标注工具栏和控制条。宿主创建 overlay 窗口并管理多屏、DPI、焦点、Esc、超时与销毁；插件只在内容区绘制，像素捕获、目标句柄和录制任务仍通过 `screen.*` 获取。overlay 不代表插件获得直接读屏或创建任意窗口的能力；关闭 overlay 不结束宿主录制任务，插件必须使用任务查询与恢复接口。自定义选区通过 `screen.sources` 取得来源，将选区转换为桌面物理像素后调用 `screen.createSelection({sourceId, mode, rect}, {invocationId})`；宿主校验能力/系统权限、当前来源与坐标后签发 CaptureSelection，再交 capture、scroll 或 record 使用。region 的 rect 必须完整位于来源 bounds 内，window/display 的 mode 须与来源类型一致且 rect 等于完整 bounds；来源失效返回 TARGET_UNAVAILABLE，越界或类型不符返回 INVALID_ARGUMENT，不接受任意 targetId 或修改已签发矩形。捕获时仍按既有隐藏相关窗口与目标有效性规则处理。宿主不提供通用选区界面：插件若需要交互选区，应使用 overlay 在内容区自行绘制，再调用 `screen.createSelection`。
 
 当前 overlay 提供宿主悬浮窗口的内容区，还不是覆盖整个桌面的透明选区遮罩。全屏或跨屏透明界面需要宿主扩展窗口边界与透明支持。插件可以自主编排选区、标注、截图后处理与录制控制流程；现有 SDK 没有原始视频帧、音频流或任意原生辅助程序接口，因此跨平台采集、编码和音画同步仍由宿主实现，不能仅凭 overlay 在插件内替代这些底层能力。
 
@@ -767,7 +766,7 @@ Linux 使用 GStreamer 1.20+ 原生 appsrc 管线封装 MP4：RGBA 独立复制�
 
 Linux X11 显示器录制用 XRender 在服务器上将背景 pixmap 和 XComposite 窗口像素按叠放次序合成至独立结果，XRes 核对窗口所属进程并跳过 Sol、其子进程和所属窗口管理器外框；窗口 Shape 与透明度进入合成。缺少独立背景、XRes、XComposite、XRender 或 Shape 时明确拒绝并提示选择独立窗口，不录入宿主控制器。该结果不包含合成器额外绘制的阴影等效果；原生排除像素测试需在隔离 Xvfb/Xephyr 执行，当前仅通过目标编译。
 
-Wayland 已接入 ScreenCast 门户和 PipeWire：screen.select 先隐藏 Sol 窗口，由系统选择显示器或独立窗口；region 再在 PNG 预览中拖选，图像保持宽高比，留白不进入物理坐标。门户来源声明 coordinateSpace: source，bounds 从 (0,0) 起；scaleFactor 由返回的逻辑尺寸和实际视频像素计算，不将合成器坐标冒充桌面物理坐标。光标模式由 select 的 includeCursor 固定，来源返回 cursorIncluded；后续 capture/record 必须使用同一模式。screen.sources 仅返回当前插件会话已明确授权且有效的来源；取消、超时或签发失败保留原来源，不自动打开系统选择框。
+Wayland 门户的交互选区入口已移除，当前版本不再签发门户来源：捕获与录制在 Wayland 下不可用，screen.sources 返回空列表，权限申请返回 UNSUPPORTED_FEATURE。门户来源声明 coordinateSpace: source，bounds 从 (0,0) 起；scaleFactor 由返回的逻辑尺寸和实际视频像素计算，不将合成器坐标冒充桌面物理坐标。光标模式由来源的 cursorIncluded 固定；后续 capture/record 必须使用同一模式。
 
 门户请求提前订阅 Response 和 Closed，校验请求/会话路径及单一视频节点；权限撤回、连接结束、调用取消和来源尺寸变化均停止发布。每次截图或录制恢复新建 PipeWire 协议连接，GStreamer 按真实 RGBA stride 复制像素并保留直通 alpha，仅保留最新完整帧；视频 PTS 经 segment 换算为 running time，再校准到宿主单调时钟。单次截图和显式停止等待管线回到 Null。独立窗口录制已接入共用 worker、音源与编码器；标准门户不能选择性排除 Sol 控制窗口，因此拒绝显示器录制。定向滚动、目标输入监听和任意前台窗口回贴仍明确返回不支持。门户与 PipeWire 代码已通过 Linux 目标检查，尚无真实 Wayland 桌面验收。
 

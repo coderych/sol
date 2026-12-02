@@ -37,9 +37,8 @@ async function install(page: Page, native: NativeSession, grants: string[]) {
     const bridge=globalThis.__SOL_TRANSPORT__;
     bridge.subscribe(({type,payload})=>{if(type!=="invoke")return;
       const invocationId=payload.context.invocationId;
-      const selected=bridge.invoke({requestId:"select",invocationId,method:"screen.select",params:{mode:"display"}});
       const created=bridge.invoke({requestId:"create",invocationId,method:"screen.createSelection",params:{selection:{sourceId:"fake",mode:"region",rect:{x:0,y:0,width:10,height:10}}}});
-      bridge.send({type:"complete",invocationId,result:{data:{selected,created}}});
+      bridge.send({type:"complete",invocationId,result:{data:{created}}});
     });
     bridge.invoke({requestId:"ready",method:"commands.ready",params:{handlers:["copyInput"]}});
   })();`,
@@ -133,12 +132,7 @@ async function pixelSamples(view: Page, invocationId: string, image: ImageInput)
 test("屏幕 API 在读取系统来源之前拒绝未授权调用", async ({ page, native }) => {
   await install(page, native, []);
   const { view, invocationId } = await open(page, native);
-  for (const method of [
-    "screen.sources",
-    "screen.select",
-    "screen.createSelection",
-    "screen.capture",
-  ]) {
+  for (const method of ["screen.sources", "screen.createSelection", "screen.capture"]) {
     expect(await call(view, invocationId, method)).toMatchObject({
       ok: false,
       error: { code: "PERMISSION_DENIED" },
@@ -149,12 +143,6 @@ test("屏幕 API 在读取系统来源之前拒绝未授权调用", async ({ pag
 test("获准屏幕调用拒绝旧 invocation、伪造句柄和非整数矩形", async ({ page, native }) => {
   await install(page, native, ["screen:capture"]);
   const { view, invocationId } = await open(page, native);
-  expect(await call(view, invocationId, "screen.select", { mode: "fake" })).toMatchObject({
-    ok: false,
-    error: { code: "INVALID_ARGUMENT" },
-  });
-  await expect(invoke(view, "screen_picker", { action: "cancel" })).rejects.toBeTruthy();
-  await expect(invoke(page, "screen_picker", { action: "cancel" })).rejects.toBeTruthy();
   const rect = { x: -100, y: -100, width: 50, height: 50 };
   expect(
     await call(view, invocationId, "screen.createSelection", {
@@ -181,55 +169,6 @@ test("获准屏幕调用拒绝旧 invocation、伪造句柄和非整数矩形", 
     ok: false,
     error: { code: "INVALID_CONTEXT" },
   });
-});
-
-test("宿主覆盖层按显示器签发键盘选区，Esc 取消且旧调用及时销毁覆盖层", async ({ page, native }) => {
-  await install(page, native, ["screen:capture"]);
-  let { view, invocationId } = await open(page, native);
-  const sources = await ok<CaptureSource[]>(view, invocationId, "screen.sources");
-  const displays = sources.filter((source) => source.kind === "display");
-  const pages = () =>
-    native.browser
-      .contexts()[0]!
-      .pages()
-      .filter((view) => view.url().includes("capture.html"));
-  const waiting = call<CaptureSelection>(view, invocationId, "screen.select", { mode: "region" });
-  await expect.poll(() => pages().length).toBe(displays.length);
-  let picker = pages()[0]!;
-  await expect(picker.locator("main")).toBeVisible();
-  const display = await picker.evaluate(
-    () =>
-      (globalThis as unknown as { __SOL_CAPTURE_PICKER__: { display: CaptureSource } })
-        .__SOL_CAPTURE_PICKER__.display,
-  );
-  await picker.locator("main").press("ArrowRight");
-  await picker.locator("main").press("Enter");
-  const selected = await waiting;
-  expect(selected).toMatchObject({
-    ok: true,
-    result: {
-      sourceId: display.id,
-      mode: "region",
-      rect: {
-        x: display.bounds.x + Math.floor(display.bounds.width / 4) + 1,
-        y: display.bounds.y + Math.floor(display.bounds.height / 4),
-        width: Math.floor(display.bounds.width / 2),
-        height: Math.floor(display.bounds.height / 2),
-      },
-    },
-  });
-  await expect.poll(() => pages().length).toBe(0);
-  const cancelled = call(view, invocationId, "screen.select", { mode: "display" });
-  await expect.poll(() => pages().length).toBe(displays.length);
-  picker = pages()[0]!;
-  await picker.locator("main").press("Escape");
-  expect(await cancelled).toMatchObject({ ok: true, result: null });
-  await expect.poll(() => pages().length).toBe(0);
-  const replaced = call(view, invocationId, "screen.select", { mode: "display" });
-  await expect.poll(() => pages().length).toBe(displays.length);
-  ({ view, invocationId } = await open(page, native));
-  expect(await replaced).toMatchObject({ ok: false, error: { code: "INVALID_CONTEXT" } });
-  await expect.poll(() => pages().length).toBe(0);
 });
 
 test("录制授权可查询来源和签发选区，捕获仍要求独立截图授权", async ({ page, native }) => {
@@ -260,16 +199,12 @@ test("录制授权可查询来源和签发选区，捕获仍要求独立截图�
   }
 });
 
-test("获准 script 仍不能打开宿主选区或自行签发捕获句柄", async ({ page, native }) => {
+test("获准 script 仍不能自行签发捕获句柄", async ({ page, native }) => {
   await install(page, native, ["screen:capture"]);
-  const result = await invoke<{ data: { selected: Reply<unknown>; created: Reply<unknown> } }>(
-    page,
-    "plugins_run",
-    { request: { commandId: `${pluginId}:copy-input`, query: "screen" } },
-  );
-  for (const reply of [result.data.selected, result.data.created]) {
-    expect(reply).toMatchObject({ ok: false, error: { code: "INVALID_CONTEXT" } });
-  }
+  const result = await invoke<{ data: { created: Reply<unknown> } }>(page, "plugins_run", {
+    request: { commandId: `${pluginId}:copy-input`, query: "screen" },
+  });
+  expect(result.data.created).toMatchObject({ ok: false, error: { code: "INVALID_CONTEXT" } });
 });
 
 test("WGC 捕获真实窗口及物理区域，移动后句柄失效且资产跨会话隔离", async ({ page, native }) => {

@@ -76,14 +76,11 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         menu.append(&MenuItem::with_id(
             app,
             format!("record:restore:{id}"),
-            format!(
-                "{} · {title}",
-                if english {
-                    "Restore recording"
-                } else {
-                    "恢复录制"
-                }
-            ),
+            if english {
+                format!("Restore recording: {title}")
+            } else {
+                format!("恢复录制：{title}")
+            },
             true,
             None::<&str>,
         )?)?;
@@ -91,14 +88,11 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             menu.append(&MenuItem::with_id(
                 app,
                 format!("record:stop:{id}"),
-                format!(
-                    "{} · {title}",
-                    if english {
-                        "Stop and preview"
-                    } else {
-                        "停止并预览"
-                    }
-                ),
+                if english {
+                    format!("Stop and preview: {title}")
+                } else {
+                    format!("停止并预览：{title}")
+                },
                 true,
                 None::<&str>,
             )?)?;

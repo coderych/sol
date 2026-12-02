@@ -19,8 +19,7 @@ import {
   PhFolder,
   PhImage,
   PhMagicWand,
-  PhPushPin,
-  PhPushPinSlash,
+  PhStar,
   PhTextAa,
   PhTrash,
 } from "@phosphor-icons/vue";
@@ -69,8 +68,7 @@ const imageUrls = ref<Record<string, string>>({});
 const iconUrls = ref<Record<string, string>>({});
 const failedImages = ref<Record<string, string>>({});
 const now = ref(Date.now());
-// 文本默认按原文展示；美化只作为手动开关，避免复制代码或配置时被格式化后误判内容。
-const beautifyEnabled = ref(false);
+const beautifyEnabled = ref(true);
 const listEl = ref<HTMLElement | null>(null);
 const proxy = ref<HTMLInputElement | null>(null);
 const loadMoreSentinel = ref<HTMLElement | null>(null);
@@ -721,25 +719,23 @@ function labelOf(item: ClipboardHistoryItem): string {
   return summaryText(item);
 }
 
-function metaOf(item: ClipboardHistoryItem): string {
+function metaOf(item: ClipboardHistoryItem): string[] {
   const kind = kindOf(item);
   if (kind === "image") {
     const image = imagePayloadOf(item);
     const format = image?.mimeType.split("/")[1]?.toUpperCase() ?? "";
     const dimensions =
       image && image.width > 0 && image.height > 0 ? `${image.width} × ${image.height}` : "";
-    return [format, dimensions, image ? formatBytes(image.byteSize) : ""]
-      .filter(Boolean)
-      .join(" · ");
+    return [format, dimensions, image ? formatBytes(image.byteSize) : ""].filter(Boolean);
   }
-  return kindLabel(kind);
+  return [kindLabel(kind)];
 }
 
 function pathHint(path: PathItem): string {
   const modified = formatStamp(path.modifiedAt);
   return [formatBytes(path.byteSize), modified ? `修改于 ${modified}` : ""]
     .filter(Boolean)
-    .join(" · ");
+    .join("\n");
 }
 
 function submitSearch(): void {
@@ -921,11 +917,7 @@ onBeforeUnmount(() => {
         @click="pinnedOnly = !pinnedOnly"
       >
         <span class="flex items-center gap-1">
-          <PhPushPin
-            class="size-3.5"
-            :weight="pinnedOnly ? 'fill' : 'regular'"
-            aria-hidden="true"
-          />
+          <PhStar class="size-3.5" :weight="pinnedOnly ? 'fill' : 'regular'" aria-hidden="true" />
           仅收藏
         </span>
       </button>
@@ -993,34 +985,30 @@ onBeforeUnmount(() => {
             <p class="text-sm font-medium">
               {{ hasFilters ? "没有匹配的记录" : "暂无剪贴板历史" }}
             </p>
-            <p class="max-w-xs text-xs leading-relaxed text-muted-foreground">
-              {{ hasFilters ? "调整筛选或清除搜索。" : "复制内容后会出现在这里。" }}
-            </p>
           </div>
           <div v-else>
             <ul
               ref="listEl"
-              class="outline-none"
+              class="space-y-0.5 p-2 outline-none"
               tabindex="0"
               aria-label="剪贴板历史"
               @keydown="onListKeydown"
             >
               <li
-                v-for="(item, index) in items"
+                v-for="item in items"
                 :key="item.id"
-                class="border-border transition-colors duration-100"
-                :class="[
-                  index > 0 ? 'border-t' : '',
+                class="scroll-my-2 rounded-md"
+                :class="
                   selectedId === item.id
                     ? 'bg-[var(--result-selected-background)]'
-                    : 'hover:bg-hover-background',
-                ]"
+                    : 'hover:bg-hover-background'
+                "
                 :data-selected="selectedId === item.id ? 'true' : undefined"
               >
                 <button
                   type="button"
                   class="flex w-full items-center gap-3 px-3 py-2.5 text-left outline-none disabled:cursor-not-allowed disabled:opacity-60"
-                  :title="!canAct ? '尚未绑定调用，无法粘贴' : '点击预览，双击粘贴'"
+                  :title="!canAct ? '请重新打开剪贴板历史后再粘贴' : undefined"
                   :aria-label="`选择${kindLabel(kindOf(item))}：${labelOf(item)}`"
                   :aria-current="selectedId === item.id ? 'true' : undefined"
                   :disabled="!canAct || pastingId !== null || actionBusy !== null"
@@ -1059,25 +1047,27 @@ onBeforeUnmount(() => {
                     <PhFolder v-else class="size-5" aria-hidden="true" />
                   </span>
                   <span class="min-w-0 flex-1">
-                    <span class="block truncate text-[13px] leading-snug text-foreground">
+                    <span class="block truncate text-sm leading-snug text-foreground">
                       {{ (kindOf(item) === "text" ? textOf(item) : titleOf(item)) || "空文本" }}
                     </span>
                     <span
-                      class="mt-0.5 flex items-center gap-1.5 text-[11px] leading-none text-muted-foreground"
+                      class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs leading-none text-muted-foreground"
                     >
-                      <span>{{ metaOf(item) }}</span>
+                      <span
+                        v-for="(value, index) in metaOf(item)"
+                        :key="index"
+                        class="whitespace-nowrap"
+                      >
+                        {{ value }}
+                      </span>
                       <span v-if="item.pinned" class="inline-flex items-center" title="已收藏">
-                        <PhPushPin
-                          class="size-3 text-foreground"
-                          weight="fill"
-                          aria-hidden="true"
-                        />
+                        <PhStar class="size-3 text-foreground" weight="fill" aria-hidden="true" />
                         <span class="sr-only">已收藏</span>
                       </span>
                       <span v-if="item.snapshotState === 'saving'">保存中</span>
                     </span>
                   </span>
-                  <span class="shrink-0 text-[10px] tabular-nums text-muted-foreground">
+                  <span class="shrink-0 text-xs tabular-nums text-muted-foreground">
                     {{ formatAgo(item.createdAt, now) }}
                   </span>
                 </button>
@@ -1138,28 +1128,25 @@ onBeforeUnmount(() => {
             </span>
             <div class="min-w-0 flex-1">
               <div
-                class="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[13px] leading-snug"
+                class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-sm leading-snug"
               >
                 <span
                   class="max-w-full truncate font-medium text-foreground"
                   :title="previewTitle"
                   >{{ previewTitle }}</span
                 >
-                <template v-for="(value, index) in previewValues" :key="`${index}-${value}`">
-                  <span class="text-muted-foreground" aria-hidden="true">·</span>
-                  <span class="text-xs text-muted-foreground">{{ value }}</span>
-                </template>
-                <span v-if="previewItem.pinned" class="inline-flex items-center" title="已收藏">
-                  <PhPushPin class="size-3 text-foreground" weight="fill" aria-hidden="true" />
-                  <span class="sr-only">已收藏</span>
-                </span>
+                <span
+                  v-for="(value, index) in previewValues"
+                  :key="`${index}-${value}`"
+                  class="text-xs text-muted-foreground"
+                  >{{ value }}</span
+                >
               </div>
               <div
-                class="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] leading-none text-muted-foreground"
+                class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs leading-none text-muted-foreground"
               >
                 <span class="tabular-nums">{{ formatStamp(previewItem.createdAt) }}</span>
                 <template v-if="previewSnapshotLabel">
-                  <span aria-hidden="true">·</span>
                   <span
                     :class="
                       previewItem.snapshotState === 'failed' ||
@@ -1179,8 +1166,8 @@ onBeforeUnmount(() => {
                 size="icon-xs"
                 :class="beautifyEnabled ? 'bg-muted text-foreground' : ''"
                 :aria-pressed="beautifyEnabled"
-                :aria-label="beautifyEnabled ? '恢复原文' : `美化 ${detectedFormatLabel}`"
-                :title="beautifyEnabled ? '恢复原文' : `美化 ${detectedFormatLabel}`"
+                aria-label="美化预览"
+                :title="beautifyEnabled ? '显示原文' : `美化 ${detectedFormatLabel}`"
                 @click="beautifyEnabled = !beautifyEnabled"
               >
                 <PhMagicWand class="size-4" />
@@ -1188,13 +1175,13 @@ onBeforeUnmount(() => {
               <Button
                 variant="ghost"
                 size="icon-xs"
-                :aria-label="previewItem.pinned ? '取消收藏' : '收藏'"
+                aria-label="收藏"
+                :aria-pressed="previewItem.pinned"
                 :title="previewItem.pinned ? '取消收藏' : '收藏'"
                 :disabled="!canAct || pastingId !== null || actionBusy !== null"
                 @click="previewItem && togglePin(previewItem)"
               >
-                <PhPushPinSlash v-if="previewItem.pinned" class="size-4" />
-                <PhPushPin v-else class="size-4" />
+                <PhStar class="size-4" :weight="previewItem.pinned ? 'fill' : 'regular'" />
               </Button>
               <Button
                 v-if="imagePayloadOf(previewItem)"
@@ -1311,23 +1298,23 @@ onBeforeUnmount(() => {
                 </span>
                 <span
                   v-if="path.availability === 'missing'"
-                  class="shrink-0 text-[10px] text-destructive"
+                  class="shrink-0 text-xs text-destructive"
                   >文件已丢失</span
                 >
                 <span
                   v-else-if="path.availability === 'saving'"
-                  class="shrink-0 text-[10px] text-muted-foreground"
+                  class="shrink-0 text-xs text-muted-foreground"
                   >保存中</span
                 >
                 <span
                   v-else-if="path.availability === 'failed'"
-                  class="shrink-0 text-[10px] text-destructive"
+                  class="shrink-0 text-xs text-destructive"
                   :title="path.error?.message"
                   >保存失败</span
                 >
                 <span
                   v-else-if="formatBytes(path.byteSize)"
-                  class="shrink-0 text-[10px] tabular-nums text-muted-foreground"
+                  class="shrink-0 text-xs tabular-nums text-muted-foreground"
                   >{{ formatBytes(path.byteSize) }}</span
                 >
                 <Button

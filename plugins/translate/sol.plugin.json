@@ -1,7 +1,7 @@
 {
   "id": "com.sol.translate",
   "name": "t:name",
-  "version": "0.1.1",
+  "version": "0.1.0",
   "engines": {
     "sol": "^0.1.0"
   },
@@ -12,7 +12,7 @@
     "zh-CN": {
       "name": "翻译",
       "description": "多供应商 AI 翻译，支持 OpenAI 兼容与 Anthropic 接口，可自定义 BaseURL、模型与密钥",
-      "changelog": "- 模式切换按钮只保留图标，移除下方的「翻译/解释」文字。\n- 首个正式版本：设置表单改为 fields DSL，供应商使用数组 + 稳定 ID 配置。\n- 旧版配置不兼容，请重新配置供应商。",
+      "changelog": "- 翻译文本或解释原文，可选择目标语言并复制结果。\n- 支持 OpenAI 兼容接口和 Anthropic，可配置服务地址、模型和密钥。\n- 可保存多套服务配置，并在使用时切换。",
       "command.translate": "翻译",
       "window.title": "翻译",
       "target.label": "目标语言",
@@ -39,7 +39,7 @@
     "en-US": {
       "name": "Translate",
       "description": "Multi-provider AI translation with OpenAI-compatible and Anthropic APIs; customize the BaseURL, model, and key",
-      "changelog": "- The mode toggle now shows only the icon; the \"Translate/Explain\" label below it is removed.\n- First stable release: the settings form now uses the fields DSL and providers are configured as an array with stable IDs.\n- Old configurations are incompatible; please reconfigure your providers.",
+      "changelog": "- Translate or explain text, choose a target language, and copy the result.\n- Use OpenAI-compatible APIs or Anthropic with your own endpoint, model, and API key.\n- Save multiple provider configurations and switch between them as needed.",
       "command.translate": "Translate",
       "window.title": "Translate",
       "target.label": "Target language",

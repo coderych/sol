@@ -4,8 +4,6 @@ import { fileURLToPath } from "node:url";
 import type { Page } from "@playwright/test";
 import type { PluginSummary } from "@sol/core";
 import { expect, invoke, nativeSettings, test, type NativeSession } from "../support/native-host";
-import { nativeMenuAction } from "../support/native-menu";
-import { headerMenu, headerMenus } from "../support/header-menu";
 import { openSettings, searchInput, searchResults } from "../support/ui";
 import { checkWindowFrame } from "../support/window-frame";
 
@@ -238,7 +236,6 @@ test("Header 只保留分离与收回按钮，保留草稿与会话", async ({ p
   await expect(page.locator("header:visible button[title]")).toHaveCount(1);
   await expect(page.getByRole("button", { name: "退出到后台", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "结束运行", exact: true })).toHaveCount(0);
-  expect(headerMenus(native)).toHaveLength(0);
   await page.getByRole("button", { name: "分离窗口", exact: true }).click();
   let shell: Page | undefined;
   await expect
@@ -253,7 +250,6 @@ test("Header 只保留分离与收回按钮，保留草稿与会话", async ({ p
   await expect(shell!.locator("header button[title]")).toHaveCount(1);
   await expect(shell!.getByRole("button", { name: "结束运行", exact: true })).toHaveCount(0);
   await expect(shell!.getByRole("button", { name: "关闭", exact: true })).toBeVisible();
-  expect(headerMenus(native)).toHaveLength(0);
   await shell!.screenshot({ path: test.info().outputPath("direct-header.png") });
   await shell!.getByRole("button", { name: "取消分离", exact: true }).click();
   await expect.poll(() => shell!.isClosed()).toBe(true);
@@ -269,50 +265,6 @@ test("Header 只保留分离与收回按钮，保留草稿与会话", async ({ p
   await page.getByRole("button", { name: "返回上一页", exact: true }).click();
   await expect.poll(() => session.content.isClosed()).toBe(true);
   await expect(page.getByRole("combobox", { name: "搜索应用", exact: true })).toBeVisible();
-});
-
-test("SDK 菜单关闭后释放失焦保护，不抢回外部应用焦点", async ({ page, native }) => {
-  const session = await open(page, native);
-  const current = await nativeSettings(page);
-  await invoke(page, "settings_save", {
-    request: {
-      value: { ...current.value, blurPolicy: "always" },
-      expectedRevision: current.revision,
-    },
-  });
-  await session.content.getByLabel("演示文字", { exact: true }).click({ button: "right" });
-  await headerMenu(native);
-  const focus = await nativeMenuAction(native.pid, "external");
-  expect(focus.focusedProcessId).toBe(focus.probeProcessId);
-  await expect.poll(() => headerMenus(native)).toHaveLength(0);
-  await expect.poll(() => invoke(page, "plugin:window|is_visible", { label: "main" })).toBe(false);
-});
-
-test("SDK 菜单随页面迁移或销毁关闭，新窗口仍可打开菜单", async ({ page, native }) => {
-  const session = await open(page, native);
-  await session.content.getByLabel("演示文字", { exact: true }).click({ button: "right" });
-  await headerMenu(native);
-  await invoke(page, "plugin_control", { sessionId: session.sessionId, action: "detach" });
-  let shell: Page | undefined;
-  await expect
-    .poll(() => {
-      shell = pages(native).find((candidate) =>
-        candidate.url().includes(`sessionId=${session.sessionId}`),
-      );
-      return !!shell;
-    })
-    .toBe(true);
-  await expect.poll(() => headerMenus(native)).toHaveLength(0);
-  await session.content.getByLabel("演示文字", { exact: true }).click({ button: "right" });
-  await headerMenu(native);
-  await shell!.getByRole("button", { name: "关闭", exact: true }).click();
-  await expect.poll(() => shell!.isClosed() && session.content.isClosed()).toBe(true);
-  const next = await open(page, native);
-  await next.content.getByLabel("演示文字", { exact: true }).click({ button: "right" });
-  await headerMenu(native);
-  await invoke(page, "plugin_control", { sessionId: next.sessionId, action: "close" });
-  await expect.poll(() => next.content.isClosed()).toBe(true);
-  await expect.poll(() => headerMenus(native)).toHaveLength(0);
 });
 
 test("插件管理移除独立设置页按钮，独立设置会话的 Header 仍能结束会话", async ({ page, native }) => {
@@ -337,7 +289,6 @@ test("插件管理移除独立设置页按钮，独立设置会话的 Header 仍
   await expect(shell!.getByRole("button", { name: "取消分离", exact: true })).toHaveCount(0);
   await shell!.getByRole("button", { name: "关闭", exact: true }).click();
   await expect.poll(() => shell!.isClosed()).toBe(true);
-  await expect.poll(() => headerMenus(native)).toHaveLength(0);
 });
 test("分离窗口保留原屏幕位置、DPI 与尺寸，快捷键可以取消分离", async ({ page, native }) => {
   const session = await open(page, native);

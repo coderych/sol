@@ -52,7 +52,7 @@ const tooltip = computed(() => {
       :size="32"
       :alt="props.result.title"
     />
-    <span class="line-clamp-2 h-8 w-full shrink-0 break-all text-xs leading-4">
+    <span class="line-clamp-2 h-8 w-full shrink-0 break-words text-xs leading-4">
       <span
         v-for="(part, partIndex) in highlightParts(
           props.result.title,

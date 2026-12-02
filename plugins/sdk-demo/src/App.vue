@@ -79,12 +79,12 @@ const stateOutput = computed(() =>
           <div class="flex items-center gap-2">
             <h1 class="text-base font-semibold">SDK 能力演示</h1>
             <span
-              class="rounded-full border border-border px-2 py-0.5 font-mono text-[10px] text-muted-foreground"
+              class="rounded-full border border-border px-2 py-0.5 font-mono text-xs text-muted-foreground"
               >v{{ pluginVersion }}</span
             >
           </div>
           <p class="mt-1 text-xs text-muted-foreground">
-            {{ actions.length + eventMethods.length + scriptMethods.length }} 个方法 ·
+            {{ actions.length + eventMethods.length + scriptMethods.length }} 个方法
             选择分类，填写参数，点击能力
           </p>
         </div>
@@ -223,12 +223,12 @@ const stateOutput = computed(() =>
                     :value="String(index)"
                     :disabled="!process.terminationAllowed"
                   >
-                    {{ process.name }} · PID {{ process.pid }}
+                    {{ process.name }}（PID {{ process.pid }}）
                   </option>
                 </select></label
               >
               <p v-if="selectedProcess" class="text-xs">
-                选中：{{ selectedProcess.name }} · PID {{ selectedProcess.pid }}
+                选中：{{ selectedProcess.name }}（PID {{ selectedProcess.pid }}）
               </p>
               <label class="flex items-center gap-3 text-xs"
                 ><span>系统操作</span
@@ -267,7 +267,7 @@ const stateOutput = computed(() =>
                 "
               >
                 <span class="block text-sm">{{ action.label }}</span>
-                <code class="mt-1 block break-all text-[11px] text-muted-foreground"
+                <code class="mt-1 block break-all text-xs text-muted-foreground"
                   >sol.{{ action.id }}</code
                 >
               </button>
@@ -314,7 +314,7 @@ const stateOutput = computed(() =>
               </button>
             </nav>
             <pre
-              class="whitespace-pre-wrap break-all p-3 text-[11px] leading-relaxed"
+              class="whitespace-pre-wrap break-all p-3 text-xs leading-relaxed"
               :aria-label="
                 resultTab === 'output'
                   ? '最近返回值'
@@ -332,9 +332,9 @@ const stateOutput = computed(() =>
           </section>
           <div v-if="preview" class="rounded-lg border border-border p-3">
             <img :src="preview" alt="SDK 资产预览" class="max-h-64 max-w-full" />
-            <p class="mt-2 break-all text-[11px] text-muted-foreground">{{ imageId }}</p>
+            <p class="mt-2 break-all text-xs text-muted-foreground">{{ imageId }}</p>
           </div>
-          <p class="text-[11px] leading-relaxed text-muted-foreground">
+          <p class="text-xs leading-relaxed text-muted-foreground">
             返回值显示最近一次调用；事件记录订阅与生命周期；状态包含调用上下文、权限及捕获任务。
           </p>
         </aside>

@@ -36,7 +36,7 @@ async function open(page: Page, native: NativeSession) {
   return view;
 }
 
-test("进程表头与表体列宽一致", async ({ page, native }) => {
+test("进程列宽对齐，选中与悬停背景有留白和圆角", async ({ page, native }) => {
   await install(page, native);
   const view = await open(page, native);
   const widths = await view.evaluate(() => {
@@ -49,4 +49,57 @@ test("进程表头与表体列宽一致", async ({ page, native }) => {
   });
   expect(widths.header).toHaveLength(6);
   expect(widths.header).toEqual(widths.row);
+  const dividers = await view.evaluate(() => {
+    const borders = [...document.querySelectorAll("tbody tr")].map(
+      (row) => getComputedStyle(row).borderBottomWidth,
+    );
+    const header = getComputedStyle(document.querySelector("thead tr")!);
+    return { body: [...new Set(borders)], header: parseFloat(header.borderBottomWidth) };
+  });
+  expect(dividers.body).toEqual(["0px"]);
+  expect(dividers.header).toBeGreaterThan(0);
+  const selected = view.locator('tbody tr[data-state="selected"]');
+  const hovered = view.locator('tbody tr:not([data-state="selected"])').first();
+  await hovered.hover();
+  for (const row of [selected, hovered]) {
+    const style = await row.locator("td:first-child").evaluate((node) => {
+      const background = getComputedStyle(node, "::before");
+      return [
+        background.left,
+        background.right,
+        background.borderRadius,
+        background.backgroundColor,
+      ];
+    });
+    expect(style.slice(0, 3)).toEqual(["8px", "8px", "8px"]);
+    expect(style[3]).not.toBe("rgba(0, 0, 0, 0)");
+  }
+});
+
+test("进程列表首尾及上下键滚动保留间距", async ({ page, native }) => {
+  await install(page, native);
+  const view = await open(page, native);
+  const viewport = view.locator('[data-slot="scroll-area-viewport"]').filter({
+    has: view.locator("tbody"),
+  });
+  await viewport.evaluate((node) => (node.style.maxHeight = "128px"));
+  const rows = view.locator("tbody tr");
+  const gap = (index: number, edge: "top" | "bottom") =>
+    rows.nth(index).evaluate((node, edge) => {
+      const frame = node.closest('[data-slot="scroll-area-viewport"]')!.getBoundingClientRect();
+      const row = node.getBoundingClientRect();
+      return edge === "top" ? row.top - frame.top : frame.bottom - row.bottom;
+    }, edge);
+  expect(await gap(0, "top")).toBeGreaterThanOrEqual(7);
+
+  const search = page.getByPlaceholder(/^输入进程名或端口/);
+  for (let index = 0; index < 5; index += 1) await search.press("ArrowDown");
+  await expect(rows.nth(5)).toHaveAttribute("data-state", "selected");
+  expect(await gap(5, "bottom")).toBeGreaterThanOrEqual(7);
+  for (let index = 0; index < 4; index += 1) await search.press("ArrowUp");
+  await expect(rows.nth(1)).toHaveAttribute("data-state", "selected");
+  expect(await gap(1, "top")).toBeGreaterThanOrEqual(7);
+
+  await viewport.evaluate((node) => (node.scrollTop = node.scrollHeight));
+  expect(await gap(-1, "bottom")).toBeGreaterThanOrEqual(7);
 });

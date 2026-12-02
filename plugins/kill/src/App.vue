@@ -653,7 +653,7 @@ onBeforeUnmount(() => {
           <col class="w-44" />
           <col class="w-16" />
         </colgroup>
-        <TableHeader class="bg-card shadow-[0_1px_0_var(--border)]">
+        <TableHeader class="bg-card">
           <TableRow class="hover:bg-transparent">
             <TableHead class="pl-4">
               <Button variant="ghost" size="xs" class="-ml-2 gap-1" @click="toggleSort('name')">
@@ -710,7 +710,7 @@ onBeforeUnmount(() => {
           class="flex h-full items-center justify-center p-6 text-sm text-muted-foreground"
           role="status"
         >
-          正在读取进程列表...
+          正在读取进程…
         </div>
         <div
           v-else-if="!displayedRows.length"
@@ -723,10 +723,10 @@ onBeforeUnmount(() => {
             <PhPower class="size-6 text-muted-foreground" aria-hidden="true" />
           </span>
           <p class="text-sm text-muted-foreground">
-            {{ queryText.trim() ? "没有匹配的进程" : "未发现进程" }}
+            {{ queryText.trim() ? "没有匹配的进程" : "暂无进程" }}
           </p>
         </div>
-        <Table v-else class="table-fixed" container-class="overflow-visible">
+        <Table v-else class="table-fixed" container-class="overflow-visible py-2">
           <colgroup>
             <col />
             <col class="w-20" />
@@ -741,12 +741,18 @@ onBeforeUnmount(() => {
               :key="processKey(row)"
               :data-process-key="processKey(row)"
               :data-state="isSelected(row) ? 'selected' : undefined"
-              class="cursor-pointer"
-              :class="isSelected(row) ? 'bg-primary/10' : ''"
+              class="group/process relative isolate cursor-pointer scroll-my-2 border-0 transition-none hover:bg-transparent data-[state=selected]:bg-transparent"
               :title="row.terminationAllowed ? '点击结束进程' : PROTECTED_PROCESS_MESSAGE"
               @click="promptTerminate(row)"
             >
-              <TableCell class="max-w-0 pl-4">
+              <TableCell
+                class="max-w-0 pl-4 before:pointer-events-none before:absolute before:inset-x-2 before:inset-y-px before:-z-10 before:rounded-md"
+                :class="
+                  isSelected(row)
+                    ? 'before:bg-primary/10'
+                    : 'group-hover/process:before:bg-hover-background'
+                "
+              >
                 <span class="flex min-w-0 items-center gap-2">
                   <img
                     v-if="iconUrls[processKey(row)]"
@@ -765,7 +771,7 @@ onBeforeUnmount(() => {
                   }}</span>
                   <span
                     v-if="!row.terminationAllowed"
-                    class="shrink-0 rounded-full border border-border px-1.5 py-0.5 text-[10px] leading-none text-muted-foreground"
+                    class="shrink-0 rounded-full border border-border px-1.5 py-0.5 text-xs leading-none text-muted-foreground"
                     >受保护</span
                   >
                 </span>
@@ -785,7 +791,7 @@ onBeforeUnmount(() => {
                 {{ formatStartedAt(row.startedAt) }}
               </TableCell>
               <TableCell class="pr-4 text-right">
-                <span v-if="busyKey === processKey(row)" class="text-[11px] text-muted-foreground"
+                <span v-if="busyKey === processKey(row)" class="text-xs text-muted-foreground"
                   >结束中…</span
                 >
                 <Button
@@ -806,7 +812,7 @@ onBeforeUnmount(() => {
     </div>
 
     <footer
-      class="flex shrink-0 flex-wrap items-center gap-2 border-t border-border px-3 py-1.5 text-[11px] text-muted-foreground"
+      class="flex shrink-0 flex-wrap items-center gap-2 border-t border-border px-3 py-1.5 text-xs text-muted-foreground"
     >
       <div class="flex items-center gap-1" role="tablist" aria-label="进程筛选">
         <Button
@@ -828,7 +834,7 @@ onBeforeUnmount(() => {
         <span>{{ countLabel }}</span>
         <span>上次刷新 {{ lastRefreshedLabel }}</span>
         <span v-if="refreshing" class="flex items-center gap-1">
-          <PhCircleNotch class="size-3 animate-spin" aria-hidden="true" />刷新中
+          <PhCircleNotch class="size-3 animate-spin" aria-label="正在刷新" role="img" />
         </span>
         <Button
           variant="ghost"
@@ -879,7 +885,7 @@ onBeforeUnmount(() => {
         </DialogHeader>
         <div class="rounded-lg border border-border bg-muted/30 p-2">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="text-[11px] text-muted-foreground">
+            <span class="text-xs text-muted-foreground">
               {{ shellLabel(failure.shell) }} 手动结束命令
             </span>
             <Button variant="outline" size="xs" :disabled="copying" @click="copyManualCommand">
@@ -887,7 +893,7 @@ onBeforeUnmount(() => {
             </Button>
           </div>
           <code
-            class="mt-1 block max-h-24 select-text overflow-auto font-mono text-[11px] leading-relaxed break-all whitespace-pre-wrap"
+            class="mt-1 block max-h-24 select-text overflow-auto font-mono text-xs leading-relaxed break-all whitespace-pre-wrap"
           >
             {{ failure.manualCommand }}
           </code>
