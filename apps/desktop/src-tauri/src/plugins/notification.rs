@@ -49,7 +49,7 @@ pub struct Quota {
     total: VecDeque<Instant>,
 }
 impl Quota {
-    fn reserve(&mut self, plugin: &str, now: Instant) -> HostResult<()> {
+    pub(crate) fn reserve(&mut self, plugin: &str, now: Instant) -> HostResult<()> {
         let prune = |queue: &mut VecDeque<Instant>| {
             while queue
                 .front()

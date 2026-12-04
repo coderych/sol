@@ -155,7 +155,10 @@ describe("settings window separation", () => {
     });
     await nextTick();
     expect(entry.textContent).toContain("member@example.test");
-    expect(entry.textContent).toContain("workspace.syncOn");
+    // 同步状态已压缩成状态圆点，文案落在 aria-label/title 上。
+    expect(entry.querySelector('[role="img"]')?.getAttribute("aria-label")).toBe(
+      "workspace.syncOn",
+    );
     expect(root.querySelector("[data-header-context]")!.textContent).toBe("nav.general");
   });
 

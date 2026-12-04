@@ -473,3 +473,59 @@ export interface FileSelectOptions {
   multiple?: boolean;
   access: "read" | "read-write";
 }
+
+export type PluginProjectKind = "ui" | "script" | "mixed";
+export type PluginProjectLanguage = "ts" | "js";
+export type PluginProjectFramework = "vue" | "react" | "preact" | "svelte" | "solid" | "vanilla";
+
+export interface PluginProjectOptions {
+  /** 保存位置（父目录）：工程创建在 `<parent>/<id>`，父目录无需为空。 */
+  parent: string;
+  id: string;
+  name: string;
+  description?: string;
+  kind: PluginProjectKind;
+  language: PluginProjectLanguage;
+  /** script 类型没有界面框架，固定为 base。 */
+  framework: PluginProjectFramework | "base";
+  /** 内置图标预设键；与 iconToken 同时提供时优先使用图片。 */
+  icon?: string;
+  /** 用户选择的图片文件令牌。 */
+  iconToken?: string;
+}
+
+export interface PluginProjectPatch {
+  id?: string;
+  name?: string;
+  description?: string | null;
+  version?: string;
+  icon?: string;
+  iconToken?: string;
+}
+
+export interface PluginProjectInfo {
+  root: string;
+  id: string;
+  name: string;
+  description: string | null;
+  version: string;
+  iconUrl: string;
+  kind: PluginProjectKind;
+  language: PluginProjectLanguage;
+  framework: string | null;
+  /** dist 构建产物是否就绪。 */
+  built: boolean;
+  /** 当前开发注册信息；未预览时为空。 */
+  development: { origin: string | null } | null;
+}
+
+export interface ManifestDiagnostic {
+  path: string;
+  message: string;
+  severity: "error" | "warning";
+}
+
+export interface PluginPackageResult {
+  path: string;
+  name: string;
+}

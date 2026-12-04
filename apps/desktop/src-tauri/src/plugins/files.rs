@@ -48,6 +48,12 @@ pub async fn select(
     let owner = app
         .get_window(&session.window)
         .ok_or_else(|| HostError::new("INVALID_CONTEXT", "选择器所属窗口不存在"))?;
+    log::info!(
+        "文件选择开始：{}（{}，窗口 {}）",
+        session.plugin_id,
+        selection.mode,
+        session.window
+    );
     let _guard = super::bridge::DialogGuard::new(app, &session.window);
     let (sender, receiver) = tokio::sync::oneshot::channel();
     let dialog = app.dialog().file().set_parent(&owner);
@@ -66,10 +72,11 @@ pub async fn select(
             let _ = sender.send(path.map(|path| vec![path]));
         }),
     }
-    let paths = receiver
+    let picked = receiver
         .await
-        .map_err(|_| HostError::new("CANCELLED", "文件选择器已关闭"))?
-        .unwrap_or_default();
+        .map_err(|_| HostError::new("CANCELLED", "文件选择器已关闭"))?;
+    let paths = picked.unwrap_or_default();
+    log::info!("文件选择结束：{} 项", paths.len());
     // 用户打开对话框期间可能替换调用或禁用插件；返回后重新确认身份。
     super::bridge::ensure_active(app, &session.id, request)?;
     let current = super::sessions::get(app, &session.id)?;
@@ -257,15 +264,14 @@ impl Grants {
         write: bool,
     ) -> HostResult<PathBuf> {
         let grant = self.get(plugin, session, token, write)?;
+        if relative.is_empty() {
+            return Ok(grant.root.clone());
+        }
         if !grant.directory {
-            return if relative.is_empty() {
-                Ok(grant.root.clone())
-            } else {
-                Err(HostError::new(
-                    "PERMISSION_DENIED",
-                    "文件令牌不能访问其他路径",
-                ))
-            };
+            return Err(HostError::new(
+                "PERMISSION_DENIED",
+                "文件令牌不能访问其他路径",
+            ));
         }
         let relative = manifest::relative_path(relative)?;
         let mut path = grant.root.clone();

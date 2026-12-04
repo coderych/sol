@@ -76,8 +76,31 @@ pub fn open_path(path: &std::path::Path) -> std::io::Result<()> {
     }
 }
 
+/// 去掉 Windows 扩展长度前缀：Shell 命名空间与界面展示都不接受 `\\?\` 形式。
+pub fn plain_path(path: &std::path::Path) -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        let text = path.as_os_str().to_string_lossy();
+        if let Some(rest) = text.strip_prefix(r"\\?\") {
+            if rest.as_bytes().get(1) == Some(&b':') {
+                return std::path::PathBuf::from(rest);
+            }
+            if let Some(unc) = rest.strip_prefix("UNC\\") {
+                return std::path::PathBuf::from(format!(r"\\{unc}"));
+            }
+        }
+        path.to_path_buf()
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_path_buf()
+    }
+}
+
 /// 在文件管理器中定位目标。
 pub fn reveal_path(path: &std::path::Path) -> std::io::Result<()> {
+    let path = plain_path(path);
+    let path = path.as_path();
     #[cfg(windows)]
     {
         windows::reveal_path(path)

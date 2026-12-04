@@ -631,7 +631,7 @@ onBeforeUnmount(() => {
       <AppHeader ref="header" />
 
       <div class="flex min-h-0 flex-1">
-        <aside class="flex w-44 shrink-0 flex-col border-r border-border">
+        <aside class="flex w-44 shrink-0 flex-col border-r border-sidebar-border bg-sidebar">
           <ScrollArea class="min-h-0 flex-1">
             <nav class="flex flex-col gap-1 p-2" :aria-label="t('nav.settingsTitle')">
               <button
@@ -641,8 +641,8 @@ onBeforeUnmount(() => {
                 class="flex items-center gap-2.5 rounded-md px-3 py-2 text-left text-sm transition-colors"
                 :class="
                   section === item.id
-                    ? 'bg-accent text-accent-foreground'
-                    : 'text-muted-foreground hover:bg-hover-background hover:text-foreground'
+                    ? 'bg-sidebar-accent text-sidebar-accent-foreground'
+                    : 'text-muted-foreground hover:bg-sidebar-accent/70 hover:text-foreground'
                 "
                 :aria-current="section === item.id ? 'page' : undefined"
                 @click="section = item.id"
@@ -660,11 +660,11 @@ onBeforeUnmount(() => {
               </p>
             </nav>
           </ScrollArea>
-          <div class="border-t border-border p-2">
+          <div class="border-t border-sidebar-border px-2 py-1.5">
             <button
               ref="accountButton"
               type="button"
-              class="flex w-full items-center gap-2.5 rounded-md px-3 py-1.5 text-left text-xs hover:bg-hover-background"
+              class="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-xs leading-none hover:bg-sidebar-accent/70"
               :class="{ 'text-muted-foreground hover:text-foreground': !workspace?.account }"
               :aria-haspopup="canSignIn ? 'dialog' : undefined"
               :aria-expanded="canSignIn ? loginOpen : undefined"
@@ -673,24 +673,16 @@ onBeforeUnmount(() => {
               @click="openAccount"
             >
               <template v-if="workspace?.account">
+                <span class="min-w-0 flex-1 truncate font-medium" :title="accountLabel">{{
+                  accountLabel
+                }}</span>
                 <span
-                  aria-hidden="true"
-                  class="grid size-5 shrink-0 place-items-center rounded-full border border-border bg-background text-xs font-medium"
-                  >{{ accountLabel.slice(0, 1).toUpperCase() }}</span
-                >
-                <span class="min-w-0 flex-1">
-                  <span class="block truncate font-medium" :title="accountLabel">{{
-                    accountLabel
-                  }}</span>
-                  <span
-                    class="inline-flex max-w-full items-center gap-1 rounded-full bg-muted/60 px-1.5 text-xs leading-4"
-                    :class="workspaceStateColor(workspace)"
-                  >
-                    <span aria-hidden="true" class="size-1.5 shrink-0 rounded-full bg-current" />{{
-                      t(workspaceStateKey(workspace))
-                    }}
-                  </span>
-                </span>
+                  role="img"
+                  class="size-1.5 shrink-0 rounded-full bg-current"
+                  :class="workspaceStateColor(workspace)"
+                  :title="t(workspaceStateKey(workspace))"
+                  :aria-label="t(workspaceStateKey(workspace))"
+                />
               </template>
               <template v-else>
                 <PhUserCircle class="size-4" aria-hidden="true" />

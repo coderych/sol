@@ -108,7 +108,11 @@ pub(super) async fn create(app: &AppHandle, task: &Arc<Task>) -> HostResult<()> 
         &label,
         WebviewUrl::External(page_url.parse().map_err(io)?),
     )
-    .title(if english { "Sol Recording" } else { "Sol 录制" })
+    .title(if english {
+        "Sol Recording"
+    } else {
+        "Sol 录制"
+    })
     .inner_size(420., 520.)
     .visible(false)
     .focused(false)

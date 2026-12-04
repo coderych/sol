@@ -51,6 +51,7 @@ const tooltip = computed(() => {
       "
       :size="32"
       :alt="props.result.title"
+      :dev="Boolean(props.result.development)"
     />
     <span class="line-clamp-2 h-8 w-full shrink-0 break-words text-xs leading-4">
       <span

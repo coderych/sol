@@ -109,7 +109,7 @@ pub struct Request {
     pub params: Value,
 }
 
-fn string<'a>(params: &'a Value, key: &str) -> HostResult<&'a str> {
+pub(crate) fn string<'a>(params: &'a Value, key: &str) -> HostResult<&'a str> {
     params[key]
         .as_str()
         .ok_or_else(|| HostError::new("INVALID_ARGUMENT", format!("{key}: 必须是字符串")))
@@ -139,7 +139,7 @@ pub fn authorize(session: &Session, permissions: &[String], request: &Request) -
     if (!session.ready || session.precreated)
         && !matches!(
             request.method.as_str(),
-            "commands.ready" | "host.getInfo" | "settings.get"
+            "commands.ready" | "host.getInfo" | "host.reportError" | "settings.get"
         )
     {
         return Err(HostError::new("INVALID_CONTEXT", "会话尚未就绪"));
@@ -153,6 +153,7 @@ pub fn authorize(session: &Session, permissions: &[String], request: &Request) -
         return Err(HostError::new("INVALID_CONTEXT", "调用已被替换"));
     }
     let business = method.starts_with("files.")
+        || method.starts_with("developer.")
         || matches!(
             method,
             "notification.show"
@@ -406,6 +407,9 @@ fn permission(method: &str) -> Option<&'static str> {
     if method.starts_with("clipboard.write") {
         return Some("clipboard:write");
     }
+    if method.starts_with("developer.") {
+        return Some("developer:manage");
+    }
     if method.starts_with("screen.record.") {
         return Some("screen:record");
     }
@@ -558,6 +562,15 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
             super::assets::execute(app, &session, &request).await
         }
         "files.select" => super::files::select(app, &session, &request).await,
+        "developer.createProject"
+        | "developer.projectInfo"
+        | "developer.updateProject"
+        | "developer.register"
+        | "developer.reload"
+        | "developer.stop"
+        | "developer.validate"
+        | "developer.package"
+        | "developer.reveal" => super::developer::execute(app, &session, &request).await,
         "files.readText" | "files.writeText" | "files.reveal" => {
             let token = string(params, "pathToken")?;
             let write = request.method == "files.writeText";
@@ -624,6 +637,22 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
                 return Err(HostError::new("INVALID_CONTEXT", "缺少页面调用"));
             }
             session.entered.send_replace(Some(true));
+            Ok(Value::Null)
+        }
+        "host.reportError" => {
+            // 插件页面把未捕获异常转给宿主，白屏时能从日志里看到真实原因。
+            let message = string(&request.params, "message").unwrap_or_default();
+            let stack = request.params["stack"].as_str().unwrap_or_default();
+            log::warn!(
+                "插件页面错误（{}）：{}{}",
+                session.plugin_id,
+                message,
+                if stack.is_empty() {
+                    String::new()
+                } else {
+                    format!(" | {stack}")
+                }
+            );
             Ok(Value::Null)
         }
         "host.getInfo" => {
@@ -714,7 +743,7 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
             };
             ensure_active(app, session_id, &request)?;
             let statuses = json!(features.iter().filter_map(Value::as_str).map(|feature| {
-                let supported=matches!(feature,"http"|"files:read"|"files:write"|"assets:export"|"commands:call"|"notifications:show"|"icons:read"|"system:open-url") || (cfg!(windows) && matches!(feature,"clipboard:paste"|"secrets:read"|"network:interfaces"|"process:list"|"process:terminate"|"system:lock"|"system:sleep"|"system:empty-recycle-bin"));
+                let supported=matches!(feature,"http"|"files:read"|"files:write"|"developer:manage"|"assets:export"|"commands:call"|"notifications:show"|"icons:read"|"system:open-url") || (cfg!(windows) && matches!(feature,"clipboard:paste"|"secrets:read"|"network:interfaces"|"process:list"|"process:terminate"|"system:lock"|"system:sleep"|"system:empty-recycle-bin"));
                 let supported = supported || (matches!(std::env::consts::OS, "macos" | "linux") && matches!(feature, "network:interfaces" | "secrets:read" | "process:list" | "process:terminate" | "system:lock" | "system:sleep" | "system:empty-recycle-bin" | "system:open-url")) || (feature == "ocr:recognize" && ocr.as_ref().is_some_and(Result::is_ok));
                 let media_result = if feature == "clipboard:paste" { paste.as_ref() } else if matches!(feature, "clipboard:read" | "clipboard:write" | "clipboard:history") { clipboard.as_ref() } else { media.get(feature) };
                 let os_denied = media_result.is_some_and(|result| result.as_ref().is_err_and(|error| error.code == "OS_PERMISSION_DENIED"));
@@ -791,8 +820,37 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
         }
         "icons.resolve" => super::icons::execute(app, &session, &request).await,
         "ui.toast" => {
-            app.emit_to(&session.window, "plugin:toast", &params["options"])
-                .map_err(|_| HostError::new("IO_ERROR", "提示无法显示"))?;
+            let options = &params["options"];
+            if session.window == "main" {
+                // 主窗口内的插件直接用宿主页内 Toaster。
+                app.emit_to("main", "plugin:toast", options)
+                    .map_err(|_| HostError::new("IO_ERROR", "提示无法显示"))?;
+                return Ok(Value::Null);
+            }
+            // 插件窗口运行的是插件自身页面，没有宿主 Toaster；页内 toast 会
+            // 静默丢失。这里转系统通知，并复用 notification.show 的频控。
+            let message = options["message"].as_str().unwrap_or_default().trim();
+            if message.is_empty() {
+                return Ok(Value::Null);
+            }
+            let body = match options["tone"].as_str() {
+                Some("error") => format!("【错误】{message}"),
+                Some("success") => format!("【成功】{message}"),
+                _ => message.to_owned(),
+            };
+            let title = if session.title.trim().is_empty() {
+                session.plugin_id.clone()
+            } else {
+                session.title.clone()
+            };
+            let state = app.state::<AppState>();
+            state
+                .plugins
+                .notifications
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .reserve(&session.plugin_id, std::time::Instant::now())?;
+            super::notification::show_system(app, &title, &body)?;
             Ok(Value::Null)
         }
         "ui.confirm" => {
@@ -1242,9 +1300,9 @@ pub async fn plugin_bridge(app: AppHandle, webview: tauri::Webview, request: Req
         .find(|session| session.webview.as_deref() == Some(webview.label()))
         .cloned();
     if let Some(session) = session
-        && webview
-            .url()
-            .is_ok_and(|url| sessions::valid_url(&url, &session.plugin_id))
+        && webview.url().is_ok_and(|url| {
+            sessions::valid_url(&url, &session.plugin_id, session.origin.as_deref())
+        })
     {
         return dispatch(&app, &session.id, request).await;
     }

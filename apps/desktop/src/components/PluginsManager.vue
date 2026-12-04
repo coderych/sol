@@ -64,6 +64,7 @@ const market = ref<InstanceType<typeof PluginMarket> | null>(null);
 const { t } = useI18n();
 const settingsStore = useSettings();
 function sourceName(plugin: PluginSummary): string {
+  if (plugin.development) return t("plugins.development");
   return plugin.source
     ? (settingsStore.snapshot.value?.value.pluginSources.find(
         (source) => source.id === plugin.source,
@@ -448,7 +449,19 @@ onBeforeUnmount(() => {
           <div
             class="mx-auto grid w-full max-w-5xl shrink-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1 px-5 pt-5 @min-[760px]:px-6"
           >
-            <img :src="plugin.iconUrl" :alt="plugin.name" class="size-9 rounded-lg object-cover" />
+            <span class="relative inline-flex shrink-0">
+              <img
+                :src="plugin.iconUrl"
+                :alt="plugin.name"
+                class="size-9 rounded-lg object-cover"
+              />
+              <span
+                v-if="plugin.development"
+                class="absolute -right-1.5 -top-1.5 rounded bg-amber-500 px-1 py-px text-[8px] font-bold leading-3 text-amber-950 shadow-sm"
+                :title="t('plugins.dev')"
+                >DEV</span
+              >
+            </span>
             <div class="flex min-w-0 items-center gap-3">
               <div class="flex min-w-0 flex-1 items-center gap-2">
                 <h2 class="truncate text-[15px] font-semibold" :title="plugin.name">

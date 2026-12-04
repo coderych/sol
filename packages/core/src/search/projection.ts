@@ -107,6 +107,7 @@ export function commandToResult(
     appId: null,
     commandId: candidate.command.id,
     iconUrl: candidate.command.iconUrl ?? null,
+    development: candidate.command.development,
     highlight: candidate.highlight,
   };
 }
@@ -143,6 +144,7 @@ function recentResult(
     appId: app?.id ?? null,
     commandId: isCommand ? record.target : null,
     iconUrl: command?.iconUrl ?? null,
+    development: command?.development,
   };
 }
 

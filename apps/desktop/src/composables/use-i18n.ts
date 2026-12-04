@@ -70,6 +70,8 @@ const zh: Dictionary = {
   "plugins.market.source": "安装来源",
   "plugins.market.open": "打开",
   "plugins.running": "运行中",
+  "plugins.dev": "开发预览插件",
+  "plugins.development": "本地开发",
   "plugins.stop": "结束运行",
   "plugins.stopTitle": "结束运行",
   "plugins.stopDescription": "将结束「{name}」的所有运行窗口，安装、配置与历史会保留。",
@@ -616,6 +618,8 @@ const en: Dictionary = {
   "plugins.market.source": "Installation source",
   "plugins.market.open": "Open",
   "plugins.running": "Running",
+  "plugins.dev": "Development preview plugin",
+  "plugins.development": "Local development",
   "plugins.stop": "End session",
   "plugins.stopTitle": "End session",
   "plugins.stopDescription":

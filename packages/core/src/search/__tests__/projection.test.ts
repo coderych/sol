@@ -9,6 +9,7 @@ describe("recent results", () => {
         id: "com.sol.ip:copy",
         name: "复制本机 IP",
         iconUrl: "data:image/png;base64,AAAA",
+        development: true,
       },
     ];
     const usage: UsageRecord[] = [
@@ -24,5 +25,6 @@ describe("recent results", () => {
     const [result] = recentResults(usage, 10, [], commands);
     expect(result?.commandId).toBe("com.sol.ip:copy");
     expect(result?.iconUrl).toBe("data:image/png;base64,AAAA");
+    expect(result?.development).toBe(true);
   });
 });

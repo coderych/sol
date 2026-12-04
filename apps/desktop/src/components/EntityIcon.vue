@@ -21,6 +21,7 @@ const props = withDefaults(
     src?: string | null;
     size?: number;
     alt?: string;
+    dev?: boolean;
   }>(),
   { size: 24, alt: "" },
 );
@@ -146,12 +147,7 @@ watch(
 
 <template>
   <span
-    class="sol-entity-icon inline-flex shrink-0 items-center justify-center overflow-hidden"
-    :class="{
-      'sol-entity-icon--tile': !thumbnail && !pluginAsset,
-      'sol-entity-icon--plugin': pluginAsset,
-      'sol-entity-icon--square': colors?.bounds,
-    }"
+    class="sol-entity-icon inline-flex shrink-0 items-center justify-center"
     :style="{
       width: `${size}px`,
       height: `${size}px`,
@@ -159,43 +155,74 @@ watch(
       '--icon-background': colors?.background ?? commandBackground,
     }"
   >
-    <component
-      :is="icon.component"
-      v-if="icon && !resolved"
-      :size="size * 0.6"
-      color="#ffffff"
-      weight="regular"
-      :role="alt ? 'img' : undefined"
-      :aria-label="alt || undefined"
-      :aria-hidden="alt ? undefined : true"
-    />
-    <img
-      v-else-if="resolved && !failed"
-      :src="resolved"
-      :alt="alt"
-      :crossorigin="thumbnail || pluginAsset ? undefined : 'anonymous'"
-      :style="imageStyle"
-      class="sol-entity-icon__image object-contain"
-      draggable="false"
-      @load="adaptBackground"
-      @error="fail"
-    />
-    <component
-      :is="fallback"
-      v-else
-      :size="size * 0.6"
-      weight="regular"
-      class="sol-entity-icon__fallback text-muted-foreground"
-      :role="alt ? 'img' : undefined"
-      :aria-label="alt || undefined"
-      :aria-hidden="alt ? undefined : true"
-    />
+    <span
+      class="sol-entity-icon__surface inline-flex h-full w-full items-center justify-center overflow-hidden"
+      :class="{
+        'sol-entity-icon--tile': !thumbnail && !pluginAsset,
+        'sol-entity-icon--plugin': pluginAsset,
+        'sol-entity-icon--square': colors?.bounds,
+      }"
+    >
+      <component
+        :is="icon.component"
+        v-if="icon && !resolved"
+        :size="size * 0.6"
+        color="#ffffff"
+        weight="regular"
+        :role="alt ? 'img' : undefined"
+        :aria-label="alt || undefined"
+        :aria-hidden="alt ? undefined : true"
+      />
+      <img
+        v-else-if="resolved && !failed"
+        :src="resolved"
+        :alt="alt"
+        :crossorigin="thumbnail || pluginAsset ? undefined : 'anonymous'"
+        :style="imageStyle"
+        class="sol-entity-icon__image object-contain"
+        draggable="false"
+        @load="adaptBackground"
+        @error="fail"
+      />
+      <component
+        :is="fallback"
+        v-else
+        :size="size * 0.6"
+        weight="regular"
+        class="sol-entity-icon__fallback text-muted-foreground"
+        :role="alt ? 'img' : undefined"
+        :aria-label="alt || undefined"
+        :aria-hidden="alt ? undefined : true"
+      />
+    </span>
+    <span v-if="dev" class="sol-entity-icon__dev" aria-hidden="true">DEV</span>
   </span>
 </template>
 
 <style scoped>
 .sol-entity-icon {
   position: relative;
+}
+
+.sol-entity-icon__surface {
+  position: relative;
+}
+
+.sol-entity-icon__dev {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  z-index: 1;
+  padding: 0 2px;
+  border-radius: 3px;
+  background: #f59e0b;
+  box-shadow: 0 0 0 1px var(--background);
+  color: #451a03;
+  font-size: 7px;
+  font-weight: 700;
+  line-height: 9px;
+  letter-spacing: 0.02em;
+  pointer-events: none;
 }
 
 .sol-entity-icon__image {

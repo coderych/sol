@@ -237,9 +237,17 @@ onBeforeUnmount(() => {
                 >
                   <img :src="plugin.iconUrl" alt="" class="size-6 shrink-0 rounded-md" />
                   <span class="min-w-0 flex-1">
-                    <span class="block truncate text-xs leading-4 font-medium">{{
-                      plugin.name
-                    }}</span>
+                    <span class="flex min-w-0 items-center gap-1.5">
+                      <span class="min-w-0 truncate text-xs leading-4 font-medium">{{
+                        plugin.name
+                      }}</span>
+                      <span
+                        v-if="plugin.development"
+                        class="shrink-0 rounded bg-amber-500/15 px-1 text-[9px] leading-3 font-semibold text-amber-600 dark:text-amber-400"
+                        :title="t('plugins.dev')"
+                        >DEV</span
+                      >
+                    </span>
                     <span class="mt-0.5 block truncate text-xs text-muted-foreground">{{
                       plugin.version
                     }}</span>

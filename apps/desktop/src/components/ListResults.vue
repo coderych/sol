@@ -52,6 +52,7 @@ function groupLabel(id: string): string {
         :path="result.kind === 'file' || result.kind === 'directory' ? result.target : undefined"
         :size="24"
         :alt="result.title"
+        :dev="Boolean(result.development)"
       />
       <span class="min-w-0 flex-1">
         <span class="block truncate">

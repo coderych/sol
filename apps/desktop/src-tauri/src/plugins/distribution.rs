@@ -619,6 +619,7 @@ pub(super) async fn install_prepared(
                         &permissions,
                         &prepared.scopes,
                         source_id,
+                        None,
                         prepared.restored_enabled,
                     )
             },
@@ -645,6 +646,7 @@ pub(super) async fn install_prepared(
             source: source_id.map(str::to_owned),
             document,
             commands,
+            development: None,
             compatible: true,
             incompatible: None,
         };
@@ -661,6 +663,12 @@ pub(super) async fn install_prepared(
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(&plugin_id);
+        if let Some(previous) = previous.filter(|plugin| plugin.development.is_some()) {
+            let retired = staging_root().join(super::id("retired"));
+            if std::fs::rename(previous.package.root, &retired).is_ok() {
+                cleanup(&retired);
+            }
+        }
         Ok(())
     }
     .await;
@@ -749,6 +757,15 @@ pub async fn plugins_uninstall(
     remove_data: bool,
 ) -> HostResult<()> {
     super::host_only(&webview)?;
+    uninstall_plugin(&app, &plugin_id, remove_data).await
+}
+
+pub(crate) async fn uninstall_plugin(
+    app: &AppHandle,
+    plugin_id: &str,
+    remove_data: bool,
+) -> HostResult<()> {
+    let plugin_id = plugin_id.to_owned();
     let state = app.state::<AppState>();
     let _mutation = state.plugins.mutation.lock().await;
     let root = crate::paths::root();
@@ -778,7 +795,7 @@ pub async fn plugins_uninstall(
                 .unwrap_or_else(|e| e.into_inner())
         });
         if remove_data {
-            crate::settings_service::recover_pending(&app, &state)?;
+            crate::settings_service::recover_pending(app, &state)?;
         }
         let recovery = super::uninstall::recover_one(
             &root,
@@ -787,7 +804,7 @@ pub async fn plugins_uninstall(
             &app.package_info().version.to_string(),
         );
         if remove_data {
-            crate::settings_service::adopt_plugin_preferences(&app, &state);
+            crate::settings_service::adopt_plugin_preferences(app, &state);
         }
         drop(settings_mutation);
         recovery?;
@@ -801,7 +818,7 @@ pub async fn plugins_uninstall(
             let _ = app.emit("plugins:changed", ());
             return Ok(());
         }
-        super::load_all(&app);
+        super::load_all(app);
     }
     let loaded = state
         .plugins
@@ -811,7 +828,7 @@ pub async fn plugins_uninstall(
         .get(&plugin_id)
         .cloned();
     let broken = loaded.is_none();
-    let locale = super::active_locale(&app);
+    let locale = super::active_locale(app);
     let (target, remove_data) = match loaded {
         Some(plugin) if plugin.compatible => {
             super::activation::ensure_ready(&root, &plugin_id)?;
@@ -857,7 +874,7 @@ pub async fn plugins_uninstall(
             (super::uninstall::Target::from_record(&root, record)?, true)
         }
     };
-    super::sessions::remove_plugin(&app, &plugin_id).await?;
+    super::sessions::remove_plugin(app, &plugin_id).await?;
     let settings_mutation = remove_data.then(|| {
         state
             .settings_mutation
@@ -865,7 +882,7 @@ pub async fn plugins_uninstall(
             .unwrap_or_else(|e| e.into_inner())
     });
     if remove_data {
-        crate::settings_service::recover_pending(&app, &state)?;
+        crate::settings_service::recover_pending(app, &state)?;
     }
     let mut purged_assets = Vec::new();
     let result = super::uninstall::run(&root, &target, remove_data, || {
@@ -888,7 +905,7 @@ pub async fn plugins_uninstall(
             let _ = std::fs::remove_file(super::assets::directory().join(asset));
         }
         if remove_data {
-            super::record::remove_data(&app, &plugin_id);
+            super::record::remove_data(app, &plugin_id);
         }
     }
     state
@@ -912,13 +929,13 @@ pub async fn plugins_uninstall(
             .remove(&plugin_id);
     } else {
         // 只根据真实安装记录决定回滚或继续；数据库不可读时保留文件日志。
-        super::load_all(&app);
+        super::load_all(app);
     }
     if remove_data {
-        crate::settings_service::adopt_plugin_preferences(&app, &state);
+        crate::settings_service::adopt_plugin_preferences(app, &state);
     }
     drop(settings_mutation);
-    crate::quick_actions::refresh_plugins(&app);
+    crate::quick_actions::refresh_plugins(app);
     let _ = app.emit("plugins:changed", ());
     result
 }

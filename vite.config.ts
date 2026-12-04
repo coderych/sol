@@ -10,7 +10,12 @@ export default defineConfig({
     rules: { "vite-plus/prefer-vite-plus-imports": "error" },
     options: { typeAware: true, typeCheck: true },
     // Supabase Edge Functions 使用 Deno 运行时与远程导入，由 supabase CLI 校验。
-    ignorePatterns: ["server/supabase/functions/**"],
+    ignorePatterns: [
+      "server/supabase/functions/**",
+      "plugins/developer-tools/templates/**",
+      "plugins/developer-tools/templates.generated.json",
+      "plugins/dev-templates.json",
+    ],
   },
   run: {
     cache: true,

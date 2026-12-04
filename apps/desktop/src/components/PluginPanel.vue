@@ -40,6 +40,7 @@ const context = computed<HeaderContext>(() => ({
     : "embedded",
   chrome: state.value.chrome ?? "host",
   safeAreaLeft: state.value.insets?.left ?? 0,
+  development: state.value.development,
   subInput: state.value.subInput,
   actions: [
     ...(state.value.presentation === "detached"

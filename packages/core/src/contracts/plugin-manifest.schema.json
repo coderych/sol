@@ -53,6 +53,7 @@
       "uniqueItems": true,
       "items": {
         "enum": [
+          "developer:manage",
           "files:read",
           "files:write",
           "notifications:show",

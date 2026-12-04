@@ -16,6 +16,7 @@ import PluginPanel from "@/components/PluginPanel.vue";
 import SearchPanel from "@/components/SearchPanel.vue";
 import Toaster from "@/components/Toaster.vue";
 import WindowResizeHandles from "@/components/WindowResizeHandles.vue";
+import { showToast, type ToastTone } from "@/composables/use-toast";
 import { useSettings } from "@/composables/use-settings";
 import { useWindowViewport } from "@/composables/use-window-viewport";
 import { host, listenHost } from "@/lib/host";
@@ -106,6 +107,15 @@ onMounted(async () => {
     if (focused) focusActiveInput();
   });
   if (focusListener) unlisteners.push(await focusListener);
+  // 插件通过 ui.toast 发出的提示由宿主转发到插件所在窗口；之前没有监听者，
+  // 导致开发者工具的成功/失败提示全部丢失，表现为点按钮“没反应”。
+  unlisteners.push(
+    await listenHost<{ message?: string; tone?: ToastTone }>("plugin:toast", (options) => {
+      const message = options?.message;
+      if (!message) return;
+      showToast(message, options?.tone ?? "info");
+    }),
+  );
   if (pluginWindow) return;
   let receivedSection = false;
   unlisteners.push(

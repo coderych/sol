@@ -6,6 +6,7 @@ import { window } from "./api/window.js";
 import { settings } from "./api/settings.js";
 import { storage } from "./api/storage.js";
 import { files } from "./api/files.js";
+import { developer } from "./api/developer.js";
 import { notification } from "./api/notification.js";
 import { icons } from "./api/icons.js";
 import { assets } from "./api/assets.js";
@@ -26,6 +27,7 @@ export const sol = {
   settings,
   storage,
   files,
+  developer,
   notification,
   icons,
   assets,
@@ -63,6 +65,7 @@ export type * from "./api/window.js";
 export type * from "./api/settings.js";
 export type * from "./api/storage.js";
 export type * from "./api/files.js";
+export type * from "./api/developer.js";
 export type * from "./api/notification.js";
 export type * from "./api/icons.js";
 export type * from "./api/assets.js";

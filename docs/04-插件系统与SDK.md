@@ -118,7 +118,7 @@
 | `commands[].presentation`                | ui 默认 embedded，可选 detached、overlay；script 不使用                                                                           |
 | `commands[].window`                      | ui 可选窗口配置：尺寸/最小尺寸、center、resizable、alwaysOnTop、header、chrome、title；embedded 只允许宿主 Header 和宿主按钮      |
 | `commands[].instance`                    | ui 默认 single，embedded/detached 可选 multiple，overlay 仅 single                                                                |
-| `commands[].detachable`                  | 仅 embedded 可配置，默认 false                                                                                                    |
+| `commands[].detachable`                  | embedded 或 detached 可配置，默认 false；detached 配置后允许「取消分离」回主窗口                                                  |
 | `commands[].afterSuccess`                | 仅 script，默认 hide，可选 keep；程序调用不隐藏调用方                                                                             |
 | `commands[].role`                        | 兼容旧清单的保留字段；当前不参与匹配、排序或执行                                                                                  |
 | `commands[].matches`                     | 可选声明式规则数组；省略时仅名称检索，不自动执行                                                                                  |
@@ -370,6 +370,8 @@ ui 页面的 ready/onEnter 接收成功后记录一次使用；后续复制、�
 ## 5. 开发与分发
 
 插件工程包含清单、图标、配置 schema/defaults、模块化源码、构建配置和可运行指令。生成前校验目录，发生重名拒绝覆盖，失败仅清理本次创建的文件。
+
+官方「开发者工具」插件（`com.sol.developer-tools`，能力 `developer:manage`）提供同一流程的图形入口：左右布局管理本地工程，新建时选择图标、名称、ID、类型（界面/脚本/混合）、语言（TypeScript/JavaScript）与模板（Vue/React/Preact/Svelte/Solid/原生），打开后可编辑工程信息、校验构建、打包并通过开发服务器实时预览。开发预览以显式注册进入插件系统，与正式安装一样出现在启动器，但图标叠加 DEV 徽标且不从市场更新；填写本机 HTTP 开发服务器地址时，界面入口直接加载该来源以保留 Vite HMR，脚本动作仍使用本地构建产物快照。开发注册不写入来源、不覆盖正式安装，停止预览只移除注册与宿主快照，不删除作者工程。
 
 ```text
 plugins/script-example/
@@ -838,6 +840,22 @@ files 的令牌由宿主选择器签发并绑定插件、会话、读写模式�
 
 当前通知标题限制 1–80 字符，正文最多 1024 字符，不接收 NUL 或额外字段。每插件每分钟最多 10 条，宿主合计最多 30 条；限额跨页面和调用共享，失败不输出正文。通知提交走原生通知服务，系统的免打扰或展示策略不由插件控制。Windows 的 `system.run` 直接路由三个固定 Win32 动作；各动作使用独立授权，不执行任意 shell。清空回收站前显示宿主确认框，确认后重新检查会话、调用与授权；取消或调用被替换不执行清空。睡眠仅临时启用当前进程已具备的所需权限，提交后恢复原权限。macOS 已接入固定 osascript 系统动作与 pmset 睡眠，Linux 已接入 login1 会话锁定/睡眠与 GIO 回收站清空；共用宿主确认、授权及调用复核。macOS 的自动化用途在 Info.plist 声明，系统拒绝不会被记为成功；两平台已通过完整应用目标检查与链接，系统动作仍待原生实测。
 
+### 6.14 开发工具与预览
+
+| API                     | 参数与返回                                   | 权限与约束                                                                                                                     |
+| ----------------------- | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| developer.createProject | PluginProjectOptions → PluginProjectInfo     | developer:manage；在所选父目录下按插件 ID 建工程目录（父目录无需为空），同名非空目录拒绝；写入内置模板与 vendor 依赖，失败回滚 |
+| developer.projectInfo   | root → PluginProjectInfo                     | developer:manage；只解析清单元数据，未构建工程也可读取                                                                         |
+| developer.updateProject | root、PluginProjectPatch → PluginProjectInfo | developer:manage；预览中禁止改 ID，图标支持预设或已选图片令牌                                                                  |
+| developer.register      | root、origin → pluginId                      | developer:manage；宿主确认授权；origin 仅限本机 HTTP，HMR 界面直连该来源                                                       |
+| developer.reload        | pluginId → void                              | developer:manage；仅更新快照内容，入口身份与授权范围不可变                                                                     |
+| developer.stop          | pluginId → void                              | developer:manage；移除开发注册与宿主快照，保留工程、配置与存储                                                                 |
+| developer.validate      | root → ManifestDiagnostic[]                  | developer:manage；按发布口径校验清单、入口与构建产物                                                                           |
+| developer.package       | root、destinationToken → PluginPackageResult | developer:manage；先构建校验，再向获准目录写 `<id>-<version>.zip`                                                              |
+| developer.reveal        | root → void                                  | developer:manage；在文件管理器定位工程根目录（Windows 去掉 `\\?\` 扩展前缀），不执行 shell                                     |
+
+开发注册不能声明 `developer:manage`，也不能覆盖同 ID 的正式安装；注册写入私有 `development_plugin` 表并作为独立快照位于 `plugins/<id>/dev-<uuid>`，重启只加载该快照。界面入口置于 `dist/` 时，开发来源按根路径映射（如 `dist/index.html` → `<origin>/index.html`）；没有开发来源时使用本地构建产物，缺少界面入口会拒绝注册。远程来源能力仅对 `plugin-session-*` WebView 生效，且来源必须是 `http://127.0.0.1:<port>` 或 `http://localhost:<port>` 的裸来源。开发插件在启动器与插件管理中显示 DEV 徽标，市场更新与跨来源替换不适用；宿主重启后若开发服务器未运行，界面页会按网络失败处理，需重新启动服务器或停止预览。
+
 <a id="sdk-types"></a>
 
 ## 7. SDK 类型定义
@@ -1291,6 +1309,76 @@ export interface FilesAPI {
     options: CallOptions,
   ): Promise<void>;
   reveal(pathToken: string, options: CallOptions): Promise<void>;
+}
+```
+
+### developer/types.ts
+
+```ts
+export type PluginProjectKind = "ui" | "script" | "mixed";
+export type PluginProjectLanguage = "ts" | "js";
+export type PluginProjectFramework = "vue" | "react" | "preact" | "svelte" | "solid" | "vanilla";
+
+export interface PluginProjectOptions {
+  /** 保存位置（父目录）：工程创建在 `<parent>/<id>`，父目录无需为空。 */
+  parent: string;
+  id: string;
+  name: string;
+  description?: string;
+  kind: PluginProjectKind;
+  language: PluginProjectLanguage;
+  framework: PluginProjectFramework | "base";
+  icon?: string;
+  iconToken?: string;
+}
+
+export interface PluginProjectPatch {
+  id?: string;
+  name?: string;
+  description?: string | null;
+  version?: string;
+  icon?: string;
+  iconToken?: string;
+}
+
+export interface PluginProjectInfo {
+  root: string;
+  id: string;
+  name: string;
+  description: string | null;
+  version: string;
+  iconUrl: string;
+  kind: PluginProjectKind;
+  language: PluginProjectLanguage;
+  framework: string | null;
+  built: boolean;
+  development: { origin: string | null } | null;
+}
+
+export interface ManifestDiagnostic {
+  path: string;
+  message: string;
+  severity: "error" | "warning";
+}
+
+export interface DeveloperAPI {
+  createProject(project: PluginProjectOptions, options: CallOptions): Promise<PluginProjectInfo>;
+  projectInfo(root: string, options: CallOptions): Promise<PluginProjectInfo>;
+  updateProject(
+    root: string,
+    patch: PluginProjectPatch,
+    options: CallOptions,
+  ): Promise<PluginProjectInfo>;
+  register(root: string, origin: string | null, options: CallOptions): Promise<string>;
+  reload(pluginId: string, options: CallOptions): Promise<void>;
+  stop(pluginId: string, options: CallOptions): Promise<void>;
+  validate(root: string, options: CallOptions): Promise<ManifestDiagnostic[]>;
+  package(
+    root: string,
+    destinationToken: string,
+    options: CallOptions,
+  ): Promise<{ path: string; name: string }>;
+  reveal(root: string, options: CallOptions): Promise<void>;
 }
 ```
 

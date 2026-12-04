@@ -62,6 +62,9 @@ export function useDemo() {
     relativePath: "sol-sdk-demo.txt",
     historyId: "",
     processIndex: "",
+    projectId: "com.example.demo-project",
+    template: "mixed",
+    registeredId: "",
   });
   let currentUrl: AssetUrl | null = null;
   const retained = new Set<string>();
@@ -85,6 +88,7 @@ export function useDemo() {
   };
   const asset = () => required(imageId.value, "先创建图片或选择图片输入。");
   const root = () => required(paths.value[0], "先选择文件或目录。").pathToken;
+  const rootPath = () => required(paths.value[0], "先选择工程目录。").displayPath;
   const historyItem = () =>
     required(
       history.value.find((item) => item.id === form.historyId),
@@ -404,6 +408,73 @@ export function useDemo() {
       id: "files.reveal",
       label: "在文件管理器显示",
       execute: () => sol.files.reveal(root(), options()),
+    },
+    {
+      id: "developer.createProject",
+      label: "创建插件工程",
+      confirm: "在所选目录下按插件 ID 创建示例插件工程。",
+      execute: () =>
+        sol.developer.createProject(
+          {
+            parent: rootPath(),
+            id: form.projectId,
+            name: "SDK 示例工程",
+            description: form.text,
+            kind: form.template as "ui" | "script" | "mixed",
+            language: "ts",
+            framework: form.template === "script" ? "base" : "vue",
+            icon: "default",
+          },
+          options(),
+        ),
+    },
+    {
+      id: "developer.projectInfo",
+      label: "读取工程信息",
+      execute: () => sol.developer.projectInfo(rootPath(), options()),
+    },
+    {
+      id: "developer.updateProject",
+      label: "更新工程描述",
+      execute: () => sol.developer.updateProject(rootPath(), { description: form.text }, options()),
+    },
+    {
+      id: "developer.validate",
+      label: "校验构建产物",
+      execute: () => sol.developer.validate(rootPath(), options()),
+    },
+    {
+      id: "developer.register",
+      label: "注册开发预览",
+      confirm: "把所选工程注册到本机 Sol 预览。",
+      execute: async () =>
+        (form.registeredId = await sol.developer.register(rootPath(), null, options())),
+    },
+    {
+      id: "developer.reload",
+      label: "重载开发插件",
+      execute: () =>
+        sol.developer.reload(required(form.registeredId, "先注册开发预览。"), options()),
+    },
+    {
+      id: "developer.stop",
+      label: "停止开发预览",
+      execute: () => sol.developer.stop(required(form.registeredId, "先注册开发预览。"), options()),
+    },
+    {
+      id: "developer.package",
+      label: "打包到输出目录",
+      execute: () =>
+        sol.developer.package(
+          rootPath(),
+          required(destination.value, "先选择打包输出目录。").pathToken,
+          options(),
+        ),
+    },
+    {
+      id: "developer.reveal",
+      label: "在文件管理器显示工程",
+      execute: () => sol.developer.reveal(rootPath(), options()),
     },
     {
       id: "notification.show",

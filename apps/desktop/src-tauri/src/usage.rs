@@ -143,6 +143,13 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (8, include_str!("../migrations/0008_recording_task.sql")),
     // Versions 9 and 10 belong to the retired sync prototype.
     (11, include_str!("../migrations/0011_workspace_history.sql")),
+    (
+        12,
+        "CREATE TABLE IF NOT EXISTS development_plugin (
+            plugin_id TEXT PRIMARY KEY NOT NULL REFERENCES installed_plugin(id) ON DELETE CASCADE,
+            registration_json TEXT NOT NULL CHECK (json_valid(registration_json))
+        );",
+    ),
 ];
 
 fn now_millis() -> u64 {

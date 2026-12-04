@@ -72,7 +72,7 @@ pub(super) fn check_exported(connection: &Connection) -> HostResult<()> {
             row.get(0)
         })
         .map_err(io)?;
-    if !(8..=11).contains(&version) {
+    if !(8..=12).contains(&version) {
         return Err(HostError::new("INVALID_ARGUMENT", "备份数据库迁移版本无效"));
     }
     let expected = crate::usage::backup_schema(version).map_err(io)?;
@@ -104,7 +104,9 @@ pub(super) fn check_exported(connection: &Connection) -> HostResult<()> {
         return Err(HostError::new("INVALID_ARGUMENT", "备份数据库迁移版本无效"));
     }
     let mut private_tables = vec!["plugin_grant", "config_write_journal"];
-    if version == 11 {
+    if version >= 12 {
+        private_tables.push("development_plugin");
+    } else if version == 11 {
         private_tables.push("workspace_clipboard_removal");
     } else if version >= 9 {
         private_tables.extend([

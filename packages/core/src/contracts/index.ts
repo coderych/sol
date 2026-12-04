@@ -301,6 +301,8 @@ export interface CommandDescriptor {
   pluginId?: string;
   /** 兼容旧插件清单；已不参与任何匹配或排序逻辑。 */
   role?: "text-search" | null;
+  /** 开发预览插件的指令；图标叠加 DEV 徽标。 */
+  development?: boolean;
 }
 
 export interface CommandCandidate {
@@ -400,6 +402,7 @@ export interface SearchResult {
   baseScore: number;
   iconUrl?: string | null;
   highlight?: SearchHighlight;
+  development?: boolean;
 }
 
 /** Provider 接收完整输入；规范化副本不替换 query 或 input。 */

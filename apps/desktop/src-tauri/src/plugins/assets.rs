@@ -700,7 +700,7 @@ pub async fn plugin_binary(
         .ok_or_else(|| HostError::new("INVALID_CONTEXT", "二进制调用不属于插件页面"))?;
     if !webview
         .url()
-        .is_ok_and(|url| sessions::valid_url(&url, &session.plugin_id))
+        .is_ok_and(|url| sessions::valid_url(&url, &session.plugin_id, session.origin.as_deref()))
     {
         return Err(HostError::new("INVALID_CONTEXT", "页面来源不符"));
     }

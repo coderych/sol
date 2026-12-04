@@ -1,8 +1,34 @@
-import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { zipSync } from "fflate";
 
-export const officialPlugins = ["sdk-demo", "ip", "clipboard", "search", "kill", "translate"];
+export const officialPlugins = [
+  "developer-tools",
+  "sdk-demo",
+  "ip",
+  "clipboard",
+  "search",
+  "kill",
+  "translate",
+];
+
+export async function ensureDeveloperTemplates(pluginsRoot) {
+  const output = join(pluginsRoot, "dev-templates.json");
+  const generator = join(pluginsRoot, "developer-tools", "scripts", "bundle-templates.mjs");
+  const result = spawnSync(process.execPath, [generator], {
+    cwd: join(pluginsRoot, "developer-tools"),
+    stdio: "inherit",
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    // 构建环境可能尚未编译 SDK/Core；已有产物时沿用，避免阻断市场打包。
+    await stat(output).catch(() => {
+      throw new Error("生成 dev-templates.json 失败");
+    });
+  }
+  return output;
+}
 
 async function collect(directory, prefix, files) {
   const entries = await readdir(directory, { withFileTypes: true });

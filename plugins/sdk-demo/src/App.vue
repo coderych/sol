@@ -146,7 +146,7 @@ const stateOutput = computed(() =>
             <div v-if="group === 'files'" class="space-y-3">
               <div class="flex flex-wrap gap-2">
                 <Button variant="outline" size="sm" :disabled="!!busy" @click="selectFiles(false)"
-                  >选择文件</Button
+                  >选择文件或目录</Button
                 ><Button
                   variant="outline"
                   size="sm"
@@ -179,8 +179,8 @@ const stateOutput = computed(() =>
                 </select></label
               >
               <p class="text-xs text-muted-foreground">
-                开发 API 需要官方身份，完整演示请使用 Sol
-                内置版本。先在空目录创建工程；构建后重新选择工程根目录，校验、导入、重载或打包。已注册：{{
+                开发 API
+                需要官方身份。先在空目录创建工程；构建后重新选择工程根目录，校验、注册预览、重载或打包。已注册：{{
                   form.registeredId || "无"
                 }}
               </p>

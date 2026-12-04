@@ -53,6 +53,11 @@ fn checked(journal: &Journal) -> HostResult<()> {
             .components()
             .count()
             != 1
+        || (journal.directory.starts_with("dev-")
+            && !journal
+                .directory
+                .strip_prefix("dev-")
+                .is_some_and(config::valid_reference))
         || journal
             .upgrade
             .previous
@@ -198,12 +203,21 @@ pub fn recover(root: &Path, records: &[InstalledRecord], _host_version: &str) ->
             }
             super::uninstall::ensure_ready(root, id)?;
             let installed = records.iter().find(|record| record.id == *id);
-            let active_directory = installed.map(|record| record.version.as_str());
+            let active_directory = installed.map(|record| {
+                record
+                    .development
+                    .as_ref()
+                    .map_or(record.version.as_str(), |registration| {
+                        registration.snapshot.as_str()
+                    })
+            });
             if let Some(record) = installed
                 && active_directory == Some(journal.directory.as_str())
             {
-                let package =
-                    manifest::load(&root.join("plugins").join(id).join(&journal.directory))?;
+                let package = manifest::load_dev(
+                    &root.join("plugins").join(id).join(&journal.directory),
+                    journal.directory.starts_with("dev-"),
+                )?;
                 if package.manifest.id != *id || package.manifest.version != record.version {
                     return Err(HostError::new("CONFLICT", "激活包与恢复记录不符"));
                 }
@@ -261,12 +275,12 @@ mod tests {
         let manifest = fixture.load_compatible().manifest;
         let store = crate::usage::test_store(&fixture.0.join("sol.db"));
         store
-            .plugin_activate(&manifest, &[], &Value::Null, None, Some(false))
+            .plugin_activate(&manifest, &[], &Value::Null, None, None, Some(false))
             .unwrap();
         let record = store.plugin_records().unwrap().pop().unwrap();
         assert!(!record.enabled && record.permissions.is_empty());
         store
-            .plugin_activate(&manifest, &[], &Value::Null, None, None)
+            .plugin_activate(&manifest, &[], &Value::Null, None, None, None)
             .unwrap();
         assert!(!store.plugin_records().unwrap()[0].enabled);
     }
@@ -337,7 +351,7 @@ mod tests {
         let (fixture, old, new, upgrade) = fixture();
         let store = crate::usage::test_store(&fixture.0.join("sol.db"));
         store
-            .plugin_activate(&old, &[], &Value::Null, None, None)
+            .plugin_activate(&old, &[], &Value::Null, None, None, None)
             .unwrap();
         let failure = commit(&fixture.0, &new, &upgrade, &new.version, || {
             copy_package(&fixture.0, &new);
@@ -386,7 +400,7 @@ mod tests {
             let (fixture, old, new, upgrade) = fixture();
             let store = crate::usage::test_store(&fixture.0.join("sol.db"));
             store
-                .plugin_activate(&old, &[], &Value::Null, None, None)
+                .plugin_activate(&old, &[], &Value::Null, None, None, None)
                 .unwrap();
             let journal = Journal {
                 directory: new.version.clone(),
@@ -415,13 +429,13 @@ mod tests {
         let (fixture, old, new, upgrade) = fixture();
         let store = crate::usage::test_store(&fixture.0.join("sol.db"));
         store
-            .plugin_activate(&old, &[], &Value::Null, None, None)
+            .plugin_activate(&old, &[], &Value::Null, None, None, None)
             .unwrap();
         let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _ = commit(&fixture.0, &new, &upgrade, &new.version, || {
                 copy_package(&fixture.0, &new);
                 store
-                    .plugin_activate(&new, &[], &Value::Null, None, None)
+                    .plugin_activate(&new, &[], &Value::Null, None, None, None)
                     .unwrap();
                 panic!("测试在数据库提交后中断");
             });
@@ -447,7 +461,7 @@ mod tests {
         let (fixture, old, new, upgrade) = fixture();
         let store = crate::usage::test_store(&fixture.0.join("sol.db"));
         store
-            .plugin_activate(&old, &[], &Value::Null, None, None)
+            .plugin_activate(&old, &[], &Value::Null, None, None, None)
             .unwrap();
         let mut journal = Journal {
             directory: "../../dist".into(),

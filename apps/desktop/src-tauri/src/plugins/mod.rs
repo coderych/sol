@@ -5,6 +5,7 @@ pub mod bridge;
 pub mod command_calls;
 pub mod config;
 pub mod config_watch;
+pub mod developer;
 pub mod distribution;
 pub mod files;
 pub mod http;
@@ -63,8 +64,15 @@ pub struct CommandInfo {
     pub icon_url: String,
     pub role: Option<String>,
     pub variant_id: Option<String>,
+    /// 开发预览插件的指令；宿主列表与搜索叠加 DEV 徽标。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub development: bool,
     #[serde(skip)]
     pub command: Command,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Clone, Debug)]
@@ -76,6 +84,7 @@ pub struct Installed {
     pub source: Option<String>,
     pub document: config::Document,
     pub commands: Vec<CommandInfo>,
+    pub development: Option<developer::Registration>,
     /// 清单可解析但 `engines.sol` 不匹配时为 false；运行时禁用且不投影指令。
     pub compatible: bool,
     pub incompatible: Option<Incompatible>,
@@ -226,6 +235,7 @@ pub(super) fn project_manifest(
         icon_url: String::new(),
         role: command.role.clone(),
         variant_id: variant.map(String::from),
+        development: false,
         command: command.clone(),
     };
     let mut commands: Vec<_> = manifest
@@ -329,6 +339,7 @@ pub fn incompatible_installed(package: Package, record: store::InstalledRecord) 
         source: record.source,
         document,
         commands: Vec::new(),
+        development: record.development,
         compatible: false,
         incompatible: Some(Incompatible {
             required,
@@ -500,16 +511,28 @@ pub fn load_all(app: &AppHandle) {
     for record in records {
         let id = record.id.clone();
         let version = record.version.clone();
-        let directory = version.clone();
+        let directory = record
+            .development
+            .as_ref()
+            .map_or(version.clone(), |registration| {
+                registration.snapshot.clone()
+            });
         let load = || -> HostResult<Installed> {
-            if manifest::relative_path(&directory)?.components().count() != 1 {
+            if manifest::relative_path(&directory)?.components().count() != 1
+                || (record.development.is_some() && !directory.starts_with("dev-"))
+            {
                 return Err(HostError::new("INVALID_ARGUMENT", "插件安装位置无效"));
             }
-            let package = manifest::load(
+            let remote_ui = record
+                .development
+                .as_ref()
+                .is_some_and(|registration| registration.origin.is_some());
+            let package = manifest::load_dev(
                 &crate::paths::root()
                     .join("plugins")
                     .join(&record.id)
                     .join(&directory),
+                remote_ui,
             )?;
             if package.manifest.id != record.id || package.manifest.version != record.version {
                 return Err(HostError::new("CONFLICT", "插件安装记录与构建快照不一致"));
@@ -528,6 +551,7 @@ pub fn load_all(app: &AppHandle) {
                 scopes: record.scopes,
                 enabled: record.enabled,
                 source: record.source,
+                development: record.development,
                 compatible: true,
                 incompatible: None,
             })
@@ -584,6 +608,13 @@ pub fn host_only(webview: &tauri::Webview) -> HostResult<()> {
     Ok(())
 }
 
+fn development_json(registration: &developer::Registration) -> Value {
+    json!({
+        "root": crate::platform::plain_path(&registration.root).to_string_lossy(),
+        "origin": registration.origin,
+    })
+}
+
 #[tauri::command]
 pub fn plugins_list(app: AppHandle, webview: tauri::Webview) -> HostResult<Value> {
     host_only(&webview)?;
@@ -626,9 +657,9 @@ pub fn plugins_list(app: AppHandle, webview: tauri::Webview) -> HostResult<Value
         let changelog = manifest.changelog.as_ref().map(|changelog| manifest::localize(changelog, &locale, &manifest.languages));
         let icon_url = icon_data_url(&plugin.package.root, &manifest.icon).unwrap_or_else(|| "/app-icon.png".into());
         if let Some(incompatible) = &plugin.incompatible {
-            return json!({ "id": manifest.id, "name": name, "version": manifest.version, "description": description, "changelog": changelog, "enabled": plugin.enabled, "permissions": plugin.permissions, "source": plugin.source, "behaviorAvailability": preferences::Availability::default(), "iconUrl": icon_url, "commands": [], "settingsForm": {"fields": []}, "settings": { "revision": 0, "values": {} }, "settingsEntry": null, "http": null, "running": running.contains(&manifest.id), "lastUsedAt": last_used.get(&manifest.id).copied(), "incompatible": incompatible });
+            return json!({ "id": manifest.id, "name": name, "version": manifest.version, "description": description, "changelog": changelog, "enabled": plugin.enabled, "permissions": plugin.permissions, "source": plugin.source, "behaviorAvailability": preferences::Availability::default(), "iconUrl": icon_url, "commands": [], "settingsForm": {"fields": []}, "settings": { "revision": 0, "values": {} }, "settingsEntry": null, "http": null, "running": running.contains(&manifest.id), "lastUsedAt": last_used.get(&manifest.id).copied(), "development": plugin.development.as_ref().map(development_json), "incompatible": incompatible });
         }
-        json!({ "id": manifest.id, "name": name, "version": manifest.version, "description": description, "changelog": changelog, "enabled": plugin.enabled, "permissions": plugin.permissions, "source": plugin.source, "behaviorAvailability":preferences::availability(&plugin.commands, &settings, &recent), "iconUrl": icon_url, "commands": plugin.commands, "http": http::summary(plugin), "settingsForm": plugin_settings_form(manifest), "settings": { "revision": plugin.document.revision, "values": plugin.document.values }, "settingsError": errors.get(&manifest.id), "settingsEntry": manifest.settings_entry, "running": running.contains(&manifest.id), "lastUsedAt": last_used.get(&manifest.id).copied() })
+        json!({ "id": manifest.id, "name": name, "version": manifest.version, "description": description, "changelog": changelog, "enabled": plugin.enabled, "permissions": plugin.permissions, "source": plugin.source, "behaviorAvailability":preferences::availability(&plugin.commands, &settings, &recent), "iconUrl": icon_url, "commands": plugin.commands, "http": http::summary(plugin), "settingsForm": plugin_settings_form(manifest), "settings": { "revision": plugin.document.revision, "values": plugin.document.values }, "settingsError": errors.get(&manifest.id), "settingsEntry": manifest.settings_entry, "running": running.contains(&manifest.id), "lastUsedAt": last_used.get(&manifest.id).copied(), "development": plugin.development.as_ref().map(development_json) })
     }).collect();
     rows.extend(pending.values().map(|pending| json!({"id":pending.id,"name":pending.name,"version":pending.version,"description":null,"enabled":false,"permissions":[],"behaviorAvailability":preferences::Availability::default(),"iconUrl":"/app-icon.png","commands":[],"settingsForm":{"fields":[]},"settings":{"revision":0,"values":{}},"settingsEntry":null,"running":false,"uninstallPending":{"removeData":pending.remove_data,"error":pending.error}})));
     rows.extend(failures.iter().filter(|(id, _)| !pending.contains_key(*id)).map(|(id, failure)| json!({"id":id,"name":failure.name,"version":failure.version,"description":null,"enabled":false,"permissions":[],"behaviorAvailability":preferences::Availability::default(),"iconUrl":"/app-icon.png","commands":[],"settingsForm":{"fields":[]},"settings":{"revision":0,"values":{}},"settingsEntry":null,"running":false,"broken":{"code":failure.code,"message":failure.message,"installedVersion":failure.version}})));
@@ -664,7 +695,18 @@ pub fn plugins_commands(app: AppHandle, webview: tauri::Webview) -> HostResult<V
     Ok(plugins
         .values()
         .filter(|plugin| plugin.enabled)
-        .flat_map(|plugin| plugin.commands.clone())
+        .flat_map(|plugin| {
+            let development = plugin.development.is_some();
+            plugin
+                .commands
+                .iter()
+                .cloned()
+                .map(move |mut command| {
+                    command.development = development;
+                    command
+                })
+                .collect::<Vec<_>>()
+        })
         .filter(|command| preferences.get(&command.id).is_none_or(|pref| pref.enabled))
         .collect())
 }

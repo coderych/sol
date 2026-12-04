@@ -46,6 +46,8 @@ pub struct Session {
     pub parent: Option<super::command_calls::Parent>,
     pub call_chain: Vec<String>,
     pub paste_target: Option<crate::clipboard::native::Target>,
+    /// 开发预览页面直接加载本机开发服务器，恢复 Vite HMR。
+    pub origin: Option<String>,
 }
 
 #[derive(Default)]
@@ -85,6 +87,7 @@ pub struct Info {
     pub insets: super::manifest::WindowInsets,
     pub width: Option<u32>,
     pub height: Option<u32>,
+    pub development: bool,
 }
 
 pub fn get(app: &AppHandle, id: &str) -> HostResult<Session> {
@@ -255,15 +258,7 @@ pub fn info(app: &AppHandle, session: &Session) -> HostResult<Info> {
         presentation: session.presentation.clone(),
         detachable: command.is_some_and(|command| command.command.detachable == Some(true)),
         attachable: session.presentation == "detached"
-            && command.is_some_and(|command| {
-                command.command.detachable == Some(true)
-                    && command
-                        .command
-                        .presentation
-                        .as_deref()
-                        .unwrap_or("embedded")
-                        == "embedded"
-            }),
+            && command.is_some_and(|command| command.command.detachable == Some(true)),
         settings: plugin.package.manifest.settings_entry.is_some()
             || plugin
                 .package
@@ -285,6 +280,7 @@ pub fn info(app: &AppHandle, session: &Session) -> HostResult<Info> {
         insets: window_insets(&session.chrome),
         width: session.window_options.width,
         height: session.window_options.height,
+        development: plugin.development.is_some(),
     })
 }
 
@@ -573,6 +569,10 @@ pub async fn start_from(
         call_chain: origin
             .as_ref()
             .map_or_else(|| vec![command.id.clone()], |origin| origin.chain.clone()),
+        origin: plugin
+            .development
+            .as_ref()
+            .and_then(|registration| registration.origin.clone()),
     };
     store(app, session.clone());
     if is_script {
@@ -961,8 +961,15 @@ fn create_ui(app: &AppHandle, entry: &str, session: &Session) -> HostResult<()> 
     } else {
         shell(app, session)?
     };
-    let url = super::package_url(&session.plugin_id, entry);
+    let url = match &session.origin {
+        Some(origin) => {
+            let path = entry.strip_prefix("dist/").unwrap_or(entry);
+            format!("{origin}/{path}")
+        }
+        None => super::package_url(&session.plugin_id, entry),
+    };
     let id = session.plugin_id.clone();
+    let origin = session.origin.clone();
     let theme = super::theme::current(app, None);
     let view = tauri::webview::WebviewBuilder::new(
         session.webview.as_ref().unwrap(),
@@ -985,7 +992,11 @@ fn create_ui(app: &AppHandle, entry: &str, session: &Session) -> HostResult<()> 
         "globalThis.__SOL_APPLY_THEME__({});",
         theme.payload()
     ))
-    .on_navigation(move |url| valid_url(url, &id))
+    .on_navigation(move |url| valid_url(url, &id, origin.as_deref()))
+    .on_page_load(|_, payload| {
+        // 开发预览的页面来自本地开发服务器，记录每次加载便于排查白屏。
+        log::info!("插件页面加载：{} {:?}", payload.url(), payload.event());
+    })
     .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
     .on_download(|_, _| false)
     .background_color(tauri::webview::Color(0, 0, 0, 0));
@@ -1052,9 +1063,11 @@ fn create_ui(app: &AppHandle, entry: &str, session: &Session) -> HostResult<()> 
 }
 
 async fn await_enter(app: &AppHandle, session: &Session) -> HostResult<()> {
+    // 开发预览的页面来自本地开发服务器，冷启动与依赖优化会明显慢于打包产物。
+    let limit = if session.origin.is_some() { 20 } else { 5 };
     let mut receiver = session.entered.subscribe();
     match tokio::time::timeout(
-        std::time::Duration::from_secs(5),
+        std::time::Duration::from_secs(limit),
         receiver.wait_for(Option::is_some),
     )
     .await
@@ -1071,7 +1084,16 @@ async fn await_enter(app: &AppHandle, session: &Session) -> HostResult<()> {
     }
 }
 
-pub fn valid_url(url: &tauri::Url, plugin_id: &str) -> bool {
+pub fn valid_url(url: &tauri::Url, plugin_id: &str, origin: Option<&str>) -> bool {
+    if let Some(origin) = origin
+        && let Ok(local) = tauri::Url::parse(origin)
+    {
+        return url.scheme() == local.scheme()
+            && url.host_str() == local.host_str()
+            && url.port_or_known_default() == local.port_or_known_default()
+            && url.username().is_empty()
+            && url.password().is_none();
+    }
     matches!(
         (url.scheme(), url.host_str()),
         ("sol-plugin", Some("localhost")) | ("http", Some("sol-plugin.localhost"))
@@ -1207,6 +1229,7 @@ fn show_shell_now(app: &AppHandle, session: &Session) {
     if window.show().is_err() {
         return;
     }
+    log::info!("插件窗口显示：{}（{}）", session.plugin_id, session.window);
     crate::window::focus_window(app, &session.window);
     focus_session_webview(app, session);
     notify_shown(app, session);
@@ -1500,6 +1523,12 @@ fn remove_current(
         sessions.entries.remove(id)
     };
     if let Some(session) = session {
+        log::info!(
+            "结束插件会话：{}（{}，原因：{}）",
+            session.plugin_id,
+            session.presentation,
+            reason
+        );
         app.state::<AppState>()
             .plugins
             .preference_dialogs
@@ -1747,6 +1776,7 @@ fn move_detached(app: &AppHandle, session: &Session, return_to_search: bool) -> 
         current.idle.reset();
         current.clone()
     };
+    log::info!("插件窗口分离：{}（{}）", moved.plugin_id, moved.window);
     event(app, &moved, "presentation", &json!("detached"));
     present_shell_window(app, &moved);
     let _ = app.emit_to(&moved.window, "plugin:header", info(app, &moved)?);
@@ -1832,6 +1862,10 @@ async fn open_settings(app: &AppHandle, plugin_id: String) -> HostResult<()> {
                 parent: None,
                 call_chain: Vec::new(),
                 paste_target: None,
+                origin: plugin
+                    .development
+                    .as_ref()
+                    .and_then(|registration| registration.origin.clone()),
             };
             sessions.entries.insert(id, session.clone());
             (session, true)

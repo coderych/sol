@@ -12,6 +12,7 @@ export interface HeaderContext {
   safeAreaLeft?: number;
   subInput: { value: string; placeholder: string } | null;
   actions: Array<{ id: string; label: string; icon: string }>;
+  development?: boolean;
 }
 
 interface HeaderController {

@@ -126,6 +126,7 @@ function pinnedToResult(entry: PinnedEntry): SearchResult {
     appId: app?.id ?? null,
     commandId: entry.kind === "command" ? entry.target : null,
     iconUrl: command?.iconUrl ?? null,
+    development: command?.development,
   };
 }
 async function loadPinned(): Promise<void> {

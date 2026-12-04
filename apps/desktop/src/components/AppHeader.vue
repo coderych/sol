@@ -209,6 +209,7 @@ defineExpose({ focusSearch, insertText, deleteBackward });
         :src="iconUrl ?? undefined"
         :size="20"
         :alt="title"
+        :dev="context.development"
       />
       <span class="max-w-40 truncate text-sm font-medium" :title="title">{{ title }}</span>
       <span
@@ -231,6 +232,7 @@ defineExpose({ focusSearch, insertText, deleteBackward });
           :src="iconUrl ?? undefined"
           :size="20"
           :alt="title"
+          :dev="context.development"
         />
         <span class="max-w-40 truncate text-[15px] font-semibold tracking-tight" :title="title">{{
           title

@@ -44,6 +44,14 @@ it("自带方形底色的图标裁去透明留白并铺满圆角区域", async (
   expect(image.style.top).toBe("-12.5%");
 });
 
+it("开发预览图标显示 DEV 徽标", () => {
+  root = document.createElement("div");
+  document.body.append(root);
+  app = createApp({ render: () => h(EntityIcon, { kind: "asset", src: "/blue.png", dev: true }) });
+  app.mount(root);
+  expect(root.querySelector(".sol-entity-icon__dev")?.textContent).toBe("DEV");
+});
+
 function mountIcon(source = ref("/blue.png")): void {
   root = document.createElement("div");
   document.body.append(root);

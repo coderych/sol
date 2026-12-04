@@ -206,7 +206,7 @@ mod tests {
     use serde_json::json;
 
     fn command(code: &str, kind: &str, presentation: &str, instance: &str) -> CommandInfo {
-        CommandInfo { id: format!("org.sol.test:{code}"), plugin_id: "org.sol.test".into(), name: code.into(), kind: kind.into(), matches: None, icon_url: String::new(), role: None, variant_id: None, command: serde_json::from_value(json!({"code":code,"name":code,"type":kind,"presentation":presentation,"instance":instance})).unwrap() }
+        CommandInfo { id: format!("org.sol.test:{code}"), plugin_id: "org.sol.test".into(), name: code.into(), kind: kind.into(), matches: None, icon_url: String::new(), role: None, variant_id: None, development: false, command: serde_json::from_value(json!({"code":code,"name":code,"type":kind,"presentation":presentation,"instance":instance})).unwrap() }
     }
 
     #[test]

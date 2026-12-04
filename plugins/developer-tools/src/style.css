@@ -1,0 +1,20 @@
+@import "@sol/ui/styles.css";
+@source "../../../packages/ui/src";
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  color: var(--foreground);
+  background: var(--background);
+}
+
+body {
+  overflow: hidden;
+  font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+}
+
+.devtools-scroll {
+  scrollbar-width: thin;
+}

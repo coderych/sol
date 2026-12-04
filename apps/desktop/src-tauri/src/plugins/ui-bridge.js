@@ -50,6 +50,30 @@
       return () => listeners.delete(callback);
     },
   };
+  // 页面脚本异常只存在于 WebView 控制台里，转给宿主日志才能在白屏时定位。
+  const reportPageError = (message, stack) => {
+    try {
+      void globalThis.__SOL_TRANSPORT__.invoke({
+        requestId: "error-" + Math.random().toString(36).slice(2),
+        method: "host.reportError",
+        params: { message: String(message ?? ""), stack: String(stack ?? "") },
+      });
+    } catch {
+      // 上报失败不能再抛出，避免遮蔽原始错误。
+    }
+  };
+  globalThis.addEventListener("error", (event) => {
+    // 资源加载失败（如 favicon）没有 message，不重复上报。
+    if (!event.message) return;
+    reportPageError(event.message, event.error && event.error.stack);
+  });
+  globalThis.addEventListener("unhandledrejection", (event) => {
+    const reason = event.reason;
+    reportPageError(
+      reason && reason.message ? reason.message : reason,
+      reason && reason.stack ? reason.stack : "",
+    );
+  });
   const dispatchDefaultAction = ({ action, source }) => {
     if (action === "escape" && !escapeEnabled) return;
     const method =

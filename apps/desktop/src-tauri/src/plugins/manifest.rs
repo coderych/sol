@@ -504,6 +504,22 @@ pub fn check_engines(manifest: &Manifest) -> HostResult<()> {
 }
 
 pub fn load(root: &Path) -> HostResult<Package> {
+    load_with(root, false)
+}
+
+/// 开发来源的界面入口由本机开发服务器提供，允许快照中缺失 HTML 文件；
+/// 脚本入口仍必须是本地构建产物。
+pub fn load_dev(root: &Path, remote_ui: bool) -> HostResult<Package> {
+    load_with(root, remote_ui)
+}
+
+/// 只校验清单本身，不检查入口文件；供开发者工具读取未构建的工程。
+pub fn load_meta(root: &Path) -> HostResult<Package> {
+    let (root, manifest) = parse(root)?;
+    Ok(Package { root, manifest })
+}
+
+fn parse(root: &Path) -> HostResult<(PathBuf, Manifest)> {
     let root = root.canonicalize().map_err(|_| invalid("插件目录不存在"))?;
     let raw = std::fs::read(resolve(&root, "sol.plugin.json")?)
         .map_err(|_| invalid("无法读取插件清单"))?;
@@ -537,8 +553,22 @@ pub fn load(root: &Path) -> HostResult<Package> {
     validate_languages(&manifest.languages)?;
     validate_localized_references(&manifest)?;
     validate_icon(&root, &manifest.icon)?;
+    super::config::validate_secrets(&manifest.settings_schema)?;
+    super::config::validate_lists_schema(&manifest.settings_schema)?;
+    super::http::validate(&manifest)?;
+    super::command_calls::validate_scopes(&manifest)?;
+    validate_schema(
+        &super::config::ordinary_schema(&manifest.settings_schema),
+        &manifest.settings_defaults,
+    )?;
+    super::config::validate_lists(&manifest.settings_schema, &manifest.settings_defaults)?;
+    Ok((root, manifest))
+}
+
+fn load_with(root: &Path, remote_ui: bool) -> HostResult<Package> {
+    let (root, manifest) = parse(root)?;
     if let Some(entry) = &manifest.settings_entry {
-        validate_entry(&root, entry, "html")?;
+        validate_entry(&root, entry, "html", remote_ui)?;
     }
     let mut codes = HashSet::new();
     for (index, command) in manifest
@@ -550,17 +580,8 @@ pub fn load(root: &Path) -> HostResult<Package> {
         if !codes.insert(&command.code) {
             return Err(invalid(format!("commands[{index}].code: 重复 code")));
         }
-        validate_command(&root, &manifest, command)?;
+        validate_command(&root, &manifest, command, remote_ui)?;
     }
-    super::config::validate_secrets(&manifest.settings_schema)?;
-    super::config::validate_lists_schema(&manifest.settings_schema)?;
-    super::http::validate(&manifest)?;
-    super::command_calls::validate_scopes(&manifest)?;
-    validate_schema(
-        &super::config::ordinary_schema(&manifest.settings_schema),
-        &manifest.settings_defaults,
-    )?;
-    super::config::validate_lists(&manifest.settings_schema, &manifest.settings_defaults)?;
     scan(&root)?;
     Ok(Package { root, manifest })
 }
@@ -627,11 +648,16 @@ fn validate_window(command: &Command, presentation: &str) -> HostResult<()> {
     Ok(())
 }
 
-fn validate_entry(root: &Path, entry: &str, extension: &str) -> HostResult<()> {
-    let path = resolve(root, entry)?;
-    if path.extension().and_then(|value| value.to_str()) != Some(extension) {
+fn validate_entry(root: &Path, entry: &str, extension: &str, allow_remote: bool) -> HostResult<()> {
+    let relative = relative_path(entry)?;
+    if relative.extension().and_then(|value| value.to_str()) != Some(extension) {
         return Err(invalid(format!("{entry}: 入口扩展名必须是 {extension}")));
     }
+    // 开发预览只提供界面时不必先构建：界面走开发服务器，尚未产出的入口留到调用时报错。
+    if allow_remote && (extension == "html" || !root.join(&relative).is_file()) {
+        return Ok(());
+    }
+    let path = resolve(root, entry)?;
     let bytes = std::fs::read(&path).map_err(|_| invalid("入口无法读取"))?;
     if bytes.len() > 4 * 1024 * 1024 {
         return Err(invalid("入口文件过大"));
@@ -650,7 +676,12 @@ fn validate_entry(root: &Path, entry: &str, extension: &str) -> HostResult<()> {
     Ok(())
 }
 
-fn validate_command(root: &Path, manifest: &Manifest, command: &Command) -> HostResult<()> {
+fn validate_command(
+    root: &Path,
+    manifest: &Manifest,
+    command: &Command,
+    remote_ui: bool,
+) -> HostResult<()> {
     if command.kind == "script" {
         if command.entry.is_some()
             || command.presentation.is_some()
@@ -671,7 +702,7 @@ fn validate_command(root: &Path, manifest: &Manifest, command: &Command) -> Host
         {
             return Err(invalid("handler: script 必填"));
         }
-        validate_entry(root, runtime, "js")?;
+        validate_entry(root, runtime, "js", remote_ui)?;
     } else {
         if command.runtime.is_some() || command.handler.is_some() || command.after_success.is_some()
         {
@@ -684,10 +715,11 @@ fn validate_command(root: &Path, manifest: &Manifest, command: &Command) -> Host
                 .as_deref()
                 .ok_or_else(|| invalid("entry: ui 必填"))?,
             "html",
+            remote_ui,
         )?;
         let presentation = command.presentation.as_deref().unwrap_or("embedded");
-        if command.detachable.is_some() && presentation != "embedded" {
-            return Err(invalid("detachable: 仅 embedded 可配置"));
+        if command.detachable.is_some() && !matches!(presentation, "embedded" | "detached") {
+            return Err(invalid("detachable: 仅 embedded 或 detached 可配置"));
         }
         if presentation == "overlay"
             && (command.instance.as_deref() == Some("multiple")

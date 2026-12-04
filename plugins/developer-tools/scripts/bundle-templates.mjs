@@ -1,0 +1,274 @@
+import { readFile, readdir, writeFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+
+const templateRoot = dirname(fileURLToPath(import.meta.url));
+const pluginRoot = join(templateRoot, "..");
+const workspace = join(pluginRoot, "..", "..");
+const sourceRoot = join(pluginRoot, "templates");
+const output = join(pluginRoot, "templates.generated.json");
+const sharedOutput = join(pluginRoot, "..", "dev-templates.json");
+
+const frameworks = ["vue", "react", "vanilla"];
+const languages = ["ts", "js"];
+
+const catalog = Object.fromEntries(
+  (await readFile(join(workspace, "pnpm-workspace.yaml"), "utf8"))
+    .replaceAll("\r", "")
+    .split("catalog:\n")[1]
+    .split("\noverrides:")[0]
+    .split("\n")
+    .flatMap((line) => {
+      const match = line.match(/^  (?<name>"[^"]+"|[^: ]+): (?<version>.+)$/);
+      return match ? [[match.groups.name.replaceAll('"', ""), match.groups.version.trim()]] : [];
+    }),
+);
+
+async function readTree(directory, prefix = "") {
+  const files = {};
+  const entries = await readdir(directory, { withFileTypes: true });
+  entries.sort((left, right) => left.name.localeCompare(right.name));
+  for (const entry of entries) {
+    const path = join(directory, entry.name);
+    const name = `${prefix}${entry.name}`;
+    if (entry.isDirectory()) Object.assign(files, await readTree(path, `${name}/`));
+    else if (entry.isFile()) files[name] = await readFile(path, "utf8");
+    else throw new Error(`模板包含链接：${name}`);
+  }
+  return files;
+}
+
+async function collectVendor(name, source, target) {
+  const metadata = JSON.parse(
+    await readFile(join(workspace, "packages", name, "package.json"), "utf8"),
+  );
+  const dependencies = Object.fromEntries(
+    Object.entries(metadata.dependencies ?? {}).map(([key, version]) => [
+      key,
+      key.startsWith("@sol/")
+        ? `file:../${key.slice(5)}`
+        : version === "catalog:"
+          ? catalog[key]
+          : version,
+    ]),
+  );
+  if (Object.values(dependencies).some((version) => !version))
+    throw new Error("模板依赖版本未解析");
+  const files = {
+    [`vendor/${name}/package.json`]: JSON.stringify(
+      {
+        name: metadata.name,
+        version: metadata.version,
+        type: "module",
+        exports: metadata.exports,
+        dependencies,
+      },
+      null,
+      2,
+    ),
+  };
+  const tree = await readTree(source);
+  for (const [path, content] of Object.entries(tree))
+    files[`vendor/${name}/${target}/${path}`] = content;
+  return files;
+}
+
+const icons = {};
+for (const [name, content] of Object.entries(await readTree(join(sourceRoot, "icons"))))
+  icons[name.replace(/\.svg$/, "")] = content;
+
+const vendor = {
+  base: {
+    ...(await collectVendor("sdk", join(workspace, "packages", "sdk", "dist"), "dist")),
+    ...(await collectVendor("core", join(workspace, "packages", "core", "dist"), "dist")),
+  },
+  ui: await collectVendor("ui", join(workspace, "packages", "ui", "src"), "src"),
+};
+
+const frameworkDependencies = {
+  vue: { vue: "^3.5.42" },
+  react: { react: "^19.2.0", "react-dom": "^19.2.0" },
+  vanilla: {},
+};
+
+const frameworkDevDependencies = {
+  vue: {
+    "@tailwindcss/vite": "^4.3.3",
+    "@vitejs/plugin-vue": "^6.0.8",
+    tailwindcss: "^4.3.3",
+  },
+  react: { "@vitejs/plugin-react": "^5.1.1" },
+  vanilla: {},
+};
+
+const typeDevDependencies = {
+  vue: { "vue-tsc": "^3.3.11" },
+  react: { "@types/react": "^19.2.0", "@types/react-dom": "^19.2.0" },
+  vanilla: {},
+};
+
+const typecheckCommands = {
+  vue: "vue-tsc --noEmit",
+  react: "tsc --noEmit",
+  vanilla: "tsc --noEmit",
+};
+
+const packBlock = (language) =>
+  `  pack: {\n    entry: "src/commands/actions.${language}",\n    format: ["iife"],\n    globalName: "SolPlugin",\n    dts: false,\n    clean: false,\n    sourcemap: false,\n    deps: { alwaysBundle: ["@sol/sdk"] },\n    outputOptions: { entryFileNames: "actions.js" },\n  },`;
+
+function mainEntry(framework, language) {
+  if (framework === "vue" || framework === "svelte" || framework === "vanilla")
+    return `/src/main.${language}`;
+  return `/src/main.${language === "ts" ? "tsx" : "jsx"}`;
+}
+
+function renameModule(name, language) {
+  if (language === "ts") return name;
+  if (name.endsWith(".tsx")) return name.replace(/\.tsx$/, ".jsx");
+  if (name.endsWith(".ts")) return name.replace(/\.ts$/, ".js");
+  return name;
+}
+
+function packageManifest(framework, kind, language, name) {
+  const dependencies = {
+    "@sol/core": "file:vendor/core",
+    "@sol/sdk": "file:vendor/sdk",
+    ...(framework === "vue" ? { "@sol/ui": "file:vendor/ui" } : {}),
+    ...frameworkDependencies[framework],
+  };
+  const devDependencies = {
+    "vite-plus": "1.3.0",
+    vite: "npm:@voidzero-dev/vite-plus-core@1.3.0",
+    ...frameworkDevDependencies[framework],
+    ...(language === "ts" ? { typescript: "~6.0.0", ...typeDevDependencies[framework] } : {}),
+  };
+  const scripts =
+    kind === "script"
+      ? {
+          dev: "vp pack --watch",
+          build: "vp pack",
+          ...(language === "ts" ? { typecheck: typecheckCommands.vanilla } : {}),
+        }
+      : {
+          dev: "vp dev",
+          build: kind === "mixed" ? "vp build && vp pack" : "vp build",
+          ...(language === "ts"
+            ? { typecheck: typecheckCommands[framework === "vanilla" ? "vanilla" : framework] }
+            : {}),
+        };
+  return JSON.stringify(
+    {
+      name: name || "__PLUGIN_ID__",
+      version: "0.1.0",
+      private: true,
+      type: "module",
+      scripts,
+      dependencies,
+      devDependencies,
+      devEngines: {
+        packageManager: { name: "pnpm", version: "12.15.0", onFail: "download" },
+      },
+      engines: { node: ">=22.18.0" },
+    },
+    null,
+    2,
+  );
+}
+
+function readme(framework, kind, language) {
+  const frameworkName =
+    framework === "vanilla" ? "原生 Web" : framework[0].toUpperCase() + framework.slice(1);
+  const kindName = kind === "script" ? "脚本插件" : kind === "mixed" ? "混合插件" : "界面插件";
+  const devStep =
+    kind === "script"
+      ? `监听脚本构建：\n\n\`\`\`bash\nvp run dev\n\`\`\`\n\n在「开发者工具」中启动预览后，可从启动器运行「复制输入」。修改后运行 \`vp run build\` 重新构建，再在开发者工具中点击「重新载入」。`
+      : `启动开发服务器（HMR）：\n\n\`\`\`bash\nvp run dev\n\`\`\`\n\n在「开发者工具」中点击「启动预览」，填写开发服务器地址（默认 http://localhost:5173），即可在启动器中打开并热更新界面。`;
+  return `# __PLUGIN_NAME__
+
+Sol ${kindName}工程，使用 ${frameworkName} + ${language === "ts" ? "TypeScript" : "JavaScript"}。
+
+## 开始
+
+在工程目录执行：
+
+\`\`\`bash
+vp install
+\`\`\`
+
+${devStep}
+
+## 构建
+
+\`\`\`bash
+vp run build
+\`\`\`
+
+## 更多
+
+- 清单文件：sol.plugin.json
+- SDK 文档：Sol 插件系统与 SDK 文档
+- 依赖已经内嵌在 vendor 目录，无需从 npm 安装 @sol/sdk。
+`;
+}
+
+const template = {};
+const sharedStyle = await readFile(join(sourceRoot, "shared", "style.css"), "utf8");
+const scriptSource = (await readTree(join(sourceRoot, "script", "src")))["commands/actions.ts"];
+
+async function buildCombo(framework, kind, language) {
+  const files = {};
+  const isScript = kind === "script";
+  const pack = kind === "ui" ? "" : `${packBlock(language)}\n`;
+
+  if (isScript) {
+    files[renameModule("src/commands/actions.ts", language)] = scriptSource;
+    files["vite.config.ts"] = (
+      await readFile(join(sourceRoot, "script", "vite.config.ts"), "utf8")
+    ).replaceAll("__ENTRY__", `actions.${language}`);
+    if (language === "ts")
+      files["tsconfig.json"] = await readFile(join(sourceRoot, "script", "tsconfig.json"), "utf8");
+  } else {
+    const tree = await readTree(join(sourceRoot, framework));
+    for (const [path, content] of Object.entries(tree)) {
+      if (language === "js" && path === "tsconfig.json") continue;
+      const name = renameModule(path, language);
+      const text = content
+        .replace(/^[ \t]*__PACK__,[ \t]*\r?\n/m, pack)
+        .replaceAll("__ENTRY__", mainEntry(framework, language))
+        .replaceAll("__SCRIPT_ATTR__", language === "ts" ? ' lang="ts"' : "");
+      files[name] = text;
+    }
+    if (framework !== "vue") files["src/style.css"] = sharedStyle;
+    if (kind === "mixed") files[renameModule("src/commands/actions.ts", language)] = scriptSource;
+  }
+
+  files["package.json"] = packageManifest(framework, kind, language, "__PLUGIN_ID__");
+  files["pnpm-workspace.yaml"] =
+    "packages:\n  - vendor/*\noverrides:\n  vite: npm:@voidzero-dev/vite-plus-core@1.3.0\npeerDependencyRules:\n  allowAny:\n    - vite\n";
+  files[".gitignore"] = "node_modules/\ndist/\n.env*\n*.log\n";
+  files["README.md"] = readme(framework, kind, language);
+  for (const [name, content] of Object.entries(files)) {
+    if (/__(PACK|ENTRY|SCRIPT_ATTR)__/.test(content))
+      throw new Error(`模板占位符未替换：${framework}|${kind}|${language} ${name}`);
+  }
+  return { files };
+}
+
+for (const framework of [...frameworks, "base"]) {
+  for (const language of languages) {
+    for (const kind of ["ui", "script", "mixed"]) {
+      if (framework === "base" && kind !== "script") continue;
+      if (framework !== "base" && kind === "script") continue;
+      template[`${framework}|${kind}|${language}`] = await buildCombo(framework, kind, language);
+    }
+  }
+}
+
+const result = { icons, vendor, projects: template };
+const json = JSON.stringify(result);
+if (json.length > 64 * 1024 * 1024) throw new Error("开发模板超过大小上限");
+await writeFile(output, json);
+await writeFile(sharedOutput, json);
+console.log(
+  `Generated ${Object.keys(template).length} project templates (${(json.length / 1024 / 1024).toFixed(1)} MiB)`,
+);

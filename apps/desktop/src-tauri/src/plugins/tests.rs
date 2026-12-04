@@ -79,6 +79,32 @@ fn manifest_accepts_new_contract_and_resolves_localized_text() {
 }
 
 #[test]
+fn detachable_is_allowed_for_detached_and_rejected_for_overlay() {
+    let fixture = Fixture::new();
+    let mut value = mixed();
+    // 天生分离的指令声明 detachable 后允许「取消分离」回主窗口。
+    value["commands"][1]["presentation"] = json!("detached");
+    fixture.manifest(&value);
+    assert!(fixture.load().is_ok());
+
+    value["commands"][1]["presentation"] = json!("overlay");
+    fixture.manifest(&value);
+    let error = fixture.load().err().unwrap();
+    assert!(error.message.contains("detachable"), "{}", error.message);
+}
+
+#[test]
+fn development_preview_tolerates_missing_build_entries() {
+    let fixture = Fixture::new();
+    fixture.manifest(&mixed());
+    std::fs::remove_file(fixture.0.join("dist/actions.js")).unwrap();
+    std::fs::remove_file(fixture.0.join("dist/view.html")).unwrap();
+    // 正式加载要求入口齐全；开发预览只跑界面时可以先不构建。
+    assert!(fixture.load().is_err());
+    assert!(manifest::load_dev(&fixture.0, true).is_ok());
+}
+
+#[test]
 fn manifest_rejects_removed_version_fields_with_readable_error() {
     let fixture = Fixture::new();
     let mut value = mixed();
@@ -179,6 +205,7 @@ fn session_context_carries_active_locale() {
         icon_url: String::new(),
         role: None,
         variant_id: None,
+        development: false,
         command: serde_json::from_value(json!({"code":"copy","type":"script"})).unwrap(),
     };
     let request: sessions::RunRequest =
@@ -753,6 +780,7 @@ fn uninstall_sentinel_omits_settings_version() {
         source: None,
         commands: vec![],
         document,
+        development: None,
         compatible: true,
         incompatible: None,
     };
@@ -1045,6 +1073,7 @@ fn session() -> sessions::Session {
         parent: None,
         call_chain: vec!["com.example.toolbox:view".into()],
         paste_target: None,
+        origin: None,
     }
 }
 
@@ -1415,10 +1444,26 @@ fn only_the_settings_http_test_can_omit_a_business_invocation() {
 }
 
 #[test]
+fn development_remote_patterns_accept_local_ports() {
+    use tauri::utils::acl::RemoteUrlPattern;
+    for (pattern, url) in [
+        ("http://127.0.0.1:*/*", "http://127.0.0.1:5173/index.html"),
+        ("http://localhost:*/*", "http://localhost:3000/src/main.ts"),
+    ] {
+        let pattern: RemoteUrlPattern = pattern.parse().expect("有效来源模式");
+        assert!(
+            pattern.test(&url.parse().unwrap()),
+            "{pattern:?} 应匹配 {url}"
+        );
+    }
+}
+
+#[test]
 fn ui_source_checks_actual_origin_and_plugin_path() {
     assert!(sessions::valid_url(
         &tauri::Url::parse("sol-plugin://localhost/com.example.toolbox/dist/view.html").unwrap(),
-        "com.example.toolbox"
+        "com.example.toolbox",
+        None
     ));
     for url in [
         "https://example.com/com.example.toolbox/dist/view.html",
@@ -1428,9 +1473,20 @@ fn ui_source_checks_actual_origin_and_plugin_path() {
     ] {
         assert!(!sessions::valid_url(
             &tauri::Url::parse(url).unwrap(),
-            "com.example.toolbox"
+            "com.example.toolbox",
+            None
         ));
     }
+    assert!(sessions::valid_url(
+        &tauri::Url::parse("http://localhost:5173/src/main.ts").unwrap(),
+        "com.example.toolbox",
+        Some("http://localhost:5173")
+    ));
+    assert!(!sessions::valid_url(
+        &tauri::Url::parse("http://localhost:5174/src/main.ts").unwrap(),
+        "com.example.toolbox",
+        Some("http://localhost:5173")
+    ));
 }
 
 #[test]
@@ -1443,6 +1499,12 @@ fn file_tokens_bind_plugin_session_access_and_selected_file() {
     assert!(
         grants
             .resolve("plugin", "session", &token, "dist/actions.js", false)
+            .is_ok()
+    );
+    // 空相对路径表示目录令牌根本身（打包输出位置就是这种用法）。
+    assert!(
+        grants
+            .resolve("plugin", "session", &token, "", false)
             .is_ok()
     );
     for (plugin, session, relative, write) in [
@@ -1979,6 +2041,7 @@ fn installed_record(manifest: &manifest::Manifest) -> store::InstalledRecord {
         source: Some("test".into()),
         permissions: manifest.permissions.clone(),
         scopes: manifest.scopes.clone(),
+        development: None,
     }
 }
 
@@ -2031,6 +2094,7 @@ fn ensure_compatible_rejects_incompatible_plugin_and_accepts_loaded_plugin() {
             secret_refs: Default::default(),
         },
         commands: vec![],
+        development: None,
         compatible: true,
         incompatible: None,
     };
@@ -2296,6 +2360,7 @@ fn interrupted_regular_install(
             values: json!({"prefix": ""}),
             secret_refs: Default::default(),
         },
+        development: None,
         compatible: true,
         incompatible: None,
     };

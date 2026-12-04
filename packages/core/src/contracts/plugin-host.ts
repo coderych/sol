@@ -50,6 +50,8 @@ export interface PluginSessionInfo {
   insets?: WindowInsets;
   width?: number;
   height?: number;
+  /** 开发预览插件；图标显示 DEV 徽标。 */
+  development?: boolean;
 }
 export type SettingsFieldType =
   | "input"
@@ -125,6 +127,12 @@ export interface PluginSummary {
   running?: boolean;
   /** 最近一次运行时间（毫秒），从未运行时为空。 */
   lastUsedAt?: number | null;
+  /** 由开发者工具注册的本地工程；普通安装为空。 */
+  development?: PluginDevelopmentInfo | null;
+}
+export interface PluginDevelopmentInfo {
+  root: string;
+  origin: string | null;
 }
 export interface PluginHttpScope {
   origin: string | null;

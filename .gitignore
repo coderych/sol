@@ -34,10 +34,13 @@ test-results/
 
 # AI agent worktrees
 .claude/worktrees/
+.workbuddy/
 
 # NVIDIA 驱动用户态日志（运行 GPU 应用时可能在当前目录生成）
 NVIDIA Corporation/
 
 # 官方插件市场打包产物
 plugins/index.json
+plugins/dev-templates.json
+plugins/developer-tools/templates.generated.json
 plugins/*/releases/
