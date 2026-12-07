@@ -6,8 +6,8 @@
     </linearGradient>
   </defs>
   <rect width="512" height="512" rx="112" fill="url(#bg)"/>
-  <path d="M198 154L114 256l84 102" fill="none" stroke="#fff" stroke-width="34" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M314 154l84 102-84 102" fill="none" stroke="#fff" stroke-width="34" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M198 154L114 256l84 102" fill="none" stroke="#fff" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M314 154l84 102-84 102" fill="none" stroke="#fff" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
   <path d="M256 207l11 38 38 11-38 11-11 38-11-38-38-11 38-11 11-38z" fill="#fff"/>
   <circle cx="368" cy="346" r="14" fill="#aab4f5"/>
   <circle cx="330" cy="374" r="9" fill="#d6dbff"/>

@@ -8,7 +8,7 @@ import type { Page } from "@playwright/test";
 import type { CaptureSelection, CaptureSource, ImageInput, ScrollCaptureState } from "@sol/core";
 import { expect, invoke, test, type NativeSession } from "../support/native-host";
 
-const fixture = fileURLToPath(new URL("../../../plugins/test-toolbox/", import.meta.url));
+const fixture = fileURLToPath(new URL("../../fixtures/test-toolbox/", import.meta.url));
 const helper = fileURLToPath(new URL("../../fixtures/scroll-target.ps1", import.meta.url));
 const saveDialog = fileURLToPath(new URL("../../fixtures/select-folder.ps1", import.meta.url));
 const execute = promisify(execFile);
@@ -34,7 +34,7 @@ async function ok<T>(session: Session, method: string, params: object = {}, busi
 async function install(page: Page, native: NativeSession, grants: string[], id = pluginId) {
   const path = join(native.root, id);
   await mkdir(path);
-  for (const name of ["sol.plugin.json", "dist", "assets"])
+  for (const name of ["sol.plugin.json", "dist", "public"])
     await cp(join(fixture, name), join(path, name), { recursive: true });
   const manifest = JSON.parse(await readFile(join(path, "sol.plugin.json"), "utf8"));
   manifest.id = id;

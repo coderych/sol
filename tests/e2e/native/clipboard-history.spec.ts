@@ -43,7 +43,7 @@ async function ok<T>(view: Page, invocationId: string, method: string, params: o
 async function install(page: Page, native: NativeSession, grants = permissions) {
   const path = join(native.root, "clipboard-package");
   await mkdir(path, { recursive: true });
-  for (const name of ["sol.plugin.json", "dist", "assets"])
+  for (const name of ["sol.plugin.json", "dist", "public"])
     await cp(join(fixture, name), join(path, name), { recursive: true });
   const manifest = JSON.parse(await readFile(join(path, "sol.plugin.json"), "utf8"));
   manifest.id = pluginId;

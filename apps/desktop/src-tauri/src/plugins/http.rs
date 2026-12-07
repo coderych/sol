@@ -1013,7 +1013,7 @@ pub async fn plugins_http_authorize(
 mod tests {
     use super::*;
     fn manifest() -> Manifest {
-        serde_json::from_value(json!({"engines":{"sol":"^0.1.0"},"id":"com.example.http","name":"HTTP","version":"0.1.0","icon":"assets/icon.png","permissions":["http"],"commands":[],"settingsSchema":{"type":"object","properties":{"endpoint":{"type":"string"}}},"settingsDefaults":{"endpoint":"https://api.example.com/v1/chat"},"scopes":{"http":[{"originSetting":"endpoint","paths":["/v1/*","/health"]}]}})).unwrap()
+        serde_json::from_value(json!({"engines":{"sol":"^0.1.0"},"id":"com.example.http","name":"HTTP","version":"0.1.0","icon":"public/icon.png","permissions":["http"],"commands":[],"settingsSchema":{"type":"object","properties":{"endpoint":{"type":"string"}}},"settingsDefaults":{"endpoint":"https://api.example.com/v1/chat"},"scopes":{"http":[{"originSetting":"endpoint","paths":["/v1/*","/health"]}]}})).unwrap()
     }
     #[test]
     fn provider_urls_ignore_invisible_boundary_characters() {
@@ -1076,7 +1076,7 @@ mod tests {
     fn list_manifest() -> Manifest {
         serde_json::from_value(json!({
             "engines":{"sol":"^0.1.0"},"id":"com.example.list","name":"List","version":"0.1.0",
-            "icon":"assets/icon.png","permissions":["http"],"commands":[],
+            "icon":"public/icon.png","permissions":["http"],"commands":[],
             "settingsSchema":{"type":"object","properties":{
                 "providers":{
                     "type":"array",
@@ -1198,7 +1198,7 @@ mod tests {
     fn multi_manifest() -> Manifest {
         serde_json::from_value(json!({
             "engines":{"sol":"^0.1.0"},"id":"com.example.multi","name":"Multi","version":"0.1.0",
-            "icon":"assets/icon.png","permissions":["http"],"commands":[],
+            "icon":"public/icon.png","permissions":["http"],"commands":[],
             "settingsSchema":{"type":"object","properties":{
                 "p1":{"type":"object","properties":{"baseUrl":{"type":"string"}}},
                 "p2":{"type":"object","properties":{"baseUrl":{"type":"string"}}}

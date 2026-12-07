@@ -37,7 +37,7 @@ pub(super) fn build_entries(source: &Path) -> HostResult<Vec<(String, PathBuf, u
             entry.depth() != 1
                 || matches!(
                     entry.file_name().to_str(),
-                    Some("dist" | "assets" | "sol.plugin.json")
+                    Some("dist" | "assets" | "public" | "sol.plugin.json")
                 )
         })
     {
@@ -82,7 +82,7 @@ pub(super) fn tree_digest(root: &Path) -> HostResult<String> {
     for entry in std::fs::read_dir(root).map_err(io)? {
         let entry = entry.map_err(io)?;
         match entry.file_name().to_str() {
-            Some("sol.plugin.json" | "dist" | "assets") => (),
+            Some("sol.plugin.json" | "dist" | "assets" | "public") => (),
             Some(name @ (ARCHIVE_FILE | HASH_FILE)) if entry.file_type().map_err(io)?.is_file() => {
                 let path = super::files::checked(&entry.path())?;
                 let size = path.metadata().map_err(io)?.len();
@@ -189,7 +189,9 @@ pub fn extract(source: &Path, target: &Path) -> HostResult<String> {
             .trim_end_matches('/')
             .to_string();
         let relative = manifest::relative_path(&name)?;
-        if name != "sol.plugin.json" && !matches!(name.split('/').next(), Some("assets" | "dist")) {
+        if name != "sol.plugin.json"
+            && !matches!(name.split('/').next(), Some("assets" | "public" | "dist"))
+        {
             return Err(HostError::new("INVALID_ARGUMENT", "压缩包含有非构建产物"));
         }
         if !names.insert(name.to_ascii_lowercase()) {
@@ -438,7 +440,7 @@ pub(super) fn prepare_configuration_at(
     if broken {
         super::discard_stale_journals(root, &package.manifest.id)?;
     }
-    config::prepare(root, &package.manifest)
+    config::prepare_for_install(root, &package.manifest)
 }
 
 fn ensure_update_source(app: &AppHandle, plugin_id: &str, source: Option<&str>) -> HostResult<()> {

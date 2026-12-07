@@ -222,7 +222,7 @@ fn project_manifest(project: &Project) -> HostResult<Value> {
         "name": "t:name",
         "version": "0.1.0",
         "engines": {"sol": "^0.1.0"},
-        "icon": "assets/icon.svg",
+        "icon": "public/icon.svg",
         "languages": {"zh-CN": zh, "en-US": en},
         "settingsSchema": settings,
         "commands": commands,
@@ -266,7 +266,7 @@ fn project_files(project: &Project) -> HostResult<BTreeMap<String, String>> {
             .replace("__PLUGIN_ID__", &project.id)
             .replace("__PLUGIN_NAME__", project.name.trim());
     }
-    files.insert("assets/icon.svg".into(), icon.clone());
+    files.insert("public/icon.svg".into(), icon.clone());
     files.insert("sol.plugin.json".into(), manifest);
     Ok(files)
 }
@@ -478,13 +478,13 @@ fn icon_bytes(
 }
 
 fn write_icon(root: &Path, extension: &str, bytes: &[u8]) -> HostResult<String> {
-    let directory = root.join("assets");
+    let directory = root.join("public");
     std::fs::create_dir_all(&directory).map_err(io)?;
     let directory = super::files::checked(&directory)?;
     if !directory.starts_with(root) {
         return Err(HostError::new("PERMISSION_DENIED", "图标目录超出工程范围"));
     }
-    let relative = format!("assets/icon.{extension}");
+    let relative = format!("public/icon.{extension}");
     let temporary = directory.join(super::id(".icon"));
     std::fs::write(&temporary, bytes).map_err(io)?;
     let result = std::fs::rename(&temporary, root.join(&relative)).map_err(io);
@@ -616,10 +616,10 @@ fn update_project(
             .icons
             .get(icon)
             .ok_or_else(|| HostError::new("INVALID_ARGUMENT", "请选择有效的图标"))?;
-        let directory = root.join("assets");
+        let directory = root.join("public");
         std::fs::create_dir_all(&directory).map_err(io)?;
         super::files::write_text(&directory.join("icon.svg"), content, true)?;
-        manifest["icon"] = json!("assets/icon.svg");
+        manifest["icon"] = json!("public/icon.svg");
     }
     manifest::validate_schema(
         &serde_json::from_str(manifest::SCHEMA).expect("内置清单 schema"),
@@ -1041,6 +1041,7 @@ fn package(
         distribution::copy_build(&root, &built)?;
         let manifest = manifest::load(&built)?.manifest;
         if destination.starts_with(root.join("dist"))
+            || destination.starts_with(root.join("public"))
             || destination.starts_with(root.join("assets"))
         {
             return Err(HostError::new(

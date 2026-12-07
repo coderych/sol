@@ -206,11 +206,22 @@ ${devStep}
 vp run build
 \`\`\`
 
+## 目录结构
+
+\`\`\`text
+├─ sol.plugin.json        清单：指令、权限、配置 schema（icon 指向 public/ 内文件）
+├─ public/                静态资源（Vite 约定）：图标等，构建时原样拷贝进 dist/
+├─ index.html             页面入口（所有 ui 指令共享这一个入口）
+├─ src/                   源码
+└─ vite.config.ts         构建配置
+\`\`\`
+
 ## 更多
 
 - 清单文件：sol.plugin.json
 - SDK 文档：Sol 插件系统与 SDK 文档
 - 依赖已经内嵌在 vendor 目录，无需从 npm 安装 @sol/sdk。
+- 多个 ui 指令共享同一入口：在 app 里用 \`sol.lifecycle.onEnter\` 拿到 \`ctx.commandCode\`，按指令用 \`v-if\` 切换视图组件，不要为每类指令另建 HTML 入口与 app 实例；\`settingsEntry\`、overlay 等宿主约定专用页面才使用独立入口。
 `;
 }
 

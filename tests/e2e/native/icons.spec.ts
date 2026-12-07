@@ -7,7 +7,7 @@ import type { Page } from "@playwright/test";
 import type { IconAsset, IconRequest, InvocationContext, PathGrant, ProcessEntry } from "@sol/core";
 import { expect, invoke, test, type NativeSession } from "../support/native-host";
 
-const fixture = fileURLToPath(new URL("../../../plugins/test-toolbox/", import.meta.url));
+const fixture = fileURLToPath(new URL("../../fixtures/test-toolbox/", import.meta.url));
 const sdk = fileURLToPath(new URL("../../../packages/sdk/dist/index.mjs", import.meta.url));
 const pluginId = "com.sol.test-icons";
 type Reply<T> = { ok: boolean; result?: T; error?: { code: string; message: string } };
@@ -23,13 +23,13 @@ function resolve(view: Page, source: IconRequest["source"], size = 32) {
 async function prepare(native: NativeSession, id = pluginId) {
   const path = join(native.root, id);
   await mkdir(path);
-  for (const name of ["sol.plugin.json", "dist", "assets"])
+  for (const name of ["sol.plugin.json", "dist", "public"])
     await cp(join(fixture, name), join(path, name), { recursive: true });
   await cp(sdk, join(path, "dist/sdk.mjs"));
   const manifest = JSON.parse(await readFile(join(path, "sol.plugin.json"), "utf8"));
   manifest.id = id;
   manifest.permissions = ["icons:read", "process:list"];
-  manifest.icon = "assets/icon.svg";
+  manifest.icon = "public/icon.svg";
   await writeFile(
     join(path, manifest.icon),
     '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><path fill="#f02010" d="M0 0h20v20H0z"/><path fill="#10c040" d="M20 0h20v20H20z"/></svg>',

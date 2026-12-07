@@ -6,9 +6,9 @@ impl Fixture {
     pub(super) fn new() -> Self {
         let root = std::env::temp_dir().join(id("sol-plugin-test"));
         std::fs::create_dir_all(root.join("dist")).unwrap();
-        std::fs::create_dir_all(root.join("assets")).unwrap();
+        std::fs::create_dir_all(root.join("public")).unwrap();
         image::RgbaImage::from_pixel(2, 2, image::Rgba([20, 120, 80, 255]))
-            .save(root.join("assets/icon.png"))
+            .save(root.join("public/icon.png"))
             .unwrap();
         std::fs::write(root.join("dist/actions.js"), "globalThis.fixture = true;").unwrap();
         std::fs::write(
@@ -44,7 +44,7 @@ pub(super) fn mixed() -> Value {
         "id": "com.example.toolbox",
         "name": "t:name",
         "version": "0.1.0",
-        "icon": "assets/icon.png",
+        "icon": "public/icon.png",
         "languages": {
             "zh-CN": {"name": "测试工具箱", "command.copy": "复制", "command.view": "查看"},
             "en-US": {"name": "Test Toolbox", "command.copy": "Copy", "command.view": "View"}
@@ -323,8 +323,8 @@ fn sdk_demo_manifest_passes_schema_and_session_kind_validation() {
     ))
     .unwrap();
     std::fs::write(
-        fixture.0.join("assets/icon.svg"),
-        include_str!("../../../../../plugins/sdk-demo/assets/icon.svg"),
+        fixture.0.join("public/icon.svg"),
+        include_str!("../../../../../plugins/sdk-demo/public/icon.svg"),
     )
     .unwrap();
     for entry in ["index.html", "settings.html", "windows.html"] {
@@ -538,7 +538,7 @@ fn package_paths_and_executable_content_are_rejected() {
     ] {
         assert!(manifest::relative_path(path).is_err());
     }
-    std::fs::write(fixture.0.join("assets/payload.png"), b"MZpayload").unwrap();
+    std::fs::write(fixture.0.join("public/payload.png"), b"MZpayload").unwrap();
     assert!(fixture.load().is_err());
 }
 
@@ -657,6 +657,40 @@ fn configuration_upgrade_merges_only_missing_object_defaults_and_retains_user_va
         loaded.document,
         "重复预览不重复递增 revision"
     );
+}
+
+#[test]
+fn configuration_upgrade_drops_removed_fields_instead_of_blocking_install() {
+    let fixture = Fixture::new();
+    fixture.manifest(&mixed());
+    let mut old = fixture.load().unwrap().manifest;
+    old.settings_schema = json!({"type":"object","properties":{"prefix":{"type":"string"},"legacy":{"type":"string"}},"additionalProperties":false});
+    old.settings_defaults = json!({"prefix":"", "legacy":"old"});
+    let initial = config::load(&fixture.0, &old).unwrap();
+    config::save(
+        &fixture.0,
+        &old,
+        &initial,
+        &json!({"prefix":"saved","legacy":"kept"}),
+        0,
+    )
+    .unwrap();
+
+    let mut new = old.clone();
+    new.settings_schema = json!({"type":"object","properties":{"prefix":{"type":"string"}},"additionalProperties":false});
+    new.settings_defaults = json!({"prefix":""});
+    assert!(
+        config::prepare(&fixture.0, &new).is_err(),
+        "严格升级预览仍应拒绝含已删除字段的旧配置"
+    );
+    let upgrade = config::prepare_for_install(&fixture.0, &new).unwrap();
+    assert_eq!(upgrade.document.values, json!({"prefix":"saved"}));
+
+    // 字段类型改变时回退到新默认值，而不是让安装失败。
+    new.settings_schema["properties"]["prefix"] = json!({"type":"number"});
+    new.settings_defaults["prefix"] = json!(0);
+    let reset = config::prepare_for_install(&fixture.0, &new).unwrap();
+    assert_eq!(reset.document.values, json!({"prefix":0}));
 }
 
 #[test]
@@ -1038,6 +1072,13 @@ fn dynamic_commands_use_stable_ids_and_deletion_invalidates_projection() {
     )
     .unwrap();
     assert_eq!(renamed.last().unwrap().id, commands.last().unwrap().id);
+    let rules = renamed.last().unwrap().matches.as_ref().unwrap();
+    assert!(
+        rules.iter().any(|rule| rule["type"] == "keyword"
+            && rule["value"] == "renamed"
+            && rule["mode"] == "fuzzy"),
+        "模板声明内容规则后仍应按配置项名称检索"
+    );
     assert_eq!(
         project(&package, &json!({"items":[]}), "zh-CN")
             .unwrap()
@@ -1054,6 +1095,58 @@ fn dynamic_commands_use_stable_ids_and_deletion_invalidates_projection() {
     );
 }
 
+#[test]
+fn dynamic_commands_without_rules_keep_name_only_search() {
+    let fixture = Fixture::new();
+    let mut value = mixed();
+    value["commandTemplates"] = json!([{"code":"site","type":"script","runtime":"dist/actions.js","handler":"open","itemsSetting":"items"}]);
+    fixture.manifest(&value);
+    let mut package = fixture.load().unwrap();
+    package.manifest.settings_schema = json!({"type":"object","properties":{"items":{"type":"array"}},"required":["items"],"additionalProperties":false});
+    package.manifest.settings_defaults = json!({"items":[]});
+    let commands = project(
+        &package,
+        &json!({"items":[{"id":"one","name":"Example"}]}),
+        "zh-CN",
+    )
+    .unwrap();
+    let command = commands.last().unwrap();
+    assert_eq!(command.name, "Example");
+    assert_eq!(command.matches, None, "省略规则时沿用名称检索");
+}
+
+#[test]
+fn dynamic_commands_derive_site_favicon_without_blocking_invalid_urls() {
+    let fixture = Fixture::new();
+    let mut value = mixed();
+    value["commandTemplates"] = json!([{"code":"site","type":"script","runtime":"dist/actions.js","handler":"open","itemsSetting":"items","iconFrom":"url"}]);
+    fixture.manifest(&value);
+    let mut package = fixture.load().unwrap();
+    package.manifest.settings_schema = json!({"type":"object","properties":{"items":{"type":"array"}},"required":["items"],"additionalProperties":false});
+    package.manifest.settings_defaults = json!({"items":[]});
+    let commands = project(
+        &package,
+        &json!({"items":[
+            {"id":"one","name":"Example","url":"https://example.com/docs"},
+            {"id":"two","name":"Port","url":"http://127.0.0.1:5173/app"},
+            {"id":"three","name":"Broken","url":"javascript:alert(1)"}
+        ]}),
+        "zh-CN",
+    )
+    .unwrap();
+    let items: Vec<_> = commands
+        .iter()
+        .filter(|command| command.variant_id.is_some())
+        .collect();
+    assert_eq!(items[0].icon_url, "https://example.com/favicon.ico");
+    assert_eq!(items[1].icon_url, "http://127.0.0.1:5173/favicon.ico");
+    assert!(
+        !items[2].icon_url.starts_with("javascript:"),
+        "非 http(s) 地址回退默认图标"
+    );
+    assert!(!items[2].icon_url.is_empty());
+}
+
 fn session() -> sessions::Session {
     sessions::Session {
         precreated: false,
@@ -1068,6 +1161,7 @@ fn session() -> sessions::Session {
         chrome: "host".into(),
         title: "Toolbox".into(),
         window_options: Default::default(),
+        window_size: None,
         context: json!({"invocationId":"current"}),
         ready: true,
         shell_ready: false,
@@ -1083,6 +1177,113 @@ fn session() -> sessions::Session {
         paste_target: None,
         origin: None,
     }
+}
+
+#[test]
+fn session_identity_follows_the_invoked_command() {
+    let command = CommandInfo {
+        id: "com.example.toolbox:beta".into(),
+        plugin_id: "com.example.toolbox".into(),
+        name: "VS Code 最近项目".into(),
+        kind: "ui".into(),
+        matches: None,
+        icon_url: "data:image/png;base64,COMMAND".into(),
+        role: None,
+        variant_id: None,
+        development: false,
+        command: serde_json::from_value(json!({
+            "code": "beta",
+            "name": "t:command.beta",
+            "type": "ui",
+            "entry": "dist/view.html"
+        }))
+        .unwrap(),
+    };
+    let plugin_icon = "data:image/png;base64,PLUGIN";
+
+    // 命中带图标的指令：名称与图标都跟随指令（含动态指令名与站点 favicon）。
+    let (name, icon) = sessions::command_identity("项目管理", plugin_icon, Some(&command));
+    assert_eq!(name, "VS Code 最近项目");
+    assert_eq!(icon, "data:image/png;base64,COMMAND");
+
+    // 未命中指令（如设置页会话）回退插件身份。
+    let (name, icon) = sessions::command_identity("项目管理", plugin_icon, None);
+    assert_eq!(name, "项目管理");
+    assert_eq!(icon, plugin_icon);
+
+    // 指令未声明图标时回退插件图标。
+    let mut plain = command.clone();
+    plain.icon_url = String::new();
+    let (_, icon) = sessions::command_identity("项目管理", plugin_icon, Some(&plain));
+    assert_eq!(icon, plugin_icon);
+}
+
+#[test]
+fn effective_window_size_prefers_plugin_declaration() {
+    let mut current = session();
+    current.window_options.width = Some(840);
+    current.window_options.height = Some(600);
+    assert_eq!(sessions::effective_window_size(&current), (840, 600));
+    current.window_size = Some((880.4, 719.6));
+    assert_eq!(sessions::effective_window_size(&current), (880, 720));
+    current.window_options.width = None;
+    current.window_options.height = None;
+    current.window_size = None;
+    assert_eq!(sessions::effective_window_size(&current), (720, 500));
+}
+
+#[test]
+fn declared_window_size_is_stored_on_the_session() {
+    use tauri::Manager;
+    use tauri::test::{mock_builder, mock_context, noop_assets};
+
+    let settings = crate::settings::SettingsState {
+        value: Default::default(),
+        revision: 0,
+        diagnostics: Vec::new(),
+        file: Default::default(),
+    };
+    let app = mock_builder()
+        .manage(crate::state::AppState::new(settings, Default::default()))
+        .build(mock_context(noop_assets()))
+        .unwrap();
+    app.state::<crate::state::AppState>()
+        .plugins
+        .sessions
+        .lock()
+        .unwrap()
+        .entries
+        .insert("session".into(), session());
+    sessions::set_window_size(app.handle(), "session", (960., 700.));
+    let stored = app
+        .state::<crate::state::AppState>()
+        .plugins
+        .sessions
+        .lock()
+        .unwrap()
+        .entries
+        .get("session")
+        .unwrap()
+        .window_size;
+    assert_eq!(stored, Some((960., 700.)));
+}
+
+#[test]
+fn window_icon_only_decodes_local_command_data_urls() {
+    use base64::Engine;
+    let encoded = base64::engine::general_purpose::STANDARD.encode([1u8, 2, 3, 4]);
+    assert_eq!(
+        sessions::decode_icon_data_url(&format!("data:image/png;base64,{encoded}")),
+        Some(vec![1, 2, 3, 4])
+    );
+    assert_eq!(
+        sessions::decode_icon_data_url("https://example.com/favicon.ico"),
+        None
+    );
+    assert_eq!(
+        sessions::decode_icon_data_url("data:image/svg+xml,%3Csvg%2F%3E"),
+        None
+    );
 }
 
 #[test]
@@ -1808,7 +2009,7 @@ fn replacing_input_releases_only_its_implicit_hold() {
 #[test]
 fn image_assets_validate_decoded_bytes_instead_of_trusting_mime_or_headers() {
     let fixture = Fixture::new();
-    let png = std::fs::read(fixture.0.join("assets/icon.png")).unwrap();
+    let png = std::fs::read(fixture.0.join("public/icon.png")).unwrap();
     assert_eq!(assets::image_dimensions(&png, "image/png").unwrap(), (2, 2));
     assert_eq!(
         assets::image_dimensions(&png, "image/jpeg")
@@ -1841,7 +2042,8 @@ fn plugin_archives_only_include_validated_build_resources() {
         .collect();
     assert!(names.iter().all(|name| name == "sol.plugin.json"
         || name.starts_with("dist/")
-        || name.starts_with("assets/")));
+        || name.starts_with("assets/")
+        || name.starts_with("public/")));
     let before = std::fs::read(&archive).unwrap();
     assert!(distribution::package(&fixture.0, &archive, "0.1.0").is_err());
     assert_eq!(std::fs::read(&archive).unwrap(), before);
@@ -1852,7 +2054,7 @@ fn asset_recovery_removes_crash_leftovers_but_keeps_database_references() {
     let fixture = Fixture::new();
     let store = crate::usage::test_store(&fixture.0.join("sol.db"));
     let root = fixture.0.join("stored");
-    let source = fixture.0.join("assets/icon.png");
+    let source = fixture.0.join("public/icon.png");
     let temporary =
         assets::import_file(&store, &root, "plugin", &source, "image/png", Some((2, 2))).unwrap();
     let retained =
@@ -1880,7 +2082,7 @@ fn asset_recovery_removes_crash_leftovers_but_keeps_database_references() {
 
 fn lists() -> Value {
     json!({
-        "engines":{"sol":"^0.1.0"},"id":"com.example.providers","name":"列表测试","version":"0.1.0","icon":"assets/icon.png",
+        "engines":{"sol":"^0.1.0"},"id":"com.example.providers","name":"列表测试","version":"0.1.0","icon":"public/icon.png",
         "settingsSchema":{"fields":[
             {"key":"target","type":"input","value":"zh-CN"},
             {"key":"providers","type":"list","label":"供应商","maxItems":3,

@@ -5,7 +5,7 @@ import type { Page } from "@playwright/test";
 import type { PluginInstallDraft } from "@sol/core";
 import { expect, invoke, test } from "../support/native-host";
 
-const fixture = fileURLToPath(new URL("../../../plugins/test-toolbox/", import.meta.url));
+const fixture = fileURLToPath(new URL("../../fixtures/test-toolbox/", import.meta.url));
 const pluginId = "com.sol.test-toolbox";
 type Reply = { ok: boolean; error?: { code: string } };
 let sequence = 0;
@@ -137,7 +137,7 @@ test("真实插件日志保留等级与来源，脱敏正文和字段，跨调�
 test("真实 QuickJS 日志进入同一宿主日志文件，日志调用不代替业务结果", async ({ page, native }) => {
   const path = join(native.root, "log-package");
   await mkdir(path);
-  for (const name of ["sol.plugin.json", "dist", "assets"])
+  for (const name of ["sol.plugin.json", "dist", "public"])
     await cp(join(fixture, name), join(path, name), { recursive: true });
   await writeFile(
     join(path, "dist/actions.js"),

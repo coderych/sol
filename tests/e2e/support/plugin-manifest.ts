@@ -8,7 +8,7 @@ export function pluginManifest(overrides: Record<string, unknown> = {}) {
     version: "0.1.0",
     engines: { sol: "^0.1.0" },
     name: "测试插件",
-    icon: "assets/icon.png",
+    icon: "public/icon.png",
     settingsSchema: { fields: [] },
     commands: [],
     permissions: [],

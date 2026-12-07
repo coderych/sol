@@ -181,12 +181,12 @@ const zip = zipSync({
       name: "Smoke",
       description: "Sync test",
       engines: { sol: "^0.1.0" },
-      icon: "assets/icon.png",
+      icon: "public/icon.png",
       commands: [{ code: "view", name: "View", type: "ui", entry: "dist/view.html" }],
       permissions: [],
     }),
   ),
-  "assets/icon.png": png,
+  "public/icon.png": png,
   "dist/view.html": strToU8("<!doctype html><title>Smoke</title>"),
 });
 const sha256 = createHash("sha256").update(zip).digest("hex");

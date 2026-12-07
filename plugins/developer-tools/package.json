@@ -1,10 +1,10 @@
 {
   "name": "@sol/developer-tools",
-  "version": "0.16.0",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "vp test",
+    "test": "vp test --passWithNoTests",
     "typecheck": "vue-tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {

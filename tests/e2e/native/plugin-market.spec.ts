@@ -44,7 +44,7 @@ async function packageEntry(
 ): Promise<IndexEntry> {
   const directory = join(root, "build-" + id + "-" + version);
   await mkdir(directory, { recursive: true });
-  for (const name of ["dist", "assets", "sol.plugin.json"])
+  for (const name of ["dist", "public", "sol.plugin.json"])
     await cp(join(fixture, name), join(directory, name), { recursive: true });
   const manifest = JSON.parse(await readFile(join(directory, "sol.plugin.json"), "utf8"));
   manifest.version = version;
@@ -565,7 +565,7 @@ test("市场常驻列表、插件详情和已安装功能使用真实清单，�
 
 async function packageBuild(directory: string, manifest: Record<string, unknown>): Promise<string> {
   await mkdir(directory, { recursive: true });
-  for (const name of ["dist", "assets"])
+  for (const name of ["dist", "public"])
     await cp(join(fixture, name), join(directory, name), { recursive: true });
   await writeFile(join(directory, "sol.plugin.json"), JSON.stringify(manifest));
   return directory;
@@ -577,7 +577,7 @@ function compatManifest(id: string, version: string, engines: string): Record<st
     engines: { sol: engines },
     name: "兼容性验收插件",
     description: "SDK 兼容性验收",
-    icon: "assets/icon.svg",
+    icon: "public/icon.svg",
     commands: [
       {
         code: "inspect",

@@ -11,7 +11,7 @@ import type { AssetInfo, CaptureSelection, CaptureSource, RecordingSnapshot } fr
 import { expect, invoke, test, type NativeSession } from "../support/native-host";
 import { redGif } from "../support/recording-assets";
 
-const fixture = fileURLToPath(new URL("../../../plugins/test-toolbox/", import.meta.url));
+const fixture = fileURLToPath(new URL("../../fixtures/test-toolbox/", import.meta.url));
 const owner = "com.sol.test-record";
 const screenHelper = fileURLToPath(new URL("../../fixtures/screen-target.ps1", import.meta.url));
 const confirmHelper = fileURLToPath(new URL("../../fixtures/confirm-dialog.ps1", import.meta.url));
@@ -52,7 +52,7 @@ async function install(
 ) {
   const path = join(native.root, `record-package-${pluginId}`);
   await mkdir(path);
-  for (const name of ["sol.plugin.json", "dist", "assets"])
+  for (const name of ["sol.plugin.json", "dist", "public"])
     await cp(join(fixture, name), join(path, name), { recursive: true });
   const manifest = JSON.parse(await readFile(join(path, "sol.plugin.json"), "utf8"));
   manifest.id = pluginId;

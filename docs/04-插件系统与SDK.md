@@ -46,7 +46,7 @@
   "engines": { "sol": "^0.1.0" },
   "name": "t:name",
   "description": "t:description",
-  "icon": "assets/icon.png",
+  "icon": "public/icon.png",
   "languages": {
     "zh-CN": {
       "name": "工具箱",
@@ -195,7 +195,7 @@ query/input 保留完整原文，不裁去触发词、空白或捕获组。规�
 }
 ```
 
-配置数组每项包含稳定 `id`、`name` 与可选 `matches`；宿主将模板规则和配置项规则合并为 OR 候选规则，沿用相同的规则 schema、预算和校验。宿主使用 `<pluginId>:<templateCode>:<itemId>` 生成 commandId，仅投影匹配所需元数据；业务字段留在插件配置中，`variantId` 将命中的配置项 ID 交给 handler。ui 模板的每个配置项仍映射到同一页面入口与 presentation，不能改变模板声明的指令类型或绕过权限。
+配置数组每项包含稳定 `id`、`name` 与可选 `matches`；宿主将模板规则和配置项规则合并为 OR 候选规则，并始终为配置项名称补一条 `fuzzy` 关键词，因此模板声明内容规则后仍可按名称检索；未声明任何规则时沿用名称检索。宿主使用 `<pluginId>:<templateCode>:<itemId>` 生成 commandId，仅投影匹配所需元数据；业务字段留在插件配置中，`variantId` 将命中的配置项 ID 交给 handler。ui 模板的每个配置项仍映射到同一页面入口与 presentation，不能改变模板声明的指令类型或绕过权限。模板可声明 `iconFrom: "url"`：宿主由配置项的 `url` 推导 `{scheme}://{host}{port}/favicon.ico` 作为指令图标，非 http(s) 地址或缺少 url 时回退默认图标；模板显式声明 `icon` 时以其为准。
 
 命令启用/禁用统一归宿主 `commandPreferences[commandId]`；停用后移除搜索候选并注销快捷键，改名不改变 ID，删除配置项使对应命令 ID 失效。保存配置后，Rust 原子刷新有效命令投影，core 不解释业务配置。
 
@@ -379,19 +379,19 @@ ui 页面的 ready/onEnter 接收成功后记录一次使用；后续复制、�
 ```text
 plugins/script-example/
 ├─ sol.plugin.json
-├─ assets/icon.png
+├─ public/icon.png            静态资源目录（Vite 约定），icon 相对包根解析
 ├─ src/commands/__tests__/
 └─ dist/index.js              单文件、无外部 import 的 script 入口
 
 plugins/ui-example/
 ├─ sol.plugin.json
-├─ assets/icon.png
+├─ public/icon.png
 ├─ src/views/__tests__/
 ├─ dist/view.html
-└─ dist/capture.html          overlay 或普通页面入口
+└─ dist/capture.html          overlay 或宿主约定专用页面入口
 ```
 
-script 入口必须自包含：SDK 与业务代码打进同一文件，不能依赖 Node 内置模块、原生模块或运行期网络加载。ui 页面可用 Vite 多入口；overlay 页面与普通页面一样是插件包内 HTML，但只由宿主覆盖层窗口加载。清单入口必须与构建后的实际路径一致。
+script 入口必须自包含：SDK 与业务代码打进同一文件，不能依赖 Node 内置模块、原生模块或运行期网络加载。`public/` 是 Vite 标准静态资源目录：开发服务器按根路径直出，构建时原样拷贝进 `dist/`，清单 `icon` 等包内资源一律放在这里。多个 `ui` 指令共享同一个 `entry` 页面（单 app 实例）：页面在 `onEnter` 里按 `ctx.commandCode` 用 `v-if` 切换视图组件，不要为每类指令另建 HTML 入口与 app 实例；`settingsEntry`、overlay 等宿主约定专用页面才使用独立入口。清单入口必须与构建后的实际路径一致。
 
 市场索引提供插件 ID、版本、包地址与摘要，包放 releases/<id>/<version>.zip。来源可以是索引文件、本地/远程目录（读取目录内 `index.json`）或 Git 仓库（浅克隆到 `~/.sol/cache/git-market` 后读取 `index.json`），一个来源可包含多个插件。Git 来源可配置可选的仓库内相对路径 `path`，索引读取自 `<clone>/<path>/index.json`，包必须位于该子目录内；设置按 `url + reference + path` 组合判重，同一仓库不同子目录或分支可并存。宿主可同时配置多个来源，按插件 ID 聚合最高版本并保留全部提供来源；单个来源失败不影响其他来源。相对包地址按索引所在目录或索引 URL 解析。安装经过暂存、压缩路径/清单/schema/入口/摘要校验、授权、原子激活和注册，并把来源 ID 写入安装记录；已从某一来源安装的插件不从另一来源静默替换。用户配置与数据位于包目录之外。摘要保障内容完整性，不能独立证明发布者身份。
 
@@ -470,6 +470,7 @@ packages/sdk/src/
 │  ├─ network.ts              网卡与 IP
 │  ├─ http.ts                 受控网络请求
 │  ├─ process.ts              进程与端口
+│  ├─ workspace.ts            编辑器最近工作区
 │  ├─ system.ts               固定系统动作
 │  ├─ ocr.ts                  本地识别
 │  └─ log.ts                  结构化日志
@@ -559,28 +560,29 @@ script handler 收到 InvocationContext，成功返回 void 或 `{data: JsonValu
 
 ### 6.5 UI 与窗口
 
-| API                        | 参数与返回                            | 约束                                                                                                                                                                                                                                                                                                                     |
-| -------------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| ui.setSubInput             | SubInputOptions 或 null → void        | 仅 ui 的 embedded/detached/settings；overlay 与 script 返回 INVALID_CONTEXT。`header: "none"` 时没有宿主 Header，值被保存但不渲染输入框，按键路由按无 subinput 处理。`focus: true` 请求内容区焦点，`focusHeader: true` 聚焦宿主 Header 搜索框；进入视图/窗口重新显示时，只要最近一次请求不是 `focus: true` 就聚焦 Header |
-| ui.onSubInput              | change/submit/navigate 与完整 value   | 仅 ui；change 只在 IME 组合完成后通知，Enter 选词不触发 submit。navigate 的 direction 为 up/down/left/right；焦点在 Header 按钮/标题/空白区等非输入区域时，宿主窗口级路由方向键为 navigate、可打印字符与 Backspace 为聚焦并修改 subinput；输入框内左右键在文本中部仍移动光标，光标到边界才导航                           |
-| ui.onHeaderKey             | HeaderKeyEvent → Unsubscribe          | 仅 ui；Header subinput 聚焦时转发普通 keydown（按键、修饰键、输入值与选区），不替代 onSubInput。宿主默认动作启用时 ESC 与 Ctrl/Cmd+D 改走 onDefaultAction；此通知不能取消宿主行为                                                                                                                                        |
-| ui.onDefaultAction         | DefaultActionEvent → Unsubscribe      | 仅 ui；Header 与内容区在执行宿主默认动作前共用的同步事件。action 为 escape 或 toggleDetached，source 为 header 或 content；preventDefault() 只取消本次动作，defaultPrevented 在监听器间共享；必须在 await 前取消                                                                                                         |
-| ui.toast                   | message、tone → void                  | script 与 ui 均可用；由宿主在调用所在场景反馈，文本不渲染为 HTML                                                                                                                                                                                                                                                         |
-| ui.confirm                 | title/message/button labels → boolean | script 与 ui 均可用；宿主确认弹层，不可用来绕过插件权限授权                                                                                                                                                                                                                                                              |
-| window.getState            | → PluginWindowState                   | ui；返回 presentation、header、chrome、title、可见/焦点/最小化/最大化/全屏、固定、可缩放、Esc、bounds、scaleFactor 与 insets                                                                                                                                                                                             |
-| window.onStateChange       | 回调 PluginWindowState                | ui；窗口移动、缩放、焦点、最小化/最大化、全屏和 Header 变化时通知                                                                                                                                                                                                                                                        |
-| window.hide/show/close     | 无参数 → void                         | 仅 ui；overlay 只能请求关闭自身；活动录制关闭走保护流程                                                                                                                                                                                                                                                                  |
-| window.detach              | 无参数 → void                         | 仅 ui 的可分离 embedded；迁移保留 session，失败仍保留原面板                                                                                                                                                                                                                                                              |
-| window.minimize            | 无参数 → void                         | 仅 detached；最小化不销毁会话                                                                                                                                                                                                                                                                                            |
-| window.maximize/unmaximize | 无参数 → void                         | 仅 detached                                                                                                                                                                                                                                                                                                              |
-| window.setFullscreen       | boolean → void                        | 仅 detached；进入或退出系统全屏                                                                                                                                                                                                                                                                                          |
-| window.setBounds           | Rect → void                           | 仅 detached；逻辑像素，宿主校验范围和最小尺寸                                                                                                                                                                                                                                                                            |
-| window.setResizable        | boolean → void                        | 仅 detached                                                                                                                                                                                                                                                                                                              |
-| window.setAlwaysOnTop      | boolean → void                        | 仅 detached；切换固定/取消固定，并同步 Header 状态                                                                                                                                                                                                                                                                       |
-| window.startDragging       | 无参数 → void                         | detached/overlay；必须在鼠标按下期间调用                                                                                                                                                                                                                                                                                 |
-| window.setTitle            | string → void                         | 仅 detached；更新原生标题和宿主 Header 标题                                                                                                                                                                                                                                                                              |
-| window.setHeader           | `{ visible, title? }` → void          | 仅 detached；运行时显示/隐藏宿主 Header，并重排内容区                                                                                                                                                                                                                                                                    |
-| window.setEscapeEnabled    | boolean → void                        | 仅 ui；当前会话默认启用，false 禁用整个会话的宿主默认 Esc 及对应默认动作事件。单次取消用 ui.onDefaultAction；embedded 按来路返回或隐藏，detached 最小化，overlay 不关闭自身，插件设置页关闭；关闭按钮不受影响                                                                                                            |
+| API                        | 参数与返回                                 | 约束                                                                                                                                                                                                                                                                                                                         |
+| -------------------------- | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ui.setSubInput             | SubInputOptions 或 null → void             | 仅 ui 的 embedded/detached/settings；overlay 与 script 返回 INVALID_CONTEXT。`header: "none"` 时没有宿主 Header，值被保存但不渲染输入框，按键路由按无 subinput 处理。`focus: true` 请求内容区焦点，`focusHeader: true` 聚焦宿主 Header 搜索框；进入视图/窗口重新显示时，只要最近一次请求不是 `focus: true` 就聚焦 Header     |
+| ui.onSubInput              | change/submit/navigate 与完整 value        | 仅 ui；change 只在 IME 组合完成后通知，Enter 选词不触发 submit。navigate 的 direction 为 up/down/left/right；焦点在 Header 按钮/标题/空白区等非输入区域时，宿主窗口级路由方向键为 navigate、可打印字符与 Backspace 为聚焦并修改 subinput；输入框内左右键在文本中部仍移动光标，光标到边界才导航                               |
+| ui.onHeaderKey             | HeaderKeyEvent → Unsubscribe               | 仅 ui；Header subinput 聚焦时转发普通 keydown（按键、修饰键、输入值与选区），不替代 onSubInput。宿主默认动作启用时 ESC 与 Ctrl/Cmd+D 改走 onDefaultAction；此通知不能取消宿主行为                                                                                                                                            |
+| ui.onDefaultAction         | DefaultActionEvent → Unsubscribe           | 仅 ui；Header 与内容区在执行宿主默认动作前共用的同步事件。action 为 escape 或 toggleDetached，source 为 header 或 content；preventDefault() 只取消本次动作，defaultPrevented 在监听器间共享；必须在 await 前取消                                                                                                             |
+| ui.toast                   | message、tone → void                       | script 与 ui 均可用；由宿主在调用所在场景反馈，文本不渲染为 HTML                                                                                                                                                                                                                                                             |
+| ui.confirm                 | title/message/button labels → boolean      | script 与 ui 均可用；宿主确认弹层，不可用来绕过插件权限授权                                                                                                                                                                                                                                                                  |
+| ui.setWindowSize           | { width?, height?, contentHeight? } → void | 仅 ui；`height` 直接指定窗口总高度（高 240–900）；推荐结果列表类插件传 `contentHeight` 上报内容区实测高度，由宿主按会话 Header/边框换算窗口总高度（高 120–900），插件无需反推 chrome。省略的边保持当前值，宽限制 420–1400。声明值作为会话级权威尺寸并广播 `plugin:window-size`，宿主初始布局以其为准，不会被清单默认尺寸覆盖 |
+| window.getState            | → PluginWindowState                        | ui；返回 presentation、header、chrome、title、可见/焦点/最小化/最大化/全屏、固定、可缩放、Esc、bounds、scaleFactor 与 insets                                                                                                                                                                                                 |
+| window.onStateChange       | 回调 PluginWindowState                     | ui；窗口移动、缩放、焦点、最小化/最大化、全屏和 Header 变化时通知                                                                                                                                                                                                                                                            |
+| window.hide/show/close     | 无参数 → void                              | 仅 ui；overlay 只能请求关闭自身；活动录制关闭走保护流程                                                                                                                                                                                                                                                                      |
+| window.detach              | 无参数 → void                              | 仅 ui 的可分离 embedded；迁移保留 session，失败仍保留原面板                                                                                                                                                                                                                                                                  |
+| window.minimize            | 无参数 → void                              | 仅 detached；最小化不销毁会话                                                                                                                                                                                                                                                                                                |
+| window.maximize/unmaximize | 无参数 → void                              | 仅 detached                                                                                                                                                                                                                                                                                                                  |
+| window.setFullscreen       | boolean → void                             | 仅 detached；进入或退出系统全屏                                                                                                                                                                                                                                                                                              |
+| window.setBounds           | Rect → void                                | 仅 detached；逻辑像素，宿主校验范围和最小尺寸                                                                                                                                                                                                                                                                                |
+| window.setResizable        | boolean → void                             | 仅 detached                                                                                                                                                                                                                                                                                                                  |
+| window.setAlwaysOnTop      | boolean → void                             | 仅 detached；切换固定/取消固定，并同步 Header 状态                                                                                                                                                                                                                                                                           |
+| window.startDragging       | 无参数 → void                              | detached/overlay；必须在鼠标按下期间调用                                                                                                                                                                                                                                                                                     |
+| window.setTitle            | string → void                              | 仅 detached；更新原生标题和宿主 Header 标题                                                                                                                                                                                                                                                                                  |
+| window.setHeader           | `{ visible, title? }` → void               | 仅 detached；运行时显示/隐藏宿主 Header，并重排内容区                                                                                                                                                                                                                                                                        |
+| window.setEscapeEnabled    | boolean → void                             | 仅 ui；当前会话默认启用，false 禁用整个会话的宿主默认 Esc 及对应默认动作事件。单次取消用 ui.onDefaultAction；embedded 按来路返回或隐藏，detached 最小化，overlay 不关闭自身，插件设置页关闭；关闭按钮不受影响                                                                                                                |
 
 宿主负责 embedded 的胶囊/搜索/更多、detached 的图标/标题/搜索/固定/更多/窗口控制，以及 overlay 的窗口边界、焦点、Esc、超时和销毁。`chrome: "system"` 时窗口按钮由系统提供，宿主 Header 只保留插件图标、标题、搜索和固定等应用级控件。SDK 不提供随意创建透明窗口或给任意窗口注入 HTML 的接口。`header: "none"` 时插件自绘 Header，必须保留可拖动区域和关闭路径。预览视频/GIF 使用 assets.getUrl 配合 HTML video/img，仅 ui 可用；`screen.*` 与 `window.pinImage` 当前未导出。
 
@@ -597,6 +599,12 @@ const unsubscribe = sol.ui.onDefaultAction((event) => {
 ```
 
 所有监听器共享同一次事件；取消不阻止后续监听器收到通知。回调结束后立即执行未取消的默认动作，异步取消不能撤回已执行的动作；未注册监听器时直接执行默认行为，不在 SDK 初始化后重放。菜单、对话框、IME 和重复按键继续按优先级处理。ESC 的普通 DOM / Header 旧关闭回调仍被隔离，自定义返回逻辑应放在 onDefaultAction 中；该事件不拦截插件显式调用的 window.close/hide/detach 或标题栏按钮。
+
+**Header 身份跟随打开的指令**：会话信息 `PluginSessionInfo` 的 `name`、`iconUrl` 与 `title` 以命中的 `CommandInfo` 为准，而不是固定取插件清单。静态指令使用本地化后的指令名，动态模板指令使用配置项的 `name`；指令图标（`CommandInfo.iconUrl`，含 `iconFrom: "url"` 推导的站点 favicon）优先于插件默认图标，未声明图标时回退插件图标。仅在清单 `window.title` 显式声明时才覆盖 Header 标题；设置页等没有命中指令的会话仍显示插件名。分离窗口的原生图标同样尝试解码指令的本地 data URL，远程 favicon 与 SVG 无法同步解码时回退插件图标。
+
+**窗口尺寸的会话级权威值**：`ui.setWindowSize` 除立即调整窗口外，还把尺寸写入 `Session.windowSize` 并向所属窗口广播 `plugin:window-size`。`sessions::info()` 的 `width` / `height` 优先返回该值，宿主外壳在 `onMounted` 的初始布局读取它，尺寸变化事件也会让外壳重新应用并补一次 `syncBounds`（重报子 WebView 边界），因此插件的动态高度不会被 `window` 配置里的固定默认值覆盖，窗口变高后内容区也不会留白。
+
+**内容高度驱动的窗口尺寸（推荐）**：结果列表类插件应传 `contentHeight`，宿主按会话的 `header` / `chrome` / `presentation` 精确计算窗口总高度（普通 host chrome 为 Header 56 + inset 2，隐藏 Header 或 overlay 只计 inset），并限制在 120–900 逻辑像素。插件只需用 `ResizeObserver` 测量列表容器的自然高度后上报，不要用「`bounds.height - window.innerHeight` 反推 Header + 行数 × 假设行高」：原生窗口改尺寸与子 WebView 边界同步是异步的，两者不同步时反推值会漂移，导致底部留白或高度卡死。上报应做收敛判断——内容高度未变且插件视口已贴合内容时跳过；内容变化（如搜索结果变少）或窗口被外部改回默认尺寸导致视口偏离时重新上报，即可自愈。旧宿主不认识 `contentHeight` 时插件应捕获错误回退到 `height`。
 
 ### 6.6 配置、凭据与 KV
 
@@ -654,6 +662,8 @@ export format 与资产类型必须兼容。图片转码可由资产服务完成
 | clipboard.writePaths       | PathItem[] → void            | 保留文件/目录对象及混合项；快照文件映射到快照路径，不写成文本                                                          |
 | clipboard.onChange         | 无内容通知                   | clipboard:read；收到后显式 read，宿主抑制自写循环                                                                      |
 | clipboard.paste            | 历史 itemId → PasteResult    | clipboard:paste + clipboard:history；恢复原格式、隐藏/处理窗口、恢复最近非 Sol 目标并系统粘贴；`pasted` 是唯一成功标志 |
+| clipboard.pasteText        | text → PasteResult           | clipboard:paste；写入文本后按同一回贴流程粘贴，内容不进入历史；失败时保留剪贴板内容并提示手动粘贴                      |
+| clipboard.pasteImage       | assetId → PasteResult        | clipboard:paste；写入 PNG/JPEG/WebP 后回贴，内容不进入历史                                                             |
 | clipboard.history.list     | HistoryQuery → HistoryPage   | clipboard:history；limit 受限，opaque cursor，文本/类型/固定筛选                                                       |
 | clipboard.history.get      | itemId → item 或 null        | 获准历史；null 表示已经删除，不返回失效资产权限                                                                        |
 | clipboard.history.remove   | itemIds → void               | 事务删除，资产在无人持有后清理；固定项显式删除可删除                                                                   |
@@ -820,6 +830,7 @@ GIF 按帧预编码 LZW 后检查 128 MiB 资产预算，包含本地调色板�
 | process:list / terminate                | 进程与端口快照 / 结束已验证目标                                                                                                            |
 | system:lock / sleep / empty-recycle-bin | 三个固定系统动作，每项独立授权                                                                                                             |
 | system:open-url                         | 用默认浏览器打开宿主校验的 http/https 链接，不执行任意命令                                                                                 |
+| workspace:read / open                   | 读取编辑器最近工作区 / 用对应编辑器打开工作区                                                                                              |
 | screen:capture / record                 | 暂缓：宿主原生截屏/长图/录制保留，当前 SDK 未导出                                                                                          |
 | ocr:recognize                           | 对获准图片进行本地 OCR                                                                                                                     |
 | commands:call                           | open/call，限定目标 commandId 范围并转授必要输入资产                                                                                       |
@@ -867,6 +878,19 @@ files 的令牌由宿主选择器签发并绑定插件、会话、读写模式�
 
 开发注册不能声明 `developer:manage`，也不能覆盖同 ID 的正式安装；注册写入私有 `development_plugin` 表并作为独立快照位于 `plugins/<id>/dev-<uuid>`，重启只加载该快照。界面入口置于 `dist/` 时，开发来源按根路径映射（如 `dist/index.html` → `<origin>/index.html`）；没有开发来源时使用本地构建产物，缺少界面入口会拒绝注册。远程来源能力仅对 `plugin-session-*` WebView 生效，且来源必须是 `http://127.0.0.1:<port>` 或 `http://localhost:<port>` 的裸来源。开发插件在启动器与插件管理中显示 DEV 徽标，市场更新与跨来源替换不适用；宿主重启后若开发服务器未运行，界面页会按网络失败处理，需重新启动服务器或停止预览。
 
+### 6.15 最近工作区
+
+| API              | 参数与返回                                             | 权限与约束                                                                                                                                                                                                                   |
+| ---------------- | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| workspace.recent | → RecentWorkspacesResult                               | workspace:read；扫描 VS Code、VS Code Insiders 与 IntelliJ IDEA 的最近工作区，单个来源失败通过 warnings 返回                                                                                                                 |
+| workspace.open   | OpenWorkspaceRequest（source、path、newWindow?）→ void | workspace:open；路径必须存在，默认强制用编辑器新窗口打开；依次尝试安装目录可执行文件、PATH 中的 `code` / `code-insiders` / `idea` 命令、已注册的 `vscode://` 协议；协议未注册或全部失败时返回带安装指引的 `EDITOR_NOT_FOUND` |
+
+最近项目来自编辑器自身的工作区记录：VS Code 读取 `workspaceStorage/*/workspace.json` 的 `folder` 或 `workspace` file URI，以文件修改时间排序；IDEA 兼容两代 `options/recentProjects.xml`——旧版 `recentPaths` 列表按原顺序返回，新版（2022.3+ / 2026.x）`additionalInfo` map 的 `<entry key>` 提供路径，并从 `projectOpenTimestamp` / `activationTimestamp` 取打开时间，欢迎页 `hidden="true"` 的内置项目会跳过，`lastOpenedProject` 作为兜底且重复路径由宿主去重。已删除的路径不会返回；宿主不接受插件传入的命令行或任意协议，只允许清单声明的编辑器标识。打开动作不读取项目内容，路径失效返回 `TARGET_UNAVAILABLE`。
+
+**命令行命令缺失 / 协议未注册**：只装了 ZIP 解压版、安装时未勾选「添加到 PATH」，或编辑器装在自定义目录时，安装目录与 PATH 命令可能都不可用，`vscode://` 也可能没注册。宿主启动顺序为「安装目录可执行文件 → PATH 中的 `code` / `code-insiders` / `idea`（Windows 还含 `code.cmd` / `idea64.exe` / `idea.bat`）→ 已注册的 `vscode://` 协议」。JetBrains **没有**官方的 `idea://open?file=` 打开项目协议，IDEA 不走 URL 回退；同时 Windows 的 `ShellExecuteW` 对未注册协议会弹出「需要使用新应用以打开此链接 / 在 Microsoft Store 中查找应用」对话框却仍返回「成功」，宿主先用 `HKCR\<scheme>\shell\open\command` 确认协议已注册，**未注册或全部启动失败即返回 `EDITOR_NOT_FOUND`，由插件在页面内提示安装**，不再弹系统对话框、也不误报启动成功。该错误的 `SolError.details` 是 `EditorInstallHelp`：`command` 是需安装的命令名，`steps` 是按当前平台给出的官方操作步骤（VS Code：安装程序勾选「添加到 PATH」，或 macOS 命令面板执行 `Shell Command: Install 'code' command in PATH`；IDEA：安装选项勾选「将 launchers 目录添加到 PATH」、Toolbox 生成 shell 脚本，或 Tools → Create Command-line Launcher），`docsUrl` 是官方文档，`reason` 区分命令缺失与命令存在但启动失败。插件窗口的 toast 会退化成系统通知，所以必须把 `steps` 渲染在页面里并提供复制与重试入口；新加的 PATH 需要重启应用才生效。
+
+**新窗口打开**：`workspace.open` 默认 `newWindow: true`，避免打开项目时覆盖编辑器里已有的工作区。VS Code / VS Code Insiders 可执行文件使用官方 `--new-window`，协议回退（仅在该协议已注册时）使用 `windowId=_blank`；IDEA 在 macOS 通过官方 `open -n -a <app> --args <path>` 启动新实例，没有 URL 回退。IDEA 的 Windows/Linux 启动器没有官方的强制新窗口参数，窗口策略由 IDE 自身的「Reuse window for opening project」设置决定（关闭该选项即可始终新窗口），因此不传未文档化的 `-n` 以免被当作项目路径。插件可显式传 `newWindow: false` 复用当前窗口；项目管理的设置项 `openInNewWindow` 默认开启，关闭后即复用窗口。
+
 <a id="sdk-types"></a>
 
 ## 7. SDK 类型定义
@@ -894,6 +918,7 @@ export type SolErrorCode =
   | "CONFLICT"
   | "CANCELLED"
   | "TIMEOUT"
+  | "INCOMPATIBLE_SDK"
   | "UNSUPPORTED_PLATFORM"
   | "UNSUPPORTED_FORMAT"
   | "NETWORK_ERROR"
@@ -901,6 +926,8 @@ export type SolErrorCode =
   | "QUOTA_EXCEEDED"
   | "IO_ERROR"
   | "TARGET_CHANGED"
+  | "CONFIRM_REQUIRED"
+  | "EDITOR_NOT_FOUND"
   | "TARGET_UNAVAILABLE";
 export interface SolError extends Error {
   code: SolErrorCode;
@@ -1450,8 +1477,15 @@ export interface LifecycleAPI {
 ```ts
 export interface UIAPI {
   setSubInput(options: SubInputOptions | null): Promise<void>;
+  /**
+   * 调整当前插件窗口尺寸；声明值作为会话级权威尺寸，宿主初始布局以其为准，省略的边保持当前值。
+   * `height` 直接指定窗口总高度；`contentHeight` 上报插件内容区实测高度，由宿主按 Header/边框
+   * 精确换算窗口总高度，结果列表类插件优先使用它。
+   */
+  setWindowSize(size: { width?: number; height?: number; contentHeight?: number }): Promise<void>;
   onSubInput(callback: (event: SubInputEvent) => void): Unsubscribe;
   onHeaderKey(callback: (event: HeaderKeyEvent) => void): Unsubscribe;
+  onDefaultAction(callback: (event: DefaultActionEvent) => void): Unsubscribe;
   toast(options: ToastOptions): Promise<void>;
   confirm(options: ConfirmOptions): Promise<boolean>;
 }
@@ -1584,6 +1618,8 @@ export interface ClipboardAPI {
   writePaths(items: PathItem[], options?: CallOptions): Promise<void>;
   onChange(callback: () => void): Unsubscribe;
   paste(itemId: string, options?: CallOptions): Promise<PasteResult>;
+  pasteText(text: string, options?: CallOptions): Promise<PasteResult>;
+  pasteImage(assetId: string, options?: CallOptions): Promise<PasteResult>;
   history: {
     list(query?: HistoryQuery, options?: CallOptions): Promise<HistoryPage>;
     get(itemId: string, options?: CallOptions): Promise<ClipboardHistoryItem | null>;
@@ -1594,7 +1630,49 @@ export interface ClipboardAPI {
 }
 ```
 
-采集只读取已声明的格式；格式被其他进程占用或读取失败时保留上一有效快照，不发布空项或部分项，不推进监听序号，释放占用后重试。SDK 主动读取不新增历史；历史变更事件只携带通知，不携带剪贴板内容。回贴先准备全部原格式和文件租约，再写入系统剪贴板；系统拒绝恢复目标焦点或发送粘贴按键时，保留已恢复的格式并提示手动粘贴。
+采集只读取已声明的格式；格式被其他进程占用或读取失败时保留上一有效快照，不发布空项或部分项，不推进监听序号，释放占用后重试。SDK 主动读取不新增历史；历史变更事件只携带通知，不携带剪贴板内容。回贴先准备全部原格式和文件租约，再写入系统剪贴板；系统拒绝恢复目标焦点或发送粘贴按键时，保留已恢复的格式并提示手动粘贴。`pasteText` / `pasteImage` 走同一回贴流程但不要求历史权限，内容写入后不进入历史；失败时同样以 `pasted=false` 返回。
+
+### workspace/types.ts
+
+```ts
+export type WorkspaceSource = "vscode" | "vscode-insiders" | "idea";
+export interface RecentWorkspace {
+  source: WorkspaceSource;
+  sourceName: string;
+  name: string;
+  path: string;
+  openedAt?: number;
+}
+export interface WorkspaceWarning {
+  source: WorkspaceSource;
+  message: string;
+}
+export interface RecentWorkspacesResult {
+  items: RecentWorkspace[];
+  warnings: WorkspaceWarning[];
+}
+export interface OpenWorkspaceRequest {
+  source: WorkspaceSource;
+  path: string;
+  /** 是否强制用编辑器的新窗口打开；默认 true，避免复用当前窗口覆盖已有项目。 */
+  newWindow?: boolean;
+}
+/** 编辑器启动命令缺失时随 EDITOR_NOT_FOUND 返回的可操作指引。 */
+export interface EditorInstallHelp {
+  source: WorkspaceSource;
+  editor: string;
+  command: string;
+  reason: "editor-command-missing" | "editor-launch-failed";
+  title: string;
+  hint: string;
+  steps: string[];
+  docsUrl: string;
+}
+export interface WorkspaceAPI {
+  recent(options?: CallOptions): Promise<RecentWorkspacesResult>;
+  open(request: OpenWorkspaceRequest, options?: CallOptions): Promise<void>;
+}
+```
 
 ### network/types.ts
 

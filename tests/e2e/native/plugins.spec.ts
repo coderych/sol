@@ -6,7 +6,7 @@ import type { PluginInstallDraft, PluginSummary, UsageRecord } from "@sol/core";
 import { expect, invoke, powershell, test } from "../support/native-host";
 import { searchInput, searchResults } from "../support/ui";
 
-const fixture = fileURLToPath(new URL("../../../plugins/test-toolbox/", import.meta.url));
+const fixture = fileURLToPath(new URL("../../fixtures/test-toolbox/", import.meta.url));
 const pluginId = "com.sol.test-toolbox";
 const copyId = pluginId + ":copy-input";
 const inspectId = pluginId + ":inspect";
@@ -25,7 +25,7 @@ async function install(page: Page, permissions: string[], path = fixture) {
 async function copyFixture(root: string) {
   const target = join(root, "package");
   await mkdir(target);
-  for (const name of ["dist", "assets", "sol.plugin.json"]) {
+  for (const name of ["dist", "public", "sol.plugin.json"]) {
     await cp(join(fixture, name), join(target, name), { recursive: true });
   }
   return target;

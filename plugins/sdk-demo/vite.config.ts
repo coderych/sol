@@ -20,7 +20,7 @@ export default defineConfig({
   },
   build: {
     rolldownOptions: {
-      input: { view: "index.html", settings: "settings.html", windows: "windows.html" },
+      input: { view: "index.html", settings: "settings.html" },
     },
   },
   pack: {

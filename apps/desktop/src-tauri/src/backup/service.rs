@@ -108,6 +108,7 @@ fn stored_manifest(mut value: Value) -> HostResult<manifest::Manifest> {
                     "argsSchema",
                     "resultSchema",
                     "itemsSetting",
+                    "iconFrom",
                 ] {
                     if command.get(name).is_some_and(Value::is_null) {
                         command.as_object_mut().ok_or_else(invalid)?.remove(name);
@@ -665,7 +666,7 @@ mod tests {
             "id": "com.sol.legacy",
             "name": "旧插件",
             "version": "0.2.0",
-            "icon": "assets/icon.png",
+            "icon": "public/icon.png",
             "permissions": [],
             "commands": []
         });
@@ -760,7 +761,7 @@ mod tests {
             "id": "com.sol.%",
             "name": "旧插件",
             "version": "0.2.0",
-            "icon": "assets/icon.png",
+            "icon": "public/icon.png",
             "permissions": [],
             "commands": []
         });

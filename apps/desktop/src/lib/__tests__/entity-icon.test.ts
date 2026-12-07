@@ -101,13 +101,13 @@ it("插件指令优先使用结果携带的 iconUrl", async () => {
       h(EntityIcon, {
         kind: "command",
         commandId: "com.sol.ip:copy",
-        src: "http://sol-plugin.localhost/com.sol.ip/assets/icon.png",
+        src: "http://sol-plugin.localhost/com.sol.ip/public/icon.png",
       }),
   });
   app.mount(root);
   await nextTick();
   expect(root.querySelector("img")?.getAttribute("src")).toBe(
-    "http://sol-plugin.localhost/com.sol.ip/assets/icon.png",
+    "http://sol-plugin.localhost/com.sol.ip/public/icon.png",
   );
   expect(root.querySelector("img")?.hasAttribute("crossorigin")).toBe(false);
   expect(root.querySelector(".sol-entity-icon--plugin")).not.toBeNull();

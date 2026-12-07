@@ -7,7 +7,7 @@ import type { Page } from "@playwright/test";
 import type { PluginInstallDraft } from "@sol/core";
 import { expect, invoke, test, type NativeSession } from "../support/native-host";
 
-const fixture = fileURLToPath(new URL("../../../plugins/test-toolbox/", import.meta.url));
+const fixture = fileURLToPath(new URL("../../fixtures/test-toolbox/", import.meta.url));
 const confirm = fileURLToPath(new URL("../../fixtures/confirm-dialog.ps1", import.meta.url));
 const execute = promisify(execFile);
 const pluginId = "com.sol.system-test";
@@ -21,7 +21,7 @@ function call(view: Page, invocationId: string, method: string, params: object) 
 async function open(page: Page, native: NativeSession, permissions: string[], script = false) {
   const path = join(native.root, "system-package");
   await mkdir(path);
-  for (const name of ["sol.plugin.json", "dist", "assets"])
+  for (const name of ["sol.plugin.json", "dist", "public"])
     await cp(join(fixture, name), join(path, name), { recursive: true });
   const manifest = JSON.parse(await readFile(join(path, "sol.plugin.json"), "utf8"));
   manifest.id = pluginId;

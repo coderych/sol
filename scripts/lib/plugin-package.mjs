@@ -11,6 +11,13 @@ export const officialPlugins = [
   "search",
   "kill",
   "translate",
+  "web-launcher",
+  "snippets",
+  "dev-utils",
+  "json-editor",
+  "calc-pad",
+  "markdown-notes",
+  "projects",
 ];
 
 export async function ensureDeveloperTemplates(pluginsRoot) {
@@ -51,7 +58,8 @@ export async function packagePlugin(pluginsRoot, directory) {
   const manifest = await readManifest(pluginsRoot, directory);
   const files = {};
   await collect(join(root, "dist"), "dist/", files);
-  await collect(join(root, "assets"), "assets/", files);
+  // 静态资源目录与 Vite 约定对齐：public/ 内文件原样进入安装包，manifest.icon 相对包根解析。
+  await collect(join(root, "public"), "public/", files);
   files["sol.plugin.json"] = new Uint8Array(await readFile(join(root, "sol.plugin.json")));
   const archive = zipSync(files, { level: 6 });
   await mkdir(join(root, "releases"), { recursive: true });

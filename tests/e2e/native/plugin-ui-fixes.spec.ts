@@ -11,7 +11,7 @@ import { inspectNativeMenu } from "../support/native-menu";
 const execute = promisify(execFile);
 const demoId = "com.sol.sdk-demo";
 const routingId = "com.sol.header-routing";
-const toolbox = fileURLToPath(new URL("../../../plugins/test-toolbox/", import.meta.url));
+const toolbox = fileURLToPath(new URL("../../fixtures/test-toolbox/", import.meta.url));
 const sdk = fileURLToPath(new URL("../../../packages/sdk/dist/index.mjs", import.meta.url));
 const pages = (native: NativeSession) => native.browser.contexts()[0]!.pages();
 async function open(page: Page, native: NativeSession, code = "demo") {
@@ -38,8 +38,8 @@ async function open(page: Page, native: NativeSession, code = "demo") {
 async function installRouting(page: Page, native: NativeSession): Promise<void> {
   const path = join(native.root, "header-routing");
   await mkdir(join(path, "dist"), { recursive: true });
-  await mkdir(join(path, "assets"), { recursive: true });
-  await cp(join(toolbox, "assets/icon.svg"), join(path, "assets/icon.svg"));
+  await mkdir(join(path, "public"), { recursive: true });
+  await cp(join(toolbox, "public/icon.svg"), join(path, "public/icon.svg"));
   await cp(sdk, join(path, "dist/sdk.mjs"));
   await writeFile(
     join(path, "sol.plugin.json"),
@@ -48,7 +48,7 @@ async function installRouting(page: Page, native: NativeSession): Promise<void> 
       name: "Header 按键路由",
       version: "0.1.0",
       engines: { sol: "^0.1.0" },
-      icon: "assets/icon.svg",
+      icon: "public/icon.svg",
       commands: [
         {
           code: "routing",
@@ -800,7 +800,8 @@ test("快捷键切换分离窗口只收起搜索态启动器，设置页保持�
   await send();
   await expect
     .poll(() =>
-      pages(native).some((candidate) => candidate.url().includes(`${demoId}/dist/windows.html`)),
+      // 窗口指令与主面板共享 dist/index.html 单一入口（app 内按 commandCode 路由视图）。
+      pages(native).some((candidate) => candidate.url().includes(`${demoId}/dist/index.html`)),
     )
     .toBe(true);
   const sessionId = new URLSearchParams(

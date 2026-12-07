@@ -8,7 +8,7 @@ import type { Page } from "@playwright/test";
 import type { PluginInstallDraft, PluginSummary } from "@sol/core";
 import { expect, invoke, nativeSettings, test, type NativeSession } from "../support/native-host";
 
-const fixture = fileURLToPath(new URL("../../../plugins/test-toolbox/", import.meta.url));
+const fixture = fileURLToPath(new URL("../../fixtures/test-toolbox/", import.meta.url));
 const lockHelper = fileURLToPath(new URL("../../fixtures/config-lock.ps1", import.meta.url));
 const pluginId = "com.sol.test-toolbox";
 const dynamicId = `${pluginId}:entry:stable`;
@@ -26,7 +26,7 @@ const activate = (page: Page, token: string) =>
 async function packageFixture(native: NativeSession) {
   const path = join(native.root, "upgrade-package");
   await mkdir(path);
-  for (const name of ["dist", "assets", "sol.plugin.json"])
+  for (const name of ["dist", "public", "sol.plugin.json"])
     await cp(join(fixture, name), join(path, name), { recursive: true });
   const manifest = JSON.parse(await readFile(join(path, "sol.plugin.json"), "utf8"));
   manifest.settingsSchema.fields.push({

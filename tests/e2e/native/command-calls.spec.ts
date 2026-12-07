@@ -7,7 +7,7 @@ import type { Page } from "@playwright/test";
 import type { UsageRecord } from "@sol/core";
 import { expect, invoke, powershell, test, type NativeSession } from "../support/native-host";
 
-const fixture = fileURLToPath(new URL("../../../plugins/test-toolbox/", import.meta.url));
+const fixture = fileURLToPath(new URL("../../fixtures/test-toolbox/", import.meta.url));
 const sdkPath = fileURLToPath(new URL("../../../packages/sdk/dist/index.mjs", import.meta.url));
 const icon = fileURLToPath(
   new URL("../../../apps/desktop/src-tauri/icons/Square30x30Logo.png", import.meta.url),
@@ -40,7 +40,7 @@ async function install(
   ] as const) {
     const path = join(root, id);
     await mkdir(path);
-    for (const name of ["dist", "assets", "sol.plugin.json"])
+    for (const name of ["dist", "public", "sol.plugin.json"])
       await cp(join(fixture, name), join(path, name), { recursive: true });
     await writeFile(join(path, "dist/sdk.mjs"), sdk);
     await writeFile(

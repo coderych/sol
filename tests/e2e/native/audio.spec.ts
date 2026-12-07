@@ -5,7 +5,7 @@ import type { Page } from "@playwright/test";
 import type { AudioDevice, CapabilityStatus } from "@sol/core";
 import { expect, invoke, test, type NativeSession } from "../support/native-host";
 
-const fixture = fileURLToPath(new URL("../../../plugins/test-toolbox/", import.meta.url));
+const fixture = fileURLToPath(new URL("../../fixtures/test-toolbox/", import.meta.url));
 const pluginId = "com.sol.test-audio";
 type Reply<T> = { ok: boolean; result?: T; error?: { code: string } };
 let sequence = 0;
@@ -16,7 +16,7 @@ const call = <T>(view: Page, method: string, params: object = {}) =>
 async function install(page: Page, native: NativeSession, grants = ["screen:record"]) {
   const path = join(native.root, "audio-package");
   await mkdir(path);
-  for (const name of ["sol.plugin.json", "dist", "assets"])
+  for (const name of ["sol.plugin.json", "dist", "public"])
     await cp(join(fixture, name), join(path, name), { recursive: true });
   const manifest = JSON.parse(await readFile(join(path, "sol.plugin.json"), "utf8"));
   manifest.id = pluginId;

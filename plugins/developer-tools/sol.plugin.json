@@ -1,13 +1,13 @@
 {
   "id": "com.sol.developer-tools",
   "name": "t:name",
-  "version": "0.16.0",
+  "version": "0.1.0",
   "engines": {
     "sol": "^0.1.0"
   },
   "description": "t:description",
   "changelog": "t:changelog",
-  "icon": "assets/icon.png",
+  "icon": "public/icon.png",
   "languages": {
     "zh-CN": {
       "name": "开发者工具",

@@ -493,7 +493,7 @@ mod tests {
         }
     }
     fn manifest() -> Manifest {
-        serde_json::from_value(json!({"engines":{"sol":"^0.1.0"},"id":"com.example.credentials","name":"fixture","version":"0.1.0","icon":"assets/icon.png","permissions":[],"commands":[],
+        serde_json::from_value(json!({"engines":{"sol":"^0.1.0"},"id":"com.example.credentials","name":"fixture","version":"0.1.0","icon":"public/icon.png","permissions":[],"commands":[],
             "settingsSchema":{"type":"object","properties":{"prefix":{"type":"string"},"service":{"type":"object","properties":{"token":{"type":"string","minLength":1,"writeOnly":true,"x-sol-secret":true}},"additionalProperties":false}},"required":["prefix"],"additionalProperties":false},
             "settingsDefaults":{"prefix":""}})).unwrap()
     }

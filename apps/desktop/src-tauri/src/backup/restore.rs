@@ -633,7 +633,7 @@ mod tests {
             "id": id,
             "name": "旧插件",
             "version": version,
-            "icon": "assets/icon.png",
+            "icon": "public/icon.png",
             "permissions": [],
             "commands": []
         })

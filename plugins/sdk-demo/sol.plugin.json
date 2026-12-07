@@ -6,7 +6,7 @@
     "sol": "^0.1.0"
   },
   "description": "t:description",
-  "icon": "assets/icon.png",
+  "icon": "public/icon.png",
   "changelog": "t:changelog",
   "languages": {
     "zh-CN": {
@@ -148,7 +148,7 @@
       "code": "window-host",
       "name": "t:command.windowHost",
       "type": "ui",
-      "entry": "dist/windows.html",
+      "entry": "dist/index.html",
       "presentation": "detached",
       "window": {
         "width": 760,
@@ -181,7 +181,7 @@
       "code": "window-system",
       "name": "t:command.windowSystem",
       "type": "ui",
-      "entry": "dist/windows.html",
+      "entry": "dist/index.html",
       "presentation": "detached",
       "window": {
         "width": 760,
@@ -214,7 +214,7 @@
       "code": "window-custom",
       "name": "t:command.windowCustom",
       "type": "ui",
-      "entry": "dist/windows.html",
+      "entry": "dist/index.html",
       "presentation": "detached",
       "window": {
         "width": 680,
@@ -247,7 +247,7 @@
       "code": "window-float",
       "name": "t:command.windowFloat",
       "type": "ui",
-      "entry": "dist/windows.html",
+      "entry": "dist/index.html",
       "presentation": "detached",
       "window": {
         "width": 360,
@@ -301,7 +301,9 @@
     "system:empty-recycle-bin",
     "system:open-url",
     "ocr:recognize",
-    "commands:call"
+    "commands:call",
+    "workspace:read",
+    "workspace:open"
   ],
   "scopes": {
     "commands": [

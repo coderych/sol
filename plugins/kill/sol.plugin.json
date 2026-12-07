@@ -7,7 +7,7 @@
   },
   "description": "t:description",
   "changelog": "t:changelog",
-  "icon": "assets/icon.png",
+  "icon": "public/icon.png",
   "languages": {
     "zh-CN": {
       "name": "进程管理",

@@ -14,7 +14,7 @@ import {
   type NativeSession,
 } from "../support/native-host";
 
-const fixture = fileURLToPath(new URL("../../../plugins/test-toolbox/", import.meta.url));
+const fixture = fileURLToPath(new URL("../../fixtures/test-toolbox/", import.meta.url));
 const pluginId = "com.sol.test-toolbox";
 const itemKey = `plugin:${pluginId}:settings`;
 const configFile = (root: string) => join(root, "plugin-settings", `${pluginId}.json`);
@@ -27,7 +27,7 @@ const pending = (db: DatabaseSync, key: string) =>
 async function install(native: NativeSession) {
   const path = join(native.root, "journal-package");
   await mkdir(path);
-  for (const name of ["dist", "assets", "sol.plugin.json"])
+  for (const name of ["dist", "public", "sol.plugin.json"])
     await cp(join(fixture, name), join(path, name), { recursive: true });
   const file = join(path, "sol.plugin.json");
   const manifest = JSON.parse(await readFile(file, "utf8"));

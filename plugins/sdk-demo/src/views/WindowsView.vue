@@ -2,7 +2,14 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
 import { sol, type InvocationContext, type PluginWindowState, type Unsubscribe } from "@sol/sdk";
 
-const context = shallowRef<InvocationContext | null>(null);
+const props = defineProps<{
+  /** 首次进入的调用上下文，由 App.vue 路由层传入（本视图挂载晚于首次 onEnter）。 */
+  initialContext: InvocationContext | null;
+}>();
+
+// 迟到的 onEnter 订阅不会重放当前调用，首次上下文只能由路由层下发；
+// 之后的重复进入仍由本视图自行订阅更新。
+const context = shallowRef<InvocationContext | null>(props.initialContext);
 const state = ref<PluginWindowState | null>(null);
 const error = ref("");
 const win = sol.window;
@@ -64,8 +71,9 @@ onMounted(async () => {
       state.value = next;
     }),
   ];
+  // ready 握手由入口 app（DemoView 挂载时）完成；本视图因首次 onEnter 才挂载，
+  // 到达这里时握手必然已结束，直接读取窗口状态即可。
   try {
-    await sol.commands.ready();
     state.value = await win.getState();
   } catch (cause) {
     error.value = String(cause);

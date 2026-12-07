@@ -17,7 +17,7 @@ const permissions = [
 async function install(page: Page, native: NativeSession) {
   const path = join(native.root, "kill-package");
   await mkdir(path);
-  for (const name of ["dist", "assets", "sol.plugin.json"])
+  for (const name of ["dist", "public", "sol.plugin.json"])
     await cp(join(fixture, name), join(path, name), { recursive: true });
   const draft = await invoke<{ token: string }>(page, "plugins_prepare", { path });
   await invoke(page, "plugins_install", { token: draft.token, permissions });

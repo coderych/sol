@@ -15,7 +15,7 @@ import {
 } from "../support/native-host";
 import type { Page } from "@playwright/test";
 
-const fixture = fileURLToPath(new URL("../../../plugins/test-toolbox/", import.meta.url));
+const fixture = fileURLToPath(new URL("../../fixtures/test-toolbox/", import.meta.url));
 const credentialHelper = fileURLToPath(
   new URL("../../fixtures/test-credentials.ps1", import.meta.url),
 );
@@ -57,7 +57,7 @@ test.afterEach(async ({ native }) => {
 async function install(native: NativeSession) {
   const path = join(native.root, "uninstall-package");
   await mkdir(path);
-  for (const name of ["dist", "assets", "sol.plugin.json"])
+  for (const name of ["dist", "public", "sol.plugin.json"])
     await cp(join(fixture, name), join(path, name), { recursive: true });
   const manifestFile = join(path, "sol.plugin.json");
   const manifest = JSON.parse(await readFile(manifestFile, "utf8"));

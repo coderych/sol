@@ -6,7 +6,7 @@
     "sol": "^0.1.0"
   },
   "description": "t:description",
-  "icon": "assets/icon.svg",
+  "icon": "public/icon.svg",
   "languages": {
     "zh-CN": {
       "name": "插件测试工具箱",

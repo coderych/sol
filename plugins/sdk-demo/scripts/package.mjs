@@ -15,7 +15,7 @@ async function collect(directory, prefix) {
   }
 }
 await collect(join(root, "dist"), "dist/");
-await collect(join(root, "assets"), "assets/");
+await collect(join(root, "public"), "public/");
 const manifest = JSON.parse(await readFile(join(root, "sol.plugin.json"), "utf8"));
 manifest.id = "com.example.sdk-demo";
 manifest.scopes.commands = manifest.scopes.commands.map((id) =>

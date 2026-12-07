@@ -7,7 +7,7 @@ import type { Page } from "@playwright/test";
 import type { CaptureSelection, CaptureSource, ImageInput } from "@sol/core";
 import { expect, invoke, test, type NativeSession } from "../support/native-host";
 
-const fixture = fileURLToPath(new URL("../../../plugins/test-toolbox/", import.meta.url));
+const fixture = fileURLToPath(new URL("../../fixtures/test-toolbox/", import.meta.url));
 const helper = fileURLToPath(new URL("../../fixtures/screen-target.ps1", import.meta.url));
 const pluginId = "com.sol.test-screen";
 type Reply<T> = { ok: boolean; result?: T; error?: { code: string; message: string } };
@@ -25,7 +25,7 @@ async function ok<T>(view: Page, invocationId: string, method: string, params: o
 async function install(page: Page, native: NativeSession, grants: string[]) {
   const path = join(native.root, "screen-package");
   await mkdir(path);
-  for (const name of ["sol.plugin.json", "dist", "assets"])
+  for (const name of ["sol.plugin.json", "dist", "public"])
     await cp(join(fixture, name), join(path, name), { recursive: true });
   const manifest = JSON.parse(await readFile(join(path, "sol.plugin.json"), "utf8"));
   manifest.id = pluginId;

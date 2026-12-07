@@ -15,7 +15,7 @@ import {
 } from "../support/native-host";
 import { searchInput, searchResults } from "../support/ui";
 
-const fixture = fileURLToPath(new URL("../../../plugins/test-toolbox/", import.meta.url));
+const fixture = fileURLToPath(new URL("../../fixtures/test-toolbox/", import.meta.url));
 const sdk = fileURLToPath(new URL("../../../packages/sdk/dist/index.mjs", import.meta.url));
 const pluginId = "com.sol.test-toolbox";
 const a = `${pluginId}:engine:a`;
@@ -49,7 +49,7 @@ async function install(
 ) {
   const path = join(native.root, "package");
   await mkdir(path);
-  for (const name of ["dist", "assets", "sol.plugin.json"])
+  for (const name of ["dist", "public", "sol.plugin.json"])
     await cp(join(fixture, name), join(path, name), { recursive: true });
   await cp(sdk, join(path, "dist/sdk.mjs"));
   const manifestPath = join(path, "sol.plugin.json");

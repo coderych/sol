@@ -67,6 +67,7 @@ export function useDemo() {
     registeredId: "",
   });
   let currentUrl: AssetUrl | null = null;
+  let windowTall = false;
   const retained = new Set<string>();
   let controller: AbortController | undefined;
   const note = (name: string, data?: unknown) => {
@@ -233,6 +234,14 @@ export function useDemo() {
       id: "ui.setSubInput",
       label: "显示宿主输入框",
       execute: () => sol.ui.setSubInput({ value: form.text, placeholder: "SDK 子输入演示" }),
+    },
+    {
+      id: "ui.setWindowSize",
+      label: "切换插件窗口高度",
+      execute: () => {
+        windowTall = !windowTall;
+        return sol.ui.setWindowSize({ height: windowTall ? 620 : 520 });
+      },
     },
     {
       id: "ui.toast",
@@ -664,6 +673,34 @@ export function useDemo() {
       id: "clipboard.paste",
       label: "回贴所选历史",
       execute: () => sol.clipboard.paste(historyItem().id, options()),
+    },
+    {
+      id: "clipboard.pasteText",
+      label: "粘贴演示文字",
+      confirm: "将把上方文字写入剪贴板并粘贴到原应用。",
+      execute: () => sol.clipboard.pasteText(form.text, options()),
+    },
+    {
+      id: "clipboard.pasteImage",
+      label: "粘贴当前图片",
+      confirm: "将把当前图片写入剪贴板并粘贴到原应用。",
+      execute: () => sol.clipboard.pasteImage(asset(), options()),
+    },
+    {
+      id: "workspace.recent",
+      label: "读取编辑器最近工作区",
+      execute: () => sol.workspace.recent(options()),
+    },
+    {
+      id: "workspace.open",
+      label: "打开最近一个工作区",
+      confirm: "将用对应的 VS Code 或 IDEA 打开最近工作区。",
+      execute: async () => {
+        const result = await sol.workspace.recent(options());
+        const workspace = result.items[0];
+        if (!workspace) throw new SolError("NOT_FOUND", "没有可打开的最近工作区");
+        return sol.workspace.open({ source: workspace.source, path: workspace.path }, options());
+      },
     },
     {
       id: "clipboard.history.list",

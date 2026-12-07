@@ -5,7 +5,7 @@ import type { Page } from "@playwright/test";
 import type { CapabilityStatus, PluginInstallDraft } from "@sol/core";
 import { expect, invoke, test } from "../support/native-host";
 
-const fixture = fileURLToPath(new URL("../../../plugins/test-toolbox/", import.meta.url));
+const fixture = fileURLToPath(new URL("../../fixtures/test-toolbox/", import.meta.url));
 const pluginId = "com.sol.test-toolbox";
 type Reply = { ok: boolean; result?: CapabilityStatus; error?: { code: string } };
 let sequence = 0;
@@ -26,7 +26,7 @@ test("系统权限申请返回单项状态，拒绝未授权和旧调用，Quick
 }) => {
   const path = join(native.root, "permission-package");
   await mkdir(path);
-  for (const name of ["sol.plugin.json", "dist", "assets"])
+  for (const name of ["sol.plugin.json", "dist", "public"])
     await cp(join(fixture, name), join(path, name), { recursive: true });
   const manifest = JSON.parse(await readFile(join(path, "sol.plugin.json"), "utf8"));
   manifest.permissions = ["network:interfaces", "screen:record"];

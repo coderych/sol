@@ -10,7 +10,7 @@ import { pluginManifest } from "../support/plugin-manifest";
 const icon = fileURLToPath(
   new URL("../../../apps/desktop/src-tauri/icons/Square30x30Logo.png", import.meta.url),
 );
-const fixture = fileURLToPath(new URL("../../../plugins/test-toolbox/", import.meta.url));
+const fixture = fileURLToPath(new URL("../../fixtures/test-toolbox/", import.meta.url));
 const execute = promisify(execFile);
 const saveDialog = fileURLToPath(new URL("../../fixtures/select-folder.ps1", import.meta.url));
 type Reply = { ok: boolean; result?: unknown; error?: { code: string } };
@@ -288,8 +288,8 @@ test("图像编辑的原生预览、取色与转码导出使用相同像素", as
 test("QuickJS 通过长度帧往返二进制，进程结束后清理资产", async ({ page, native }) => {
   const root = join(native.root, "asset-script");
   await mkdir(join(root, "dist"), { recursive: true });
-  await mkdir(join(root, "assets"));
-  await copyFile(icon, join(root, "assets/icon.png"));
+  await mkdir(join(root, "public"));
+  await copyFile(icon, join(root, "public/icon.png"));
   const bytes = Array.from(await readFile(icon));
   await writeFile(
     join(root, "sol.plugin.json"),

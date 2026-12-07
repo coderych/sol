@@ -12,7 +12,7 @@ import {
   type NativeSession,
 } from "../support/native-host";
 
-const fixture = fileURLToPath(new URL("../../../plugins/test-toolbox/", import.meta.url));
+const fixture = fileURLToPath(new URL("../../fixtures/test-toolbox/", import.meta.url));
 const sdk = fileURLToPath(new URL("../../../packages/sdk/dist/index.mjs", import.meta.url));
 const pluginId = "com.sol.test-toolbox";
 const allPages = (native: NativeSession) => native.browser.contexts()[0]!.pages();
@@ -25,7 +25,7 @@ async function save(page: Page, values: Partial<SolSettings>) {
 async function install(page: Page, native: NativeSession) {
   const path = join(native.root, "theme-package");
   await mkdir(path);
-  for (const name of ["dist", "assets", "sol.plugin.json"])
+  for (const name of ["dist", "public", "sol.plugin.json"])
     await cp(join(fixture, name), join(path, name), { recursive: true });
   await cp(sdk, join(path, "dist/sdk.mjs"));
   const manifest = JSON.parse(await readFile(join(path, "sol.plugin.json"), "utf8"));

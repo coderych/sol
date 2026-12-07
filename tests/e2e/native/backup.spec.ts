@@ -34,7 +34,7 @@ import {
 import { openSettings } from "../support/ui";
 import { redGif } from "../support/recording-assets";
 
-const fixture = fileURLToPath(new URL("../../../plugins/test-toolbox/", import.meta.url));
+const fixture = fileURLToPath(new URL("../../fixtures/test-toolbox/", import.meta.url));
 const archiveHelper = fileURLToPath(new URL("../../fixtures/backup-archive.ps1", import.meta.url));
 const credentialHelper = fileURLToPath(
   new URL("../../fixtures/test-credentials.ps1", import.meta.url),
@@ -99,7 +99,7 @@ async function plugin(
 ) {
   const path = join(root, "backup-package");
   await mkdir(path);
-  for (const name of ["assets", "dist", "sol.plugin.json"])
+  for (const name of ["public", "dist", "sol.plugin.json"])
     await cp(join(fixture, name), join(path, name), { recursive: true });
   const manifest = JSON.parse(await readFile(join(path, "sol.plugin.json"), "utf8"));
   manifest.id = pluginId;
@@ -525,7 +525,7 @@ test("真实进程重启回滚半途切换；文件占用时保持原设置", as
     "sol.db",
     "plugin-settings",
     "config",
-    "assets",
+    "public",
   ]) {
     if (
       await stat(join(native.root, name)).then(

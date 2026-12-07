@@ -6,7 +6,7 @@ import type { ClipboardSnapshot, InvocationContext, PathGrant } from "@sol/core"
 import { test, expect, invoke, powershell } from "../support/native-host";
 import { searchInput, searchResults } from "../support/ui";
 
-const fixture = fileURLToPath(new URL("../../../plugins/test-toolbox/", import.meta.url));
+const fixture = fileURLToPath(new URL("../../fixtures/test-toolbox/", import.meta.url));
 const icon = fileURLToPath(
   new URL("../../../apps/desktop/src-tauri/icons/Square30x30Logo.png", import.meta.url),
 );
