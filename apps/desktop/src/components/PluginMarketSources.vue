@@ -131,8 +131,25 @@ async function save(): Promise<void> {
   }
 }
 async function remove(id: string): Promise<void> {
-  draft.value = draft.value.filter((source) => source.id !== id);
-  await save();
+  if (busy.value || conflict.value) return;
+  busy.value = true;
+  error.value = "";
+  try {
+    await store.ensureLoaded();
+    const current = store.snapshot.value;
+    if (!current) throw store.error.value ?? new Error(t("plugins.settingsChanged"));
+    const value = structuredClone(toRaw(current.value));
+    value.pluginSources = value.pluginSources.filter((source) => source.id !== id);
+    await store.save(value, current.revision);
+    sync();
+    emit("changed");
+  } catch (cause) {
+    const issue = asHostError(cause);
+    if (issue.code === "settings_conflict") markConflict();
+    else error.value = issue.message;
+  } finally {
+    busy.value = false;
+  }
 }
 async function reload(): Promise<void> {
   busy.value = true;

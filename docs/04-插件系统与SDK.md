@@ -373,6 +373,9 @@ ui 页面的 ready/onEnter 接收成功后记录一次使用；后续复制、�
 
 官方「开发者工具」插件（`com.sol.developer-tools`，能力 `developer:manage`）提供同一流程的图形入口：左右布局管理本地工程，新建时选择图标、名称、ID、类型（界面/脚本/混合）、语言（TypeScript/JavaScript）与模板（Vue/React/Preact/Svelte/Solid/原生），打开后可编辑工程信息、校验构建、打包并通过开发服务器实时预览。开发预览以显式注册进入插件系统，与正式安装一样出现在启动器，但图标叠加 DEV 徽标且不从市场更新；填写本机 HTTP 开发服务器地址时，界面入口直接加载该来源以保留 Vite HMR，脚本动作仍使用本地构建产物快照。开发注册不写入来源、不覆盖正式安装，停止预览只移除注册与宿主快照，不删除作者工程。
 
+插件需要执行脚本时使用 SDK 的 `sol.process.exec`（宿主 `process.exec`）：在已授权项目目录内执行 shell 命令（Windows `cmd.exe`、其它平台 `/bin/sh`），输出上限 256 KiB、默认超时 120 秒。`sol.process.exec({ token, command, cwd?, timeoutMs?, confirmed? })` 是唯一的公开脚本执行 API（`token` 来自项目授权签发的目录令牌），返回 `{ stdout, stderr, code, durationMs, truncated, cwd, root }`；持有 `developer:manage` 授权的插件都可调用。宿主对递归删除、强制删除、`git reset --hard`、`git clean`、`git push --force`、格式化、`dd`、关机、下载后直接执行等危险命令做模式匹配：未带 `confirmed: true` 时返回 `CONFIRM_REQUIRED` 并说明原因，调用方应先让用户确认再带该标记重试。
+需要按文件形态保存的较大数据（例如会话 transcript）使用 `storage.file*`，落在 `~/.sol/plugin-data/<plugin_id>/`，与包目录、KV 分离，便于直接查看、备份与迁移；文件不参与账号同步。
+
 ```text
 plugins/script-example/
 ├─ sol.plugin.json
@@ -612,8 +615,12 @@ macOS 凭据使用本机 Keychain，Linux 使用加密 D-Bus Secret Service 会�
 | storage.get           | key → JSON 或 null                     | 所属 plugin_id 下的 KV，不允许任意 SQL                      |
 | storage.set/remove    | key/value → void                       | JSON 校验、大小限额与事务；不存 key、大文件或剪贴板历史     |
 | storage.keys          | 可选 prefix → string[]                 | 只列本插件；有宿主数量上限                                  |
+| storage.fileRead      | key → string 或 null                   | 插件私有文件区；相对 key，单文件读取上限 8 MiB              |
+| storage.fileWrite     | key/text → void                        | 临时文件 + rename 原子写入；拒绝符号链接与越界 key          |
+| storage.fileRemove    | key → void                             | 幂等删除单个文件                                            |
+| storage.fileList      | 可选 prefix → string[]                 | 递归列出私有文件区，最多 2000 项                            |
 
-插件配置入口位于已安装插件页面与插件 Header 的“插件设置”按钮；插件行为快捷开关位于插件的管理页，两者编辑同一份宿主偏好。默认使用宿主渲染的 schema 表单；插件可用 settingsEntry 打开独立设置 session，不执行命令或计 usage。字段 field 是 schema 明确声明的稳定 ID，可含多引擎命名空间；不允许临时新增未声明的 key 名绕过权限。同步载荷按插件整体传输配置、按键传输 KV；单键 64KB、单插件 KV 总量 1MB，凭据不参与同步，插件应使用 secret API 而非 KV 保存密钥。
+插件配置入口位于已安装插件页面与插件 Header 的“插件设置”按钮；插件行为快捷开关位于插件的管理页，两者编辑同一份宿主偏好。默认使用宿主渲染的 schema 表单；插件可用 settingsEntry 打开独立设置 session，不执行命令或计 usage。字段 field 是 schema 明确声明的稳定 ID，可含多引擎命名空间；不允许临时新增未声明的 key 名绕过权限。同步载荷按插件整体传输配置、按键传输 KV；单键 64KB、单插件 KV 总量 1MB，凭据不参与同步，插件应使用 secret API 而非 KV 保存密钥。需要按文件形态保存的较大数据（例如会话 transcript）使用 `storage.file*`，落在 `~/.sol/plugin-data/<plugin_id>/`，与包目录、KV 分离，便于直接查看、备份与迁移；文件不参与账号同步。
 
 ### 6.7 图标与资产
 
@@ -681,6 +688,7 @@ Linux X11 的剪贴板序号来自 XFixes 2 所有权事件，查询不递增；
 | http.authorize     | → HttpAuthStatus                              | http；仅页面会话；弹系统确认框后按当前范围更新授权，settings 会话无需 invocationId                                      |
 | process.list       | ProcessQuery → ProcessEntry[]                 | process:list；名称模糊、数字端口过滤；返回工作集内存（无权限时缺省）；端口不可读取时 portsAvailable=false，不伪装空端口 |
 | process.terminate  | ProcessRef、graceful/force → TerminateResult  | process:terminate；结束前复核出生标识，结束后验证退出；系统拒绝提供手动命令                                             |
+| process.exec       | token、command、cwd?、timeoutMs? → 执行结果   | developer:manage；令牌限定项目根与 cwd，输出截断 256 KiB、超时 1–600 秒                                                 |
 | system.run         | lock/sleep/empty-recycle-bin → void           | system:lock / system:sleep / system:empty-recycle-bin；仅声明的固定动作，回收站清空由宿主确认，无任意 shell             |
 | system.openUrl     | http/https 链接 → void                        | system:open-url；由宿主校验协议后用默认浏览器打开，不接受文件或自定义协议                                               |
 
@@ -829,6 +837,7 @@ log.debug/info/warn/error 接收文本与可选 JsonObject，所有会话可用�
 | API               | 参数与返回                                      | 权限与约束                                                            |
 | ----------------- | ----------------------------------------------- | --------------------------------------------------------------------- |
 | files.select      | FileSelectOptions → PathItem[]                  | ui 用户操作触发原生选择器，取消返回空数组；仅授予所选项及显式目录范围 |
+| files.list        | pathToken、relativePath → FileEntry[]           | files:read；列出获准目录下最多 1000 个非链接条目，目录优先            |
 | files.readText    | pathToken、relativePath → string                | files:read；读取获准根下 UTF-8 文本，受大小上限约束                   |
 | files.writeText   | pathToken、relativePath、text、overwrite → void | files:write；默认拒绝覆盖，原子写入，禁止越界及包外符号链接           |
 | files.reveal      | pathToken → void                                | files:read；在文件管理器定位获准路径，不执行 shell                    |
@@ -853,6 +862,8 @@ files 的令牌由宿主选择器签发并绑定插件、会话、读写模式�
 | developer.validate      | root → ManifestDiagnostic[]                  | developer:manage；按发布口径校验清单、入口与构建产物                                                                           |
 | developer.package       | root、destinationToken → PluginPackageResult | developer:manage；先构建校验，再向获准目录写 `<id>-<version>.zip`                                                              |
 | developer.reveal        | root → void                                  | developer:manage；在文件管理器定位工程根目录（Windows 去掉 `\\?\` 扩展前缀），不执行 shell                                     |
+
+插件桥将所有 `developer.*` 方法统一路由到开发者工具 dispatcher，再由 dispatcher 拒绝未知方法；新增桥方法不需要再维护桥内白名单。
 
 开发注册不能声明 `developer:manage`，也不能覆盖同 ID 的正式安装；注册写入私有 `development_plugin` 表并作为独立快照位于 `plugins/<id>/dev-<uuid>`，重启只加载该快照。界面入口置于 `dist/` 时，开发来源按根路径映射（如 `dist/index.html` → `<origin>/index.html`）；没有开发来源时使用本地构建产物，缺少界面入口会拒绝注册。远程来源能力仅对 `plugin-session-*` WebView 生效，且来源必须是 `http://127.0.0.1:<port>` 或 `http://localhost:<port>` 的裸来源。开发插件在启动器与插件管理中显示 DEV 徽标，市场更新与跨来源替换不适用；宿主重启后若开发服务器未运行，界面页会按网络失败处理，需重新启动服务器或停止预览。
 
@@ -930,6 +941,11 @@ export interface PathItem {
   snapshotAssetId?: string; // 历史文件副本；目录没有此字段。
   availability: "available" | "missing" | "saving" | "failed";
   error?: { code: SolErrorCode; message: string };
+}
+export interface FileEntry {
+  name: string;
+  kind: "file" | "directory";
+  size?: number;
 }
 export type InputPayload =
   | { kind: "text"; text: string; html?: string; rtf?: string }
@@ -1300,6 +1316,7 @@ export interface FileSelectOptions {
 ```ts
 export interface FilesAPI {
   select(options: FileSelectOptions, call: CallOptions): Promise<PathItem[]>;
+  list(pathToken: string, relativePath: string, options: CallOptions): Promise<FileEntry[]>;
   readText(pathToken: string, relativePath: string, options: CallOptions): Promise<string>;
   writeText(
     pathToken: string,
