@@ -702,6 +702,21 @@ fn snapshot(root: &Path, target: &Path, remote_ui: bool) -> HostResult<manifest:
     manifest::load_dev(target, remote_ui)
 }
 
+fn development_configuration(manifest: &manifest::Manifest) -> HostResult<config::Upgrade> {
+    match config::prepare(&crate::paths::root(), manifest) {
+        Ok(configuration) => Ok(configuration),
+        Err(error) if matches!(error.code.as_str(), "INVALID_ARGUMENT" | "CONFLICT") => {
+            log::warn!(
+                "开发预览配置与清单不兼容，将重建默认配置：{}（{}）",
+                error.code,
+                manifest.id
+            );
+            config::reset_for_development(&crate::paths::root(), manifest)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 async fn register(
     app: &AppHandle,
     session: &sessions::Session,
@@ -735,7 +750,7 @@ async fn register(
                 "开发注册不能声明 developer:manage",
             ));
         }
-        let configuration = config::prepare(&crate::paths::root(), &package.manifest)?;
+        let configuration = development_configuration(&package.manifest)?;
         let scopes = super::http::resolve(&package.manifest, &configuration.document.values)?;
         let digest = distribution::tree_digest(&target)?;
         let owner = app
@@ -787,7 +802,7 @@ async fn register(
                 "已有正式安装，请先移除代码再注册开发工程",
             ));
         }
-        if config::prepare(&crate::paths::root(), &package.manifest)? != configuration {
+        if development_configuration(&package.manifest)? != configuration {
             return Err(HostError::new("CONFLICT", "授权期间配置已改变，请重新注册"));
         }
         let id = package.manifest.id.clone();
@@ -832,7 +847,7 @@ async fn activate(
     });
     let state = app.state::<crate::state::AppState>();
     let previous = super::installed(app, &package.manifest.id).ok();
-    let configuration = config::prepare(&crate::paths::root(), &package.manifest)?;
+    let configuration = development_configuration(&package.manifest)?;
     let document = configuration.document.clone();
     if permissions.is_none() && super::http::resolve(&package.manifest, &document.values)? != scopes
     {

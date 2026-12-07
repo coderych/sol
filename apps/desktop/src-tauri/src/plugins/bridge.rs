@@ -122,9 +122,12 @@ pub fn authorize(session: &Session, permissions: &[String], request: &Request) -
     // UTF-8 文本经 JSON 转义后可能膨胀六倍；文本本身仍由 files 校验 4 MiB 上限。
     let parameter_limit = if matches!(
         request.method.as_str(),
-        "files.writeText" | "clipboard.write" | "clipboard.writeText"
+        "files.writeText" | "clipboard.write" | "clipboard.writeText" | "storage.fileWrite"
     ) {
         4 * 1024 * 1024 * 6 + 4096
+    } else if request.method == "http.request" {
+        // 对话请求体会随上下文增长，单独放宽（响应仍受 http 自身的限额约束）。
+        16 * 1024 * 1024
     } else {
         256 * 1024
     };
@@ -164,6 +167,7 @@ pub fn authorize(session: &Session, permissions: &[String], request: &Request) -
                 | "host.requestOsPermission"
                 | "network.getLocalIp"
                 | "process.terminate"
+                | "process.exec"
                 | "system.run"
                 | "system.openUrl"
                 | "ocr.recognize"
@@ -242,6 +246,7 @@ pub fn plugin_error(value: &Value) -> HostError {
                 *code,
                 "PERMISSION_DENIED"
                     | "OS_PERMISSION_DENIED"
+                    | "CONFIRM_REQUIRED"
                     | "INVALID_ARGUMENT"
                     | "INVALID_CONTEXT"
                     | "NOT_FOUND"
@@ -407,7 +412,7 @@ fn permission(method: &str) -> Option<&'static str> {
     if method.starts_with("clipboard.write") {
         return Some("clipboard:write");
     }
-    if method.starts_with("developer.") {
+    if method.starts_with("developer.") || method == "process.exec" {
         return Some("developer:manage");
     }
     if method.starts_with("screen.record.") {
@@ -423,7 +428,7 @@ fn permission(method: &str) -> Option<&'static str> {
         "http.getStatus" | "http.authorize" => Some("http"),
         "settings.getSecret" => Some("secrets:read"),
         "notification.show" => Some("notifications:show"),
-        "files.readText" | "files.reveal" => Some("files:read"),
+        "files.list" | "files.readText" | "files.reveal" => Some("files:read"),
         "files.writeText" => Some("files:write"),
         "icons.resolve" => Some("icons:read"),
         "window.pinImage" => Some("screen:capture"),
@@ -562,18 +567,13 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
             super::assets::execute(app, &session, &request).await
         }
         "files.select" => super::files::select(app, &session, &request).await,
-        "developer.createProject"
-        | "developer.projectInfo"
-        | "developer.updateProject"
-        | "developer.register"
-        | "developer.reload"
-        | "developer.stop"
-        | "developer.validate"
-        | "developer.package"
-        | "developer.reveal" => super::developer::execute(app, &session, &request).await,
-        "files.readText" | "files.writeText" | "files.reveal" => {
+        "process.exec" => super::exec::execute(app, &session, &request).await,
+        method if method.starts_with("developer.") => {
+            super::developer::execute(app, &session, &request).await
+        }
+        "files.list" | "files.readText" | "files.writeText" | "files.remove" | "files.reveal" => {
             let token = string(params, "pathToken")?;
-            let write = request.method == "files.writeText";
+            let write = matches!(request.method.as_str(), "files.writeText" | "files.remove");
             let path = {
                 let state = app.state::<AppState>();
                 let grants = state
@@ -593,7 +593,10 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
                     )?
                 }
             };
-            if write {
+            if request.method == "files.remove" {
+                super::files::remove(&path)?;
+                Ok(Value::Null)
+            } else if write {
                 let overwrite = params["overwrite"].as_bool().ok_or_else(|| {
                     HostError::new("INVALID_ARGUMENT", "overwrite 必须为 boolean")
                 })?;
@@ -603,6 +606,8 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
                 crate::platform::reveal_path(&path)
                     .map_err(|_| HostError::new("IO_ERROR", "无法定位获准文件"))?;
                 Ok(Value::Null)
+            } else if request.method == "files.list" {
+                super::files::list(&path)
             } else {
                 Ok(json!(super::files::read_text(&path)?))
             }
@@ -798,6 +803,9 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
             };
             super::secrets::change(app, &session.plugin_id, string(params, "field")?, value)?;
             Ok(Value::Null)
+        }
+        method if method.starts_with("storage.file") => {
+            super::plugin_files::execute(app, &session.plugin_id, &request)
         }
         method if method.starts_with("storage.") => {
             let key = if method == "storage.keys" {

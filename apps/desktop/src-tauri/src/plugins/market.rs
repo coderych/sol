@@ -943,6 +943,50 @@ async fn refresh_source(source: &PluginMarketSource, locale: &str) -> HostResult
     .map_err(|_| HostError::new("TIMEOUT", "市场来源刷新超时"))?
 }
 
+async fn refresh_locked(
+    app: &AppHandle,
+    configured: &[PluginMarketSource],
+    locale: &str,
+) -> HostResult<()> {
+    let mut next = State::default();
+    let reads: Vec<_> = configured
+        .iter()
+        .map(|source| {
+            let source = source.clone();
+            let locale = locale.to_owned();
+            tauri::async_runtime::spawn(async move { refresh_source(&source, &locale).await })
+        })
+        .collect();
+    for (source, handle) in configured.iter().zip(reads) {
+        let result = handle.await.map_err(io).and_then(|result| result);
+        let (error, incompatible) = match result {
+            Ok(outcome) => {
+                next.offers.extend(outcome.offers);
+                (None, outcome.incompatible_ids)
+            }
+            Err(error) => (Some(error), BTreeSet::new()),
+        };
+        next.statuses.push((
+            source.clone(),
+            SourceStatus {
+                source_id: source.id.clone(),
+                refreshed_at: source.enabled.then(super::now),
+                error,
+                incompatible: incompatible.len(),
+            },
+        ));
+    }
+    if sources(app) != configured {
+        return Err(HostError::new("CONFLICT", "刷新期间市场来源已改变，请重试"));
+    }
+    *app.state::<AppState>()
+        .plugins
+        .market
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = next;
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn plugins_market(
     app: AppHandle,
@@ -955,42 +999,7 @@ pub async fn plugins_market(
     let _refresh = REFRESH.lock().await;
     let configured = sources(&app);
     if refresh {
-        let mut next = State::default();
-        let reads: Vec<_> = configured
-            .iter()
-            .map(|source| {
-                let source = source.clone();
-                let locale = locale.clone();
-                tauri::async_runtime::spawn(async move { refresh_source(&source, &locale).await })
-            })
-            .collect();
-        for (source, handle) in configured.iter().zip(reads) {
-            let result = handle.await.map_err(io).and_then(|result| result);
-            let (error, incompatible) = match result {
-                Ok(outcome) => {
-                    next.offers.extend(outcome.offers);
-                    (None, outcome.incompatible_ids)
-                }
-                Err(error) => (Some(error), BTreeSet::new()),
-            };
-            next.statuses.push((
-                source.clone(),
-                SourceStatus {
-                    source_id: source.id.clone(),
-                    refreshed_at: source.enabled.then(super::now),
-                    error,
-                    incompatible: incompatible.len(),
-                },
-            ));
-        }
-        if sources(&app) != configured {
-            return Err(HostError::new("CONFLICT", "刷新期间市场来源已改变，请重试"));
-        }
-        *app.state::<AppState>()
-            .plugins
-            .market
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = next;
+        refresh_locked(&app, &configured, &locale).await?;
     }
     Ok(snapshot(
         &app.state::<AppState>()
@@ -1003,13 +1012,8 @@ pub async fn plugins_market(
     ))
 }
 
-#[tauri::command]
-pub async fn plugins_market_prepare(
-    app: AppHandle,
-    webview: tauri::Webview,
-    offer_id: String,
-) -> HostResult<serde_json::Value> {
-    super::host_only(&webview)?;
+/// 下载并暂存一个市场报价，返回安装预览；供市场页面安装使用。
+pub(super) async fn prepare_offer(app: &AppHandle, offer_id: &str) -> HostResult<Value> {
     let offer = app
         .state::<AppState>()
         .plugins
@@ -1021,7 +1025,7 @@ pub async fn plugins_market_prepare(
         .find(|offer| offer.offer_id == offer_id)
         .cloned()
         .ok_or_else(|| HostError::new("INVALID_CONTEXT", "市场候选已失效，请刷新"))?;
-    ensure_source(&app, &offer.source)?;
+    ensure_source(app, &offer.source)?;
     // Git 刷新会替换工作树；读取期间固定缓存，避免路径校验后被 reset 改成链接。
     let git_read = if offer.source.kind == "git" {
         Some(REFRESH.lock().await)
@@ -1040,6 +1044,7 @@ pub async fn plugins_market_prepare(
     }
     let bytes = read(&offer.location, PACKAGE_LIMIT).await?;
     drop(git_read);
+    let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         if digest(&bytes) != offer.sha256 {
             return Err(HostError::new(
@@ -1059,6 +1064,16 @@ pub async fn plugins_market_prepare(
     })
     .await
     .map_err(io)?
+}
+
+#[tauri::command]
+pub async fn plugins_market_prepare(
+    app: AppHandle,
+    webview: tauri::Webview,
+    offer_id: String,
+) -> HostResult<Value> {
+    super::host_only(&webview)?;
+    prepare_offer(&app, &offer_id).await
 }
 
 #[cfg(test)]

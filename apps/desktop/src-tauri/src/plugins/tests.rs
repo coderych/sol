@@ -373,7 +373,18 @@ fn official_manifests_use_new_contract_and_resolve_all_translations() {
             continue;
         }
         let package = manifest::load(path.parent().unwrap()).unwrap();
-        assert_eq!(package.manifest.version, "0.1.0");
+        semver::Version::parse(&package.manifest.version)
+            .unwrap_or_else(|_| panic!("{} 的版本号不是 SemVer", package.manifest.id));
+        assert!(
+            path.parent()
+                .unwrap()
+                .join("releases")
+                .join(format!("{}.zip", package.manifest.version))
+                .exists(),
+            "{} 缺少 releases/{}.zip",
+            package.manifest.id,
+            package.manifest.version
+        );
         assert_eq!(package.manifest.engines.sol, "^0.1.0");
         assert_translation(&package, &package.manifest.name, "name");
         if let Some(description) = &package.manifest.description {
@@ -961,25 +972,22 @@ fn plugin_config_persists_current_document_and_rejects_external_edits() {
 }
 
 #[test]
-fn plugin_storage_limits_count_utf8_bytes_and_preserve_other_plugins() {
+fn plugin_storage_rejects_oversized_values_and_preserves_other_plugins() {
     let fixture = Fixture::new();
     let store = crate::usage::test_store(&fixture.0.join("sol.db"));
-    let payload = json!("汉".repeat(21844)); // 65,534 UTF-8 bytes including JSON quotes.
-    for index in 0..16 {
-        store
-            .plugin_storage("one", "storage.set", &format!("key-{index}"), &payload)
-            .unwrap();
-    }
+    let payload = json!("a".repeat(1024));
+    store
+        .plugin_storage("one", "storage.set", "key-0", &payload)
+        .unwrap();
+    // 宿主单值上限 16 MiB（JSON 序列化后再计长度）。
     assert_eq!(
         store
-            .plugin_storage("one", "storage.set", "overflow", &json!("汉".repeat(20)))
-            .unwrap_err()
-            .code,
-        "QUOTA_EXCEEDED"
-    );
-    assert_eq!(
-        store
-            .plugin_storage("one", "storage.set", "key-0", &json!("a".repeat(65535)))
+            .plugin_storage(
+                "one",
+                "storage.set",
+                "oversized",
+                &json!("a".repeat(16 * 1024 * 1024 + 1))
+            )
             .unwrap_err()
             .code,
         "QUOTA_EXCEEDED"

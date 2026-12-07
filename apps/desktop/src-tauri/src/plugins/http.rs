@@ -17,6 +17,8 @@ use tauri::{AppHandle, Emitter, Manager};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_RESPONSE: usize = 4 * 1024 * 1024;
+/// 流式对话的累计响应远大于普通请求，单独放宽上限。
+const MAX_STREAM_RESPONSE: usize = 16 * 1024 * 1024;
 /// 流式请求默认总超时与空闲超时；SDK 已按同一区间夹取，宿主再做兜底。
 const STREAM_TIMEOUT: Duration = Duration::from_secs(120);
 const STREAM_IDLE: Duration = Duration::from_secs(30);
@@ -600,15 +602,29 @@ pub async fn execute(
         return Err(invalid("HTTP 方法不支持"));
     }
     let requested_response_type = options.response_type.as_deref().unwrap_or("text");
-    let limit = options.max_response_bytes.unwrap_or(1024 * 1024);
+    let stream = stream_options(request, &options, session.webview.is_some())?;
+    let streaming = stream.is_some();
+    let max_response = if streaming {
+        MAX_STREAM_RESPONSE
+    } else {
+        MAX_RESPONSE
+    };
+    let limit = options.max_response_bytes.unwrap_or(if streaming {
+        2 * 1024 * 1024
+    } else {
+        1024 * 1024
+    });
     if !matches!(requested_response_type, "text" | "json")
         || limit == 0
-        || limit > MAX_RESPONSE
+        || limit > max_response
         || options.auth.len() > 16
     {
-        return Err(invalid("HTTP 响应类型或限额无效，最大响应为 4 MiB"));
+        return Err(invalid(if streaming {
+            "HTTP 响应类型或限额无效，流式最大响应为 16 MiB"
+        } else {
+            "HTTP 响应类型或限额无效，最大响应为 4 MiB"
+        }));
     }
-    let stream = stream_options(request, &options, session.webview.is_some())?;
     let response_type = effective_response_type(stream.is_some(), options.response_type.as_deref());
     let deadline =
         tokio::time::Instant::now() + stream.as_ref().map_or(TIMEOUT, |stream| stream.timeout);

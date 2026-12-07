@@ -406,6 +406,16 @@ pub fn prepare(root: &Path, manifest: &Manifest) -> HostResult<Upgrade> {
     prepare_from(manifest, source(root, &manifest.id)?)
 }
 
+/// 开发预览专用：丢弃与当前清单不兼容的旧配置，按默认值重新生成。
+pub fn reset_for_development(root: &Path, manifest: &Manifest) -> HostResult<Upgrade> {
+    let file = path(root, &manifest.id);
+    if file.exists() {
+        std::fs::remove_file(&file)
+            .map_err(|error| HostError::new("IO_ERROR", format!("无法重置插件配置：{error}")))?;
+    }
+    prepare_from(manifest, None)
+}
+
 fn prepare_from(manifest: &Manifest, previous: Option<Document>) -> HostResult<Upgrade> {
     let mut document = previous.clone().unwrap_or_else(|| Document {
         plugin_id: manifest.id.clone(),

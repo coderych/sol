@@ -309,6 +309,55 @@ impl Grants {
     }
 }
 
+pub fn list(path: &Path) -> HostResult<Value> {
+    let metadata = std::fs::symlink_metadata(path).map_err(io)?;
+    if !metadata.is_dir() {
+        return Err(HostError::new("INVALID_ARGUMENT", "目标不是目录"));
+    }
+    let mut entries = Vec::new();
+    for entry in std::fs::read_dir(path).map_err(io)?.take(1000) {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(_) => continue,
+        };
+        let metadata = match std::fs::symlink_metadata(entry.path()) {
+            Ok(metadata) => metadata,
+            Err(_) => continue,
+        };
+        if is_link(&metadata) {
+            continue;
+        }
+        let name = match entry.file_name().into_string() {
+            Ok(name) => name,
+            Err(_) => continue,
+        };
+        let kind = if metadata.is_dir() {
+            "directory"
+        } else if metadata.is_file() {
+            "file"
+        } else {
+            continue;
+        };
+        entries.push(json!({
+            "name": name,
+            "kind": kind,
+            "size": (kind == "file").then_some(metadata.len()),
+        }));
+    }
+    entries.sort_by(|left, right| {
+        let left_dir = left["kind"] == "directory";
+        let right_dir = right["kind"] == "directory";
+        right_dir.cmp(&left_dir).then_with(|| {
+            left["name"]
+                .as_str()
+                .unwrap_or_default()
+                .to_lowercase()
+                .cmp(&right["name"].as_str().unwrap_or_default().to_lowercase())
+        })
+    });
+    Ok(Value::Array(entries))
+}
+
 pub fn read_text(path: &Path) -> HostResult<String> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)
@@ -354,4 +403,12 @@ pub fn write_text(path: &Path, text: &str, overwrite: bool) -> HostResult<()> {
     })();
     let _ = std::fs::remove_file(&temporary);
     result
+}
+
+pub fn remove(path: &Path) -> HostResult<()> {
+    let metadata = std::fs::symlink_metadata(path).map_err(io)?;
+    if !metadata.file_type().is_file() {
+        return Err(HostError::new("INVALID_ARGUMENT", "只能删除普通文件"));
+    }
+    std::fs::remove_file(path).map_err(io)
 }

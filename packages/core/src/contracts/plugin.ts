@@ -26,6 +26,7 @@ export type SolErrorCode =
   | "QUOTA_EXCEEDED"
   | "IO_ERROR"
   | "TARGET_CHANGED"
+  | "CONFIRM_REQUIRED"
   | "TARGET_UNAVAILABLE";
 export interface SolError extends Error {
   code: SolErrorCode;
@@ -58,6 +59,12 @@ export interface ImageInput {
   /** 图片来源文件名；原始位图或无法确定单一文件时省略。 */
   name?: string;
 }
+export interface FileEntry {
+  name: string;
+  kind: "file" | "directory";
+  size?: number;
+}
+
 export interface PathItem {
   kind: "file" | "folder";
   pathToken: string; // 宿主句柄；不等于任意文件系统读权限。
@@ -517,6 +524,19 @@ export interface PluginProjectInfo {
   built: boolean;
   /** 当前开发注册信息；未预览时为空。 */
   development: { origin: string | null } | null;
+}
+
+/** `process.exec` 在已授权项目目录内执行一条 shell 命令的结果。 */
+export interface ProcessExecResult {
+  stdout: string;
+  stderr: string;
+  code: number;
+  durationMs: number;
+  /** 输出超过宿主上限，已截断。 */
+  truncated: boolean;
+  /** 相对项目根目录的执行目录；根目录为空字符串。 */
+  cwd: string;
+  root: string;
 }
 
 export interface ManifestDiagnostic {

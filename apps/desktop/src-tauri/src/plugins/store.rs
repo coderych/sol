@@ -36,14 +36,14 @@ fn write_entry(
         return Ok(());
     };
     let raw = serde_json::to_string(value).map_err(io)?;
-    if raw.len() > 64 * 1024 {
-        return Err(HostError::new("QUOTA_EXCEEDED", "单项 KV 超过 64 KiB"));
+    if raw.len() > 16 * 1024 * 1024 {
+        return Err(HostError::new("QUOTA_EXCEEDED", "单项 KV 超过 16 MiB"));
     }
     let transaction = connection.transaction().map_err(io)?;
     let (size, count): (i64, i64) = transaction.query_row(
         "SELECT COALESCE(SUM(length(CAST(value_json AS BLOB))),0), COUNT(*) FROM plugin_storage WHERE plugin_id=?1 AND key<>?2",
         params![id,key], |row| Ok((row.get(0)?,row.get(1)?))).map_err(io)?;
-    if size + raw.len() as i64 > 1024 * 1024 || count >= 1000 {
+    if size + raw.len() as i64 > 512 * 1024 * 1024 || count >= 50_000 {
         return Err(HostError::new("QUOTA_EXCEEDED", "插件 KV 超过存储限额"));
     }
     transaction.execute("INSERT INTO plugin_storage(plugin_id,key,value_json) VALUES(?1,?2,?3) ON CONFLICT(plugin_id,key) DO UPDATE SET value_json=excluded.value_json", params![id,key,raw]).map_err(io)?;

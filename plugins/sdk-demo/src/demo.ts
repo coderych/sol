@@ -385,6 +385,27 @@ export function useDemo() {
     },
     { id: "storage.keys", label: "列出演示 KV", execute: () => sol.storage.keys("demo:") },
     {
+      id: "storage.fileWrite",
+      label: "写入私有文件",
+      execute: () => sol.storage.fileWrite("demo/files/note.txt", form.text),
+    },
+    {
+      id: "storage.fileRead",
+      label: "读取私有文件",
+      execute: () => sol.storage.fileRead("demo/files/note.txt"),
+    },
+    {
+      id: "storage.fileList",
+      label: "列出私有文件",
+      execute: () => sol.storage.fileList("demo/"),
+    },
+    {
+      id: "storage.fileRemove",
+      label: "删除私有文件",
+      confirm: "删除本插件私有文件区中的演示文件。",
+      execute: () => sol.storage.fileRemove("demo/files/note.txt"),
+    },
+    {
       id: "files.select",
       label: "选择文件或目录",
       execute: async () =>
@@ -392,6 +413,11 @@ export function useDemo() {
           { mode: "directory", access: "read-write" },
           options(),
         )),
+    },
+    {
+      id: "files.list",
+      label: "列出获选目录",
+      execute: () => sol.files.list(root(), "", options()),
     },
     {
       id: "files.readText",
@@ -405,9 +431,21 @@ export function useDemo() {
       execute: () => sol.files.writeText(root(), form.relativePath, form.text, true, options()),
     },
     {
+      id: "files.remove",
+      label: "删除相对路径文件",
+      confirm: "删除所选目录内的相对路径文件，不可恢复。",
+      execute: () => sol.files.remove(root(), form.relativePath, options()),
+    },
+    {
       id: "files.reveal",
       label: "在文件管理器显示",
       execute: () => sol.files.reveal(root(), options()),
+    },
+    {
+      id: "process.exec",
+      label: "执行 shell 命令",
+      confirm: "在所选目录内执行一条 shell 命令（echo sol-demo）。",
+      execute: () => sol.process.exec({ token: root(), command: "echo sol-demo" }, options()),
     },
     {
       id: "developer.createProject",
@@ -449,6 +487,11 @@ export function useDemo() {
       confirm: "把所选工程注册到本机 Sol 预览。",
       execute: async () =>
         (form.registeredId = await sol.developer.register(rootPath(), null, options())),
+    },
+    {
+      id: "developer.open",
+      label: "打开开发预览",
+      execute: () => sol.developer.open(required(form.registeredId, "先注册开发预览。"), options()),
     },
     {
       id: "developer.reload",
