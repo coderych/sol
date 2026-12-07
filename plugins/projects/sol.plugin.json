@@ -1,0 +1,146 @@
+{
+  "id": "com.sol.projects",
+  "name": "t:name",
+  "version": "0.1.0",
+  "engines": {
+    "sol": "^0.1.0"
+  },
+  "description": "t:description",
+  "changelog": "t:changelog",
+  "icon": "public/icon.svg",
+  "languages": {
+    "zh-CN": {
+      "name": "项目管理",
+      "description": "搜索 VS Code 与 IntelliJ IDEA 的最近项目，确认后在对应编辑器新窗口中打开",
+      "changelog": "- 读取 VS Code、VS Code Insiders 与 IntelliJ IDEA 的最近项目列表。\n- 支持按名称或路径搜索、按编辑器筛选和 ↑↓ 选择。\n- 回车或点击即可在对应编辑器的新窗口中打开项目，避免覆盖当前工作区；路径失效时给出提示。\n- 未注册 `idea://` 协议或缺少命令行命令时，不再弹出系统「需要使用新应用以打开此链接」对话框，改为在页面内提示安装命令。\n- 未安装命令行命令（code / idea）或未加入 PATH 时，页面内显示安装步骤、命令名与官方文档，可复制说明并重试打开。\n- 可在设置中关闭某个编辑器、限制显示条数或改为复用编辑器窗口。\n- 结果项高度对齐搜索结果列表模式（48px），窗口高度随结果数量贴合，底部不留白。\n- 移除「项目管理」通用指令，仅保留 vsc 与 idea 两个入口；更换插件图标。",
+      "settings.showVscode": "显示 VS Code 项目",
+      "settings.showIdea": "显示 IDEA 项目",
+      "settings.maxItems": "最多显示条数",
+      "settings.openInNewWindow": "在编辑器新窗口打开项目",
+      "command.vscode": "VS Code 最近项目",
+      "command.idea": "IDEA 最近项目"
+    },
+    "en-US": {
+      "name": "Project Manager",
+      "description": "Search recent VS Code and IntelliJ IDEA projects and open them in a new matching editor window",
+      "changelog": "- Read recent projects from VS Code, VS Code Insiders, and IntelliJ IDEA.\n- Search by name or path, filter by editor, and move with the arrow keys.\n- Press Enter or click to open a project in a new editor window instead of replacing the current one; missing paths are reported clearly.\n- An unregistered idea:// protocol or missing CLI command now shows an inline install guide instead of the system \"You need a new app to open this link\" dialog.\n- If the CLI command (code / idea) is not installed or not on PATH, an inline card shows the install steps, command name and official docs, with copy and retry actions.\n- Disable an editor, limit the number of items, or reuse the editor window in settings.\n- Result rows match the launcher list mode (48px), with the window fitting the result count and no bottom gap.\n- Removed the generic \"Project Manager\" command; only the vsc and idea entries remain, with a refreshed plugin icon.",
+      "settings.showVscode": "Show VS Code projects",
+      "settings.showIdea": "Show IDEA projects",
+      "settings.maxItems": "Maximum items",
+      "settings.openInNewWindow": "Open projects in a new editor window",
+      "command.vscode": "Recent VS Code Projects",
+      "command.idea": "Recent IDEA Projects"
+    }
+  },
+  "settingsSchema": {
+    "fields": [
+      {
+        "key": "showVscode",
+        "type": "boolean",
+        "label": "t:settings.showVscode",
+        "value": true
+      },
+      {
+        "key": "showIdea",
+        "type": "boolean",
+        "label": "t:settings.showIdea",
+        "value": true
+      },
+      {
+        "key": "maxItems",
+        "type": "integer",
+        "label": "t:settings.maxItems",
+        "value": 50,
+        "min": 10,
+        "max": 100
+      },
+      {
+        "key": "openInNewWindow",
+        "type": "boolean",
+        "label": "t:settings.openInNewWindow",
+        "value": true
+      }
+    ]
+  },
+  "commands": [
+    {
+      "code": "vscode",
+      "name": "t:command.vscode",
+      "type": "ui",
+      "entry": "dist/index.html",
+      "presentation": "embedded",
+      "detachable": true,
+      "instance": "single",
+      "window": {
+        "width": 840,
+        "height": 600,
+        "minWidth": 680,
+        "minHeight": 440,
+        "center": true
+      },
+      "matches": [
+        {
+          "type": "keyword",
+          "value": "vsc",
+          "mode": "prefix"
+        },
+        {
+          "type": "keyword",
+          "value": "vscode",
+          "mode": "prefix"
+        },
+        {
+          "type": "keyword",
+          "value": "VS Code 最近项目",
+          "mode": "fuzzy"
+        },
+        {
+          "type": "keyword",
+          "value": "vscode 项目",
+          "mode": "fuzzy"
+        }
+      ],
+      "icon": "public/vscode.png"
+    },
+    {
+      "code": "idea",
+      "name": "t:command.idea",
+      "type": "ui",
+      "entry": "dist/index.html",
+      "presentation": "embedded",
+      "detachable": true,
+      "instance": "single",
+      "window": {
+        "width": 840,
+        "height": 600,
+        "minWidth": 680,
+        "minHeight": 440,
+        "center": true
+      },
+      "matches": [
+        {
+          "type": "keyword",
+          "value": "idea",
+          "mode": "prefix"
+        },
+        {
+          "type": "keyword",
+          "value": "ij",
+          "mode": "prefix"
+        },
+        {
+          "type": "keyword",
+          "value": "intellij",
+          "mode": "prefix"
+        },
+        {
+          "type": "keyword",
+          "value": "IDEA 最近项目",
+          "mode": "fuzzy"
+        }
+      ],
+      "icon": "public/idea.svg"
+    }
+  ],
+  "permissions": ["workspace:read", "workspace:open"]
+}
