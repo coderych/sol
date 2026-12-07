@@ -40,6 +40,7 @@ export default defineConfig({
       "plugins/search/vite.config.ts",
       "plugins/kill/vite.config.ts",
       "plugins/translate/vite.config.ts",
+      "plugins/developer-tools/vite.config.ts",
     ],
   },
 });

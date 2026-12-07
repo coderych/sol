@@ -1,5 +1,5 @@
 import type { PluginProjectFramework, PluginProjectKind, PluginProjectLanguage } from "@sol/sdk";
-import defaultIcon from "../../templates/icons/default.svg?raw";
+import defaultIcon from "../../templates/icons/default.svg.tpl?raw";
 
 /** 新建工程未上传图片时使用内置默认图标。 */
 export const DEFAULT_ICON_SVG = defaultIcon;

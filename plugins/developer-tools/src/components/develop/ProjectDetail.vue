@@ -23,16 +23,16 @@ import {
   Textarea,
 } from "@sol/ui";
 import { computed, ref, watch } from "vue";
-import { t } from "../lib/i18n";
-import { FRAMEWORKS } from "../lib/meta";
+import { t } from "../../lib/i18n";
+import { FRAMEWORKS } from "../../lib/meta";
 import {
   PACKAGE_MANAGERS,
   installCommand,
   type PackageManager,
   packageManager,
   runCommand,
-} from "../lib/package-managers";
-import type { ProjectRecord } from "../lib/projects";
+} from "../../lib/package-managers";
+import type { ProjectRecord } from "../../lib/projects";
 import IconPicker from "./IconPicker.vue";
 
 const props = defineProps<{

@@ -1,7 +1,7 @@
 {
   "id": "com.sol.developer-tools",
   "name": "t:name",
-  "version": "0.1.0",
+  "version": "0.16.0",
   "engines": {
     "sol": "^0.1.0"
   },
@@ -12,18 +12,15 @@
     "zh-CN": {
       "name": "开发者工具",
       "description": "快速创建插件工程，多框架模板、HMR 实时预览与打包发布",
-      "changelog": "- 左右布局：项目列表、新建项目与项目详情。\n- 支持 Vue、React 与原生模板，TypeScript / JavaScript 可选。\n- 开发服务器直连预览，支持 HMR；预览插件在启动器中显示 DEV 徽标。\n- 项目信息可视化编辑，内置校验、打包与开发指南。",
+      "changelog": "- 移除 AI Studio 界面与相关能力，插件聚焦插件工程的创建、预览、校验与打包。",
       "command.develop": "开发者工具"
     },
     "en-US": {
       "name": "Developer Tools",
       "description": "Scaffold plugins with framework templates, HMR previews, and packaging",
-      "changelog": "- Split layout: project list, new project form, and project details.\n- Vue, React and Vanilla templates with TypeScript or JavaScript.\n- Preview directly from the dev server with HMR; development plugins show a DEV badge in the launcher.\n- Edit project info, validate, package, and follow the in-app development guide.",
+      "changelog": "- Removed the AI Studio UI and related capabilities; the plugin now focuses on scaffolding, previewing, validating, and packaging plugins.",
       "command.develop": "Developer Tools"
     }
-  },
-  "settingsSchema": {
-    "fields": []
   },
   "commands": [
     {
@@ -37,7 +34,8 @@
         "width": 880,
         "height": 580,
         "minWidth": 720,
-        "minHeight": 480
+        "minHeight": 480,
+        "center": true
       },
       "matches": [
         {
@@ -63,5 +61,12 @@
       ]
     }
   ],
-  "permissions": ["developer:manage", "files:read", "clipboard:write"]
+  "permissions": [
+    "developer:manage",
+    "files:read",
+    "clipboard:write",
+    "system:open-url",
+    "files:write",
+    "icons:read"
+  ]
 }

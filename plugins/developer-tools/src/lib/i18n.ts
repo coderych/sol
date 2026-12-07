@@ -91,12 +91,17 @@ const zh: Dictionary = {
   "toast.packaged": "插件包已保存到 {path}",
   "toast.removed": "已从列表移除",
   "toast.saved": "修改已保存",
+  "toast.title.success": "成功",
+  "toast.title.error": "错误",
+  "toast.title.info": "提示",
   "confirm.removeTitle": "移除项目",
   "confirm.removeMessage": "仅从开发者工具列表移除，不会删除本地文件。若正在预览，会先停止预览。",
   "error.notReady": "插件会话尚未就绪，请重试",
   "error.unavailable": "工程目录不可用，请重新打开",
   "common.retry": "重试",
   "common.browse": "浏览",
+  "common.confirm": "确认",
+  "common.dismiss": "关闭",
 };
 
 const en: Dictionary = {
@@ -191,6 +196,9 @@ const en: Dictionary = {
   "toast.packaged": "Package saved to {path}",
   "toast.removed": "Removed from list",
   "toast.saved": "Changes saved",
+  "toast.title.success": "Success",
+  "toast.title.error": "Error",
+  "toast.title.info": "Info",
   "confirm.removeTitle": "Remove project",
   "confirm.removeMessage":
     "This only removes the project from Developer Tools; local files are kept. An active preview is stopped first.",
@@ -198,6 +206,8 @@ const en: Dictionary = {
   "error.unavailable": "The project folder is unavailable. Open it again.",
   "common.retry": "Retry",
   "common.browse": "Browse",
+  "common.confirm": "Confirm",
+  "common.dismiss": "Close",
 };
 
 const dictionaries = { "zh-CN": zh, "en-US": en };

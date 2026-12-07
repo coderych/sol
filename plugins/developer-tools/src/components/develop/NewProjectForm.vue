@@ -9,8 +9,8 @@ import type {
 } from "@sol/sdk";
 import { Button, Input, Label, ScrollArea, Tabs, TabsList, TabsTrigger, Textarea } from "@sol/ui";
 import { computed, ref } from "vue";
-import { t } from "../lib/i18n";
-import { FRAMEWORKS, KINDS, LANGUAGES } from "../lib/meta";
+import { t } from "../../lib/i18n";
+import { FRAMEWORKS, KINDS, LANGUAGES } from "../../lib/meta";
 import IconPicker from "./IconPicker.vue";
 
 const props = defineProps<{

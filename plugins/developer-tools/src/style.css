@@ -18,3 +18,15 @@ body {
 .devtools-scroll {
   scrollbar-width: thin;
 }
+
+/**
+ * 宿主全局样式会给 input:focus-visible 铺一层焦点底色，用于独立输入框。
+ * 插件里嵌在容器中的输入框（搜索、勾选、滑杆）不需要这层底色，否则聚焦后
+ * 会出现一块与容器不一致的灰色背景。
+ */
+input[type="checkbox"]:focus-visible,
+input[type="radio"]:focus-visible,
+input[type="range"]:focus-visible {
+  background-color: transparent;
+  border-color: inherit;
+}

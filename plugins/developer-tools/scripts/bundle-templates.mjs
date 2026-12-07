@@ -32,8 +32,11 @@ async function readTree(directory, prefix = "") {
     const path = join(directory, entry.name);
     const name = `${prefix}${entry.name}`;
     if (entry.isDirectory()) Object.assign(files, await readTree(path, `${name}/`));
-    else if (entry.isFile()) files[name] = await readFile(path, "utf8");
-    else throw new Error(`模板包含链接：${name}`);
+    else if (entry.isFile()) {
+      // 模板文件统一使用 .tpl 后缀，输出工程时还原真实文件名。
+      const target = name.replace(/\.tpl$/, "");
+      files[target] = await readFile(path, "utf8");
+    } else throw new Error(`模板包含链接：${name}`);
   }
   return files;
 }
@@ -75,7 +78,7 @@ async function collectVendor(name, source, target) {
 
 const icons = {};
 for (const [name, content] of Object.entries(await readTree(join(sourceRoot, "icons"))))
-  icons[name.replace(/\.svg$/, "")] = content;
+  icons[name.replace(/\.tpl$/, "").replace(/\.svg$/, "")] = content;
 
 const vendor = {
   base: {
@@ -212,7 +215,7 @@ vp run build
 }
 
 const template = {};
-const sharedStyle = await readFile(join(sourceRoot, "shared", "style.css"), "utf8");
+const sharedStyle = await readFile(join(sourceRoot, "shared", "style.css.tpl"), "utf8");
 const scriptSource = (await readTree(join(sourceRoot, "script", "src")))["commands/actions.ts"];
 
 async function buildCombo(framework, kind, language) {
@@ -223,10 +226,13 @@ async function buildCombo(framework, kind, language) {
   if (isScript) {
     files[renameModule("src/commands/actions.ts", language)] = scriptSource;
     files["vite.config.ts"] = (
-      await readFile(join(sourceRoot, "script", "vite.config.ts"), "utf8")
+      await readFile(join(sourceRoot, "script", "vite.config.ts.tpl"), "utf8")
     ).replaceAll("__ENTRY__", `actions.${language}`);
     if (language === "ts")
-      files["tsconfig.json"] = await readFile(join(sourceRoot, "script", "tsconfig.json"), "utf8");
+      files["tsconfig.json"] = await readFile(
+        join(sourceRoot, "script", "tsconfig.json.tpl"),
+        "utf8",
+      );
   } else {
     const tree = await readTree(join(sourceRoot, framework));
     for (const [path, content] of Object.entries(tree)) {

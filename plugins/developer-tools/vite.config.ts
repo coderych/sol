@@ -11,6 +11,7 @@ export default defineConfig({
   define: { __PLUGIN_VERSION__: JSON.stringify(version) },
   plugins: lazyPlugins(() => [vue(), tailwind()]),
   optimizeDeps: { entries: ["index.html"] },
+  test: { include: ["src/**/__tests__/**/*.test.ts"] },
   run: {
     tasks: {
       build: {

@@ -17,8 +17,8 @@ import {
   DropdownMenuTrigger,
   ScrollArea,
 } from "@sol/ui";
-import { t } from "../lib/i18n";
-import type { ProjectRecord } from "../lib/projects";
+import { t } from "../../lib/i18n";
+import type { ProjectRecord } from "../../lib/projects";
 
 defineProps<{
   projects: ProjectRecord[];
