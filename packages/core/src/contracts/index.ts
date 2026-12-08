@@ -445,4 +445,5 @@ export interface PerformanceMetrics {
 export { HOST_COMMAND_IDS, SYSTEM_SETTINGS } from "./host-commands";
 export * from "./plugin";
 export * from "./plugin-host";
+export * from "./workspace";
 export * from "./backup";

@@ -190,6 +190,7 @@ dependencies = [
  "wayland-protocols-wlr",
  "windows 0.59.0",
  "windows-sys 0.61.2",
+ "winreg",
  "x11rb",
  "zbus",
  "zip",

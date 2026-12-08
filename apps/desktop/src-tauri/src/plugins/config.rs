@@ -401,9 +401,16 @@ fn merge_defaults(values: &mut Value, defaults: &Value) {
     }
 }
 
-/// 安装/注册预览只计算目标文档，不修改现有配置。
+/// 升级预览只计算目标文档，不修改现有配置；旧配置不兼容时明确报错，
+/// 供备份恢复等需要保留原始数据的流程使用。
 pub fn prepare(root: &Path, manifest: &Manifest) -> HostResult<Upgrade> {
-    prepare_from(manifest, source(root, &manifest.id)?)
+    prepare_from(manifest, source(root, &manifest.id)?, false)
+}
+
+/// 安装/升级专用：旧配置可能残留已删除字段或字段类型已变更，先按目标 schema 收窄，
+/// 仍不兼容时回退到默认值，避免「值不符合 schema」阻断安装。
+pub fn prepare_for_install(root: &Path, manifest: &Manifest) -> HostResult<Upgrade> {
+    prepare_from(manifest, source(root, &manifest.id)?, true)
 }
 
 /// 开发预览专用：丢弃与当前清单不兼容的旧配置，按默认值重新生成。
@@ -413,18 +420,68 @@ pub fn reset_for_development(root: &Path, manifest: &Manifest) -> HostResult<Upg
         std::fs::remove_file(&file)
             .map_err(|error| HostError::new("IO_ERROR", format!("无法重置插件配置：{error}")))?;
     }
-    prepare_from(manifest, None)
+    prepare_from(manifest, None, false)
 }
 
-fn prepare_from(manifest: &Manifest, previous: Option<Document>) -> HostResult<Upgrade> {
+/// 按目标 schema 丢弃已删除的配置项，升级时保留仍存在的用户值。
+fn prune_to_schema(schema: &Value, value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            let Some(properties) = schema.get("properties").and_then(Value::as_object) else {
+                return;
+            };
+            object.retain(|key, _| properties.contains_key(key));
+            for (key, child) in object.iter_mut() {
+                if let Some(child_schema) = properties.get(key) {
+                    prune_to_schema(child_schema, child);
+                }
+            }
+        }
+        Value::Array(items) => {
+            if let Some(item_schema) = schema.get("items") {
+                for item in items {
+                    prune_to_schema(item_schema, item);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn prepare_from(
+    manifest: &Manifest,
+    previous: Option<Document>,
+    lenient: bool,
+) -> HostResult<Upgrade> {
     let mut document = previous.clone().unwrap_or_else(|| Document {
         plugin_id: manifest.id.clone(),
         revision: 0,
         values: manifest.settings_defaults.clone(),
         secret_refs: BTreeMap::new(),
     });
+    if lenient && previous.is_some() {
+        // 安装/升级时旧版本可能残留已删除的字段；直接校验会因
+        // additionalProperties 失败。先按新 schema 收窄，再清理失效凭据。
+        prune_to_schema(&manifest.settings_schema, &mut document.values);
+        document
+            .secret_refs
+            .retain(|field, _| secret_schema(&manifest.settings_schema, field).is_some());
+    }
     merge_defaults(&mut document.values, &manifest.settings_defaults);
-    validate_document(manifest, &document)?;
+    match validate_document(manifest, &document) {
+        Ok(()) => {}
+        Err(error) if lenient && previous.is_some() => {
+            // 字段类型或结构不兼容时保留安装流程，回退到新默认值。
+            log::warn!(
+                "插件配置与当前清单不兼容，升级时重置为默认值：{}",
+                error.code
+            );
+            document.values = manifest.settings_defaults.clone();
+            document.secret_refs.clear();
+            validate_document(manifest, &document)?;
+        }
+        Err(error) => return Err(error),
+    }
     if previous.as_ref().is_some_and(|previous| {
         previous.values != document.values || previous.secret_refs != document.secret_refs
     }) {
@@ -458,7 +515,7 @@ pub fn load(root: &Path, manifest: &Manifest) -> HostResult<Document> {
         }
     }
     // 旧形状、缺字段或与当前清单不兼容：按默认值 + 空 secretRefs 重建并立即落盘。
-    let upgrade = prepare_from(manifest, None)?;
+    let upgrade = prepare_from(manifest, None, false)?;
     if existed {
         config_write::persist(root, Item::Plugin(&manifest.id), &json!(upgrade.document))?;
         if let Err(error) = super::secrets::cleanup(root, &upgrade.document) {

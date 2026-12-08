@@ -107,6 +107,7 @@ pub async fn create(
         chrome: "host".into(),
         title: original.plugin_id.clone(),
         window_options: Default::default(),
+        window_size: None,
         context: json!({"imagePin":{"assetId":input.asset_id,"creator":original.id,"requestId":request.request_id,"invocationId":request.invocation_id}}),
         ready: true,
         precreated: false,

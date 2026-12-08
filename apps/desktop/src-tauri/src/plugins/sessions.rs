@@ -30,6 +30,9 @@ pub struct Session {
     pub chrome: String,
     pub title: String,
     pub window_options: super::manifest::WindowOptions,
+    /// 插件通过 `ui.setWindowSize` 声明的逻辑窗口尺寸，优先于清单默认值。
+    /// 宿主初始布局与后续 Header 信息都以它为准，避免与插件动态调整互相覆盖。
+    pub window_size: Option<(f64, f64)>,
     pub context: Value,
     pub ready: bool,
     pub precreated: bool,
@@ -87,6 +90,7 @@ pub struct Info {
     pub insets: super::manifest::WindowInsets,
     pub width: Option<u32>,
     pub height: Option<u32>,
+    pub center: bool,
     pub development: bool,
 }
 
@@ -235,6 +239,39 @@ pub fn state_snapshot(app: &AppHandle, session: &Session) -> HostResult<Value> {
     }))
 }
 
+/// 通过不同指令打开同一插件时，Header 名称与图标跟随命中的指令：
+/// 静态指令取本地化名称，动态指令取配置项名称；站点图标/指令 logo 来自指令投影。
+pub(super) fn command_identity(
+    plugin_name: &str,
+    plugin_icon: &str,
+    command: Option<&CommandInfo>,
+) -> (String, String) {
+    command.map_or_else(
+        || (plugin_name.to_owned(), plugin_icon.to_owned()),
+        |command| {
+            (
+                command.name.clone(),
+                if command.icon_url.is_empty() {
+                    plugin_icon.to_owned()
+                } else {
+                    command.icon_url.clone()
+                },
+            )
+        },
+    )
+}
+
+/// 插件声明的尺寸优先于清单默认值；缺省回退值与前端 PluginPanel 保持一致。
+pub(super) fn effective_window_size(session: &Session) -> (u32, u32) {
+    match session.window_size {
+        Some((width, height)) => (width.round() as u32, height.round() as u32),
+        None => (
+            session.window_options.width.unwrap_or(720),
+            session.window_options.height.unwrap_or(500),
+        ),
+    }
+}
+
 pub fn info(app: &AppHandle, session: &Session) -> HostResult<Info> {
     let plugin = super::installed(app, &session.plugin_id)?;
     let always_on_top = app
@@ -245,16 +282,22 @@ pub fn info(app: &AppHandle, session: &Session) -> HostResult<Info> {
         .commands
         .iter()
         .find(|command| session.command_id.as_ref() == Some(&command.id));
+    let plugin_name = super::manifest::localize(
+        &plugin.package.manifest.name,
+        &super::active_locale(app),
+        &plugin.package.manifest.languages,
+    );
+    let plugin_icon = super::icon_data_url(&plugin.package.root, &plugin.package.manifest.icon)
+        .unwrap_or_else(|| "/app-icon.png".into());
+    // 通过不同指令打开同一插件时，Header 名称与图标跟随命中的指令：
+    // 静态指令取本地化名称，动态指令取配置项名称；站点图标/指令 logo 来自指令投影。
+    let (name, icon_url) = command_identity(&plugin_name, &plugin_icon, command);
+    let (width, height) = effective_window_size(session);
     Ok(Info {
         session_id: session.id.clone(),
         plugin_id: session.plugin_id.clone(),
-        name: super::manifest::localize(
-            &plugin.package.manifest.name,
-            &super::active_locale(app),
-            &plugin.package.manifest.languages,
-        ),
-        icon_url: super::icon_data_url(&plugin.package.root, &plugin.package.manifest.icon)
-            .unwrap_or_else(|| "/app-icon.png".into()),
+        name,
+        icon_url,
         presentation: session.presentation.clone(),
         detachable: command.is_some_and(|command| command.command.detachable == Some(true)),
         attachable: session.presentation == "detached"
@@ -278,10 +321,25 @@ pub fn info(app: &AppHandle, session: &Session) -> HostResult<Info> {
         title: session.title.clone(),
         always_on_top,
         insets: window_insets(&session.chrome),
-        width: session.window_options.width,
-        height: session.window_options.height,
+        // 插件声明的尺寸优先于清单默认值，宿主初始布局因此不会覆盖动态调整。
+        width: Some(width),
+        height: Some(height),
+        center: session.window_options.center.unwrap_or(false),
         development: plugin.development.is_some(),
     })
+}
+
+/// 记录插件通过 `ui.setWindowSize` 声明的尺寸，供后续 `info()` 与宿主初始布局复用。
+pub fn set_window_size<R: tauri::Runtime>(app: &AppHandle<R>, session_id: &str, size: (f64, f64)) {
+    let state = app.state::<AppState>();
+    let mut sessions = state
+        .plugins
+        .sessions
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if let Some(session) = sessions.entries.get_mut(session_id) {
+        session.window_size = Some(size);
+    }
 }
 
 fn store(app: &AppHandle, session: Session) {
@@ -524,17 +582,12 @@ pub async fn start_from(
         window_options.chrome.as_deref().unwrap_or("host")
     };
     let locale = super::active_locale(app);
+    // 未显式声明窗口标题时，Header 显示命中的指令名（含动态指令名）而不是插件名。
     let title = window_options
         .title
         .as_ref()
         .map(|title| super::manifest::localize(title, &locale, &plugin.package.manifest.languages))
-        .unwrap_or_else(|| {
-            super::manifest::localize(
-                &plugin.package.manifest.name,
-                &locale,
-                &plugin.package.manifest.languages,
-            )
-        });
+        .unwrap_or_else(|| command.name.clone());
     let session = Session {
         id: id.clone(),
         plugin_id: plugin.package.manifest.id.clone(),
@@ -552,6 +605,7 @@ pub async fn start_from(
         chrome: chrome.into(),
         title,
         window_options,
+        window_size: None,
         context: context(&id, &invocation, &command, &request, trigger, &locale),
         ready: false,
         precreated,
@@ -680,9 +734,29 @@ pub fn record_usage(app: &AppHandle, command: &CommandInfo) -> HostResult<()> {
     Ok(())
 }
 
+/// 本地指令图标以 `data:image/...;base64,` 形式投影；远程 favicon 与 SVG 无法同步解码，
+/// 交给调用方回退到插件默认图标。
+pub(super) fn decode_icon_data_url(url: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    let (meta, encoded) = url.strip_prefix("data:")?.split_once(',')?;
+    if !meta.contains(";base64") {
+        return None;
+    }
+    base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .ok()
+}
+
 fn window_icon(app: &AppHandle, session: &Session) -> Option<tauri::image::Image<'static>> {
     let plugin = super::installed(app, &session.plugin_id).ok()?;
-    let bytes = std::fs::read(plugin.package.root.join(&plugin.package.manifest.icon)).ok()?;
+    let command = session
+        .command_id
+        .as_ref()
+        .and_then(|id| plugin.commands.iter().find(|command| &command.id == id));
+    // 分离窗口的原生图标同样跟随打开它的指令；无法解码时回退插件图标。
+    let bytes = command
+        .and_then(|command| decode_icon_data_url(&command.icon_url))
+        .or_else(|| std::fs::read(plugin.package.root.join(&plugin.package.manifest.icon)).ok())?;
     let image = image::load_from_memory(&bytes).ok()?.to_rgba8();
     let (width, height) = image.dimensions();
     Some(tauri::image::Image::new_owned(
@@ -1847,6 +1921,7 @@ async fn open_settings(app: &AppHandle, plugin_id: String) -> HostResult<()> {
                     }
                 },
                 window_options: Default::default(),
+                window_size: None,
                 escape_enabled: true,
                 context: Value::Null,
                 ready: false,

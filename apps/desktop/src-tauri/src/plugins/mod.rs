@@ -42,6 +42,7 @@ mod system;
 mod tests;
 pub mod theme;
 mod uninstall;
+pub mod workspace;
 
 use crate::error::{HostError, HostResult};
 use crate::state::AppState;
@@ -202,6 +203,35 @@ pub(crate) fn icon_data_url(root: &Path, icon: &str) -> Option<String> {
 /// 校验投影不展示文案；动态指令结构校验与语言无关，固定使用一种语言即可。
 pub(super) const VALIDATION_LOCALE: &str = "zh-CN";
 
+fn is_remote_icon(value: &str) -> bool {
+    value.starts_with("https://")
+        || value.starts_with("http://")
+        || value.starts_with("data:image/")
+}
+
+/// 从网站地址推导同源 favicon；无效或非 http(s) 地址返回 None，由调用方回退默认图标。
+fn favicon_url(raw: &str) -> Option<String> {
+    let text = raw.trim();
+    if text.is_empty() || text.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let candidate = if text.contains("://") {
+        text.to_owned()
+    } else {
+        format!("https://{text}")
+    };
+    let url = url::Url::parse(&candidate).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = url.host_str()?;
+    let port = url
+        .port()
+        .map(|port| format!(":{port}"))
+        .unwrap_or_default();
+    Some(format!("{}://{host}{port}/favicon.ico", url.scheme()))
+}
+
 pub fn project(package: &Package, values: &Value, locale: &str) -> HostResult<Vec<CommandInfo>> {
     let mut commands = project_manifest(&package.manifest, values, locale)?;
     for command in &mut commands {
@@ -210,7 +240,12 @@ pub fn project(package: &Package, values: &Value, locale: &str) -> HostResult<Ve
             .icon
             .as_deref()
             .unwrap_or(&package.manifest.icon);
-        command.icon_url = icon_data_url(&package.root, relative).unwrap_or_default();
+        // 动态指令可以引用站点图标等远程图片；只接受图片协议，避免把任意 URL 注入图标位。
+        command.icon_url = if is_remote_icon(relative) {
+            relative.to_owned()
+        } else {
+            icon_data_url(&package.root, relative).unwrap_or_default()
+        };
     }
     Ok(commands)
 }
@@ -284,17 +319,43 @@ pub(super) fn project_manifest(
                 .as_str()
                 .filter(|name| !name.trim().is_empty())
                 .ok_or_else(|| HostError::new("INVALID_ARGUMENT", "动态指令 name 无效"))?;
-            let mut matches = template.matches.clone().unwrap_or_default();
+            let mut command = template.clone();
+            if let Some(icon) = item["icon"].as_str().filter(|icon| !icon.is_empty()) {
+                command.icon = Some(icon.to_owned());
+            } else if command.icon.is_none() && template.icon_from.as_deref() == Some("url") {
+                command.icon = item["url"].as_str().and_then(favicon_url);
+            }
+            let mut matches = template.matches.clone();
+            let mut item_rules = Vec::new();
             if let Some(rules) = item.get("matches") {
                 let rules = rules.as_array().ok_or_else(|| {
                     HostError::new("INVALID_ARGUMENT", "动态指令 matches 必须为数组")
                 })?;
                 for rule in rules {
                     manifest::validate_match(rule)?;
-                    matches.push(rule.clone());
+                    item_rules.push(rule.clone());
                 }
             }
-            commands.push(make(template, Some(variant), name, Some(matches)));
+            let matches = match (matches.take(), item_rules.is_empty()) {
+                // 未声明任何规则时沿用名称检索，配置项名称可直接命中。
+                (None, true) => None,
+                (base, _) => {
+                    let mut rules = base.unwrap_or_default();
+                    rules.extend(item_rules);
+                    // 配置项名称由用户维护，投影时补一条模糊关键词，
+                    // 避免模板声明内容规则后名称无法检索。
+                    let named = rules.iter().any(|rule| {
+                        rule["type"] == "keyword"
+                            && rule["value"].as_str() == Some(name)
+                            && rule["mode"] == "fuzzy"
+                    });
+                    if !named {
+                        rules.push(json!({"type":"keyword","value":name,"mode":"fuzzy"}));
+                    }
+                    Some(rules)
+                }
+            };
+            commands.push(make(&command, Some(variant), name, matches));
         }
     }
     Ok(commands)

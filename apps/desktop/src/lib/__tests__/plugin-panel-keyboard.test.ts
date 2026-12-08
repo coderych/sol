@@ -341,6 +341,66 @@ describe("PluginPanel 窗口级按键", () => {
     expect(mocks.pluginControl).not.toHaveBeenCalledWith("s1", "visibility", false);
   });
 
+  it("插件声明窗口尺寸后，嵌入外壳按新尺寸重新应用", async () => {
+    await mountPanel({ presentation: "embedded", attachable: false });
+    mocks.windowSetSize.mockClear();
+    mocks.listeners.get("plugin:window-size")!({
+      sessionId: "s1",
+      width: 880,
+      height: 720,
+    });
+    await nextTick();
+    expect(mocks.windowSetSize).toHaveBeenCalledWith(880, 720, false, false);
+  });
+
+  it("尺寸声明后重新上报子 WebView 边界，避免窗口变高后内容区留白", async () => {
+    const rect = {
+      x: 0,
+      y: 56,
+      width: 840,
+      height: 642,
+      top: 56,
+      left: 0,
+      right: 840,
+      bottom: 698,
+      toJSON: () => ({}),
+    } as DOMRect;
+    const spy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(rect);
+    try {
+      await mountPanel({ presentation: "embedded", attachable: false });
+      mocks.pluginBounds.mockClear();
+      mocks.listeners.get("plugin:window-size")!({
+        sessionId: "s1",
+        width: 840,
+        height: 698,
+      });
+      await vi.waitFor(() => expect(mocks.pluginBounds).toHaveBeenCalled());
+      expect(mocks.pluginBounds).toHaveBeenCalledWith(
+        "s1",
+        expect.objectContaining({ height: expect.any(Number) }),
+      );
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("分离窗口收到尺寸声明时不改主窗口尺寸，也不响应其他会话", async () => {
+    await mountPanel({ presentation: "detached" });
+    mocks.windowSetSize.mockClear();
+    mocks.listeners.get("plugin:window-size")!({
+      sessionId: "s1",
+      width: 880,
+      height: 720,
+    });
+    mocks.listeners.get("plugin:window-size")!({
+      sessionId: "other",
+      width: 900,
+      height: 700,
+    });
+    await nextTick();
+    expect(mocks.windowSetSize).not.toHaveBeenCalled();
+  });
+
   it("Header 按钮上按 ArrowDown 用草稿值发起导航并阻止默认行为", async () => {
     const root = await mountPanel();
     const button = root.querySelector<HTMLButtonElement>('[aria-label="header.attach"]')!;

@@ -72,6 +72,8 @@
           "system:sleep",
           "system:empty-recycle-bin",
           "system:open-url",
+          "workspace:read",
+          "workspace:open",
           "screen:capture",
           "screen:record",
           "ocr:recognize",
@@ -303,6 +305,9 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 12
+        },
+        "layout": {
+          "enum": ["inline", "vertical"]
         },
         "hidden": {
           "type": "boolean"
@@ -711,6 +716,9 @@
         "itemsSetting": {
           "type": "string",
           "minLength": 1
+        },
+        "iconFrom": {
+          "enum": ["url"]
         }
       }
     }

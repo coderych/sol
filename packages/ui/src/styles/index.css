@@ -237,12 +237,16 @@ html[data-animations="off"] *::after {
 }
 
 button:focus-visible,
-input:focus-visible,
 [role="combobox"]:focus-visible,
 [data-slot="select-trigger"]:focus-visible,
 [data-slot="switch"]:focus-visible {
   border-color: var(--focus-border);
   background-color: var(--focus-background);
+}
+
+/* 输入框聚焦只提示边框，不改变底色；插件标题、搜索框依赖这一行为保持透明。 */
+input:focus-visible {
+  border-color: var(--focus-border);
 }
 
 /* 启动器与 Header 的搜索输入是嵌入式表面，焦点不增加边框或底色。 */
@@ -314,4 +318,55 @@ input:focus-visible,
 
 *::-webkit-scrollbar {
   display: none;
+}
+
+/* 代码高亮 token；highlight.ts 输出这些类名，供 CodeBlock 与插件结果区共用。 */
+.c-comment {
+  color: var(--muted-foreground);
+  font-style: italic;
+}
+.c-string {
+  color: oklch(0.5 0.12 150);
+}
+.c-number {
+  color: oklch(0.58 0.16 55);
+}
+.c-literal {
+  color: oklch(0.52 0.17 25);
+}
+.c-keyword {
+  color: oklch(0.52 0.16 285);
+}
+.c-func {
+  color: oklch(0.52 0.13 235);
+}
+.c-op {
+  color: var(--muted-foreground);
+}
+.c-attr {
+  color: oklch(0.52 0.13 200);
+}
+.c-tag {
+  color: oklch(0.52 0.16 15);
+}
+.dark .c-string {
+  color: oklch(0.8 0.12 150);
+}
+.dark .c-number {
+  color: oklch(0.82 0.14 70);
+}
+.dark .c-literal {
+  color: oklch(0.78 0.13 30);
+}
+.dark .c-keyword {
+  color: oklch(0.8 0.13 285);
+}
+.dark .c-func {
+  color: oklch(0.78 0.11 235);
+}
+.dark .c-attr {
+  color: oklch(0.78 0.1 200);
+}
+.dark .c-tag {
+  color: oklch(0.8 0.12 15);
 }

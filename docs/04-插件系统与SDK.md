@@ -103,29 +103,29 @@
 }
 ```
 
-| 字段                                     | 约束                                                                                                                              |
-| ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `id` / `name` / `version`                | 稳定反向域名 ID、本地化显示名、SemVer；官方插件统一从 `0.1.0` 开始，同 ID 不从另一市场源静默替换                                  |
-| `engines.sol`                            | 必填的 Node.js 范围字符串（`^`、`~`、`>=`、`<`、`\|\|`、空格/逗号 AND）；唯一宿主 SDK 兼容门禁，官方插件写 `"^0.1.0"`             |
-| `description` / `icon`                   | 本地化描述与真实包内图像资产；图标为相对路径                                                                                      |
-| `changelog`                              | 可选本地化更新日志，最多 20000 字符；随清单进入已安装摘要与市场报价，详情页按版本展示                                             |
-| `languages`                              | 1–16 种语言的顶层翻译表，每语言 1–1024 个键；`name`、`description`、`changelog`、`command.name`、`window.title` 等用 `t:键` 引用  |
-| `commands[].code` / `name`               | 插件内唯一稳定 code 与本地化显示名，全局 ID 为 `<pluginId>:<code>`                                                                |
-| `commands[].type`                        | 必填 `script` 或 `ui`，决定该条指令的运行环境                                                                                     |
-| `commands[].icon`                        | 可选包内资产，默认使用插件图标                                                                                                    |
-| `commands[].runtime` / `handler`         | script 必填，指向包内自包含 JS bundle 和其注册处理函数；ui 不使用                                                                 |
-| `commands[].entry`                       | ui 必填的包内 HTML 入口；script 不使用                                                                                            |
-| `commands[].presentation`                | ui 默认 embedded，可选 detached、overlay；script 不使用                                                                           |
-| `commands[].window`                      | ui 可选窗口配置：尺寸/最小尺寸、center、resizable、alwaysOnTop、header、chrome、title；embedded 只允许宿主 Header 和宿主按钮      |
-| `commands[].instance`                    | ui 默认 single，embedded/detached 可选 multiple，overlay 仅 single                                                                |
-| `commands[].detachable`                  | embedded 或 detached 可配置，默认 false；detached 配置后允许「取消分离」回主窗口                                                  |
-| `commands[].afterSuccess`                | 仅 script，默认 hide，可选 keep；程序调用不隐藏调用方                                                                             |
-| `commands[].role`                        | 兼容旧清单的保留字段；当前不参与匹配、排序或执行                                                                                  |
-| `commands[].matches`                     | 可选声明式规则数组；省略时仅名称检索，不自动执行                                                                                  |
-| `commands[].argsSchema` / `resultSchema` | 可选参数/结果 schema，公开程序调用时必须声明                                                                                      |
-| `settingsSchema`                         | 可选表单字段 DSL（`fields` 数组），缺省为 `{ "fields": [] }`；不再有 `settingsSchema.languages`，翻译统一读取清单顶层 `languages` |
-| `settingsEntry`                          | 可选包内设置 HTML，作为独立 ui 设置会话；与指令类型无关                                                                           |
-| `permissions`                            | 插件能力与 scope 声明；实际调用仍须授权并验证资源归属                                                                             |
+| 字段                                     | 约束                                                                                                                                                                                             |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `id` / `name` / `version`                | 稳定反向域名 ID、本地化显示名、SemVer；官方插件统一从 `0.1.0` 开始，同 ID 不从另一市场源静默替换                                                                                                 |
+| `engines.sol`                            | 必填的 Node.js 范围字符串（`^`、`~`、`>=`、`<`、`\|\|`、空格/逗号 AND）；唯一宿主 SDK 兼容门禁，官方插件写 `"^0.1.0"`                                                                            |
+| `description` / `icon`                   | 本地化描述与真实包内图像资产；图标为相对路径                                                                                                                                                     |
+| `changelog`                              | 可选本地化更新日志，最多 20000 字符；随清单进入已安装摘要与市场报价，详情页按版本展示                                                                                                            |
+| `languages`                              | 1–16 种语言的顶层翻译表，每语言 1–1024 个键；`name`、`description`、`changelog`、`command.name`、`window.title` 等用 `t:键` 引用                                                                 |
+| `commands[].code` / `name`               | 插件内唯一稳定 code 与本地化显示名，全局 ID 为 `<pluginId>:<code>`                                                                                                                               |
+| `commands[].type`                        | 必填 `script` 或 `ui`，决定该条指令的运行环境                                                                                                                                                    |
+| `commands[].icon`                        | 可选包内资产，默认使用插件图标                                                                                                                                                                   |
+| `commands[].runtime` / `handler`         | script 必填，指向包内自包含 JS bundle 和其注册处理函数；ui 不使用                                                                                                                                |
+| `commands[].entry`                       | ui 必填的包内 HTML 入口；script 不使用                                                                                                                                                           |
+| `commands[].presentation`                | ui 默认 embedded，可选 detached、overlay；script 不使用                                                                                                                                          |
+| `commands[].window`                      | ui 可选窗口配置：尺寸/最小尺寸、center、resizable、alwaysOnTop、header、chrome、title；embedded 只允许宿主 Header 和宿主按钮；embedded 声明 center 时宿主把主窗口垂直居中，detached 在创建时居中 |
+| `commands[].instance`                    | ui 默认 single，embedded/detached 可选 multiple，overlay 仅 single                                                                                                                               |
+| `commands[].detachable`                  | embedded 或 detached 可配置，默认 false；detached 配置后允许「取消分离」回主窗口                                                                                                                 |
+| `commands[].afterSuccess`                | 仅 script，默认 hide，可选 keep；程序调用不隐藏调用方                                                                                                                                            |
+| `commands[].role`                        | 兼容旧清单的保留字段；当前不参与匹配、排序或执行                                                                                                                                                 |
+| `commands[].matches`                     | 可选声明式规则数组；省略时仅名称检索，不自动执行                                                                                                                                                 |
+| `commands[].argsSchema` / `resultSchema` | 可选参数/结果 schema，公开程序调用时必须声明                                                                                                                                                     |
+| `settingsSchema`                         | 可选表单字段 DSL（`fields` 数组），缺省为 `{ "fields": [] }`；不再有 `settingsSchema.languages`，翻译统一读取清单顶层 `languages`                                                                |
+| `settingsEntry`                          | 可选包内设置 HTML，作为独立 ui 设置会话；与指令类型无关                                                                                                                                          |
+| `permissions`                            | 插件能力与 scope 声明；实际调用仍须授权并验证资源归属                                                                                                                                            |
 
 `engines.sol` 比较的对象是宿主插件桥接协议版本 `HOST_SDK_VERSION`（当前 `0.1.0`），不是 Tauri 应用版本，也不是 `@sol/sdk` 包元数据。安装预览不匹配返回 `INCOMPATIBLE_SDK` 并拒绝；市场刷新跳过不兼容报价；已安装但不匹配的插件仍显示在插件管理器，运行时强制禁用且不进入搜索，启用时返回 `INCOMPATIBLE_SDK`，可卸载或安装兼容版本。错误消息包含所需范围与当前版本。
 

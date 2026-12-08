@@ -6,8 +6,8 @@
   "build": {
     "frontendDist": "../dist",
     "devUrl": "http://127.0.0.1:1420",
-    "beforeDevCommand": "vp -C ../../plugins/developer-tools run build && vp -C ../../plugins/sdk-demo run build && vp -C ../../plugins/ip run build && vp -C ../../plugins/clipboard run build && vp -C ../../plugins/search run build && vp -C ../../plugins/kill run build && vp -C ../../plugins/translate run build && vp -C ../.. run market:package && vp dev",
-    "beforeBuildCommand": "vp -C ../../plugins/developer-tools run build && vp -C ../../plugins/sdk-demo run build && vp -C ../../plugins/ip run build && vp -C ../../plugins/clipboard run build && vp -C ../../plugins/search run build && vp -C ../../plugins/kill run build && vp -C ../../plugins/translate run build && vp -C ../.. run market:package && vp run build-only"
+    "beforeDevCommand": "vp -C ../../plugins/developer-tools run build && vp -C ../../plugins/sdk-demo run build && vp -C ../../plugins/ip run build && vp -C ../../plugins/clipboard run build && vp -C ../../plugins/search run build && vp -C ../../plugins/kill run build && vp -C ../../plugins/translate run build && vp -C ../../plugins/web-launcher run build && vp -C ../../plugins/snippets run build && vp -C ../../plugins/dev-utils run build && vp -C ../../plugins/json-editor run build && vp -C ../../plugins/calc-pad run build && vp -C ../../plugins/projects run build && vp -C ../../plugins/markdown-editor run build && vp -C ../.. run market:package && vp dev",
+    "beforeBuildCommand": "vp -C ../../plugins/developer-tools run build && vp -C ../../plugins/sdk-demo run build && vp -C ../../plugins/ip run build && vp -C ../../plugins/clipboard run build && vp -C ../../plugins/search run build && vp -C ../../plugins/kill run build && vp -C ../../plugins/translate run build && vp -C ../../plugins/web-launcher run build && vp -C ../../plugins/snippets run build && vp -C ../../plugins/dev-utils run build && vp -C ../../plugins/json-editor run build && vp -C ../../plugins/calc-pad run build && vp -C ../../plugins/projects run build && vp -C ../../plugins/markdown-editor run build && vp -C ../.. run market:package && vp run build-only"
   },
   "app": {
     "macOSPrivateApi": true,
@@ -49,8 +49,8 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' sol-plugin: http://sol-plugin.localhost asset: http://asset.localhost data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src ipc: http://ipc.localhost; font-src 'self' data:",
-      "devCsp": "default-src 'self'; img-src 'self' sol-plugin: http://sol-plugin.localhost asset: http://asset.localhost data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-eval'; connect-src ipc: http://ipc.localhost ws://127.0.0.1:1420 http://127.0.0.1:1420; font-src 'self' data:",
+      "csp": "default-src 'self'; img-src 'self' sol-plugin: http://sol-plugin.localhost asset: http://asset.localhost data: blob: https: http:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src ipc: http://ipc.localhost; font-src 'self' data:",
+      "devCsp": "default-src 'self'; img-src 'self' sol-plugin: http://sol-plugin.localhost asset: http://asset.localhost data: blob: https: http:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-eval'; connect-src ipc: http://ipc.localhost ws://127.0.0.1:1420 http://127.0.0.1:1420; font-src 'self' data:",
       "assetProtocol": {
         "enable": true,
         "scope": ["$HOME/.sol/cache/**", "$HOME/.sol/assets/clipboard/**"]
@@ -77,7 +77,14 @@
       "../../../plugins/clipboard/releases/": "official-market/clipboard/releases/",
       "../../../plugins/search/releases/": "official-market/search/releases/",
       "../../../plugins/kill/releases/": "official-market/kill/releases/",
-      "../../../plugins/translate/releases/": "official-market/translate/releases/"
+      "../../../plugins/translate/releases/": "official-market/translate/releases/",
+      "../../../plugins/web-launcher/releases/": "official-market/web-launcher/releases/",
+      "../../../plugins/snippets/releases/": "official-market/snippets/releases/",
+      "../../../plugins/dev-utils/releases/": "official-market/dev-utils/releases/",
+      "../../../plugins/json-editor/releases/": "official-market/json-editor/releases/",
+      "../../../plugins/calc-pad/releases/": "official-market/calc-pad/releases/",
+      "../../../plugins/projects/releases/": "official-market/projects/releases/",
+      "../../../plugins/markdown-editor/releases/": "official-market/markdown-editor/releases/"
     },
     "icon": [
       "icons/32x32.png",

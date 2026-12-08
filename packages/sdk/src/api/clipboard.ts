@@ -19,6 +19,10 @@ export interface ClipboardAPI {
   writePaths(items: PathItem[], options?: CallOptions): Promise<void>;
   onChange(callback: () => void): Unsubscribe;
   paste(itemId: string, options?: CallOptions): Promise<PasteResult>;
+  /** 写入文本并模拟粘贴到原应用；内容不进入剪贴板历史。 */
+  pasteText(text: string, options?: CallOptions): Promise<PasteResult>;
+  /** 写入图片并模拟粘贴到原应用；内容不进入剪贴板历史。 */
+  pasteImage(assetId: string, options?: CallOptions): Promise<PasteResult>;
   history: {
     list(query?: HistoryQuery, options?: CallOptions): Promise<HistoryPage>;
     get(itemId: string, options?: CallOptions): Promise<ClipboardHistoryItem | null>;
@@ -36,6 +40,8 @@ export const clipboard: ClipboardAPI = {
   writePaths: (items, options) => call("clipboard.writePaths", { items }, options),
   onChange: (callback) => on("clipboard", callback),
   paste: (itemId, options) => call("clipboard.paste", { itemId }, options),
+  pasteText: (text, options) => call("clipboard.pasteText", { text }, options),
+  pasteImage: (assetId, options) => call("clipboard.pasteImage", { assetId }, options),
   history: {
     list: (query, options) => call("clipboard.history.list", { query: query ?? {} }, options),
     get: (itemId, options) => call("clipboard.history.get", { itemId }, options),

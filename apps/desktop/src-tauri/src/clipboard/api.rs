@@ -462,12 +462,12 @@ fn prepare_write(
         image_job: None,
     };
     let payloads = match request.method.as_str() {
-        "clipboard.writeText" => vec![Payload::Text {
+        "clipboard.writeText" | "clipboard.pasteText" => vec![Payload::Text {
             text: params["text"].as_str().ok_or_else(invalid)?.into(),
             html: None,
             rtf: None,
         }],
-        "clipboard.writeImage" => {
+        "clipboard.writeImage" | "clipboard.pasteImage" => {
             let id = field(params, "assetId")?;
             let info = assets::info(app, session, id)?;
             vec![Payload::Image {
@@ -746,7 +746,12 @@ fn call(
     static IO_JOBS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
     let _job = if matches!(
         request.method.as_str(),
-        "clipboard.write" | "clipboard.writeImage" | "clipboard.writePaths" | "clipboard.paste"
+        "clipboard.write"
+            | "clipboard.writeImage"
+            | "clipboard.writePaths"
+            | "clipboard.paste"
+            | "clipboard.pasteText"
+            | "clipboard.pasteImage"
     ) {
         Some(IO_JOBS.try_acquire().map_err(|_| {
             HostError::new("QUOTA_EXCEEDED", "同时最多处理两个剪贴板文件或图像任务")
@@ -867,81 +872,11 @@ fn call(
                 item.id
             );
             drop(grants);
-            // 缺少回贴权限时不要先收起窗口：插件需要留在前台显示授权说明。
-            if let Err(error) = native::paste_capability() {
-                bridge::ensure_active(app, &session.id, request)?;
-                return Ok(
-                    json!({"pasted":false,"clipboardRestored":false,"reason":format!("{}: {}",error.code,error.message)}),
-                );
-            }
-            // 点击后立即收起窗口，图片解码/编码与粘贴按键在后台完成，避免看起来卡顿。
-            let started = std::time::Instant::now();
-            bridge::ensure_active(app, &session.id, request)?;
-            let owner = app
-                .get_window(&session.window)
-                .ok_or_else(|| HostError::new("INVALID_CONTEXT", "插件窗口已关闭"))?;
-            let is_main = session.window == "main";
-            let pinned = !is_main && owner.is_always_on_top().unwrap_or(false);
-            let hide = hides_before_paste(is_main, pinned);
-            // 固定窗口保持可见，只在粘贴期间取消置顶；失败时由 guard 恢复。
-            let _pinned = if hide {
-                // 与 bridge/sessions 的隐藏路径一致：先记账屏幕捕获的窗口可见性，再收起。
-                crate::plugins::screen::window_hidden(app, &session.window);
-                if is_main {
-                    crate::navigation::hide_main(app, crate::navigation::HideKind::Dismissed);
-                } else {
-                    owner.hide().map_err(history::io)?;
-                    mark_owner_hidden(app, session);
-                }
-                wait_until_hidden(&owner);
-                None
-            } else {
-                owner.set_always_on_top(false).map_err(history::io)?;
-                Some(RestoreAlwaysOnTop { window: &owner })
-            };
-            write(app, session, request, prepared)?;
-            log::info!(
-                "剪贴板回贴：窗口处理完成，内容写入 {} ms",
-                started.elapsed().as_millis()
-            );
-            history::with_store(app, |store| {
-                store
-                    .connection
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .execute(
-                        "UPDATE clipboard_item SET last_used_at=?2 WHERE id=?1",
-                        params![item.id, crate::plugins::now() as i64],
-                    )
-                    .map_err(history::io)?;
-                Ok(())
-            })?;
-            // 窗口收起后，操作系统通常已把前台还给用户原来的应用；即时读取最可靠。
-            // 跟踪目标已失效时直接失败，避免退到更早的无关窗口；跟踪为空才回退会话快照。
-            let target = preferred_target(
-                native::foreground_target(),
-                native::live_target(app),
-                session.paste_target.clone(),
-                native::target_usable,
-            );
-            let _mutation = state.plugins.mutation.blocking_lock();
-            let pasted = native::paste(target);
-            drop(_mutation);
-            log::info!(
-                "剪贴板回贴：自动粘贴完成 {} ms",
-                started.elapsed().as_millis()
-            );
-            history::changed(app);
-            match pasted {
-                Ok(()) => json!({"pasted":true,"clipboardRestored":true}),
-                Err(error) => {
-                    // 窗口已为回贴收起：失败时恢复插件页，否则用户看不到原因也无法手动回贴。
-                    if hide {
-                        restore_after_failed_paste(app, session, is_main);
-                    }
-                    json!({"pasted":false,"clipboardRestored":true,"reason":format!("{}: {}，请手动粘贴",error.code,error.message)})
-                }
-            }
+            paste_prepared(app, session, request, prepared, Some(&item))?
+        }
+        "clipboard.pasteText" | "clipboard.pasteImage" => {
+            let prepared = prepare_write(app, session, request)?;
+            paste_prepared(app, session, request, prepared, None)?
         }
         "clipboard.write"
         | "clipboard.writeText"
@@ -955,6 +890,96 @@ fn call(
     };
     bridge::ensure_active(app, &session.id, request)?;
     Ok(result)
+}
+
+/// 写入内容并模拟一次粘贴。历史项会更新使用时间；插件即时内容不进入历史。
+fn paste_prepared(
+    app: &AppHandle,
+    session: &sessions::Session,
+    request: &bridge::Request,
+    prepared: Prepared,
+    item: Option<&history::Item>,
+) -> HostResult<Value> {
+    // 缺少回贴权限时不要先收起窗口：插件需要留在前台显示授权说明。
+    if let Err(error) = native::paste_capability() {
+        bridge::ensure_active(app, &session.id, request)?;
+        return Ok(
+            json!({"pasted":false,"clipboardRestored":false,"reason":format!("{}: {}",error.code,error.message)}),
+        );
+    }
+    // 点击后立即收起窗口，图片解码/编码与粘贴按键在后台完成，避免看起来卡顿。
+    let started = std::time::Instant::now();
+    bridge::ensure_active(app, &session.id, request)?;
+    let owner = app
+        .get_window(&session.window)
+        .ok_or_else(|| HostError::new("INVALID_CONTEXT", "插件窗口已关闭"))?;
+    let is_main = session.window == "main";
+    let pinned = !is_main && owner.is_always_on_top().unwrap_or(false);
+    let hide = hides_before_paste(is_main, pinned);
+    // 固定窗口保持可见，只在粘贴期间取消置顶；失败时由 guard 恢复。
+    let _pinned = if hide {
+        // 与 bridge/sessions 的隐藏路径一致：先记账屏幕捕获的窗口可见性，再收起。
+        crate::plugins::screen::window_hidden(app, &session.window);
+        if is_main {
+            crate::navigation::hide_main(app, crate::navigation::HideKind::Dismissed);
+        } else {
+            owner.hide().map_err(history::io)?;
+            mark_owner_hidden(app, session);
+        }
+        wait_until_hidden(&owner);
+        None
+    } else {
+        owner.set_always_on_top(false).map_err(history::io)?;
+        Some(RestoreAlwaysOnTop { window: &owner })
+    };
+    write(app, session, request, prepared)?;
+    log::info!(
+        "剪贴板回贴：窗口处理完成，内容写入 {} ms",
+        started.elapsed().as_millis()
+    );
+    if let Some(item) = item {
+        history::with_store(app, |store| {
+            store
+                .connection
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .execute(
+                    "UPDATE clipboard_item SET last_used_at=?2 WHERE id=?1",
+                    params![item.id, crate::plugins::now() as i64],
+                )
+                .map_err(history::io)?;
+            Ok(())
+        })?;
+    }
+    // 窗口收起后，操作系统通常已把前台还给用户原来的应用；即时读取最可靠。
+    // 跟踪目标已失效时直接失败，避免退到更早的无关窗口；跟踪为空才回退会话快照。
+    let target = preferred_target(
+        native::foreground_target(),
+        native::live_target(app),
+        session.paste_target.clone(),
+        native::target_usable,
+    );
+    let state = app.state::<AppState>();
+    let _mutation = state.plugins.mutation.blocking_lock();
+    let pasted = native::paste(target);
+    drop(_mutation);
+    log::info!(
+        "剪贴板回贴：自动粘贴完成 {} ms",
+        started.elapsed().as_millis()
+    );
+    if item.is_some() {
+        history::changed(app);
+    }
+    Ok(match pasted {
+        Ok(()) => json!({"pasted":true,"clipboardRestored":true}),
+        Err(error) => {
+            // 窗口已为回贴收起：失败时恢复插件页，否则用户看不到原因也无法手动回贴。
+            if hide {
+                restore_after_failed_paste(app, session, is_main);
+            }
+            json!({"pasted":false,"clipboardRestored":true,"reason":format!("{}: {}，请手动粘贴",error.code,error.message)})
+        }
+    })
 }
 
 pub fn cleanup_leases() -> HostResult<()> {

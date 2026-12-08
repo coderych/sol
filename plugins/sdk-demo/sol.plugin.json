@@ -257,7 +257,6 @@
         "header": "none",
         "chrome": "system",
         "alwaysOnTop": true,
-        "center": true,
         "resizable": false,
         "title": "t:window.float"
       },

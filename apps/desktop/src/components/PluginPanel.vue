@@ -211,13 +211,15 @@ async function syncBounds(): Promise<void> {
   }
 }
 /** 原生窗口改尺寸是异步生效的；等视口和内容区都达到目标尺寸并上报边界后再显示插件页面。 */
-async function settleContent(width: number, height: number, timeout = 600): Promise<void> {
-  const expected = Math.max(1, height - 60);
+async function settleContent(height: number, timeout = 600): Promise<void> {
   const start = performance.now();
   while (!disposed && content.value) {
+    // 插件可能在等待期间声明了新高度，以会话最新值为准。
+    const target = state.value.height ?? height;
+    const expected = Math.max(1, target - 60);
     const rect = content.value.getBoundingClientRect();
     const sized =
-      Math.abs(window.innerHeight - height) <= 4 && rect.width > 0 && rect.height >= expected * 0.9;
+      Math.abs(window.innerHeight - target) <= 4 && rect.width > 0 && rect.height >= expected * 0.9;
     if (sized || performance.now() - start >= timeout) break;
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
   }
@@ -253,6 +255,24 @@ onMounted(async () => {
       await listenHost("window:shown", () => {
         focusHeaderIfAvailable();
       }),
+      await listenHost<{ sessionId: string; width: number; height: number }>(
+        "plugin:window-size",
+        (next) => {
+          if (next.sessionId !== state.value.sessionId) return;
+          state.value.width = next.width;
+          state.value.height = next.height;
+          // 外壳的初始布局可能晚于插件的 ui.setWindowSize；收到声明后统一按新尺寸应用，
+          // 避免清单默认高度把插件的动态高度覆盖回去。
+          if (state.value.presentation === "embedded") {
+            void host
+              .windowSetSize(next.width, next.height, false, state.value.center === true)
+              .catch(() => undefined);
+          }
+          // 窗口变高/变矮后，内容区与子 WebView 边界必须同步重报，否则插件视口
+          // 仍停留在旧高度，列表下方会留出空白或内容被裁切。
+          scheduleSync();
+        },
+      ),
     );
     if (disposed) {
       for (const unlisten of unlisteners) unlisten();
@@ -267,9 +287,9 @@ onMounted(async () => {
     if (state.value.presentation === "embedded" && props.session.presentation === "embedded") {
       const width = state.value.width ?? 720;
       const height = state.value.height ?? 500;
-      await host.windowSetSize(width, height);
+      await host.windowSetSize(width, height, false, state.value.center === true);
       if (disposed) return;
-      await settleContent(width, height);
+      await settleContent(height);
       if (disposed) return;
       await host.pluginControl(state.value.sessionId, "visibility", true);
       // WebView2 可能在隐藏时延迟应用边界，显示后补一次，确保首帧就是最终尺寸。

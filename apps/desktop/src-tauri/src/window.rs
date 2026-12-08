@@ -937,18 +937,41 @@ fn nudge_composition<R: tauri::Runtime>(window: tauri::Window<R>) {
 }
 
 #[tauri::command]
-pub async fn window_set_size(app: AppHandle, width: f64, height: f64, search: bool) {
+pub async fn window_set_size(
+    app: AppHandle,
+    width: f64,
+    height: f64,
+    search: bool,
+    center: Option<bool>,
+) {
     let Ok(window) = main_window(&app) else {
         return;
     };
     if !search {
         position_main(&app, &window);
-        let scale = monitor_for(&app, &window)
+        let monitor = monitor_for(&app, &window);
+        let scale = monitor
+            .as_ref()
             .map(|monitor| monitor.scale_factor())
             .unwrap_or(1.0);
         let size = target_size(&app, &window, width, height);
         let _ = window.set_size(scaled_size(&window, size, scale));
-        position_main_with(&app, &window, Some(size));
+        if center.unwrap_or(false) {
+            if let (Some(monitor), Ok(outer), Ok(inner)) =
+                (monitor.as_ref(), window.outer_size(), window.inner_size())
+            {
+                // set_size 尚未落到主线程，外框尺寸用当前边框差补上，避免按内尺寸居中偏半条边框。
+                let border = PhysicalSize::new(
+                    outer.width.saturating_sub(inner.width),
+                    outer.height.saturating_sub(inner.height),
+                );
+                let frame =
+                    PhysicalSize::new(size.width + border.width, size.height + border.height);
+                let _ = window.set_position(WorkArea::from_monitor(monitor).centered(frame));
+            }
+        } else {
+            position_main_with(&app, &window, Some(size));
+        }
         nudge_composition(window);
         return;
     }
@@ -957,8 +980,34 @@ pub async fn window_set_size(app: AppHandle, width: f64, height: f64, search: bo
         && let Ok(position) = window.outer_position()
     {
         let area = WorkArea::from_monitor(&monitor);
+        let (remember, top_offset) = {
+            let state = app.state::<AppState>();
+            let settings = state
+                .settings
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            (
+                settings.value.window_position == "remember",
+                settings.value.window_top,
+            )
+        };
+        // 插件面板可能被垂直居中；退回搜索时若窗口仍很高，必须先把纵向锚点放回顶部，
+        // 否则搜索框会停在屏幕中间，结果区可用高度也会被压缩。
+        let requested = (height * area.scale).round() as u32;
+        let leaving_tall = !remember
+            && window.outer_size().is_ok_and(|current| {
+                // 结果区展开最多约 380px；超过 460px 才视为从插件面板退回，
+                // 避免收起搜索结果时把用户挪过的窗口弹回顶部。
+                current.height > requested.saturating_add((200.0 * area.scale) as u32)
+                    && current.height > (460.0 * area.scale) as u32
+            });
+        let base_y = if leaving_tall {
+            area.y + (top_offset as f64 * area.scale).round() as i32
+        } else {
+            position.y
+        };
         let bottom = area.y as f64 + area.height as f64;
-        let available = ((bottom - position.y as f64) / area.scale - 8.0).max(58.0);
+        let available = ((bottom - base_y as f64) / area.scale - 8.0).max(58.0);
         let size = tauri::PhysicalSize::new(
             (width.min(area.width as f64 / area.scale) * area.scale).round() as u32,
             (height.min(available) * area.scale).round() as u32,
@@ -966,18 +1015,15 @@ pub async fn window_set_size(app: AppHandle, width: f64, height: f64, search: bo
         let recenter = window
             .outer_size()
             .is_ok_and(|current| current.width != size.width)
-            && app
-                .state::<AppState>()
-                .settings
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .value
-                .window_position
-                != "remember";
+            && !remember;
         let _ = window.set_size(size);
-        if recenter {
-            let x = area.x + area.width.saturating_sub(size.width) as i32 / 2;
-            let _ = window.set_position(PhysicalPosition::new(x, position.y));
+        if recenter || leaving_tall {
+            let x = if recenter {
+                area.x + area.width.saturating_sub(size.width) as i32 / 2
+            } else {
+                position.x
+            };
+            let _ = window.set_position(PhysicalPosition::new(x, base_y));
             nudge_composition(window);
         }
     }

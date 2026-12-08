@@ -75,8 +75,7 @@
         "width": 840,
         "height": 600,
         "minWidth": 680,
-        "minHeight": 440,
-        "center": true
+        "minHeight": 440
       },
       "matches": [
         {
@@ -114,8 +113,7 @@
         "width": 840,
         "height": 600,
         "minWidth": 680,
-        "minHeight": 440,
-        "center": true
+        "minHeight": 440
       },
       "matches": [
         {

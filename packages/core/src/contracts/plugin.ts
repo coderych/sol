@@ -27,6 +27,7 @@ export type SolErrorCode =
   | "IO_ERROR"
   | "TARGET_CHANGED"
   | "CONFIRM_REQUIRED"
+  | "EDITOR_NOT_FOUND"
   | "TARGET_UNAVAILABLE";
 export interface SolError extends Error {
   code: SolErrorCode;

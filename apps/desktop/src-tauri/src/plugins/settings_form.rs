@@ -198,6 +198,18 @@ fn span(map: &Map<String, Value>, key: &str) -> HostResult<()> {
     }
 }
 
+fn layout(map: &Map<String, Value>, key: &str) -> HostResult<()> {
+    match map.get("layout") {
+        None => Ok(()),
+        Some(value) => match value.as_str() {
+            Some("inline" | "vertical") => Ok(()),
+            _ => Err(invalid(format!(
+                "字段 {key} 的 layout 必须是 inline 或 vertical"
+            ))),
+        },
+    }
+}
+
 fn compile_field(field: &Value, key: &str, depth: usize) -> HostResult<Field> {
     let map = field
         .as_object()
@@ -214,6 +226,7 @@ fn compile_field(field: &Value, key: &str, depth: usize) -> HostResult<Field> {
             "label",
             "description",
             "span",
+            "layout",
             "hidden",
             "value",
             "required",
@@ -226,6 +239,7 @@ fn compile_field(field: &Value, key: &str, depth: usize) -> HostResult<Field> {
             "label",
             "description",
             "span",
+            "layout",
             "hidden",
             "value",
             "required",
@@ -239,6 +253,7 @@ fn compile_field(field: &Value, key: &str, depth: usize) -> HostResult<Field> {
             "label",
             "description",
             "span",
+            "layout",
             "hidden",
             "value",
             "required",
@@ -249,6 +264,7 @@ fn compile_field(field: &Value, key: &str, depth: usize) -> HostResult<Field> {
             "label",
             "description",
             "span",
+            "layout",
             "hidden",
             "value",
             "required",
@@ -260,6 +276,7 @@ fn compile_field(field: &Value, key: &str, depth: usize) -> HostResult<Field> {
             "label",
             "description",
             "span",
+            "layout",
             "hidden",
             "value",
             "required",
@@ -296,6 +313,7 @@ fn compile_field(field: &Value, key: &str, depth: usize) -> HostResult<Field> {
     let label = localized_text(map, "label", 80, key)?;
     let description = localized_text(map, "description", 500, key)?;
     span(map, key)?;
+    layout(map, key)?;
     let hidden = flag(map, "hidden", key)?;
     let required = flag(map, "required", key)?;
     let mut schema = Map::new();

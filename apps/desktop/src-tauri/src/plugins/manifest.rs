@@ -103,6 +103,7 @@ pub struct Command {
     pub args_schema: Option<Value>,
     pub result_schema: Option<Value>,
     pub items_setting: Option<String>,
+    pub icon_from: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

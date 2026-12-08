@@ -168,8 +168,8 @@ export const host = {
   windowShow: () => invoke<void>("window_show"),
   windowHide: () => invoke<void>("window_hide"),
   windowToggle: () => invoke<void>("window_toggle"),
-  windowSetSize: (width: number, height: number, search = false) =>
-    invoke<void>("window_set_size", { width, height, search }),
+  windowSetSize: (width: number, height: number, search = false, center = false) =>
+    invoke<void>("window_set_size", { width, height, search, center }),
   windowSearchGeometry: () => invoke<number>("window_search_geometry"),
   windowEscape: () => invoke<void>("window_escape"),
   windowSearch: () => invoke<void>("window_search"),

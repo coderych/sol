@@ -122,7 +122,11 @@ pub fn authorize(session: &Session, permissions: &[String], request: &Request) -
     // UTF-8 文本经 JSON 转义后可能膨胀六倍；文本本身仍由 files 校验 4 MiB 上限。
     let parameter_limit = if matches!(
         request.method.as_str(),
-        "files.writeText" | "clipboard.write" | "clipboard.writeText" | "storage.fileWrite"
+        "files.writeText"
+            | "clipboard.write"
+            | "clipboard.writeText"
+            | "clipboard.pasteText"
+            | "storage.fileWrite"
     ) {
         4 * 1024 * 1024 * 6 + 4096
     } else if request.method == "http.request" {
@@ -170,6 +174,8 @@ pub fn authorize(session: &Session, permissions: &[String], request: &Request) -
                 | "process.exec"
                 | "system.run"
                 | "system.openUrl"
+                | "workspace.recent"
+                | "workspace.open"
                 | "ocr.recognize"
                 | "screen.createSelection"
                 | "screen.capture"
@@ -179,7 +185,9 @@ pub fn authorize(session: &Session, permissions: &[String], request: &Request) -
                 | "commands.fail"
         )
         || method.starts_with("clipboard.write")
-        || method == "clipboard.paste";
+        || method == "clipboard.paste"
+        || method == "clipboard.pasteText"
+        || method == "clipboard.pasteImage";
     if business
         && !(matches!(
             method,
@@ -260,6 +268,7 @@ pub fn plugin_error(value: &Value) -> HostError {
                     | "QUOTA_EXCEEDED"
                     | "IO_ERROR"
                     | "TARGET_CHANGED"
+                    | "EDITOR_NOT_FOUND"
                     | "TARGET_UNAVAILABLE"
             )
         })
@@ -405,6 +414,34 @@ impl Drop for DialogGuard {
     }
 }
 
+/// 插件内容区之外由宿主占用的高度：Header 行 + 窗口边框内缘。
+/// 与前端 `PluginPanel.vue` 的 `--header-height` 和 `syncBounds` inset 保持一致；
+/// 插件上报 `contentHeight` 时用会话的 chrome/header 精确换算，无需自行猜测。
+fn plugin_chrome_height(header: &str, chrome: &str, presentation: &str) -> f64 {
+    let header = if header == "none" || presentation == "overlay" {
+        0.0
+    } else if chrome == "system" && cfg!(target_os = "macos") {
+        52.0
+    } else {
+        56.0
+    };
+    let inset = if chrome == "host" { 2.0 } else { 0.0 };
+    header + inset
+}
+
+/// 窗口最小高度 = 宿主 chrome + 插件内容区最小高度（与前端 MIN_CONTENT_HEIGHT 一致）。
+/// 固定 120 会让紧凑列表（对齐搜索结果的 48px 行 + 58px chrome = 106px）被夹到 120px，
+/// 插件视口比内容高 14px，底部出现留白。
+fn min_window_height(chrome_height: f64) -> f64 {
+    chrome_height + 32.
+}
+
+/// 内容高度换算为窗口总高度，并保持窗口尺寸的合法边界。
+fn content_window_height(content: f64, header: &str, chrome: &str, presentation: &str) -> f64 {
+    let chrome_height = plugin_chrome_height(header, chrome, presentation);
+    (content + chrome_height).clamp(min_window_height(chrome_height), 900.)
+}
+
 fn permission(method: &str) -> Option<&'static str> {
     if method.starts_with("clipboard.history.") {
         return Some("clipboard:history");
@@ -423,7 +460,9 @@ fn permission(method: &str) -> Option<&'static str> {
     }
     match method {
         "clipboard.read" => Some("clipboard:read"),
-        "clipboard.paste" => Some("clipboard:paste"),
+        "clipboard.paste" | "clipboard.pasteText" | "clipboard.pasteImage" => {
+            Some("clipboard:paste")
+        }
         "http.request" => Some("http"),
         "http.getStatus" | "http.authorize" => Some("http"),
         "settings.getSecret" => Some("secrets:read"),
@@ -437,6 +476,8 @@ fn permission(method: &str) -> Option<&'static str> {
         "process.list" => Some("process:list"),
         "process.terminate" => Some("process:terminate"),
         "system.openUrl" => Some("system:open-url"),
+        "workspace.recent" => Some("workspace:read"),
+        "workspace.open" => Some("workspace:open"),
         "ocr.recognize" => Some("ocr:recognize"),
         "commands.open" | "commands.call" => Some("commands:call"),
         _ => None,
@@ -502,7 +543,11 @@ pub async fn dispatch(app: &AppHandle, session_id: &str, request: Request) -> Va
     match result {
         Ok(result) => json!({"requestId":request_id,"ok":true,"result":result}),
         Err(error) => {
-            json!({"requestId":request_id,"ok":false,"error":{"code":error.code,"message":error.message}})
+            let mut payload = json!({"code":error.code,"message":error.message});
+            if let Some(data) = error.data {
+                payload["details"] = data;
+            }
+            json!({"requestId":request_id,"ok":false,"error":payload})
         }
     }
 }
@@ -525,6 +570,8 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
             crate::files::open_url(string(params, "url")?.to_owned())?;
             Ok(Value::Null)
         }
+        "workspace.recent" => super::workspace::recent().await,
+        "workspace.open" => super::workspace::open(&request).await,
         "commands.open" | "commands.call" => {
             super::command_calls::execute(app, &session, &request).await
         }
@@ -567,6 +614,7 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
             super::assets::execute(app, &session, &request).await
         }
         "files.select" => super::files::select(app, &session, &request).await,
+        "files.restore" => super::files::restore(app, &session, &request),
         "process.exec" => super::exec::execute(app, &session, &request).await,
         method if method.starts_with("developer.") => {
             super::developer::execute(app, &session, &request).await
@@ -884,6 +932,69 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
                 "CANCELLED",
                 "确认框已关闭"
             ))?))
+        }
+        "ui.setWindowSize" => {
+            if matches!(session.presentation.as_str(), "script" | "settings") {
+                return Err(HostError::new(
+                    "INVALID_CONTEXT",
+                    "当前会话不能调整窗口尺寸",
+                ));
+            }
+            let width = params["width"].as_f64();
+            let height = params["height"].as_f64();
+            let content_height = params["contentHeight"].as_f64();
+            if width.is_none() && height.is_none() && content_height.is_none() {
+                return Err(HostError::new("INVALID_ARGUMENT", "必须提供尺寸参数"));
+            }
+            if [width, height, content_height]
+                .into_iter()
+                .flatten()
+                .any(|value| !value.is_finite())
+            {
+                return Err(HostError::new("INVALID_ARGUMENT", "窗口尺寸无效"));
+            }
+            let window = app
+                .get_window(&session.window)
+                .ok_or_else(|| HostError::new("INVALID_CONTEXT", "窗口不存在"))?;
+            let scale = window.scale_factor().unwrap_or(1.0);
+            let current = window
+                .inner_size()
+                .map_err(|_| HostError::new("IO_ERROR", "无法读取窗口尺寸"))?;
+            let width = width
+                .unwrap_or(current.width as f64 / scale)
+                .clamp(420., 1400.);
+            // 插件上报内容区实测高度时，由宿主按会话的 Header/边框精确换算窗口总高度。
+            // 插件不再需要读取窗口状态反推 chrome，窗口尺寸变化也不会出现竞态或留白。
+            let chrome_height =
+                plugin_chrome_height(&session.header, &session.chrome, &session.presentation);
+            let height = if let Some(content) = content_height {
+                content_window_height(
+                    content,
+                    &session.header,
+                    &session.chrome,
+                    &session.presentation,
+                )
+            } else {
+                // 直接指定窗口总高时也按 chrome 取下限；旧的固定 240 会把紧凑列表
+                // 夹出大片留白（例如对齐搜索结果的单行结果只需要 106px）。
+                height
+                    .unwrap_or(current.height as f64 / scale)
+                    .clamp(min_window_height(chrome_height), 900.)
+            };
+            // 记录会话级权威尺寸：宿主外壳的初始布局读取 `info()` 时以它为准，
+            // 不会再用清单默认值覆盖插件的动态高度。
+            sessions::set_window_size(app, session_id, (width, height));
+            window
+                .set_size(LogicalSize::new(width, height))
+                .map_err(|_| HostError::new("IO_ERROR", "窗口尺寸调整失败"))?;
+            // 外壳若晚于本次调用完成初始布局，收到事件后按新尺寸重新应用。
+            app.emit_to(
+                &session.window,
+                "plugin:window-size",
+                json!({"sessionId": session.id, "width": width, "height": height}),
+            )
+            .map_err(|_| HostError::new("IO_ERROR", "窗口尺寸事件发送失败"))?;
+            Ok(Value::Null)
         }
         "ui.setSubInput" => {
             if matches!(session.presentation.as_str(), "script" | "overlay") {
@@ -1320,6 +1431,49 @@ pub async fn plugin_bridge(app: AppHandle, webview: tauri::Webview, request: Req
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn content_height_maps_to_window_height_with_host_chrome() {
+        // 宿主 Header 56 + inset 2：10 行、1 行、空结果都能贴合，不留下空白。
+        assert_eq!(
+            content_window_height(640., "search", "host", "embedded"),
+            698.
+        );
+        assert_eq!(
+            content_window_height(64., "search", "host", "embedded"),
+            122.
+        );
+        assert_eq!(
+            content_window_height(236., "search", "host", "embedded"),
+            294.
+        );
+        // 结果项对齐搜索结果列表（48px）后，单行结果必须精确贴合 106px，
+        // 不能被旧的固定 120 下限夹出 14px 留白。
+        assert_eq!(
+            content_window_height(48., "search", "host", "embedded"),
+            106.
+        );
+        // 下限按 chrome 动态计算，上限防止超出工作区。
+        assert_eq!(min_window_height(58.), 90.);
+        assert_eq!(min_window_height(2.), 34.);
+        assert_eq!(content_window_height(0., "search", "host", "embedded"), 90.);
+        assert_eq!(content_window_height(48., "none", "host", "embedded"), 50.);
+        assert_eq!(
+            content_window_height(2000., "search", "host", "embedded"),
+            900.
+        );
+    }
+
+    #[test]
+    fn content_height_excludes_header_when_hidden_or_overlay() {
+        assert_eq!(plugin_chrome_height("none", "host", "embedded"), 2.);
+        assert_eq!(plugin_chrome_height("search", "host", "overlay"), 2.);
+        assert_eq!(plugin_chrome_height("search", "none", "embedded"), 56.);
+        assert_eq!(
+            content_window_height(640., "none", "host", "embedded"),
+            642.
+        );
+    }
 
     #[test]
     fn http_bridge_methods_require_http_permission() {

@@ -50,6 +50,8 @@ export interface PluginSessionInfo {
   insets?: WindowInsets;
   width?: number;
   height?: number;
+  /** 清单声明窗口居中：嵌入外壳据此把主窗口垂直居中。 */
+  center?: boolean;
   /** 开发预览插件；图标显示 DEV 徽标。 */
   development?: boolean;
 }
@@ -75,12 +77,15 @@ export interface SettingsFieldGroup {
   fields: SettingsField[];
 }
 
+export type SettingsFieldLayout = "inline" | "vertical";
+
 export interface SettingsField {
   key: string;
   type: SettingsFieldType;
   label?: LocalizedText;
   description?: LocalizedText;
   span?: number;
+  layout?: SettingsFieldLayout;
   hidden?: boolean;
   required?: boolean;
   value?: JsonValue;

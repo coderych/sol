@@ -44,6 +44,14 @@ impl WorkArea {
             && y < top + self.height as f64 / ratio
     }
 
+    /// 按窗口外框尺寸计算工作区正中位置，供插件声明 center 时使用。
+    pub fn centered(&self, size: PhysicalSize<u32>) -> PhysicalPosition<i32> {
+        PhysicalPosition::new(
+            self.x + self.width.saturating_sub(size.width) as i32 / 2,
+            self.y + self.height.saturating_sub(size.height) as i32 / 2,
+        )
+    }
+
     pub fn center_distance(&self, x: f64, y: f64, ratio: f64) -> f64 {
         let center_x = (self.x as f64 + self.width as f64 / 2.0) / ratio;
         let center_y = (self.y as f64 + self.height as f64 / 2.0) / ratio;
@@ -176,6 +184,21 @@ mod tests {
         assert_eq!(
             area.position(size, None, 120),
             PhysicalPosition::new(-2000, 40)
+        );
+    }
+
+    #[test]
+    fn centered_uses_work_area_origin_and_window_frame() {
+        let area = WorkArea {
+            x: -1920,
+            y: -100,
+            width: 1920,
+            height: 1080,
+            scale: 1.0,
+        };
+        assert_eq!(
+            area.centered(PhysicalSize::new(1200, 800)),
+            PhysicalPosition::new(-1560, 40)
         );
     }
 

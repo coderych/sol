@@ -129,7 +129,7 @@ pub fn commit(
     directory: &str,
     operation: impl FnOnce() -> HostResult<()>,
 ) -> HostResult<()> {
-    if config::prepare(root, manifest)? != *upgrade {
+    if config::prepare_for_install(root, manifest)? != *upgrade {
         return Err(HostError::new(
             "CONFLICT",
             "安装预览后的配置已变更，请重新检查",

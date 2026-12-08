@@ -14,6 +14,7 @@ import { clipboard } from "./api/clipboard.js";
 import { network } from "./api/network.js";
 import { http } from "./api/http.js";
 import { process } from "./api/process.js";
+import { workspace } from "./api/workspace.js";
 import { system } from "./api/system.js";
 import { ocr } from "./api/ocr.js";
 import { log } from "./api/log.js";
@@ -35,13 +36,17 @@ export const sol = {
   network,
   http,
   process,
+  workspace,
   system,
   ocr,
   log,
 };
 export type * from "@sol/core";
+// `export type *` 在打包出的 .d.mts 中不会被 TypeScript 展开（skipLibCheck 下尤其明显），
+// 插件实际用到的 core 契约必须在此显式列出，否则会报「has no exported member」。
 export type {
   ClipboardHistoryItem,
+  EditorInstallHelp,
   HistoryQuery,
   HttpAuth,
   HttpRequest,
@@ -50,11 +55,16 @@ export type {
   JsonObject,
   JsonValue,
   NetworkInterface,
+  OpenWorkspaceRequest,
   PathItem,
   PluginWindowState,
   ProcessEntry,
   ProcessQuery,
+  RecentWorkspace,
+  RecentWorkspacesResult,
   Unsubscribe,
+  WorkspaceSource,
+  WorkspaceWarning,
 } from "@sol/core";
 export { SolError } from "./core/errors.js";
 export type * from "./api/host.js";

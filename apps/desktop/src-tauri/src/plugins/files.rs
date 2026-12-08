@@ -114,9 +114,168 @@ pub async fn select(
             directory,
             selection.access,
         )?;
+        // 用户亲自确认的选择记入授权记忆，下次会话可免重选恢复。
+        remember(
+            &session.plugin_id,
+            &path,
+            directory,
+            selection.access == Access::ReadWrite,
+        );
         items.push(json!({"pathToken":token,"displayPath":path.to_string_lossy(),"kind":if directory {"folder"} else {"file"},"name":path.file_name().unwrap_or_default().to_string_lossy(),"availability":"available"}));
     }
     Ok(json!(items))
+}
+
+/* ---------- 授权记忆：跨会话记住用户通过系统对话框选过的路径 ---------- */
+
+const MEMORY_LIMIT: usize = 64;
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct MemoryEntry {
+    path: String,
+    directory: bool,
+    write: bool,
+}
+
+/// 记忆文件放在宿主私有区（grants/），插件的 storage API 只能写 plugin-data/<id>/，无法伪造。
+fn memory_file(plugin_id: &str) -> PathBuf {
+    let safe: String = plugin_id
+        .chars()
+        .map(|char| {
+            if char.is_ascii_alphanumeric() || char == '.' || char == '-' || char == '_' {
+                char
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    crate::paths::root().join("grants").join(format!("{safe}.json"))
+}
+
+fn read_memory(plugin_id: &str) -> Vec<MemoryEntry> {
+    let data = match std::fs::read(memory_file(plugin_id)) {
+        Ok(data) => data,
+        Err(_) => return Vec::new(),
+    };
+    serde_json::from_slice(&data).unwrap_or_default()
+}
+
+fn write_memory(plugin_id: &str, entries: &[MemoryEntry]) {
+    let file = memory_file(plugin_id);
+    if let Some(parent) = file.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(data) = serde_json::to_vec(entries) {
+        if let Err(error) = std::fs::write(&file, data) {
+            log::warn!("保存插件授权记忆失败（{}）：{error}", file.display());
+        }
+    }
+}
+
+/// 归一化路径分隔符与末尾多余斜杠（保留根目录 `/` 或 `C:\`），Windows 下忽略大小写。
+fn normalize_memory_path(raw: &str) -> String {
+    #[cfg(windows)]
+    {
+        let replaced = raw.replace('/', "\\");
+        let trimmed = replaced.trim_end_matches('\\');
+        if trimmed.len() == 2 && trimmed.as_bytes()[1] == b':' {
+            format!("{trimmed}\\")
+        } else if trimmed.is_empty() && !replaced.is_empty() {
+            "\\".into()
+        } else {
+            trimmed.into()
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let trimmed = raw.trim_end_matches('/');
+        if trimmed.is_empty() && !raw.is_empty() {
+            "/".into()
+        } else {
+            trimmed.into()
+        }
+    }
+}
+
+/// Windows 路径大小写不敏感；其余平台按字节比较。
+fn paths_equal(a: &str, b: &str) -> bool {
+    let left = normalize_memory_path(a);
+    let right = normalize_memory_path(b);
+    #[cfg(windows)]
+    {
+        left.eq_ignore_ascii_case(&right)
+    }
+    #[cfg(not(windows))]
+    {
+        left == right
+    }
+}
+
+/// 插件卸载时清除其授权记忆。
+pub(crate) fn forget(plugin_id: &str) {
+    let _ = std::fs::remove_file(memory_file(plugin_id));
+}
+
+fn remember(plugin_id: &str, selected: &Path, directory: bool, write: bool) {
+    let path_text = selected.to_string_lossy().into_owned();
+    let mut entries = read_memory(plugin_id);
+    entries.retain(|entry| !paths_equal(&entry.path, &path_text));
+    entries.push(MemoryEntry {
+        path: path_text,
+        directory,
+        write,
+    });
+    if entries.len() > MEMORY_LIMIT {
+        entries.drain(..entries.len() - MEMORY_LIMIT);
+    }
+    write_memory(plugin_id, &entries);
+}
+
+/// 凭授权记忆重新发放令牌：路径必须仍在记忆中且类型未变。
+pub fn restore(
+    app: &AppHandle,
+    session: &super::sessions::Session,
+    request: &super::bridge::Request,
+) -> HostResult<Value> {
+    let _ = app;
+    let display_path = super::bridge::string(&request.params, "displayPath")?;
+    let want_write = request.params["write"].as_bool().unwrap_or(false);
+    let entries = read_memory(&session.plugin_id);
+    let entry = entries
+        .iter()
+        .find(|entry| paths_equal(&entry.path, display_path) && (!want_write || entry.write))
+        .ok_or_else(|| HostError::new("PERMISSION_DENIED", "该路径没有可恢复的授权"))?;
+    let path = PathBuf::from(&entry.path);
+    if path.is_dir() != entry.directory || (!entry.directory && !path.is_file()) {
+        return Err(HostError::new(
+            "TARGET_CHANGED",
+            "获准路径已不存在或类型改变",
+        ));
+    }
+    let state = app.state::<crate::state::AppState>();
+    let mut grants = state
+        .plugins
+        .files
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let token = grants.grant(
+        &session.plugin_id,
+        &session.id,
+        &path,
+        entry.directory,
+        if want_write {
+            Access::ReadWrite
+        } else {
+            Access::Read
+        },
+    )?;
+    Ok(json!({
+        "pathToken": token,
+        "displayPath": entry.path,
+        "kind": if entry.directory { "folder" } else { "file" },
+        "name": path.file_name().unwrap_or_default().to_string_lossy(),
+        "availability": "available",
+    }))
 }
 
 struct Grant {
