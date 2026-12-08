@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vite-plus/test";
-import { extractOutline, renderMarkdown, replaceBlockSource, splitBlocks } from "../markdown.js";
+import {
+  MARKDOWN_MATCH_PATTERN,
+  extractOutline,
+  looksLikeMarkdown,
+  renderMarkdown,
+  replaceBlockSource,
+  splitBlocks,
+} from "../markdown.js";
+import manifest from "../../../sol.plugin.json";
 
 describe("renderMarkdown", () => {
   it("渲染标题并写入源码行号，便于大纲定位", () => {
@@ -157,5 +165,40 @@ describe("空块与待办项", () => {
     const blocks = splitBlocks("- [ ] ");
     expect(blocks[0]?.kind).toBe("list");
     expect(blocks[0]?.html).toContain("sol-task-box");
+  });
+});
+
+describe("Markdown 正则匹配", () => {
+  it("manifest 中的 text.regexp 与工具常量保持一致且满足长度限制", () => {
+    const editorCommand = manifest.commands.find((cmd) => cmd.code === "editor");
+    const textRule = editorCommand?.matches?.find(
+      (rule): rule is { type: "text"; minLength: number; regexp: string; regexpFlags: string } =>
+        rule.type === "text",
+    );
+    expect(textRule).toBeDefined();
+    expect(textRule?.regexp).toBe(MARKDOWN_MATCH_PATTERN);
+    expect(textRule?.regexp.length).toBeLessThanOrEqual(200);
+    expect(textRule?.regexpFlags).toBe("m");
+  });
+
+  it("能匹配标题、代码块、引用、列表、待办、表格、链接、图片与加粗文本", () => {
+    expect(looksLikeMarkdown("# 标题")).toBe(true);
+    expect(looksLikeMarkdown("说明\n## 二级标题")).toBe(true);
+    expect(looksLikeMarkdown("```ts\nconst a = 1;\n```")).toBe(true);
+    expect(looksLikeMarkdown("> 引用内容")).toBe(true);
+    expect(looksLikeMarkdown("- 列表项")).toBe(true);
+    expect(looksLikeMarkdown("- [ ] 待办事项")).toBe(true);
+    expect(looksLikeMarkdown("| 列1 | 列2 |\n| --- | --- |")).toBe(true);
+    expect(looksLikeMarkdown("访问 [Sol](https://example.com)")).toBe(true);
+    expect(looksLikeMarkdown("![配图](cover.png)")).toBe(true);
+    expect(looksLikeMarkdown("这是一段**加粗**文本")).toBe(true);
+  });
+
+  it("不误匹配普通短句、网址、JSON 与数字", () => {
+    expect(looksLikeMarkdown("hello world")).toBe(false);
+    expect(looksLikeMarkdown("https://example.com")).toBe(false);
+    expect(looksLikeMarkdown('{"name": "sol"}')).toBe(false);
+    expect(looksLikeMarkdown("-123")).toBe(false);
+    expect(looksLikeMarkdown("#tag")).toBe(false);
   });
 });

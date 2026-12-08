@@ -257,6 +257,21 @@ describe("content rules", () => {
     expect(matchContentRules(rules, "a".repeat(2049), null)).toEqual([]);
   });
 
+  it("多行与前缀内容正则在长文本下按前缀预算匹配", () => {
+    const rules: ContentRule[] = [
+      {
+        id: "markdown",
+        inputKinds: ["text"],
+        types: ["regex"],
+        regex: "^#{1,6}[ \\t]+\\S",
+        regexFlags: "m",
+        commandIds: ["sol:copy-text"],
+      },
+    ];
+    const longMarkdown = `# 需求规格说明书\n\n${"正文内容。".repeat(2000)}`;
+    expect(matchContentRules(rules, longMarkdown, null)).toHaveLength(1);
+  });
+
   it("只产生宿主已声明命令的候选", () => {
     const matches = matchContentRules(DEFAULT_CONTENT_RULES, "https://example.com", null);
     const candidates = contentCandidates(matches, COMMANDS);

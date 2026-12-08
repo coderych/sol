@@ -153,8 +153,6 @@
       "window": {
         "width": 760,
         "height": 520,
-        "minWidth": 480,
-        "minHeight": 360,
         "header": "host",
         "chrome": "host",
         "title": "t:window.host"
@@ -186,8 +184,6 @@
       "window": {
         "width": 760,
         "height": 520,
-        "minWidth": 480,
-        "minHeight": 360,
         "header": "host",
         "chrome": "system",
         "title": "t:window.system"
@@ -219,8 +215,6 @@
       "window": {
         "width": 680,
         "height": 460,
-        "minWidth": 420,
-        "minHeight": 300,
         "header": "none",
         "chrome": "host",
         "title": "t:window.custom"
@@ -252,8 +246,6 @@
       "window": {
         "width": 360,
         "height": 240,
-        "minWidth": 280,
-        "minHeight": 180,
         "header": "none",
         "chrome": "system",
         "alwaysOnTop": true,

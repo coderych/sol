@@ -54,7 +54,12 @@ import {
 import BlockEditor from "./components/BlockEditor.vue";
 import FileTreeItem from "./components/FileTreeItem.vue";
 import TabBar from "./components/TabBar.vue";
-import { extractOutline, renderMarkdown, type OutlineItem } from "./lib/markdown.js";
+import {
+  extractOutline,
+  looksLikeMarkdown,
+  renderMarkdown,
+  type OutlineItem,
+} from "./lib/markdown.js";
 import {
   findTextMatches,
   matchesFileName,
@@ -828,16 +833,12 @@ async function openNode(node: TreeNode, preview: boolean): Promise<void> {
 async function openInNewWindow(node: TreeNode): Promise<void> {
   const workspace = activeWorkspace.value;
   if (!workspace || node.kind !== "file") return;
-  if (workspace.kind !== "notes") {
-    await notify("外部文件夹文件需在新窗口重新添加文件夹后再打开", "info");
-    return;
-  }
+  const args: JsonValue =
+    workspace.kind === "notes"
+      ? { note: node.path }
+      : { folder: workspace.displayPath, file: node.path };
   try {
-    await sol.commands.open(
-      "com.sol.markdown:window",
-      { args: { note: node.path } },
-      callOptions(),
-    );
+    await sol.commands.open("com.sol.markdown:window", { args }, callOptions());
   } catch (cause) {
     await notify(`新窗口打开失败：${messageOf(cause)}`, "error");
   }
@@ -845,6 +846,80 @@ async function openInNewWindow(node: TreeNode): Promise<void> {
 
 function handleOpenNew(node: TreeNode): void {
   void openInNewWindow(node);
+}
+
+async function openWorkspaceInNewWindow(id: string): Promise<void> {
+  workspaceMenuOpen.value = false;
+  const entry = workspaces.value.find((item) => item.id === id);
+  if (!entry) return;
+  const args: JsonValue =
+    entry.kind === "notes" ? { workspace: NOTES_WORKSPACE_ID } : { folder: entry.displayPath };
+  try {
+    await sol.commands.open("com.sol.markdown:window", { args }, callOptions());
+  } catch (cause) {
+    await notify(`新窗口打开失败：${messageOf(cause)}`, "error");
+  }
+}
+
+function onWorkspacePick(id: string, event: MouseEvent): void {
+  if (event.ctrlKey || event.metaKey) {
+    void openWorkspaceInNewWindow(id);
+    return;
+  }
+  void switchWorkspace(id);
+}
+
+async function openFolderWorkspaceByPath(displayPath: string): Promise<WorkspaceEntry | null> {
+  let entry = workspaces.value.find(
+    (workspace) => workspace.kind === "folder" && workspace.displayPath === displayPath,
+  );
+  if (!entry) {
+    const created: WorkspaceEntry = {
+      id: displayPath,
+      kind: "folder",
+      name: displayPath.split(/[\\/]/).filter(Boolean).pop() || displayPath,
+      displayPath,
+      token: "",
+      nodes: [],
+      loading: false,
+      error: "",
+      needsGrant: false,
+    };
+    await restoreFolderGrant(created);
+    if (!created.token) {
+      await notify(`文件夹「${created.name}」需要重新授权后才能打开`, "info");
+      return null;
+    }
+    workspaces.value = [...workspaces.value, created];
+    entry = created;
+  } else if (!entry.token && !(await restoreFolderGrant(entry))) {
+    await notify(`文件夹「${entry.name}」需要重新授权后才能打开`, "info");
+    return null;
+  }
+  activeWorkspaceId.value = entry.id;
+  if (!entry.nodes.length && !entry.loading) await loadFolderWorkspace(entry);
+  return entry;
+}
+
+async function openFolderFileByPath(displayPath: string, relativePath: string): Promise<void> {
+  const entry = await openFolderWorkspaceByPath(displayPath);
+  if (!entry) return;
+  selectedFolder.value = parentOf(relativePath);
+  const name = relativePath.split("/").pop() || relativePath;
+  await openTab(
+    {
+      id: `folder:${entry.token}:${relativePath}`,
+      name,
+      pathLabel: joinDisplayPath(entry.displayPath, relativePath, separatorOf(entry)),
+      source: {
+        kind: "folder",
+        workspaceId: entry.id,
+        token: entry.token,
+        relativePath,
+      },
+    },
+    false,
+  );
 }
 
 async function openNoteByPath(relative: string): Promise<void> {
@@ -903,7 +978,7 @@ async function writeSource(source: TabSource, text: string): Promise<void> {
   await sol.files.writeText(source.token, source.relativePath, text, true, callOptions());
 }
 
-function createScratchNote(): void {
+function createScratchNote(initialContent = ""): void {
   const name = nextAvailableName("临时笔记", (candidate) =>
     tabs.value.some((tab) => tab.source.kind === "scratch" && tab.name === candidate),
   );
@@ -913,7 +988,7 @@ function createScratchNote(): void {
     name,
     pathLabel: name,
     source: { kind: "scratch" },
-    content: "",
+    content: initialContent,
     savedContent: "",
     status: "idle",
     error: "",
@@ -2735,11 +2810,29 @@ onMounted(async () => {
       const library = workspaces.value.find((workspace) => workspace.id === NOTES_WORKSPACE_ID);
       if (library && !library.nodes.length && !library.loading) await loadLibrary();
       await restoreFolders();
-      const note =
-        next.args && typeof next.args === "object" && !Array.isArray(next.args)
-          ? next.args.note
-          : undefined;
-      if (typeof note === "string" && !activeTab.value) await openNoteByPath(note);
+      const args =
+        next.args && typeof next.args === "object" && !Array.isArray(next.args) ? next.args : null;
+      const note = typeof args?.note === "string" ? args.note : "";
+      const folder = typeof args?.folder === "string" ? args.folder : "";
+      const file = typeof args?.file === "string" ? args.file : "";
+      const targetWorkspace = typeof args?.workspace === "string" ? args.workspace : "";
+      if (note && !activeTab.value) {
+        await openNoteByPath(note);
+      } else if (folder && file && !activeTab.value) {
+        await openFolderFileByPath(folder, file);
+      } else if (folder && !activeTab.value) {
+        await openFolderWorkspaceByPath(folder);
+      } else if (targetWorkspace === NOTES_WORKSPACE_ID && !activeTab.value) {
+        await switchWorkspace(NOTES_WORKSPACE_ID);
+      } else {
+        const matchedText =
+          next.input?.kind === "text"
+            ? next.input.text
+            : looksLikeMarkdown(next.query)
+              ? next.query
+              : "";
+        if (matchedText.trim()) createScratchNote(matchedText);
+      }
       await nextTick();
       if (activeTab.value) {
         restorePosition();
@@ -2842,7 +2935,8 @@ onBeforeUnmount(() => {
                 type="button"
                 class="sol-workspace-item"
                 :class="{ 'is-active': isLibrary }"
-                @click="switchWorkspace(NOTES_WORKSPACE_ID)"
+                title="我的笔记　Ctrl+点击在新窗口打开"
+                @click="onWorkspacePick(NOTES_WORKSPACE_ID, $event)"
               >
                 <PhBookOpen class="size-3.5 shrink-0" aria-hidden="true" />
                 <span class="min-w-0 flex-1 truncate text-left">我的笔记</span>
@@ -2858,8 +2952,8 @@ onBeforeUnmount(() => {
                 <button
                   type="button"
                   class="sol-workspace-pick"
-                  :title="workspace.displayPath"
-                  @click="switchWorkspace(workspace.id)"
+                  :title="`${workspace.displayPath}　Ctrl+点击在新窗口打开`"
+                  @click="onWorkspacePick(workspace.id, $event)"
                 >
                   <PhFolder class="size-3.5 shrink-0" aria-hidden="true" />
                   <span class="flex min-w-0 flex-1 flex-col">

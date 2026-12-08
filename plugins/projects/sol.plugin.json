@@ -73,9 +73,7 @@
       "instance": "single",
       "window": {
         "width": 840,
-        "height": 600,
-        "minWidth": 680,
-        "minHeight": 440
+        "height": 600
       },
       "matches": [
         {
@@ -111,9 +109,7 @@
       "instance": "single",
       "window": {
         "width": 840,
-        "height": 600,
-        "minWidth": 680,
-        "minHeight": 440
+        "height": 600
       },
       "matches": [
         {

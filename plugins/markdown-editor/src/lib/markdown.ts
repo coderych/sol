@@ -288,3 +288,15 @@ export function replaceBlockSource(
 ): string {
   return replaceBlockLines(source, block, text.length ? text.split("\n") : []);
 }
+
+/** 与 sol.plugin.json 中 text.regexp 保持一致的 Markdown 文本识别正则（安全无回溯）。 */
+export const MARKDOWN_MATCH_PATTERN =
+  "(?:^[ \\t]*(?:#{1,6}[ \\t]+\\S|```|~~~|>[ \\t]+\\S|[-*+][ \\t]+\\S|\\|[^|\\n]+\\|)|!?\\[[^\\]\\n]+\\]\\([^)\\s\\n]+\\)|\\*\\*[^*\\n]+\\*\\*)";
+
+const MARKDOWN_MATCH_REGEX = new RegExp(MARKDOWN_MATCH_PATTERN, "m");
+
+/** 判断一段输入文本是否包含常见 Markdown 语法特征。 */
+export function looksLikeMarkdown(text: string): boolean {
+  if (text.trim().length < 3) return false;
+  return MARKDOWN_MATCH_REGEX.test(text);
+}

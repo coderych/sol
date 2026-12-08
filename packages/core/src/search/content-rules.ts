@@ -161,6 +161,10 @@ function isIp(text: string): boolean {
   }
 }
 
+function isEndAnchoredSingleLine(pattern: string, flags = ""): boolean {
+  return !flags.includes("m") && pattern.endsWith("$");
+}
+
 function matchRuleScore(
   rule: ContentRule,
   text: string,
@@ -173,10 +177,14 @@ function matchRuleScore(
   ) {
     return null;
   }
+  const regexBudgetExceeded = rawLength > MAX_INPUT_LENGTH;
   if (rule.regex) {
-    if (rawLength > MAX_INPUT_LENGTH) return null;
+    if (regexBudgetExceeded && isEndAnchoredSingleLine(rule.regex, rule.regexFlags)) {
+      return null;
+    }
     const compiled = compileSafeRegex(rule.regex, rule.regexFlags);
-    if (!compiled.ok || !compiled.regex.test(text)) return null;
+    const sample = regexBudgetExceeded ? text.slice(0, MAX_INPUT_LENGTH) : text;
+    if (!compiled.ok || !compiled.regex.test(sample)) return null;
   }
   const paths = (capsule?.items ?? []).filter((item) => item.kind === "files");
   for (const type of rule.types) {
@@ -198,18 +206,18 @@ function matchRuleScore(
     if (type === "path" && paths.some((item) => item.paths.length > 0)) {
       return 840;
     }
-    // 正则类判定保留预算；通用文本与 URL 解析使用完整内容。
-    if (rawLength > MAX_INPUT_LENGTH) {
+    if (type === "regex") {
+      if (rule.regex) return 720;
+      continue;
+    }
+    // 其余正则类判定保留预算；通用文本、URL 与已通过前缀预算校验的自定义正则不受阻断。
+    if (regexBudgetExceeded) {
       continue;
     }
     if (type === "path") {
       if (isPathLike(text)) {
         return 720;
       }
-      continue;
-    }
-    if (type === "regex") {
-      if (rule.regex) return 720;
       continue;
     }
     if (type === "ip") {
