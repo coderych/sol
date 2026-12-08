@@ -1,0 +1,76 @@
+{
+  "id": "com.sol.web-launcher",
+  "name": "t:name",
+  "version": "0.1.0",
+  "engines": {
+    "sol": "^0.1.0"
+  },
+  "description": "t:description",
+  "changelog": "t:changelog",
+  "icon": "public/icon.svg",
+  "languages": {
+    "zh-CN": {
+      "name": "网页快开",
+      "description": "在设置中添加常用网站，主搜索框按网站名称直接打开默认浏览器",
+      "changelog": "- 在插件设置中添加网站名称和网址，保存后即可在主搜索框按名称检索。\n- 自动读取网站 favicon 作为指令图标，读取失败时显示默认图标。\n- 回车后交给系统默认浏览器打开，地址缺少协议时自动补全 https://，并拒绝非 http(s) 链接。",
+      "settings.sites": "网站列表",
+      "settings.add": "添加网站",
+      "settings.item": "网站",
+      "settings.name": "名称",
+      "settings.url": "网址"
+    },
+    "en-US": {
+      "name": "Web Quick Launcher",
+      "description": "Save frequently used sites in settings and open them by name from the main search",
+      "changelog": "- Add a site name and URL in the plugin settings, then search by name in the launcher.\n- The site favicon is used as the command icon automatically, with a default icon as fallback.\n- Press Enter to open the site in the system default browser; missing schemes get https:// and non-http(s) links are rejected.",
+      "settings.sites": "Websites",
+      "settings.add": "Add website",
+      "settings.item": "Website",
+      "settings.name": "Name",
+      "settings.url": "URL"
+    }
+  },
+  "settingsSchema": {
+    "fields": [
+      {
+        "key": "sites",
+        "type": "list",
+        "label": "t:settings.sites",
+        "addLabel": "t:settings.add",
+        "maxItems": 32,
+        "item": {
+          "title": "t:settings.item",
+          "fields": [
+            {
+              "key": "name",
+              "type": "input",
+              "label": "t:settings.name",
+              "required": true,
+              "maxLength": 40
+            },
+            {
+              "key": "url",
+              "type": "input",
+              "label": "t:settings.url",
+              "required": true,
+              "maxLength": 2048
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "commands": [],
+  "commandTemplates": [
+    {
+      "code": "site",
+      "type": "script",
+      "runtime": "dist/actions.js",
+      "handler": "openSite",
+      "itemsSetting": "sites",
+      "afterSuccess": "hide",
+      "iconFrom": "url"
+    }
+  ],
+  "permissions": ["system:open-url"]
+}
