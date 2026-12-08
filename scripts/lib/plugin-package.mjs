@@ -16,8 +16,8 @@ export const officialPlugins = [
   "dev-utils",
   "json-editor",
   "calc-pad",
-  "markdown-notes",
   "projects",
+  "markdown-editor",
 ];
 
 export async function ensureDeveloperTemplates(pluginsRoot) {

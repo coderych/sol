@@ -1,0 +1,1586 @@
+@import "@sol/ui/styles.css";
+@import "@milkdown/kit/prose/view/style/prosemirror.css";
+@source "../../../packages/ui/src";
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  color: var(--foreground);
+  background: var(--background);
+}
+
+body {
+  overflow: hidden;
+  font-family: var(--font-sans);
+}
+
+/* ---------- 通用控件 ---------- */
+
+.sol-icon-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--muted-foreground);
+  background: transparent;
+  outline: none;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.sol-icon-button:hover:not(:disabled) {
+  background: var(--hover-background);
+  color: var(--foreground);
+}
+
+.sol-icon-button:disabled {
+  color: var(--border);
+  cursor: default;
+}
+
+.sol-icon-button:focus-visible {
+  border-color: var(--focus-border);
+  background: var(--focus-background);
+  color: var(--foreground);
+}
+
+.sol-icon-button.is-active {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.sol-icon-button-sm {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+}
+
+.sol-workspace {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+  height: 28px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--foreground);
+  font-size: 12.5px;
+  font-weight: 500;
+  outline: none;
+}
+
+.sol-workspace:hover {
+  background: var(--hover-background);
+}
+
+.sol-workspace:focus-visible {
+  border-color: var(--focus-border);
+  background: var(--focus-background);
+}
+
+.sol-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 1px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--card);
+}
+
+.sol-segment {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  outline: none;
+}
+
+.sol-segment-icon {
+  width: 26px;
+  padding: 0;
+}
+
+.sol-segment:hover {
+  background: var(--hover-background);
+  color: var(--foreground);
+}
+
+.sol-segment.is-active {
+  background: var(--accent);
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.sol-segment:focus-visible {
+  border-color: var(--focus-border);
+  background: var(--focus-background);
+  color: var(--foreground);
+}
+
+/* ---------- 侧栏 ---------- */
+
+.sol-sidebar {
+  position: relative;
+  width: 260px;
+  flex-shrink: 0;
+  overflow: hidden;
+  user-select: none;
+  transition:
+    width 180ms ease,
+    border-color 180ms ease;
+}
+
+.sol-sidebar.is-collapsed {
+  width: 0;
+  border-right-width: 0;
+}
+
+.sol-sidebar-inner {
+  display: flex;
+  flex-direction: column;
+  width: 260px;
+  height: 100%;
+  min-height: 0;
+}
+
+.sol-workspace-menu {
+  position: absolute;
+  left: 8px;
+  top: 36px;
+  z-index: 50;
+  width: 244px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+}
+
+.sol-workspace-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  color: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  outline: none;
+}
+
+.sol-workspace-item:hover:not(:disabled) {
+  background: var(--hover-background);
+}
+
+.sol-workspace-item.is-active {
+  background: var(--accent);
+  font-weight: 500;
+}
+
+.sol-workspace-item:disabled {
+  color: var(--muted-foreground);
+  cursor: default;
+}
+
+.sol-workspace-item:focus-visible {
+  border: 1px solid var(--focus-border);
+  background: var(--focus-background);
+}
+
+.sol-workspace-divider {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border);
+}
+
+.sol-workspace-line {
+  display: flex;
+  align-items: stretch;
+  border-radius: 6px;
+}
+
+.sol-workspace-line:hover {
+  background: var(--hover-background);
+}
+
+.sol-workspace-line.is-active {
+  background: var(--accent);
+}
+
+.sol-workspace-pick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  outline: none;
+}
+
+.sol-workspace-pick:focus-visible {
+  border-color: var(--focus-border);
+}
+
+.sol-workspace-remove {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
+  width: 22px;
+  height: 22px;
+  margin-right: 6px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  color: var(--muted-foreground);
+  outline: none;
+}
+
+.sol-workspace-remove:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.sol-workspace-remove:focus-visible {
+  border-color: var(--focus-border);
+  background: var(--focus-background);
+}
+
+/* ---------- 文件树与大纲 ---------- */
+
+.sol-tree-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 26px;
+  padding-right: 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--foreground);
+  font-size: 12.5px;
+  text-align: left;
+  outline: none;
+  cursor: default;
+}
+
+.sol-tree-row:hover {
+  background: var(--hover-background);
+}
+
+.sol-tree-row.is-active {
+  background: var(--accent);
+  font-weight: 500;
+}
+
+.sol-tree-row.is-selected {
+  background: var(--hover-background);
+  font-weight: 500;
+}
+
+.sol-tree-row:focus-visible {
+  border-color: var(--focus-border);
+  background: var(--focus-background);
+}
+
+.sol-tree-action {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-left: auto;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  color: var(--muted-foreground);
+  outline: none;
+}
+
+.sol-tree-row:hover .sol-tree-action {
+  display: flex;
+}
+
+.sol-tree-action:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.sol-tree-rename {
+  flex: 1;
+  min-width: 0;
+  height: 20px;
+  padding: 0 4px;
+  border: 1px solid var(--focus-border, var(--primary));
+  border-radius: 4px;
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 12.5px;
+  line-height: 18px;
+  outline: none;
+  user-select: text;
+}
+
+.sol-tree-row.is-dragging {
+  opacity: 0.4;
+}
+
+.sol-tree-row.is-drop-target {
+  background: var(--sidebar-accent);
+  box-shadow: inset 0 0 0 1px var(--sidebar-ring);
+}
+
+body.sol-is-dragging {
+  user-select: none;
+  cursor: grabbing;
+}
+
+.sol-drag-ghost {
+  position: fixed;
+  z-index: 70;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  font-size: 12px;
+  pointer-events: none;
+  box-shadow: 0 4px 12px rgb(0 0 0 / 12%);
+}
+
+.sol-drop-root {
+  margin: 6px 2px 2px;
+  padding: 10px 8px;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  text-align: center;
+}
+
+.sol-drop-root.is-over {
+  border-color: var(--primary);
+  background: var(--sidebar-accent);
+  color: var(--foreground);
+}
+
+.sol-tree-note {
+  padding: 2px 8px 4px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted-foreground);
+}
+
+.sol-library-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 20px 12px;
+  text-align: center;
+}
+
+.sol-library-empty-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  margin-bottom: 4px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+}
+
+.sol-outline-row {
+  display: block;
+  width: 100%;
+  height: 26px;
+  padding-right: 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  overflow: hidden;
+  color: var(--foreground);
+  font-size: 12px;
+  line-height: 24px;
+  text-align: left;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  outline: none;
+}
+
+.sol-outline-row:hover {
+  background: var(--hover-background);
+}
+
+.sol-outline-row:focus-visible {
+  border-color: var(--focus-border);
+  background: var(--focus-background);
+}
+
+/* ---------- VSCode 式标签栏 ---------- */
+
+.sol-tabs {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  flex: 1;
+  height: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.sol-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.sol-tab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  min-width: 80px;
+  max-width: 168px;
+  border-right: 1px solid var(--border);
+  color: var(--muted-foreground);
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.sol-tab:hover {
+  background: var(--hover-background);
+}
+
+.sol-tab.is-active {
+  background: var(--background);
+  color: var(--foreground);
+}
+
+.sol-tab.is-active::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--primary);
+}
+
+.sol-tab-title {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  flex: 1;
+  height: 100%;
+  padding: 0 8px;
+  text-align: center;
+  outline: none;
+  transition: padding 180ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.sol-tab.is-dirty .sol-tab-title,
+.sol-tab:hover .sol-tab-title,
+.sol-tab:has(:focus-visible) .sol-tab-title {
+  /* 展开关闭键（18px）时，左右内边距差 9px，使文字中心向右微偏 4.5px（1/4 关闭按钮宽度）。 */
+  padding-left: 12px;
+  padding-right: 3px;
+}
+
+.sol-tab-name {
+  max-width: 100%;
+  padding-inline: 2px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12.5px;
+}
+
+.sol-tab.is-preview .sol-tab-name {
+  font-style: italic;
+  /* 斜体字形右上角会探出字盒，对称留白可防止 overflow: hidden 裁切并保持居中。 */
+  padding-inline: 4px;
+}
+
+.sol-tab-action {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 0;
+  height: 18px;
+  margin-right: 0;
+  overflow: hidden;
+  opacity: 0;
+  transition:
+    width 180ms cubic-bezier(0.2, 0, 0, 1),
+    margin-right 180ms cubic-bezier(0.2, 0, 0, 1),
+    opacity 150ms ease;
+}
+
+.sol-tab.is-dirty .sol-tab-action,
+.sol-tab:hover .sol-tab-action,
+.sol-tab:has(:focus-visible) .sol-tab-action {
+  width: 18px;
+  margin-right: 6px;
+  opacity: 1;
+}
+
+.sol-tab-dot {
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--primary);
+  pointer-events: none;
+  transition:
+    opacity 140ms ease,
+    transform 140ms ease;
+}
+
+.sol-tab-close {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  color: var(--muted-foreground);
+  opacity: 0;
+  transform: scale(0.75);
+  pointer-events: none;
+  outline: none;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease,
+    opacity 150ms ease,
+    transform 180ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.sol-tab:hover .sol-tab-close,
+.sol-tab:has(:focus-visible) .sol-tab-close {
+  opacity: 1;
+  transform: scale(1);
+  pointer-events: auto;
+}
+
+.sol-tab:hover .sol-tab-dot,
+.sol-tab:has(:focus-visible) .sol-tab-dot {
+  opacity: 0;
+  transform: scale(0.6);
+}
+
+.sol-tab-close:hover {
+  background: var(--hover-background);
+  color: var(--foreground);
+}
+
+.sol-tab-title:focus-visible {
+  outline: 1px solid var(--focus-border);
+  outline-offset: -2px;
+}
+
+.sol-tab-close:focus-visible {
+  border-color: var(--focus-border);
+  background: var(--focus-background);
+}
+
+/* ---------- 文档滚动与源码 ---------- */
+
+.sol-doc {
+  min-height: 100%;
+}
+
+.sol-editor {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: 28px max(32px, calc((100% - 880px) / 2)) 48px;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: var(--background);
+  color: var(--foreground);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Cascadia Mono", monospace;
+  font-size: 14px;
+  line-height: 1.8;
+  tab-size: 4;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.sol-editor::-webkit-scrollbar {
+  display: none;
+}
+
+.sol-editor::selection {
+  background: var(--accent);
+}
+
+/* ---------- Typora 式实时预览编辑 ---------- */
+
+.sol-edit-shell {
+  position: relative;
+  min-height: 100%;
+}
+
+/* Milkdown 在宿主容器内挂 .editor（contenteditable）；排版复用 .sol-markdown。 */
+.sol-edit-host {
+  cursor: text;
+}
+
+.sol-edit-host > .editor {
+  min-height: 100%;
+  outline: none;
+}
+
+.sol-edit-host > .editor:focus,
+.sol-edit-host > .editor:focus-visible {
+  outline: none;
+}
+
+/* 提示覆在空行上，绝对定位不占文档流空间，光标与第一个字始终从同一处起笔。 */
+.sol-edit-host .sol-hint-line {
+  position: relative;
+}
+
+.sol-hint-line.sol-line-hint::before {
+  position: absolute;
+  left: 0;
+  top: 0;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--muted-foreground);
+  opacity: 0.65;
+  pointer-events: none;
+  user-select: none;
+}
+
+.sol-hint-anchor {
+  position: absolute;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--muted-foreground);
+  opacity: 0.65;
+  pointer-events: none;
+  user-select: none;
+}
+
+.sol-line-hint::before {
+  content: "输入或粘贴 Markdown…";
+}
+
+.editor:not(.ProseMirror-focused) .sol-line-hint:not(.is-empty-document)::before {
+  visibility: hidden;
+}
+
+/* Typora 式活动标题前缀 `# ` */
+.editor.ProseMirror-focused .sol-heading-active::before {
+  content: attr(data-heading-marker) " ";
+  color: var(--muted-foreground);
+  opacity: 0.5;
+  font-weight: 400;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Cascadia Mono", monospace;
+  font-size: 0.78em;
+  letter-spacing: -0.02em;
+  margin-right: 0.1em;
+}
+
+/* Typora 式行内 Markdown 语法标记与就地源码编辑 */
+.sol-inline-marker {
+  display: inline;
+  color: var(--muted-foreground);
+  opacity: 0.72;
+  font-weight: 400;
+  font-style: normal;
+  text-decoration: none;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Cascadia Mono", monospace;
+  font-size: 0.88em;
+  cursor: text;
+  user-select: none;
+  border-radius: 3px;
+  transition:
+    color 100ms ease,
+    opacity 100ms ease,
+    background-color 100ms ease;
+}
+
+.sol-inline-marker:hover {
+  color: var(--primary);
+  opacity: 1;
+  background: var(--hover-background);
+}
+
+.sol-inline-editing-hidden {
+  display: none;
+}
+
+.sol-inline-source {
+  display: inline-block;
+  min-width: 4ch;
+  max-width: 100%;
+  padding: 0 4px;
+  margin: 0 1px;
+  border: 1px solid var(--focus-border, var(--primary));
+  border-radius: 4px;
+  background: var(--muted);
+  color: var(--foreground);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Cascadia Mono", monospace;
+  font-size: 0.9em;
+  line-height: 1.45;
+  outline: none;
+  vertical-align: baseline;
+}
+
+/* 代码块：Typora 式右下角语言标签 + 实时语法高亮。 */
+.sol-code-wrap {
+  position: relative;
+  margin: 0.75em 0;
+}
+
+.sol-code-wrap > pre {
+  margin: 0;
+  padding-bottom: 24px;
+}
+
+.sol-code-lang {
+  position: absolute;
+  right: 8px;
+  bottom: 5px;
+  width: 72px;
+  padding: 1px 6px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  box-shadow: none;
+  appearance: none;
+  color: var(--muted-foreground);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Cascadia Mono", monospace;
+  font-size: 11px;
+  line-height: 1.4;
+  text-align: right;
+  outline: none;
+  opacity: 0.72;
+}
+
+.sol-code-lang::placeholder {
+  color: var(--muted-foreground);
+  opacity: 0;
+}
+
+.sol-code-wrap:hover .sol-code-lang::placeholder,
+.sol-code-lang:focus::placeholder {
+  opacity: 0.6;
+}
+
+.sol-code-wrap:hover .sol-code-lang,
+.sol-code-lang:focus {
+  opacity: 1;
+}
+
+.sol-code-lang:focus {
+  border-color: var(--focus-border, var(--border));
+  background: var(--background);
+  color: var(--foreground);
+}
+
+/* 表格浮动工具条 */
+.sol-table-bar {
+  position: absolute;
+  z-index: 20;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+}
+
+.sol-table-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  outline: none;
+  transition:
+    background-color 100ms ease,
+    color 100ms ease;
+}
+
+.sol-table-btn:hover {
+  background: var(--hover-background);
+  color: var(--foreground);
+}
+
+.sol-table-btn.is-danger:hover {
+  color: var(--destructive);
+}
+
+.sol-table-sep {
+  width: 1px;
+  height: 12px;
+  margin: 0 2px;
+  background: var(--border);
+}
+
+/* 代码块：Milkdown 与阅读模式共用外观。 */
+.sol-markdown pre {
+  margin: 0.75em 0;
+  padding: 12px 16px;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--muted);
+  color: var(--foreground);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Cascadia Mono", monospace;
+  font-size: 88%;
+  line-height: 1.65;
+}
+
+.sol-markdown pre code {
+  display: block;
+  padding: 0;
+  background: transparent;
+  font-size: 100%;
+  white-space: pre;
+}
+
+.sol-markdown pre::-webkit-scrollbar {
+  height: 8px;
+}
+
+.sol-markdown pre::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: var(--border);
+  background-clip: content-box;
+}
+
+/* Milkdown 表格单元格内含 p，去掉外边距避免撑高行。 */
+.sol-markdown th p,
+.sol-markdown td p {
+  margin: 0;
+}
+
+/* GFM 任务列表：nodeView 渲染真实 checkbox。 */
+.sol-markdown li[data-item-type="task"] {
+  list-style: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-left: -18px;
+}
+
+.sol-markdown li[data-item-type="task"] > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.sol-markdown li[data-item-type="task"] > div > p {
+  margin: 0.2em 0;
+}
+
+.sol-markdown li[data-item-type="task"][data-checked="true"] > div {
+  color: var(--muted-foreground);
+}
+
+.sol-markdown li[data-item-type="task"] input[type="checkbox"] {
+  position: relative;
+  top: 0.56em;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--primary);
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+
+/* ---------- Markdown 预览（排版对标 Typora GitHub 主题） ---------- */
+
+.sol-preview {
+  width: 100%;
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 28px 40px 48px;
+  font-family:
+    "Open Sans", "Clear Sans", "Helvetica Neue", Helvetica, Arial, "Microsoft YaHei", "PingFang SC",
+    sans-serif;
+  font-size: 16px;
+  line-height: 1.65;
+}
+
+.sol-markdown {
+  overflow-wrap: anywhere;
+}
+
+.sol-markdown.sol-preview > :first-child,
+.sol-markdown.sol-preview .editor > :first-child {
+  margin-top: 0;
+}
+
+.sol-markdown.sol-preview > :last-child,
+.sol-markdown.sol-preview .editor > :last-child {
+  margin-bottom: 0;
+}
+
+.sol-markdown p,
+.sol-markdown blockquote,
+.sol-markdown ul,
+.sol-markdown ol,
+.sol-markdown table {
+  margin: 0.75em 0;
+}
+
+.sol-markdown h1,
+.sol-markdown h2,
+.sol-markdown h3,
+.sol-markdown h4,
+.sol-markdown h5,
+.sol-markdown h6 {
+  margin: 1.25rem 0 0.75rem;
+  font-weight: 600;
+  line-height: 1.35;
+  scroll-margin-top: 16px;
+}
+
+.sol-markdown h1 {
+  padding-bottom: 0.3em;
+  border-bottom: 1px solid var(--border);
+  font-size: 2em;
+}
+
+.sol-markdown h2 {
+  padding-bottom: 0.25em;
+  border-bottom: 1px solid var(--border);
+  font-size: 1.5em;
+}
+
+.sol-markdown h3 {
+  font-size: 1.25em;
+}
+
+.sol-markdown h4 {
+  font-size: 1.1em;
+}
+
+.sol-markdown h5 {
+  font-size: 1em;
+}
+
+.sol-markdown h6 {
+  font-size: 0.95em;
+  color: var(--muted-foreground);
+}
+
+.sol-markdown h1 code,
+.sol-markdown h2 code,
+.sol-markdown h3 code,
+.sol-markdown h4 code,
+.sol-markdown h5 code,
+.sol-markdown h6 code {
+  font-size: inherit;
+}
+
+.sol-markdown ul,
+.sol-markdown ol {
+  padding-left: 28px;
+}
+
+.sol-markdown ul {
+  list-style: disc;
+}
+
+.sol-markdown ol {
+  list-style: decimal;
+}
+
+.sol-markdown ul ul {
+  list-style: circle;
+}
+
+.sol-markdown li {
+  margin: 0.15em 0;
+}
+
+.sol-markdown li > p {
+  margin: 0.2em 0;
+}
+
+.sol-markdown li.sol-task-item {
+  list-style: none;
+  margin-left: -18px;
+}
+
+.sol-task-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  margin-right: 4px;
+  border: 1px solid var(--input);
+  border-radius: 4px;
+  background: var(--card);
+  color: var(--primary);
+  vertical-align: -2px;
+}
+
+.sol-task-box.is-checked {
+  border-color: var(--muted-foreground);
+  background: var(--accent);
+}
+
+.sol-task-box svg {
+  width: 11px;
+  height: 11px;
+}
+
+.sol-markdown strong {
+  font-weight: 600;
+}
+
+.sol-markdown em {
+  font-style: italic;
+}
+
+.sol-markdown del {
+  color: var(--muted-foreground);
+}
+
+.sol-markdown code {
+  padding: 0.15em 0.4em;
+  border-radius: 4px;
+  background: var(--muted);
+  color: var(--foreground);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Cascadia Mono", monospace;
+  font-size: 86%;
+}
+
+.sol-markdown .sol-code {
+  margin: 0.75em 0;
+  padding: 12px 16px;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--muted);
+  color: var(--foreground);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Cascadia Mono", monospace;
+  font-size: 88%;
+  line-height: 1.65;
+}
+
+.sol-markdown .sol-code-body {
+  display: block;
+  white-space: pre;
+  padding: 0;
+  background: transparent;
+  font-size: 100%;
+}
+
+.sol-markdown .sol-code::-webkit-scrollbar {
+  height: 8px;
+}
+
+.sol-markdown .sol-code::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: var(--border);
+  background-clip: content-box;
+}
+
+.sol-markdown blockquote {
+  padding: 0 15px;
+  border-left: 4px solid var(--border);
+  color: var(--muted-foreground);
+}
+
+.sol-markdown a {
+  color: var(--primary);
+  text-decoration: none;
+}
+
+.sol-markdown a:hover {
+  text-decoration: underline;
+}
+
+.sol-markdown hr {
+  height: 2px;
+  margin: 24px 0;
+  border: 0;
+  background: var(--border);
+}
+
+.sol-markdown table {
+  width: 100%;
+  margin: 1em 0;
+  padding: 0;
+  word-break: initial;
+  border-collapse: collapse;
+}
+
+.sol-markdown th,
+.sol-markdown td {
+  padding: 6px 13px;
+  border: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.sol-markdown th {
+  background: var(--muted);
+  font-weight: 600;
+}
+
+.sol-markdown td.selectedCell,
+.sol-markdown th.selectedCell {
+  background: var(--accent);
+}
+
+.sol-markdown img {
+  max-width: 100%;
+  border-radius: 6px;
+}
+
+.sol-image-missing {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--card);
+  color: var(--muted-foreground);
+  font-size: 0.9em;
+}
+
+/* ---------- 对话框与右键菜单 ---------- */
+
+.sol-dialog {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: none;
+}
+
+.sol-dialog-input {
+  height: 34px;
+}
+
+.sol-context-menu {
+  position: fixed;
+  z-index: 60;
+  min-width: 184px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+}
+
+.sol-context-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  outline: none;
+}
+
+.sol-context-item:hover:not(:disabled) {
+  background: var(--hover-background);
+}
+
+.sol-context-item:disabled {
+  color: var(--muted-foreground);
+  cursor: default;
+  opacity: 0.6;
+}
+
+.sol-context-divider {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border);
+}
+
+.sol-context-item:focus-visible {
+  border-color: var(--focus-border);
+  background: var(--focus-background);
+}
+
+.sol-context-item.is-danger {
+  color: var(--destructive);
+}
+
+/* ---------- 文内搜索 & 全局搜索 ---------- */
+
+.sol-find-bar {
+  position: absolute;
+  top: 10px;
+  right: 16px;
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 34px;
+  padding: 0 6px 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--foreground) 10%, transparent);
+}
+
+.sol-find-input {
+  width: 170px;
+  min-width: 0;
+  height: 24px;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.sol-find-input::placeholder {
+  color: var(--muted-foreground);
+}
+
+.sol-find-count {
+  min-width: 38px;
+  padding: 0 4px;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.sol-search-tool {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 4px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  color: var(--muted-foreground);
+  background: transparent;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  outline: none;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.sol-search-tool:hover:not(:disabled) {
+  background: var(--hover-background);
+  color: var(--foreground);
+}
+
+.sol-search-tool.is-active {
+  border-color: var(--focus-border);
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.sol-search-tool:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.sol-scope-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 3px;
+  color: var(--muted-foreground);
+  font-size: 10.5px;
+  line-height: 1;
+}
+
+.sol-scope-btn:hover {
+  color: var(--foreground);
+}
+
+.sol-scope-btn.is-active {
+  background: var(--card);
+  color: var(--foreground);
+  font-weight: 600;
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--foreground) 8%, transparent);
+}
+
+/* ---------- 文档搜索弹窗（DocSearch 风格） ---------- */
+
+.sol-docsearch-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: min(12vh, 88px) 16px 24px;
+  background: color-mix(in srgb, var(--foreground) 22%, transparent);
+  backdrop-filter: blur(2px);
+}
+
+.sol-docsearch-modal {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 560px;
+  max-height: min(72vh, 520px);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: 0 18px 48px color-mix(in srgb, var(--foreground) 18%, transparent);
+}
+
+.sol-docsearch-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 46px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.sol-docsearch-input {
+  min-width: 0;
+  flex: 1;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 14px;
+  outline: none;
+}
+
+.sol-docsearch-input::placeholder {
+  color: var(--muted-foreground);
+}
+
+.sol-docsearch-esc {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--card);
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1;
+}
+
+.sol-docsearch-esc:hover {
+  color: var(--foreground);
+  background: var(--hover-background);
+}
+
+.sol-docsearch-body {
+  min-height: 120px;
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px;
+}
+
+.sol-docsearch-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 148px;
+  padding: 16px;
+  text-align: center;
+  color: var(--muted-foreground);
+}
+
+.sol-docsearch-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sol-docsearch-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sol-docsearch-group-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  text-align: left;
+  outline: none;
+}
+
+.sol-docsearch-group-header:hover {
+  background: var(--hover-background);
+}
+
+.sol-docsearch-hits {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding-left: 8px;
+}
+
+.sol-docsearch-hit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 10px;
+  border-radius: 7px;
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+  line-height: 1.4;
+  text-align: left;
+  outline: none;
+  transition: background-color 80ms ease;
+}
+
+.sol-docsearch-hit:hover,
+.sol-docsearch-hit.is-active {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.sol-docsearch-file-only {
+  padding: 7px 10px;
+}
+
+.sol-docsearch-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 34px;
+  padding: 0 12px;
+  border-top: 1px solid var(--border);
+  background: color-mix(in srgb, var(--muted) 40%, var(--popover));
+  color: var(--muted-foreground);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.sol-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 17px;
+  padding: 0 4px;
+  margin-right: 3px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--card);
+  color: var(--foreground);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1;
+}
+
+.sol-global-badge {
+  flex-shrink: 0;
+  min-width: 18px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--muted-foreground);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.sol-global-lineno {
+  flex-shrink: 0;
+  min-width: 24px;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  opacity: 0.75;
+}
+
+.sol-search-mark,
+.sol-search-match {
+  border-radius: 2px;
+  background: color-mix(in srgb, #f59e0b 28%, transparent);
+  color: inherit;
+  padding: 0 1px;
+}
+
+.sol-search-match.is-current {
+  background: color-mix(in srgb, #f59e0b 65%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, #d97706 75%, transparent);
+}

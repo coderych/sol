@@ -1,0 +1,26 @@
+{
+  "name": "@sol/markdown-editor",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vp test --passWithNoTests",
+    "typecheck": "vue-tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@milkdown/kit": "catalog:",
+    "@phosphor-icons/vue": "catalog:",
+    "@sol/sdk": "catalog:",
+    "@sol/ui": "catalog:",
+    "markdown-it": "catalog:",
+    "vue": "^3.5.42"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "catalog:",
+    "@vitejs/plugin-vue": "^6.0.8",
+    "happy-dom": "catalog:",
+    "typescript": "~6.0.0",
+    "vite-plus": "catalog:",
+    "vue-tsc": "^3.3.11"
+  }
+}
