@@ -11,7 +11,6 @@ import {
   PhPlay as Play,
   PhArrowClockwise as RefreshCw,
   PhMagnifyingGlass as Search,
-  PhGearSix as Settings,
   PhTrash as Trash2,
 } from "@phosphor-icons/vue";
 import type { Event, UnlistenFn } from "@tauri-apps/api/event";
@@ -1558,7 +1557,7 @@ onBeforeUnmount(() => {
       "
     >
       <div
-        class="flex h-[var(--search-height)] items-center gap-3 pl-6 pr-2"
+        class="flex h-[var(--search-height)] items-center gap-3 pl-6 pr-2.5"
         data-tauri-drag-region="deep"
       >
         <span class="sol-search-icon shrink-0" :data-expanded="expanded" aria-hidden="true">
@@ -1611,12 +1610,18 @@ onBeforeUnmount(() => {
         />
         <button
           type="button"
-          class="sol-icon-button size-8 shrink-0 rounded-full"
+          class="group/brand sol-icon-button size-9 shrink-0 rounded-full"
           :aria-label="t('search.openSettings')"
           :title="t('search.openSettings')"
           @click="emit('open-settings')"
         >
-          <Settings class="size-4" />
+          <img
+            :src="'/app-icon.png'"
+            alt=""
+            aria-hidden="true"
+            draggable="false"
+            class="size-7 object-contain opacity-75 transition-opacity group-hover/brand:opacity-100 group-focus-visible/brand:opacity-100 dark:invert"
+          />
         </button>
       </div>
       <div v-if="expanded" class="border-t-[1px] border-border">
