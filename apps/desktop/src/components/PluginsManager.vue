@@ -449,28 +449,26 @@ onBeforeUnmount(() => {
           <div
             class="mx-auto grid w-full max-w-5xl shrink-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1 px-5 pt-5 @min-[760px]:px-6"
           >
-            <span class="relative inline-flex shrink-0">
-              <img
-                :src="plugin.iconUrl"
-                :alt="plugin.name"
-                class="size-9 rounded-lg object-cover"
-              />
-              <span
-                v-if="plugin.development"
-                class="absolute -right-1.5 -top-1.5 rounded bg-amber-500 px-1 py-px text-[8px] font-bold leading-3 text-amber-950 shadow-sm"
-                :title="t('plugins.dev')"
-                >DEV</span
-              >
-            </span>
+            <img
+              :src="plugin.iconUrl"
+              :alt="plugin.name"
+              class="size-9 shrink-0 rounded-lg object-cover"
+            />
             <div class="flex min-w-0 items-center gap-3">
               <div class="flex min-w-0 flex-1 items-center gap-2">
-                <h2 class="truncate text-[15px] font-semibold" :title="plugin.name">
+                <h2 class="truncate text-base font-semibold" :title="plugin.name">
                   {{ plugin.name }}
                 </h2>
+                <span
+                  v-if="plugin.development"
+                  class="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-xs font-medium text-amber-600 dark:text-amber-400"
+                  :title="t('plugins.dev')"
+                  >DEV</span
+                >
                 <button
                   v-if="offers.length"
                   type="button"
-                  class="inline-flex shrink-0 items-center gap-1 rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-hover-background hover:text-foreground"
+                  class="inline-flex shrink-0 items-center gap-1 rounded-md border border-border px-2 py-0.5 text-xs text-muted-foreground hover:bg-hover-background hover:text-foreground"
                   :aria-label="updateLabel(plugin, offers)"
                   aria-haspopup="listbox"
                   @click="openUpdate(plugin, offers)"
@@ -484,7 +482,7 @@ onBeforeUnmount(() => {
                 <button
                   v-if="plugin.running"
                   type="button"
-                  class="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-xs leading-none whitespace-nowrap text-emerald-600 transition-colors hover:border-emerald-500/60 dark:text-emerald-400"
+                  class="inline-flex shrink-0 items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-xs leading-none whitespace-nowrap text-emerald-600 hover:border-emerald-500/60 dark:text-emerald-400"
                   :title="t('plugins.stop')"
                   :aria-label="t('plugins.running')"
                   @click="requestStop(plugin)"
@@ -494,12 +492,12 @@ onBeforeUnmount(() => {
                 </button>
                 <span
                   v-if="plugin.incompatible"
-                  class="shrink-0 rounded-full border border-destructive/40 bg-destructive/10 px-2 py-0.5 text-xs leading-none whitespace-nowrap text-destructive"
+                  class="shrink-0 rounded-md border border-destructive/40 bg-destructive/10 px-2 py-0.5 text-xs leading-none whitespace-nowrap text-destructive"
                   >{{ t("plugins.incompatible") }}</span
                 >
                 <span
                   v-else-if="plugin.broken"
-                  class="shrink-0 rounded-full border border-destructive/40 bg-destructive/10 px-2 py-0.5 text-xs leading-none whitespace-nowrap text-destructive"
+                  class="shrink-0 rounded-md border border-destructive/40 bg-destructive/10 px-2 py-0.5 text-xs leading-none whitespace-nowrap text-destructive"
                   >{{ t("plugins.broken") }}</span
                 >
               </div>
@@ -700,7 +698,10 @@ onBeforeUnmount(() => {
                               @update:model-value="changeCommand(command)"
                             />
                           </div>
-                          <div class="flex flex-wrap gap-1.5">
+                          <div
+                            v-if="uniqueCommandMatches(command.matches).length"
+                            class="flex flex-wrap gap-1.5"
+                          >
                             <span
                               v-for="match in uniqueCommandMatches(command.matches)"
                               :key="
@@ -755,7 +756,7 @@ onBeforeUnmount(() => {
                         <span
                           v-for="permission in plugin.permissions"
                           :key="permission"
-                          class="rounded-full border border-border bg-accent px-2.5 py-1 font-mono text-xs leading-4"
+                          class="rounded-md border border-border bg-accent px-2 py-0.5 font-mono text-xs leading-4"
                           >{{ permission }}</span
                         >
                       </div>
@@ -809,7 +810,7 @@ onBeforeUnmount(() => {
     />
     <div
       v-if="versionPicker"
-      class="fixed top-[12%] left-1/2 z-[70] w-[min(640px,calc(100vw-2rem))] -translate-x-1/2 overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-2xl"
+      class="fixed top-[12%] left-1/2 z-[70] w-[min(640px,calc(100vw-2rem))] -translate-x-1/2 overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground"
       @keydown.esc.stop.prevent="closeVersions"
     >
       <div class="flex items-center gap-2 border-b border-border px-4 py-2">
@@ -928,7 +929,7 @@ onBeforeUnmount(() => {
                   v-for="command in draft.commands"
                   :key="command.id"
                   :title="command.id"
-                  class="rounded-full border border-border bg-accent px-2.5 py-1 text-xs leading-4"
+                  class="rounded-md border border-border bg-accent px-2 py-0.5 text-xs leading-4"
                   >{{ command.name }}</span
                 >
               </div>
@@ -944,7 +945,7 @@ onBeforeUnmount(() => {
                 <label
                   v-for="permission in draft.permissions"
                   :key="permission"
-                  class="inline-flex cursor-pointer items-center gap-2 rounded-full border px-2.5 py-1 text-xs leading-4 transition-colors"
+                  class="inline-flex cursor-pointer items-center gap-2 rounded-md border px-2 py-1 text-xs leading-4"
                   :class="
                     approved.includes(permission)
                       ? 'border-primary bg-accent text-foreground'

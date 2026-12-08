@@ -1553,7 +1553,7 @@ onBeforeUnmount(() => {
       :data-expanded="expanded"
       :class="
         settings.animationsEnabled
-          ? 'transition-[border-radius] duration-150 ease-out'
+          ? 'transition-[border-radius] duration-[250ms] ease-out'
           : 'transition-none'
       "
     >
@@ -1627,13 +1627,13 @@ onBeforeUnmount(() => {
           class="overflow-hidden"
           :class="
             settings.animationsEnabled
-              ? 'transition-[height] duration-150 ease-out'
+              ? 'transition-[height] duration-[250ms] ease-out'
               : 'transition-none'
           "
           :style="{ height: `${resultsHeight}px` }"
         >
           <ScrollArea class="sol-results-scroll h-full" type="auto">
-            <div class="p-2">
+            <div class="p-1.5">
               <div
                 v-if="status === 'loading'"
                 class="flex h-24 items-center justify-center gap-2 text-sm text-muted-foreground"
@@ -1661,25 +1661,23 @@ onBeforeUnmount(() => {
                 v-else-if="
                   status === 'ready' && capsuleItems.length > 0 && currentResults.length === 0
                 "
-                class="flex h-24 flex-col items-center justify-center gap-1 text-center"
+                class="flex h-24 items-center justify-center text-center"
               >
-                <p class="text-sm text-foreground">{{ t("search.capsuleEmpty.title") }}</p>
-                <p class="text-xs text-muted-foreground">{{ t("search.capsuleEmpty.hint") }}</p>
+                <p class="text-sm text-muted-foreground">{{ t("search.capsuleEmpty.title") }}</p>
               </div>
 
               <div
                 v-else-if="showRecentEmpty"
                 class="flex h-24 items-center justify-center text-center"
               >
-                <p class="text-sm text-foreground">{{ t("search.recentEmpty.title") }}</p>
+                <p class="text-sm text-muted-foreground">{{ t("search.recentEmpty.title") }}</p>
               </div>
 
               <div
                 v-else-if="status === 'ready' && currentResults.length === 0"
-                class="flex h-24 flex-col items-center justify-center gap-1 text-center"
+                class="flex h-24 items-center justify-center text-center"
               >
-                <p class="text-sm text-foreground">{{ t("search.empty.title") }}</p>
-                <p class="text-xs text-muted-foreground">{{ t("search.empty.hint") }}</p>
+                <p class="text-sm text-muted-foreground">{{ t("search.empty.title") }}</p>
               </div>
 
               <AggregateResults
@@ -1718,7 +1716,7 @@ onBeforeUnmount(() => {
       v-if="contextMenu"
       data-context-menu
       role="menu"
-      class="fixed z-50 w-44 rounded-lg border border-border bg-card p-1 text-sm"
+      class="fixed z-50 w-44 rounded-[var(--card-radius)] border border-border bg-card p-1 text-sm"
       :style="{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }"
       @mousedown.stop
     >

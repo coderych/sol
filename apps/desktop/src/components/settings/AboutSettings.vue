@@ -55,7 +55,7 @@ onMounted(loadInfo);
 
 <template>
   <section class="flex flex-col gap-5">
-    <SettingsGroup :title="t('about.title')" :description="t('about.description')">
+    <SettingsGroup :title="t('about.title')">
       <SettingsRow>
         <template #label>
           <p class="text-sm text-muted-foreground">{{ t("about.version") }}</p>
@@ -88,42 +88,42 @@ onMounted(loadInfo);
       </SettingsRow>
     </SettingsGroup>
 
-    <SettingsGroup :title="t('about.performance')" :description="t('about.performanceHint')">
+    <SettingsGroup :title="t('about.performance')">
       <SettingsRow>
         <template #label>
           <p class="text-sm text-muted-foreground">{{ t("about.coldStart") }}</p>
         </template>
-        <span class="text-sm">{{ milliseconds(metrics?.coldStartMs) }}</span>
+        <span class="text-sm tabular-nums">{{ milliseconds(metrics?.coldStartMs) }}</span>
       </SettingsRow>
       <SettingsRow>
         <template #label>
           <p class="text-sm text-muted-foreground">{{ t("about.showLatency") }}</p>
         </template>
-        <span class="text-sm">{{ milliseconds(metrics?.lastShowMs) }}</span>
+        <span class="text-sm tabular-nums">{{ milliseconds(metrics?.lastShowMs) }}</span>
       </SettingsRow>
       <SettingsRow>
         <template #label>
           <p class="text-sm text-muted-foreground">{{ t("about.appIndexTime") }}</p>
         </template>
-        <span class="text-sm">{{ milliseconds(metrics?.appIndexMs) }}</span>
+        <span class="text-sm tabular-nums">{{ milliseconds(metrics?.appIndexMs) }}</span>
       </SettingsRow>
       <SettingsRow>
         <template #label>
           <p class="text-sm text-muted-foreground">{{ t("about.fileIndexTime") }}</p>
         </template>
-        <span class="text-sm">{{ milliseconds(metrics?.fileIndexMs) }}</span>
+        <span class="text-sm tabular-nums">{{ milliseconds(metrics?.fileIndexMs) }}</span>
       </SettingsRow>
       <SettingsRow>
         <template #label>
           <p class="text-sm text-muted-foreground">{{ t("about.memory") }}</p>
         </template>
-        <span class="text-sm">{{ megabytes(metrics?.residentMemoryBytes) }}</span>
+        <span class="text-sm tabular-nums">{{ megabytes(metrics?.residentMemoryBytes) }}</span>
       </SettingsRow>
       <SettingsRow>
         <template #label>
           <p class="text-sm text-muted-foreground">{{ t("about.usageCount") }}</p>
         </template>
-        <span class="text-sm">{{ metrics?.usageCount ?? "—" }}</span>
+        <span class="text-sm tabular-nums">{{ metrics?.usageCount ?? "—" }}</span>
       </SettingsRow>
     </SettingsGroup>
 

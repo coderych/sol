@@ -155,6 +155,7 @@ async function reload(): Promise<void> {
       <span>
         <span class="block text-sm">{{ t("plugins.behavior." + key) }}</span>
         <span
+          v-if="!availability[key] || key === 'launchAtStartup'"
           :id="'behavior-' + pluginId + '-' + key"
           class="mt-0.5 block text-xs leading-5 text-muted-foreground"
         >
@@ -172,22 +173,13 @@ async function reload(): Promise<void> {
     <label class="flex flex-wrap items-center justify-between gap-4 px-3 py-3 text-sm">
       <span class="min-w-0 flex-1">
         <span class="block">{{ t("plugins.behavior.idleSelect") }}</span>
-        <span
-          :id="'behavior-' + pluginId + '-idle-hint'"
-          class="mt-0.5 block text-xs leading-5 text-muted-foreground"
-          >{{ t("plugins.behavior.idleHint") }}</span
-        >
       </span>
       <Select
         :model-value="String(draft.sessionIdleMinutes)"
         :disabled="busy || !store.snapshot.value"
         @update:model-value="changeIdle"
       >
-        <SelectTrigger
-          class="h-8 w-44 max-w-full"
-          :aria-label="t('plugins.behavior.idleSelect')"
-          :aria-describedby="'behavior-' + pluginId + '-idle-hint'"
-        >
+        <SelectTrigger class="h-8 w-44 max-w-full" :aria-label="t('plugins.behavior.idleSelect')">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>

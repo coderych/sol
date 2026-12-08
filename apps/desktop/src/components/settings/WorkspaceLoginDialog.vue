@@ -91,7 +91,7 @@ async function authenticate(method: WorkspaceLogin["method"]): Promise<void> {
           class="size-11 shrink-0 rounded-[10px]"
         />
         <div class="min-w-0">
-          <DialogTitle class="text-[15px] font-semibold tracking-[-0.01em]">{{
+          <DialogTitle class="text-base font-semibold">{{
             t(register ? "workspace.registerTitle" : "workspace.signInTitle")
           }}</DialogTitle>
           <DialogDescription class="mt-0.5 text-xs text-muted-foreground">{{
@@ -110,9 +110,7 @@ async function authenticate(method: WorkspaceLogin["method"]): Promise<void> {
           t(pending?.method === "github" ? "workspace.working" : "workspace.github")
         }}
       </Button>
-      <div
-        class="-my-0.5 flex items-center gap-2.5 text-xs tracking-[0.08em] text-muted-foreground uppercase"
-      >
+      <div class="-my-0.5 flex items-center gap-2.5 text-xs text-muted-foreground">
         <span class="h-px flex-1 bg-border" />{{ t("workspace.orEmail")
         }}<span class="h-px flex-1 bg-border" />
       </div>

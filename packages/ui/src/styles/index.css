@@ -138,7 +138,10 @@
   --search-radius-full: 28px;
   --search-radius-expand: 14px;
   --header-height: 56px;
-  --card-radius: 12px;
+  --card-radius: 10px;
+  --result-radius: 8px;
+  --motion-duration: 250ms;
+  --motion-easing: ease-out;
   --result-selected-background: #dddddd;
   --hover-background: #f0f0f0;
   --focus-border: oklch(0.55 0.14 255);
@@ -195,9 +198,9 @@
   width: 20px;
   overflow: hidden;
   transition:
-    width 150ms ease-out,
-    opacity 150ms ease-out,
-    margin-right 150ms ease-out;
+    width var(--motion-duration) var(--motion-easing),
+    opacity var(--motion-duration) var(--motion-easing),
+    margin-right var(--motion-duration) var(--motion-easing);
 }
 
 .sol-search-icon[data-expanded="true"] {
@@ -217,8 +220,7 @@
 .sol-chip {
   background-color: var(--chip);
   border: var(--border-width) dashed var(--chip-edge);
-  border-radius: 12px;
-  transition: background-color 100ms ease;
+  border-radius: var(--card-radius);
 }
 
 .sol-chip:hover {
@@ -276,10 +278,6 @@ input:focus-visible,
   justify-content: center;
   border: 1px solid transparent;
   color: var(--muted-foreground);
-  transition:
-    background-color 100ms ease,
-    color 100ms ease,
-    border-color 100ms ease;
 }
 
 .sol-icon-button:hover {

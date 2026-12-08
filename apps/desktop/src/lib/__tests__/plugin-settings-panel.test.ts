@@ -251,7 +251,7 @@ describe("插件配置自动保存", () => {
     };
     await flush();
     expect(root.querySelector("fieldset")).toBeNull();
-    expect(root.textContent).toContain("此插件没有可配置的选项。");
+    expect(root.textContent).toContain("暂无可配置项");
   });
 
   it("按 fields 顺序渲染设置字段", async () => {

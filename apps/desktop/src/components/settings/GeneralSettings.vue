@@ -253,7 +253,7 @@ onBeforeUnmount(() => {
         </Select>
       </SettingsRow>
 
-      <SettingsRow :label="t('general.animations')" :hint="t('general.animationsHint')">
+      <SettingsRow :label="t('general.animations')">
         <Switch v-model="draft.animationsEnabled" />
       </SettingsRow>
 
@@ -271,19 +271,19 @@ onBeforeUnmount(() => {
     </SettingsGroup>
 
     <SettingsGroup v-show="matchesGeneralGroup('behavior', search)" :title="t('general.behavior')">
-      <SettingsRow :label="t('general.autostart')" :hint="t('general.autostartHint')">
+      <SettingsRow :label="t('general.autostart')">
         <Switch v-model="draft.autostart" />
       </SettingsRow>
 
-      <SettingsRow :label="t('general.showHotkeyHint')" :hint="t('general.showHotkeyHintHint')">
+      <SettingsRow :label="t('general.showHotkeyHint')">
         <Switch v-model="draft.showHotkeyHint" />
       </SettingsRow>
 
-      <SettingsRow :label="t('general.showResultPath')" :hint="t('general.showResultPathHint')">
+      <SettingsRow :label="t('general.showResultPath')">
         <Switch v-model="draft.showResultPath" />
       </SettingsRow>
 
-      <SettingsRow :label="t('general.showHostCommands')" :hint="t('general.showHostCommandsHint')">
+      <SettingsRow :label="t('general.showHostCommands')">
         <Switch v-model="draft.showHostCommands" />
       </SettingsRow>
 
@@ -291,12 +291,12 @@ onBeforeUnmount(() => {
         <Switch v-model="draft.showRecent" />
       </SettingsRow>
 
-      <SettingsRow :label="t('general.maxResults')" :hint="t('general.maxResultsHint')">
+      <SettingsRow :label="t('general.maxResults')">
         <Input
           type="number"
           min="1"
           max="100"
-          class="h-8 w-24 text-right"
+          class="h-8 w-24 text-right tabular-nums"
           :aria-label="t('general.maxResults')"
           :model-value="draft.maxResults"
           @update:model-value="setMaxResults"
@@ -352,10 +352,7 @@ onBeforeUnmount(() => {
         </Select>
       </SettingsRow>
 
-      <SettingsRow
-        :label="t('general.returnAfterExecute')"
-        :hint="t('general.returnAfterExecuteHint')"
-      >
+      <SettingsRow :label="t('general.returnAfterExecute')">
         <Switch
           v-model="draft.returnToSearchAfterExecute"
           :aria-label="t('general.returnAfterExecute')"
@@ -427,19 +424,13 @@ onBeforeUnmount(() => {
         </Select>
       </SettingsRow>
 
-      <SettingsRow>
-        <template #label>
-          <p class="text-sm" :class="delayDisabled ? 'text-muted-foreground' : ''">
-            {{ t("general.blurDelay") }}
-          </p>
-        </template>
+      <SettingsRow v-if="!delayDisabled" :label="t('general.blurDelay')">
         <Input
           type="number"
           min="100"
           max="2000"
           step="50"
-          class="h-8 w-24 text-right"
-          :disabled="delayDisabled"
+          class="h-8 w-24 text-right tabular-nums"
           :aria-label="t('general.blurDelay')"
           :model-value="draft.blurDelayMs"
           @update:model-value="(value: string | number) => updateNumber('blurDelayMs', value)"
@@ -460,13 +451,13 @@ onBeforeUnmount(() => {
         </Select>
       </SettingsRow>
 
-      <SettingsRow :label="t('general.windowTop')" :hint="t('general.windowTopHint')">
+      <SettingsRow :label="t('general.windowTop')">
         <Input
           type="number"
           min="0"
           max="2000"
           step="1"
-          class="h-8 w-24 text-right"
+          class="h-8 w-24 text-right tabular-nums"
           :aria-label="t('general.windowTop')"
           :model-value="draft.windowTop"
           @update:model-value="(value: string | number) => updateNumber('windowTop', value)"
@@ -506,9 +497,7 @@ onBeforeUnmount(() => {
 
       <SettingsRow
         :label="t('general.fileSearch')"
-        :hint="
-          draft.fileSearchEnabled ? t('general.fileSearchHint') : t('general.fileSearchDisabled')
-        "
+        :hint="draft.fileSearchEnabled ? undefined : t('general.fileSearchDisabled')"
       >
         <Switch v-model="draft.fileSearchEnabled" />
       </SettingsRow>
@@ -569,7 +558,6 @@ onBeforeUnmount(() => {
       <div class="sol-settings-block flex flex-wrap items-center justify-between gap-3">
         <div class="min-w-0">
           <p class="text-sm">{{ t("general.maintenance") }}</p>
-          <p class="mt-0.5 text-xs text-muted-foreground">{{ t("general.clearCacheHint") }}</p>
           <p v-if="maintenanceNotice" class="mt-1 text-xs text-muted-foreground">
             {{ maintenanceNotice }}
           </p>
@@ -603,9 +591,8 @@ onBeforeUnmount(() => {
 
     <div
       v-show="matchesGeneralGroup('reset', search)"
-      class="flex items-center justify-between gap-4 px-1 pt-1"
+      class="flex items-center justify-end px-1 pt-1"
     >
-      <p class="text-xs text-muted-foreground">{{ t("settings.resetDescription") }}</p>
       <AlertDialog>
         <AlertDialogTrigger as-child>
           <Button variant="ghost" size="sm">{{ t("settings.resetGeneral") }}</Button>

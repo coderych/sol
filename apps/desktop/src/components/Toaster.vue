@@ -57,12 +57,11 @@ const icons: Record<ToastTone, Component> = {
   gap: 8px;
   padding: 10px 12px;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--card-radius);
   background: var(--card);
   color: var(--foreground);
   font-size: 12px;
   line-height: 1.5;
-  box-shadow: 0 8px 24px rgb(0 0 0 / 12%);
   pointer-events: auto;
 }
 
@@ -112,8 +111,8 @@ const icons: Record<ToastTone, Component> = {
 .toast-enter-active,
 .toast-leave-active {
   transition:
-    opacity 120ms ease,
-    transform 120ms ease;
+    opacity var(--motion-duration, 250ms) var(--motion-easing, ease-out),
+    transform var(--motion-duration, 250ms) var(--motion-easing, ease-out);
 }
 
 .toast-enter-from,

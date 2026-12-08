@@ -28,17 +28,14 @@ function update(field: (typeof fields)[number], value: string | number) {
 </script>
 
 <template>
-  <SettingsGroup
-    :title="t('general.clipboardHistory')"
-    :description="t('general.clipboardHistoryHint')"
-  >
+  <SettingsGroup :title="t('general.clipboardHistory')">
     <SettingsRow v-for="field in fields" :key="field.key" :label="t(field.label)">
       <Input
         type="number"
         min="1"
         :max="field.max"
         step="1"
-        class="h-8 w-24 text-right"
+        class="h-8 w-24 text-right tabular-nums"
         :aria-label="t(field.label)"
         :model-value="draft[field.key] / field.unit"
         @update:model-value="(value: string | number) => update(field, value)"

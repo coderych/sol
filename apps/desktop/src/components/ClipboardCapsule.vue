@@ -43,14 +43,15 @@ function detail(item: CapsuleItem): string {
     >
       <button
         type="button"
-        class="flex h-full min-w-0 items-center gap-1.5 pl-1.5"
+        class="flex h-full min-w-0 items-center gap-1.5"
+        :class="item.kind === 'image' ? 'pl-1' : 'pl-2'"
         :aria-label="t('search.activateCapsule')"
         @click="emit('activate', index)"
       >
         <EntityIcon
           v-if="item.kind === 'image'"
           kind="image"
-          class="rounded-lg"
+          class="rounded-[6px]"
           :path="item.path"
           :thumb-path="item.thumbPath"
           :size="28"

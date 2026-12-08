@@ -219,10 +219,10 @@ onBeforeUnmount(() => {
               <div
                 v-for="plugin in filteredInstalled"
                 :key="plugin.id"
-                class="relative flex w-full items-center gap-2 rounded-md border border-transparent px-2 py-1 before:absolute before:inset-y-1.5 before:left-0 before:w-0.5 before:rounded-full"
+                class="flex w-full items-center gap-2 rounded-md border border-transparent px-2 py-1.5"
                 :class="
                   !showSources && selectedPlugin?.id === plugin.id
-                    ? 'bg-accent text-foreground before:bg-foreground'
+                    ? 'bg-accent text-foreground'
                     : 'hover:bg-hover-background'
                 "
               >
@@ -243,7 +243,7 @@ onBeforeUnmount(() => {
                       }}</span>
                       <span
                         v-if="plugin.development"
-                        class="shrink-0 rounded bg-amber-500/15 px-1 text-[9px] leading-3 font-semibold text-amber-600 dark:text-amber-400"
+                        class="shrink-0 rounded bg-amber-500/15 px-1 text-xs font-medium text-amber-600 dark:text-amber-400"
                         :title="t('plugins.dev')"
                         >DEV</span
                       >
@@ -273,10 +273,7 @@ onBeforeUnmount(() => {
                   :aria-label="t('plugins.running')"
                   @click="emit('stopRunning', plugin)"
                 >
-                  <span
-                    class="size-1.5 rounded-full bg-emerald-500 shadow-[0_0_0_2px] shadow-emerald-500/20"
-                    aria-hidden="true"
-                  />
+                  <span class="size-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
                 </button>
               </div>
               <p v-if="!filteredInstalled.length" class="px-2 py-2 text-xs text-muted-foreground">
@@ -301,10 +298,10 @@ onBeforeUnmount(() => {
                 v-for="plugin in filteredMarket"
                 :key="plugin.id"
                 type="button"
-                class="relative flex w-full items-center gap-2 rounded-md border border-transparent px-2 py-1 text-left before:absolute before:inset-y-1.5 before:left-0 before:w-0.5 before:rounded-full focus-visible:border-focus-border"
+                class="flex w-full items-center gap-2 rounded-md border border-transparent px-2 py-1.5 text-left focus-visible:border-focus-border"
                 :class="
                   !showSources && selectedPlugin?.id === plugin.id
-                    ? 'bg-accent text-foreground before:bg-foreground'
+                    ? 'bg-accent text-foreground'
                     : 'hover:bg-hover-background'
                 "
                 :aria-current="
@@ -412,13 +409,13 @@ onBeforeUnmount(() => {
                 ><Package class="size-5"
               /></span>
               <div class="flex min-w-0 flex-1 items-center gap-2">
-                <h2 class="truncate text-[15px] font-semibold" :title="detail.name">
+                <h2 class="truncate text-base font-semibold" :title="detail.name">
                   {{ detail.name }}
                 </h2>
                 <button
                   v-if="selectedOffer"
                   type="button"
-                  class="inline-flex shrink-0 items-center gap-1 rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground hover:bg-hover-background hover:text-foreground disabled:opacity-50"
+                  class="inline-flex shrink-0 items-center gap-1 rounded-md border border-border px-2 py-0.5 text-xs text-muted-foreground hover:bg-hover-background hover:text-foreground disabled:opacity-50"
                   :aria-label="t('plugins.version.title')"
                   aria-haspopup="listbox"
                   :disabled="busy || installing"

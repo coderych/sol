@@ -257,7 +257,7 @@ onBeforeUnmount(() => {
       class="flex flex-col items-center gap-2.5 px-6 py-11 text-center"
     >
       <img :src="'/app-icon.png'" alt="" draggable="false" class="size-[52px] rounded-xl" />
-      <h2 class="text-[15px] font-semibold tracking-[-0.01em]">
+      <h2 class="text-base font-semibold">
         {{
           t(
             !status.configured
@@ -291,9 +291,6 @@ onBeforeUnmount(() => {
         >
           {{ t(lastAccount ? "workspace.signInAgain" : "workspace.signIn") }}
         </Button>
-        <p class="mt-0.5 max-w-[300px] text-xs text-muted-foreground">
-          {{ t("workspace.localNote") }}
-        </p>
       </template>
     </div>
     <template v-else>
@@ -482,7 +479,7 @@ onBeforeUnmount(() => {
             <li
               v-for="(icon, area) in areas"
               :key="area"
-              class="grid min-w-0 grid-cols-[auto_1fr_auto] items-center gap-x-2 rounded-lg border border-border bg-background px-2.5 py-2"
+              class="grid min-w-0 grid-cols-[auto_1fr_auto] items-center gap-x-2 rounded-md border border-border bg-background px-2.5 py-2"
               :title="t(`workspace.note.${area}`)"
             >
               <component :is="icon" class="size-4 text-muted-foreground" aria-hidden="true" />
@@ -501,7 +498,7 @@ onBeforeUnmount(() => {
               </span>
             </li>
             <li
-              class="grid min-w-0 grid-cols-[auto_1fr_auto] items-center gap-x-2 rounded-lg border border-border bg-background px-2.5 py-2"
+              class="grid min-w-0 grid-cols-[auto_1fr_auto] items-center gap-x-2 rounded-md border border-border bg-background px-2.5 py-2"
               :class="{ 'opacity-55': !selected('clipboard') }"
               :title="t('workspace.note.clipboard')"
             >
@@ -555,7 +552,7 @@ onBeforeUnmount(() => {
             >
               <span class="text-xs text-muted-foreground">{{ t(`workspace.${side}`) }}</span>
               <pre
-                class="max-h-28 overflow-auto rounded-lg border border-border bg-background p-2 text-xs break-all whitespace-pre-wrap text-muted-foreground"
+                class="max-h-28 overflow-auto rounded-md border border-border bg-background p-2 text-xs break-all whitespace-pre-wrap text-muted-foreground"
                 >{{ (side === "device" ? issue.deviceSummary : issue.cloudSummary) || "—" }}</pre>
               <Button
                 v-if="issue.kind === 'conflict'"
@@ -638,7 +635,7 @@ onBeforeUnmount(() => {
             class="sol-settings-row flex items-center gap-3"
           >
             <span
-              class="grid size-8 shrink-0 place-items-center rounded-lg border border-border text-muted-foreground"
+              class="grid size-8 shrink-0 place-items-center rounded-md border border-border text-muted-foreground"
               ><PhDevices class="size-4" aria-hidden="true"
             /></span>
             <div class="min-w-0">

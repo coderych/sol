@@ -47,7 +47,7 @@ const mainConflict = computed(() =>
 
 <template>
   <section class="flex flex-col gap-5">
-    <SettingsGroup :title="t('shortcuts.title')" :description="t('shortcuts.hint')">
+    <SettingsGroup :title="t('shortcuts.title')">
       <SettingsRow :label="t('shortcuts.main')">
         <span
           class="text-xs"
@@ -65,7 +65,7 @@ const mainConflict = computed(() =>
         </span>
         <button
           type="button"
-          class="flex h-8 w-48 items-center justify-center rounded-md border border-border px-2.5 text-sm transition-colors"
+          class="flex h-8 w-48 items-center justify-center rounded-md border border-border px-2.5 text-sm"
           :class="
             recording
               ? 'border-[var(--focus-border)] bg-[var(--focus-background)] text-foreground'
@@ -99,8 +99,7 @@ const mainConflict = computed(() =>
 
     <QuickActionsSettings :active="active" :draft="draft" @commit="emit('commit')" />
 
-    <div class="flex items-center justify-between gap-4 px-1 pt-1">
-      <p class="text-xs text-muted-foreground">{{ t("settings.resetDescription") }}</p>
+    <div class="flex items-center justify-end px-1 pt-1">
       <AlertDialog>
         <AlertDialogTrigger as-child>
           <Button variant="ghost" size="sm">{{ t("shortcuts.reset") }}</Button>

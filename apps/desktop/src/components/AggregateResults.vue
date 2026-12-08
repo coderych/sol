@@ -50,9 +50,7 @@ function flatIndex(id: string, groupId: string): number {
         class="flex h-7 items-center justify-between"
         @contextmenu.prevent="$emit('groupContextmenu', group.id, $event)"
       >
-        <p
-          class="flex items-center gap-1 text-xs font-medium uppercase tracking-wide text-muted-foreground"
-        >
+        <p class="flex items-center gap-1 px-1 text-xs font-medium text-muted-foreground">
           {{ groupLabel(group.id) }}
         </p>
         <button
@@ -78,13 +76,8 @@ function flatIndex(id: string, groupId: string): number {
         :aria-label="groupLabel(group.id)"
       >
         <ResultCard
-          v-for="(result, position) in groupVisible(group)"
+          v-for="result in groupVisible(group)"
           :key="result.id"
-          :class="
-            props.expandedGroups.includes(group.id) && position >= props.columns
-              ? 'sol-card-expand'
-              : ''
-          "
           :result="result"
           :query="props.query"
           :show-path="props.showPath"

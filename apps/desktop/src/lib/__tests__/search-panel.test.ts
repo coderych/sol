@@ -1125,7 +1125,7 @@ describe("搜索快照与输入", () => {
         }),
       );
       expect(root.textContent).not.toContain("搜索中");
-      expect(root.textContent).toContain("没有可处理此内容的命令");
+      expect(root.textContent).toContain("暂无可用命令");
       expect(firstRow()).toBeNull();
       expect(root.querySelector('section[aria-label="固定"]')).toBeNull();
       root

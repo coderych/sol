@@ -633,15 +633,15 @@ onBeforeUnmount(() => {
       <div class="flex min-h-0 flex-1">
         <aside class="flex w-44 shrink-0 flex-col border-r border-sidebar-border bg-sidebar">
           <ScrollArea class="min-h-0 flex-1">
-            <nav class="flex flex-col gap-1 p-2" :aria-label="t('nav.settingsTitle')">
+            <nav class="flex flex-col gap-1 p-1.5" :aria-label="t('nav.settingsTitle')">
               <button
                 v-for="item in visibleNav"
                 :key="item.id"
                 type="button"
-                class="flex items-center gap-2.5 rounded-md px-3 py-2 text-left text-sm transition-colors"
+                class="flex items-center gap-2.5 rounded-md px-3 py-2 text-left text-sm"
                 :class="
                   section === item.id
-                    ? 'bg-sidebar-accent text-sidebar-accent-foreground'
+                    ? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground'
                     : 'text-muted-foreground hover:bg-sidebar-accent/70 hover:text-foreground'
                 "
                 :aria-current="section === item.id ? 'page' : undefined"
@@ -660,7 +660,7 @@ onBeforeUnmount(() => {
               </p>
             </nav>
           </ScrollArea>
-          <div class="border-t border-sidebar-border px-2 py-1.5">
+          <div class="border-t border-sidebar-border p-1.5">
             <button
               ref="accountButton"
               type="button"

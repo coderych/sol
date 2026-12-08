@@ -447,13 +447,13 @@ onBeforeUnmount(() => {
     <div
       v-if="open"
       :style="popupStyle"
-      class="overflow-hidden rounded-lg border border-border bg-card"
+      class="overflow-hidden rounded-[var(--card-radius)] border border-border bg-card"
       @mousedown.prevent
     >
       <ScrollArea type="auto" class="h-full">
         <div
           :id="optionsId"
-          class="p-2"
+          class="p-1"
           role="listbox"
           :aria-busy="searchPending"
           data-slot="quick-action-options"

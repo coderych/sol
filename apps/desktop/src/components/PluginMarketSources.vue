@@ -167,7 +167,7 @@ async function reload(): Promise<void> {
   <section class="@container space-y-5" :aria-label="t('plugins.sources.title')">
     <div class="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-3">
       <div>
-        <h2 class="text-[15px] font-semibold tracking-tight">{{ t("plugins.sources.title") }}</h2>
+        <h2 class="text-base font-semibold">{{ t("plugins.sources.title") }}</h2>
         <p class="mt-1 text-xs text-muted-foreground">{{ draft.length }} / 16</p>
       </div>
       <div class="flex items-center gap-2">

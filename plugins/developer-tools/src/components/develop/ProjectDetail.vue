@@ -97,7 +97,7 @@ const languageLabel = computed(() => {
   return info.value.language === "js" ? "JavaScript" : "TypeScript";
 });
 const meta = computed(() =>
-  [kindLabel.value, frameworkLabel.value, languageLabel.value].join(" · "),
+  [kindLabel.value, frameworkLabel.value, languageLabel.value].join(" / "),
 );
 
 /** 包管理器选择在插件内共享，切换工程后保持。 */
@@ -171,23 +171,23 @@ async function copy(command: string): Promise<void> {
       </div>
       <div class="min-w-0 flex-1">
         <div class="flex min-w-0 items-center gap-2">
-          <h2 class="truncate text-[15px] leading-5 font-semibold">
+          <h2 class="truncate text-base leading-5 font-semibold">
             {{ info?.name || record.name }}
           </h2>
           <span
             v-if="previewing"
-            class="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold leading-3 text-amber-600 dark:text-amber-400"
+            class="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-xs font-medium text-amber-600 dark:text-amber-400"
             >DEV</span
           >
           <span
             v-if="info"
-            class="shrink-0 rounded-md bg-muted px-1.5 py-0.5 font-mono text-[10px] leading-3 text-muted-foreground"
+            class="shrink-0 rounded-md bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground"
             >v{{ info.version }}</span
           >
         </div>
-        <p class="mt-0.5 truncate text-[11px] leading-4 text-muted-foreground">
+        <p class="mt-0.5 flex items-center gap-2 truncate text-xs leading-4 text-muted-foreground">
           <span class="font-mono">{{ info?.id || record.id || record.root }}</span>
-          <template v-if="info"> · {{ meta }}</template>
+          <span v-if="info">{{ meta }}</span>
         </p>
       </div>
       <div class="flex shrink-0 items-center gap-1.5">

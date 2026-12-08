@@ -195,7 +195,9 @@ watch(
         :aria-hidden="alt ? undefined : true"
       />
     </span>
-    <span v-if="dev" class="sol-entity-icon__dev" aria-hidden="true">DEV</span>
+    <span v-if="dev" class="sol-entity-icon__dev" aria-hidden="true"
+      ><span class="sr-only">DEV</span></span
+    >
   </span>
 </template>
 
@@ -210,18 +212,14 @@ watch(
 
 .sol-entity-icon__dev {
   position: absolute;
-  top: -3px;
-  right: -3px;
+  top: -2px;
+  right: -2px;
   z-index: 1;
-  padding: 0 2px;
-  border-radius: 3px;
+  width: 7px;
+  height: 7px;
+  border: 1.5px solid var(--background);
+  border-radius: 9999px;
   background: #f59e0b;
-  box-shadow: 0 0 0 1px var(--background);
-  color: #451a03;
-  font-size: 7px;
-  font-weight: 700;
-  line-height: 9px;
-  letter-spacing: 0.02em;
   pointer-events: none;
 }
 

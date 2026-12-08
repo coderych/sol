@@ -33,7 +33,7 @@ function groupLabel(id: string): string {
       :id="`sol-result-${index}`"
       role="option"
       :aria-selected="index === props.selectedIndex"
-      class="sol-result-row sol-result-text flex min-h-12 cursor-default items-center gap-3 rounded-lg px-3 py-1.5 transition-colors duration-100"
+      class="sol-result-row flex min-h-12 cursor-default items-center gap-3 rounded-[var(--result-radius)] px-3 py-1.5 text-sm"
       :class="
         index === props.selectedIndex
           ? 'bg-[var(--result-selected-background)] text-foreground'

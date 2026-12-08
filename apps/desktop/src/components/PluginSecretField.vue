@@ -99,6 +99,7 @@ async function save(): Promise<void> {
       :id="inputId"
       :model-value="value"
       type="password"
+      class="h-8"
       autocomplete="new-password"
       :aria-label="label"
       :aria-required="required || undefined"

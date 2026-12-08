@@ -63,20 +63,20 @@ onBeforeUnmount(() => {
     data-slot="code-block"
     :class="
       cn(
-        'group/code-block my-3 overflow-hidden rounded-lg border border-border/70 transition-colors hover:border-border hover:bg-muted/40',
+        'group/code-block my-3 overflow-hidden rounded-[var(--card-radius)] border border-border/70 hover:border-border hover:bg-muted/40',
         props.class,
       )
     "
   >
     <figcaption class="flex h-8 items-center gap-1.5 border-b border-border/70 px-2.5">
       <PhFileCode class="size-3.5 shrink-0 text-muted-foreground" />
-      <span class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
+      <span class="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
         {{ title }}
       </span>
       <Button
         variant="ghost"
         size="icon-xs"
-        class="shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover/code-block:opacity-100 focus-visible:opacity-100"
+        class="shrink-0 text-muted-foreground opacity-0 transition-opacity duration-[250ms] ease-out group-hover/code-block:opacity-100 focus-visible:opacity-100"
         :aria-label="copied ? 'Copied' : 'Copy code'"
         @click="copyCode"
       >

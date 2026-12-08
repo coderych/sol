@@ -225,7 +225,7 @@ defineExpose({ focusSearch, insertText, deleteBackward });
     >
       <div
         class="flex min-w-0 items-center gap-2 bg-accent pl-3 text-accent-foreground"
-        :class="contextLabel ? 'sol-header-name pr-5' : 'pr-1'"
+        :class="contextLabel ? 'sol-header-name pr-5' : 'pr-1.5'"
       >
         <EntityIcon
           :kind="iconUrl ? 'asset' : 'host'"
@@ -234,9 +234,7 @@ defineExpose({ focusSearch, insertText, deleteBackward });
           :alt="title"
           :dev="context.development"
         />
-        <span class="max-w-40 truncate text-[15px] font-semibold tracking-tight" :title="title">{{
-          title
-        }}</span>
+        <span class="max-w-40 truncate text-sm font-semibold" :title="title">{{ title }}</span>
         <button
           v-if="!contextLabel"
           type="button"
@@ -244,7 +242,7 @@ defineExpose({ focusSearch, insertText, deleteBackward });
           :aria-label="t('header.closeContext')"
           @click="action('back')"
         >
-          <X class="size-4" aria-hidden="true" />
+          <X class="size-3.5" aria-hidden="true" />
         </button>
       </div>
       <div
@@ -260,11 +258,11 @@ defineExpose({ focusSearch, insertText, deleteBackward });
         <button
           type="button"
           class="sol-icon-button size-6 shrink-0 rounded-full"
-          :class="{ 'absolute right-1 top-1/2 -translate-y-1/2': contextLabel }"
+          :class="{ 'absolute right-1.5 top-1/2 -translate-y-1/2': contextLabel }"
           :aria-label="t('header.closeContext')"
           @click="action('back')"
         >
-          <X class="size-4" aria-hidden="true" />
+          <X class="size-3.5" aria-hidden="true" />
         </button>
       </div>
     </div>

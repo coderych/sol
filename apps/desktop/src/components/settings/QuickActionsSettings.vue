@@ -104,7 +104,7 @@ function startRecording(action: QuickAction): void {
 
 <template>
   <div class="flex flex-col gap-2">
-    <SettingsGroup :title="t('shortcuts.quickCenter')" :description="t('shortcuts.quickHint')">
+    <SettingsGroup :title="t('shortcuts.quickCenter')">
       <div
         v-if="recordingError || conflicts.length"
         class="sol-settings-block space-y-1 text-xs text-destructive"
@@ -151,7 +151,7 @@ function startRecording(action: QuickAction): void {
               <TableCell class="px-3 py-3 align-middle">
                 <button
                   type="button"
-                  class="flex h-8 w-full items-center justify-center rounded-md border border-border px-2 text-sm transition-colors"
+                  class="flex h-8 w-full items-center justify-center rounded-md border border-border px-2 text-sm"
                   :class="
                     recording && recordingId === action.id
                       ? 'border-[var(--focus-border)] bg-[var(--focus-background)]'

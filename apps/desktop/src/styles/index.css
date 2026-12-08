@@ -26,7 +26,7 @@ textarea {
 }
 
 .sol-result-text {
-  font-size: 15px;
+  font-size: 16px;
 }
 
 .sol-settings-header {
@@ -36,13 +36,13 @@ textarea {
 
 .sol-settings-heading {
   color: var(--foreground);
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 600;
   line-height: 24px;
 }
 
 .sol-settings-description {
-  margin-top: 6px;
+  margin-top: 4px;
   color: var(--muted-foreground);
   font-size: 12px;
   line-height: 18px;
@@ -67,24 +67,17 @@ textarea {
 
 .sol-settings-group-header {
   display: flex;
-  align-items: flex-start;
-  gap: 9px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   margin-bottom: 8px;
-}
-
-.sol-settings-group-header::before {
-  width: 3px;
-  height: 16px;
-  margin-top: 2px;
-  flex-shrink: 0;
-  border-radius: 2px;
-  background: var(--muted-foreground);
-  content: "";
+  padding-inline: 2px;
 }
 
 .sol-settings-group-title {
   flex-shrink: 0;
-  font-size: 15px;
+  color: var(--foreground);
+  font-size: 14px;
   font-weight: 600;
   line-height: 20px;
 }
@@ -98,7 +91,7 @@ textarea {
 .sol-settings-group-card {
   overflow: hidden;
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--card-radius);
   background: var(--card);
 }
 
@@ -159,21 +152,6 @@ textarea {
   animation-iteration-count: 1 !important;
   transition-duration: 0.01ms !important;
   scroll-behavior: auto !important;
-}
-
-@keyframes sol-card-in {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-.sol-card-expand {
-  animation: sol-card-in 140ms ease-out;
 }
 
 @media (prefers-reduced-motion: reduce) {

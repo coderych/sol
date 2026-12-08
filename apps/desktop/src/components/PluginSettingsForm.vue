@@ -153,6 +153,53 @@ function addLabel(field: SettingsField): string {
 function itemLimit(field: SettingsField): number {
   return field.maxItems ?? 32;
 }
+function itemVisibleFields(field: SettingsField): SettingsField[] {
+  return (field.item?.fields ?? []).filter((sub) => !sub.hidden);
+}
+function isCompactList(field: SettingsField): boolean {
+  const subFields = itemVisibleFields(field);
+  if (subFields.length === 0 || subFields.length > 3) return false;
+  return subFields.every(
+    (sub) => sub.type !== "object" && sub.type !== "list" && !description(sub),
+  );
+}
+function compactGridStyle(subFields: SettingsField[]): Record<string, string> {
+  if (
+    subFields.length === 2 &&
+    subFields[0]!.type === "input" &&
+    subFields[1]!.type === "input" &&
+    (subFields[0]!.key === "name" || (subFields[0]!.maxLength ?? 999) <= 60)
+  ) {
+    return { "--list-cols": "minmax(0, 1fr) minmax(0, 2fr) 2rem" };
+  }
+  const cols: string[] = subFields.map((sub) =>
+    sub.type === "boolean" ? "auto" : "minmax(0, 1fr)",
+  );
+  cols.push("2rem");
+  return { "--list-cols": cols.join(" ") };
+}
+function listItemFieldValue(
+  field: SettingsField,
+  index: number,
+  sub: SettingsField,
+): JsonValue | undefined {
+  return listItem(field, index)[sub.key];
+}
+function setListItemField(
+  field: SettingsField,
+  index: number,
+  sub: SettingsField,
+  value: JsonValue,
+): void {
+  setItem(field, index, { ...listItem(field, index), [sub.key]: value });
+}
+function listItemTextValue(field: SettingsField, index: number, sub: SettingsField): string {
+  const value = listItemFieldValue(field, index, sub);
+  return value === null || value === undefined ? "" : String(value);
+}
+function listItemControlId(field: SettingsField, index: number, sub: SettingsField): string {
+  return `setting-${`${itemPath(field, index)}.${sub.key}`.replace(/\./g, "-")}`;
+}
 </script>
 
 <template>
@@ -180,61 +227,166 @@ function itemLimit(field: SettingsField): number {
           />
         </div>
 
-        <div v-else-if="field.type === 'list'" :class="spanClass(field.span)" class="space-y-3">
-          <div class="space-y-1">
-            <div class="flex items-center justify-between gap-3">
-              <Label class="text-sm leading-5 font-medium">{{ label(field) }}</Label>
-              <span class="text-xs text-muted-foreground">{{
-                t("plugins.detail.itemCount", { count: listItems(field).length })
-              }}</span>
+        <div v-else-if="field.type === 'list'" :class="spanClass(field.span)" class="space-y-2.5">
+          <div class="flex items-center justify-between gap-3">
+            <div class="min-w-0 space-y-0.5">
+              <div class="flex items-baseline gap-2">
+                <Label class="text-sm leading-5 font-medium">{{ label(field) }}</Label>
+                <span class="text-xs tabular-nums text-muted-foreground">{{
+                  t("plugins.detail.itemCount", { count: listItems(field).length })
+                }}</span>
+              </div>
+              <p v-if="description(field)" class="text-xs leading-5 text-muted-foreground">
+                {{ description(field) }}
+              </p>
             </div>
-            <p v-if="description(field)" class="text-xs leading-5 text-muted-foreground">
-              {{ description(field) }}
-            </p>
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              :disabled="listItems(field).length >= itemLimit(field)"
+              @click="addItem(field)"
+            >
+              <Plus class="size-3.5" aria-hidden="true" />{{ addLabel(field) }}
+            </Button>
           </div>
-          <p v-if="listItems(field).length === 0" class="text-xs leading-5 text-muted-foreground">
+
+          <p
+            v-if="listItems(field).length === 0"
+            class="border-t border-border py-3 text-xs leading-5 text-muted-foreground"
+          >
             {{ t("plugins.detail.emptyArray") }}
           </p>
-          <div
-            v-for="(_, index) in listItems(field)"
-            :key="itemId(field, index) || index"
-            class="space-y-2 rounded-lg border border-border p-3"
-          >
-            <div class="flex items-center gap-2 border-b border-border pb-2">
-              <span class="min-w-0 flex-1 truncate text-sm font-medium">{{
-                itemTitle(field, index)
+
+          <div v-else-if="isCompactList(field)" class="border-t border-border">
+            <div
+              class="hidden items-center gap-2 border-b border-border py-2 text-xs font-medium text-muted-foreground @min-[440px]:grid @min-[440px]:[grid-template-columns:var(--list-cols)]"
+              :style="compactGridStyle(itemVisibleFields(field))"
+            >
+              <span v-for="sub in itemVisibleFields(field)" :key="sub.key" class="truncate">{{
+                label(sub)
               }}</span>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                :aria-label="t('plugins.detail.removeItem')"
-                :title="t('plugins.detail.removeItem')"
-                :disabled="!!itemId(field, index) && removing === itemPath(field, index)"
-                @click="removeItem(field, index)"
-              >
-                <Trash2 class="size-3.5 text-muted-foreground" aria-hidden="true" />
-              </Button>
+              <span aria-hidden="true" />
             </div>
-            <PluginSettingsForm
-              :form="{ fields: field.item?.fields ?? [], languages: form.languages }"
-              :model-value="listItem(field, index)"
-              :plugin-id="pluginId"
-              :path="itemPath(field, index)"
-              @update:model-value="setItem(field, index, $event)"
-              @secret-change="emit('secret-change', $event)"
-            />
+            <div class="divide-y divide-border">
+              <div
+                v-for="(_, index) in listItems(field)"
+                :key="itemId(field, index) || index"
+                class="grid grid-cols-1 items-center gap-2 py-2 @min-[440px]:[grid-template-columns:var(--list-cols)]"
+                :style="compactGridStyle(itemVisibleFields(field))"
+              >
+                <span class="sr-only">{{ itemTitle(field, index) }}</span>
+                <div v-for="sub in itemVisibleFields(field)" :key="sub.key" class="min-w-0">
+                  <Switch
+                    v-if="sub.type === 'boolean'"
+                    :id="listItemControlId(field, index, sub)"
+                    :aria-label="label(sub)"
+                    :model-value="listItemFieldValue(field, index, sub) === true"
+                    @update:model-value="setListItemField(field, index, sub, $event)"
+                  />
+                  <PluginSecretField
+                    v-else-if="sub.type === 'password' && pluginId"
+                    :input-id="listItemControlId(field, index, sub)"
+                    :required="sub.required === true"
+                    :plugin-id="pluginId"
+                    :field="`${itemPath(field, index)}.${sub.key}`"
+                    :label="label(sub)"
+                    @change="emit('secret-change', $event)"
+                  />
+                  <Select
+                    v-else-if="sub.type === 'select'"
+                    :model-value="listItemTextValue(field, index, sub)"
+                    @update:model-value="setListItemField(field, index, sub, String($event ?? ''))"
+                  >
+                    <SelectTrigger
+                      :id="listItemControlId(field, index, sub)"
+                      :aria-label="label(sub)"
+                      class="h-8 w-full"
+                    >
+                      <SelectValue :placeholder="t('plugins.selectPlaceholder')" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem
+                        v-for="option in sub.options ?? []"
+                        :key="option.value"
+                        :value="option.value"
+                        >{{ optionLabel(option) }}</SelectItem
+                      >
+                    </SelectContent>
+                  </Select>
+                  <Input
+                    v-else
+                    :id="listItemControlId(field, index, sub)"
+                    class="h-8 w-full"
+                    :type="sub.type === 'input' ? 'text' : 'number'"
+                    :min="sub.min"
+                    :max="sub.max"
+                    :step="sub.type === 'integer' ? 1 : sub.step"
+                    :maxlength="sub.maxLength"
+                    :aria-label="label(sub)"
+                    :aria-required="sub.required || undefined"
+                    :placeholder="label(sub)"
+                    :model-value="listItemTextValue(field, index, sub)"
+                    @update:model-value="
+                      setListItemField(
+                        field,
+                        index,
+                        sub,
+                        sub.type === 'input' ? String($event) : Number($event),
+                      )
+                    "
+                  />
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  class="justify-self-end text-muted-foreground hover:text-foreground"
+                  :aria-label="t('plugins.detail.removeItem')"
+                  :title="t('plugins.detail.removeItem')"
+                  :disabled="!!itemId(field, index) && removing === itemPath(field, index)"
+                  @click="removeItem(field, index)"
+                >
+                  <Trash2 class="size-3.5" aria-hidden="true" />
+                </Button>
+              </div>
+            </div>
+          </div>
+
+          <div v-else class="divide-y divide-border border-t border-border">
+            <div
+              v-for="(_, index) in listItems(field)"
+              :key="itemId(field, index) || index"
+              class="space-y-2.5 py-3 first:pt-2.5 last:pb-0"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <span class="min-w-0 flex-1 truncate text-sm font-medium">{{
+                  itemTitle(field, index)
+                }}</span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  class="text-muted-foreground hover:text-foreground"
+                  :aria-label="t('plugins.detail.removeItem')"
+                  :title="t('plugins.detail.removeItem')"
+                  :disabled="!!itemId(field, index) && removing === itemPath(field, index)"
+                  @click="removeItem(field, index)"
+                >
+                  <Trash2 class="size-3.5" aria-hidden="true" />
+                </Button>
+              </div>
+              <PluginSettingsForm
+                :form="{ fields: field.item?.fields ?? [], languages: form.languages }"
+                :model-value="listItem(field, index)"
+                :plugin-id="pluginId"
+                :path="itemPath(field, index)"
+                @update:model-value="setItem(field, index, $event)"
+                @secret-change="emit('secret-change', $event)"
+              />
+            </div>
           </div>
           <p v-if="error" role="alert" class="text-xs leading-5 text-destructive">{{ error }}</p>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            :disabled="listItems(field).length >= itemLimit(field)"
-            @click="addItem(field)"
-          >
-            <Plus class="size-3.5" aria-hidden="true" />{{ addLabel(field) }}
-          </Button>
         </div>
 
         <div
@@ -290,7 +442,7 @@ function itemLimit(field: SettingsField): number {
             :model-value="selectValue(field)"
             @update:model-value="set(field, String($event ?? ''))"
           >
-            <SelectTrigger :id="controlId(field)" class="w-full">
+            <SelectTrigger :id="controlId(field)" class="h-8 w-full">
               <SelectValue :placeholder="t('plugins.selectPlaceholder')" />
             </SelectTrigger>
             <SelectContent>
@@ -315,7 +467,7 @@ function itemLimit(field: SettingsField): number {
           </div>
           <Input
             :id="controlId(field)"
-            class="w-full"
+            class="h-8 w-full"
             :type="field.type === 'input' ? 'text' : 'number'"
             :min="field.min"
             :max="field.max"
