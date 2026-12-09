@@ -208,8 +208,8 @@ function isInline(field: SettingsField): boolean {
 }
 function inlineControlClass(field: SettingsField): string {
   if (!isInline(field)) return "w-full";
-  if (field.type === "number" || field.type === "integer") return "w-28 shrink-0";
-  if (field.type === "select") return "w-44 shrink-0";
+  if (field.type === "number" || field.type === "integer") return "w-28 max-w-[50%] shrink-0";
+  if (field.type === "select") return "w-44 max-w-[60%] shrink-0";
   return "w-64 max-w-[60%] shrink-0";
 }
 function listItemControlId(field: SettingsField, index: number, sub: SettingsField): string {
@@ -308,7 +308,7 @@ function listItemControlId(field: SettingsField, index: number, sub: SettingsFie
 
             <div v-else-if="isCompactList(field)" class="border-t border-border">
               <div
-                class="hidden items-center gap-2 border-b border-border py-2 text-xs font-medium text-muted-foreground @min-[440px]:grid @min-[440px]:[grid-template-columns:var(--list-cols)]"
+                class="hidden items-center gap-2 border-b border-border py-2 text-xs font-medium text-muted-foreground @min-[360px]:grid @min-[360px]:[grid-template-columns:var(--list-cols)]"
                 :style="compactGridStyle(itemVisibleFields(field))"
               >
                 <span v-for="sub in itemVisibleFields(field)" :key="sub.key" class="truncate">{{
@@ -320,7 +320,7 @@ function listItemControlId(field: SettingsField, index: number, sub: SettingsFie
                 <div
                   v-for="(_, index) in listItems(field)"
                   :key="itemId(field, index) || index"
-                  class="grid grid-cols-1 items-center gap-2 py-2 @min-[440px]:[grid-template-columns:var(--list-cols)]"
+                  class="grid grid-cols-1 items-center gap-2 py-2 @min-[360px]:[grid-template-columns:var(--list-cols)]"
                   :style="compactGridStyle(itemVisibleFields(field))"
                 >
                   <span class="sr-only">{{ itemTitle(field, index) }}</span>

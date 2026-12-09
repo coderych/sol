@@ -2,7 +2,7 @@
 
 Sol 内置插件 `com.sol.sdk-demo` 演示当前公开 SDK 方法。搜索 `sdk` 打开主页面；`sdk-echo`（脚本演示）运行 QuickJS 脚本，`sdk-child`（子调用演示）打开独立页面；`sdk-window-*` 展示宿主 Header、系统按钮、自定义 Header 和悬浮窗口组合。更多菜单、Esc、分离、输入、主题和事件由宿主提供。
 
-清单版本为 `0.1.0`，使用 `engines: { "sol": "^0.1.0" }` 与顶层 `languages`（中英文元数据、指令名和窗口标题通过 `t:` 引用），不再包含 `schemaVersion`、`apiVersion`、`settingsVersion` 或 `minHostVersion`。演示页面可通过 `host.getInfo().sdkVersion` 读取宿主桥接协议版本，并用 `host.onLocaleChange` 跟随宿主语言切换；`http.stream` 已实现，演示提供流式入口展示增量事件与最终对账，`http.request` 用于完整响应。
+清单版本为 `0.1.0`，使用 `engines: { "sol": "^0.1.0" }` 与顶层 `languages`（中英文元数据、指令名、窗口标题与设置文案通过 `t:` 引用，并包含内联多语言对象示例），不再包含 `schemaVersion`、`apiVersion`、`settingsVersion` 或 `minHostVersion`。`settingsSchema` 完整演示全部 8 种字段类型（`input`、`password`、`boolean`、`select`、`integer`、`number`、`object`、`list`）、`inline` / `vertical` 布局、12 列 `span` 栅格（12 / 6+6 / 4+4+4 / 8+4）、`hidden` 隐藏字段、`description` 提示气泡、校验约束、多级嵌套对象与嵌套凭据，以及 `list` 的紧凑表格模式与卡片模式（含列表项凭据）。演示页面可通过 `host.getInfo().sdkVersion` 读取宿主桥接协议版本，并用 `host.onLocaleChange` 跟随宿主语言切换；`http.stream` 已实现，演示提供流式入口展示增量事件与最终对账，`http.request` 用于完整响应。
 
 独立安装包位于 `artifacts/sdk-demo-0.1.0.zip`，在“设置 → 插件管理 → 安装插件包”选择它。包使用 `com.example.sdk-demo` 身份，安装时按需授权。
 

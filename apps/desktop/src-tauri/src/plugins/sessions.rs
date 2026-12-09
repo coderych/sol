@@ -734,8 +734,9 @@ pub fn record_usage(app: &AppHandle, command: &CommandInfo) -> HostResult<()> {
     Ok(())
 }
 
-/// 本地指令图标以 `data:image/...;base64,` 形式投影；远程 favicon 与 SVG 无法同步解码，
-/// 交给调用方回退到插件默认图标。
+const WINDOW_ICON_SIZE: u32 = 256;
+
+/// 本地指令图标以 `data:image/...;base64,` 形式投影；非 base64 或远程 URL 交由调用方回退到插件默认图标。
 pub(super) fn decode_icon_data_url(url: &str) -> Option<Vec<u8>> {
     use base64::Engine;
     let (meta, encoded) = url.strip_prefix("data:")?.split_once(',')?;
@@ -747,6 +748,42 @@ pub(super) fn decode_icon_data_url(url: &str) -> Option<Vec<u8>> {
         .ok()
 }
 
+fn rasterize_svg_icon(bytes: &[u8], size: u32) -> Option<image::RgbaImage> {
+    let tree = resvg::usvg::Tree::from_data(bytes, &resvg::usvg::Options::default()).ok()?;
+    let source = tree.size();
+    let max_side = source.width().max(source.height());
+    if !max_side.is_finite() || max_side <= 0.0 {
+        return None;
+    }
+    let scale = size as f32 / max_side;
+    let width = source.width() * scale;
+    let height = source.height() * scale;
+    let offset_x = (size as f32 - width) / 2.0;
+    let offset_y = (size as f32 - height) / 2.0;
+    let mut pixels = resvg::tiny_skia::Pixmap::new(size, size)?;
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(scale, scale).post_translate(offset_x, offset_y),
+        &mut pixels.as_mut(),
+    );
+    // tiny-skia 输出预乘 alpha；经 PNG 编码再解码得到供 Tauri 窗口图标使用的直通 RGBA。
+    let png = pixels.encode_png().ok()?;
+    Some(image::load_from_memory(&png).ok()?.to_rgba8())
+}
+
+pub(super) fn decode_window_icon(bytes: &[u8]) -> Option<tauri::image::Image<'static>> {
+    let image = image::load_from_memory(bytes)
+        .ok()
+        .map(|decoded| decoded.to_rgba8())
+        .or_else(|| rasterize_svg_icon(bytes, WINDOW_ICON_SIZE))?;
+    let (width, height) = image.dimensions();
+    Some(tauri::image::Image::new_owned(
+        image.into_raw(),
+        width,
+        height,
+    ))
+}
+
 fn window_icon(app: &AppHandle, session: &Session) -> Option<tauri::image::Image<'static>> {
     let plugin = super::installed(app, &session.plugin_id).ok()?;
     let command = session
@@ -754,16 +791,14 @@ fn window_icon(app: &AppHandle, session: &Session) -> Option<tauri::image::Image
         .as_ref()
         .and_then(|id| plugin.commands.iter().find(|command| &command.id == id));
     // 分离窗口的原生图标同样跟随打开它的指令；无法解码时回退插件图标。
-    let bytes = command
+    command
         .and_then(|command| decode_icon_data_url(&command.icon_url))
-        .or_else(|| std::fs::read(plugin.package.root.join(&plugin.package.manifest.icon)).ok())?;
-    let image = image::load_from_memory(&bytes).ok()?.to_rgba8();
-    let (width, height) = image.dimensions();
-    Some(tauri::image::Image::new_owned(
-        image.into_raw(),
-        width,
-        height,
-    ))
+        .and_then(|bytes| decode_window_icon(&bytes))
+        .or_else(|| {
+            std::fs::read(plugin.package.root.join(&plugin.package.manifest.icon))
+                .ok()
+                .and_then(|bytes| decode_window_icon(&bytes))
+        })
 }
 
 #[cfg(windows)]

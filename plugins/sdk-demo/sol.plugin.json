@@ -6,7 +6,7 @@
     "sol": "^0.1.0"
   },
   "description": "t:description",
-  "icon": "public/icon.png",
+  "icon": "public/icon.svg",
   "changelog": "t:changelog",
   "languages": {
     "zh-CN": {
@@ -25,7 +25,86 @@
       "window.custom": "自定义 Header",
       "window.float": "悬浮卡片",
       "settings.message": "演示文字",
-      "settings.demoSecret": "演示密钥"
+      "settings.messageDesc": "整行 input（默认 span 12 + inline 布局），带 minLength / maxLength / required 校验。",
+      "settings.demoSecret": "演示密钥",
+      "settings.demoSecretDesc": "password 字段存入系统凭据库，不会写入普通配置 JSON。",
+      "settings.enabled": "启用演示开关",
+      "settings.enabledDesc": "boolean 字段渲染为开关组件，默认占整行。",
+      "settings.mode": "运行模式",
+      "settings.modeDesc": "select 下拉组件，整行 inline 布局时控件固定适中宽度。",
+      "settings.mode.standard": "标准模式",
+      "settings.mode.verbose": "详细日志",
+      "settings.mode.minimal": "精简模式",
+      "settings.retryCount": "重试次数",
+      "settings.retryCountDesc": "integer 整数字段（min 0 / max 10，步进 1）。",
+      "settings.temperature": "采样系数",
+      "settings.temperatureDesc": "number 浮点字段（min 0 / max 2 / step 0.1）。",
+      "settings.verticalInput": "整行纵向输入（vertical）",
+      "settings.verticalInputDesc": "span 12 且显式指定 layout: vertical，标签在上、输入框占满整行，适合长文本或 URL。",
+      "settings.halfLeft": "两列左半（span 6）",
+      "settings.halfLeftDesc": "span 小于 12 时默认使用 vertical 布局，宽容器下两列并排。",
+      "settings.halfRight": "两列右半（span 6）",
+      "settings.halfRightDesc": "与左侧字段组成 6 + 6 两列栅格。",
+      "settings.format.json": "JSON",
+      "settings.format.text": "纯文本",
+      "settings.format.yaml": "YAML",
+      "settings.format.form": "表单",
+      "settings.inlineHalfInt": "半宽行内数字（span 6 + inline）",
+      "settings.inlineHalfIntDesc": "span 6 同时显式指定 layout: inline，标签与输入框左右排列。",
+      "settings.inlineHalfBool": "半宽开关（span 6）",
+      "settings.inlineHalfBoolDesc": "与左侧字段组成 6 + 6 行内组合。",
+      "settings.colWidth": "窗口宽度（span 4）",
+      "settings.colHeight": "窗口高度（span 4）",
+      "settings.colScale": "缩放倍率（span 4）",
+      "settings.endpointPort": "端口（span 4）",
+      "settings.service": "服务分组（object 嵌套对象）",
+      "settings.serviceDesc": "object 渲染为带边框分组卡片，内部支持 12 列栅格、嵌套 password 凭据与多层嵌套 object。",
+      "settings.serviceBaseUrl": "服务地址",
+      "settings.serviceTimeout": "超时秒数",
+      "settings.serviceVerifyTls": "校验 TLS 证书",
+      "settings.serviceFormat": "请求格式",
+      "settings.serviceToken": "服务凭据（嵌套 password）",
+      "settings.serviceTokenDesc": "凭据路径为 service.apiToken，与顶层密钥隔离存储。",
+      "settings.serviceAdvanced": "高级连接选项（二级嵌套 object）",
+      "settings.serviceMaxRedirects": "最大重定向次数",
+      "settings.serviceKeepAlive": "保持长连接",
+      "settings.leftCard": "左侧分组卡片（span 6）",
+      "settings.leftCardPrefix": "前缀",
+      "settings.leftCardUpper": "转为大写",
+      "settings.rightCard": "右侧分组卡片（span 6）",
+      "settings.rightCardSuffix": "后缀",
+      "settings.rightCardTrim": "裁剪空白",
+      "settings.shortcuts": "紧凑列表：两列快捷项（list 表格模式）",
+      "settings.shortcutsDesc": "1–3 个简单子字段且无描述时自动渲染为紧凑表格；两列 input 自动按 1:2 比例分配。",
+      "settings.shortcutsAdd": "添加快捷项",
+      "settings.shortcutsItem": "快捷项",
+      "settings.shortcutsName": "名称",
+      "settings.shortcutsUrl": "目标地址",
+      "settings.rules": "紧凑列表：三列混合（input + select + boolean）",
+      "settings.rulesDesc": "三列简单子字段自动渲染为紧凑表格，boolean 列自适应宽度。",
+      "settings.rulesAdd": "添加规则",
+      "settings.rulesItem": "规则",
+      "settings.rulesPattern": "匹配模式",
+      "settings.rulesAction": "动作",
+      "settings.rulesAction.allow": "放行",
+      "settings.rulesAction.warn": "警告",
+      "settings.rulesAction.block": "拦截",
+      "settings.rulesActive": "启用",
+      "settings.providers": "卡片列表：多字段与列表项凭据（list 卡片模式）",
+      "settings.providersDesc": "超过 3 个子字段或包含描述/嵌套结构时自动渲染为卡片列表，每项自带稳定 id，凭据按 providers.<id>.apiKey 隔离，删除项时自动清理凭据。",
+      "settings.providersAdd": "添加供应商",
+      "settings.providersItem": "供应商",
+      "settings.providersName": "名称",
+      "settings.providersProtocol": "协议类型",
+      "settings.providersProtocol.openai": "OpenAI 兼容",
+      "settings.providersProtocol.anthropic": "Anthropic",
+      "settings.providersProtocol.custom": "自定义",
+      "settings.providersBaseUrl": "接口地址",
+      "settings.providersBaseUrlDesc": "子字段带 description 也会触发卡片模式。",
+      "settings.providersWeight": "权重",
+      "settings.providersApiKey": "API Key（列表项凭据）",
+      "settings.providersApiKeyDesc": "按列表项稳定 id 存储，重排或删改其他项不会串用。",
+      "settings.providersEnabled": "启用此供应商"
     },
     "en-US": {
       "name": "SDK Capability Demo",
@@ -43,7 +122,86 @@
       "window.custom": "Custom header",
       "window.float": "Floating card",
       "settings.message": "Demo text",
-      "settings.demoSecret": "Demo secret"
+      "settings.messageDesc": "Full-width input (default span 12 + inline layout) with minLength, maxLength, and required validation.",
+      "settings.demoSecret": "Demo secret",
+      "settings.demoSecretDesc": "password fields are stored in the OS credential store and never written to plain settings JSON.",
+      "settings.enabled": "Enable demo switch",
+      "settings.enabledDesc": "boolean field rendered as a Switch control on a full row.",
+      "settings.mode": "Run mode",
+      "settings.modeDesc": "select dropdown control; full-width inline layout keeps a compact control width.",
+      "settings.mode.standard": "Standard",
+      "settings.mode.verbose": "Verbose logging",
+      "settings.mode.minimal": "Minimal",
+      "settings.retryCount": "Retry count",
+      "settings.retryCountDesc": "integer field (min 0, max 10, step 1).",
+      "settings.temperature": "Sampling factor",
+      "settings.temperatureDesc": "number float field (min 0, max 2, step 0.1).",
+      "settings.verticalInput": "Full-width vertical input",
+      "settings.verticalInputDesc": "span 12 with explicit layout: vertical places the label above a full-width input for long strings or URLs.",
+      "settings.halfLeft": "Two-column left (span 6)",
+      "settings.halfLeftDesc": "Fields with span < 12 default to vertical layout and sit side by side in wide containers.",
+      "settings.halfRight": "Two-column right (span 6)",
+      "settings.halfRightDesc": "Paired with the left field in a 6 + 6 grid.",
+      "settings.format.json": "JSON",
+      "settings.format.text": "Plain text",
+      "settings.format.yaml": "YAML",
+      "settings.format.form": "Form",
+      "settings.inlineHalfInt": "Half-width inline number (span 6)",
+      "settings.inlineHalfIntDesc": "span 6 with explicit layout: inline places label and control side by side.",
+      "settings.inlineHalfBool": "Half-width switch (span 6)",
+      "settings.inlineHalfBoolDesc": "Paired with the left field in a 6 + 6 inline row.",
+      "settings.colWidth": "Window width (span 4)",
+      "settings.colHeight": "Window height (span 4)",
+      "settings.colScale": "Scale factor (span 4)",
+      "settings.endpointPort": "Port (span 4)",
+      "settings.service": "Service group (nested object)",
+      "settings.serviceDesc": "object renders a bordered card supporting 12-column grids, nested password secrets, and deeper nested objects.",
+      "settings.serviceBaseUrl": "Base URL",
+      "settings.serviceTimeout": "Timeout (s)",
+      "settings.serviceVerifyTls": "Verify TLS certificate",
+      "settings.serviceFormat": "Request format",
+      "settings.serviceToken": "Service token (nested password)",
+      "settings.serviceTokenDesc": "Stored at secret path service.apiToken, isolated from top-level secrets.",
+      "settings.serviceAdvanced": "Advanced connection (level-2 object)",
+      "settings.serviceMaxRedirects": "Max redirects",
+      "settings.serviceKeepAlive": "Keep alive",
+      "settings.leftCard": "Left group card (span 6)",
+      "settings.leftCardPrefix": "Prefix",
+      "settings.leftCardUpper": "Uppercase",
+      "settings.rightCard": "Right group card (span 6)",
+      "settings.rightCardSuffix": "Suffix",
+      "settings.rightCardTrim": "Trim whitespace",
+      "settings.shortcuts": "Compact list: 2-column shortcuts (table)",
+      "settings.shortcutsDesc": "1-3 simple sub-fields without descriptions auto-render as a compact table; 2 inputs use a 1:2 width ratio.",
+      "settings.shortcutsAdd": "Add shortcut",
+      "settings.shortcutsItem": "Shortcut",
+      "settings.shortcutsName": "Name",
+      "settings.shortcutsUrl": "Target URL",
+      "settings.rules": "Compact list: 3-column mixed (table)",
+      "settings.rulesDesc": "Three simple sub-fields auto-render as a compact table; boolean columns auto-size.",
+      "settings.rulesAdd": "Add rule",
+      "settings.rulesItem": "Rule",
+      "settings.rulesPattern": "Pattern",
+      "settings.rulesAction": "Action",
+      "settings.rulesAction.allow": "Allow",
+      "settings.rulesAction.warn": "Warn",
+      "settings.rulesAction.block": "Block",
+      "settings.rulesActive": "Active",
+      "settings.providers": "Card list: multi-field & item secrets",
+      "settings.providersDesc": "More than 3 sub-fields or descriptions/nested fields auto-render as stacked cards. Each item gets a stable id with secrets stored at providers.<id>.apiKey and cleaned up on removal.",
+      "settings.providersAdd": "Add provider",
+      "settings.providersItem": "Provider",
+      "settings.providersName": "Name",
+      "settings.providersProtocol": "Protocol",
+      "settings.providersProtocol.openai": "OpenAI compatible",
+      "settings.providersProtocol.anthropic": "Anthropic",
+      "settings.providersProtocol.custom": "Custom",
+      "settings.providersBaseUrl": "Base URL",
+      "settings.providersBaseUrlDesc": "Sub-field descriptions also switch the list to card mode.",
+      "settings.providersWeight": "Weight",
+      "settings.providersApiKey": "API Key (item secret)",
+      "settings.providersApiKeyDesc": "Keyed by stable item id so reordering or removing items never mixes secrets.",
+      "settings.providersEnabled": "Enable this provider"
     }
   },
   "settingsSchema": {
@@ -52,12 +210,414 @@
         "key": "message",
         "type": "input",
         "label": "t:settings.message",
-        "value": "Hello from Sol SDK"
+        "description": "t:settings.messageDesc",
+        "value": "Hello from Sol SDK",
+        "minLength": 1,
+        "maxLength": 200,
+        "required": true
       },
       {
         "key": "demoSecret",
         "type": "password",
-        "label": "t:settings.demoSecret"
+        "label": "t:settings.demoSecret",
+        "description": "t:settings.demoSecretDesc"
+      },
+      {
+        "key": "enabled",
+        "type": "boolean",
+        "label": "t:settings.enabled",
+        "description": "t:settings.enabledDesc",
+        "value": true
+      },
+      {
+        "key": "mode",
+        "type": "select",
+        "label": "t:settings.mode",
+        "description": "t:settings.modeDesc",
+        "value": "standard",
+        "options": [
+          { "label": "t:settings.mode.standard", "value": "standard" },
+          { "label": "t:settings.mode.verbose", "value": "verbose" },
+          { "label": "t:settings.mode.minimal", "value": "minimal" }
+        ]
+      },
+      {
+        "key": "retryCount",
+        "type": "integer",
+        "label": "t:settings.retryCount",
+        "description": "t:settings.retryCountDesc",
+        "min": 0,
+        "max": 10,
+        "value": 3
+      },
+      {
+        "key": "temperature",
+        "type": "number",
+        "label": "t:settings.temperature",
+        "description": "t:settings.temperatureDesc",
+        "min": 0,
+        "max": 2,
+        "step": 0.1,
+        "value": 0.7
+      },
+      {
+        "key": "internalState",
+        "type": "input",
+        "hidden": true,
+        "value": "hidden-default"
+      },
+      {
+        "key": "verticalInput",
+        "type": "input",
+        "label": "t:settings.verticalInput",
+        "description": "t:settings.verticalInputDesc",
+        "span": 12,
+        "layout": "vertical",
+        "maxLength": 500,
+        "value": "https://httpbin.org/get"
+      },
+      {
+        "key": "halfLeft",
+        "type": "input",
+        "label": "t:settings.halfLeft",
+        "description": "t:settings.halfLeftDesc",
+        "span": 6,
+        "maxLength": 60,
+        "value": "Left"
+      },
+      {
+        "key": "halfRight",
+        "type": "select",
+        "label": "t:settings.halfRight",
+        "description": "t:settings.halfRightDesc",
+        "span": 6,
+        "value": "json",
+        "options": [
+          { "label": "t:settings.format.json", "value": "json" },
+          { "label": "t:settings.format.text", "value": "text" },
+          { "label": "t:settings.format.yaml", "value": "yaml" }
+        ]
+      },
+      {
+        "key": "inlineHalfInt",
+        "type": "integer",
+        "label": "t:settings.inlineHalfInt",
+        "description": "t:settings.inlineHalfIntDesc",
+        "span": 6,
+        "layout": "inline",
+        "min": 1,
+        "max": 100,
+        "value": 20
+      },
+      {
+        "key": "inlineHalfBool",
+        "type": "boolean",
+        "label": "t:settings.inlineHalfBool",
+        "description": "t:settings.inlineHalfBoolDesc",
+        "span": 6,
+        "value": false
+      },
+      {
+        "key": "colWidth",
+        "type": "integer",
+        "label": "t:settings.colWidth",
+        "span": 4,
+        "min": 100,
+        "max": 4096,
+        "value": 760
+      },
+      {
+        "key": "colHeight",
+        "type": "integer",
+        "label": "t:settings.colHeight",
+        "span": 4,
+        "min": 100,
+        "max": 4096,
+        "value": 520
+      },
+      {
+        "key": "colScale",
+        "type": "number",
+        "label": "t:settings.colScale",
+        "span": 4,
+        "min": 0.5,
+        "max": 3,
+        "step": 0.25,
+        "value": 1
+      },
+      {
+        "key": "endpointHost",
+        "type": "input",
+        "label": {
+          "zh-CN": "内联双语主机（span 8）",
+          "en-US": "Inline i18n host (span 8)"
+        },
+        "description": {
+          "zh-CN": "演示直接在字段上写多语言对象（而非 t: 查表），与右侧 span 4 组成 8 + 4 非对称栅格。",
+          "en-US": "Demonstrates an inline localized object instead of t: lookup, paired with a span 4 field."
+        },
+        "span": 8,
+        "maxLength": 200,
+        "value": "httpbin.org"
+      },
+      {
+        "key": "endpointPort",
+        "type": "integer",
+        "label": "t:settings.endpointPort",
+        "span": 4,
+        "min": 1,
+        "max": 65535,
+        "value": 443
+      },
+      {
+        "key": "service",
+        "type": "object",
+        "label": "t:settings.service",
+        "description": "t:settings.serviceDesc",
+        "fields": [
+          {
+            "key": "baseUrl",
+            "type": "input",
+            "label": "t:settings.serviceBaseUrl",
+            "span": 8,
+            "maxLength": 2048,
+            "value": "https://httpbin.org"
+          },
+          {
+            "key": "timeoutSec",
+            "type": "integer",
+            "label": "t:settings.serviceTimeout",
+            "span": 4,
+            "min": 1,
+            "max": 120,
+            "value": 15
+          },
+          {
+            "key": "verifyTls",
+            "type": "boolean",
+            "label": "t:settings.serviceVerifyTls",
+            "span": 6,
+            "value": true
+          },
+          {
+            "key": "format",
+            "type": "select",
+            "label": "t:settings.serviceFormat",
+            "span": 6,
+            "layout": "inline",
+            "value": "json",
+            "options": [
+              { "label": "t:settings.format.json", "value": "json" },
+              { "label": "t:settings.format.form", "value": "form" }
+            ]
+          },
+          {
+            "key": "apiToken",
+            "type": "password",
+            "label": "t:settings.serviceToken",
+            "description": "t:settings.serviceTokenDesc"
+          },
+          {
+            "key": "advanced",
+            "type": "object",
+            "label": "t:settings.serviceAdvanced",
+            "fields": [
+              {
+                "key": "maxRedirects",
+                "type": "integer",
+                "label": "t:settings.serviceMaxRedirects",
+                "span": 6,
+                "min": 0,
+                "max": 10,
+                "value": 3
+              },
+              {
+                "key": "keepAlive",
+                "type": "boolean",
+                "label": "t:settings.serviceKeepAlive",
+                "span": 6,
+                "value": true
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "key": "leftCard",
+        "type": "object",
+        "label": "t:settings.leftCard",
+        "span": 6,
+        "fields": [
+          {
+            "key": "prefix",
+            "type": "input",
+            "label": "t:settings.leftCardPrefix",
+            "maxLength": 32,
+            "value": "[Sol]"
+          },
+          {
+            "key": "uppercase",
+            "type": "boolean",
+            "label": "t:settings.leftCardUpper",
+            "value": false
+          }
+        ]
+      },
+      {
+        "key": "rightCard",
+        "type": "object",
+        "label": "t:settings.rightCard",
+        "span": 6,
+        "fields": [
+          {
+            "key": "suffix",
+            "type": "input",
+            "label": "t:settings.rightCardSuffix",
+            "maxLength": 32,
+            "value": "!"
+          },
+          {
+            "key": "trim",
+            "type": "boolean",
+            "label": "t:settings.rightCardTrim",
+            "value": true
+          }
+        ]
+      },
+      {
+        "key": "shortcuts",
+        "type": "list",
+        "label": "t:settings.shortcuts",
+        "description": "t:settings.shortcutsDesc",
+        "addLabel": "t:settings.shortcutsAdd",
+        "maxItems": 10,
+        "item": {
+          "title": "t:settings.shortcutsItem",
+          "fields": [
+            {
+              "key": "name",
+              "type": "input",
+              "label": "t:settings.shortcutsName",
+              "required": true,
+              "maxLength": 40
+            },
+            {
+              "key": "url",
+              "type": "input",
+              "label": "t:settings.shortcutsUrl",
+              "required": true,
+              "maxLength": 2048
+            }
+          ]
+        }
+      },
+      {
+        "key": "rules",
+        "type": "list",
+        "label": "t:settings.rules",
+        "description": "t:settings.rulesDesc",
+        "addLabel": "t:settings.rulesAdd",
+        "maxItems": 8,
+        "item": {
+          "title": "t:settings.rulesItem",
+          "fields": [
+            {
+              "key": "pattern",
+              "type": "input",
+              "label": "t:settings.rulesPattern",
+              "required": true,
+              "maxLength": 80
+            },
+            {
+              "key": "action",
+              "type": "select",
+              "label": "t:settings.rulesAction",
+              "value": "allow",
+              "options": [
+                { "label": "t:settings.rulesAction.allow", "value": "allow" },
+                { "label": "t:settings.rulesAction.warn", "value": "warn" },
+                { "label": "t:settings.rulesAction.block", "value": "block" }
+              ]
+            },
+            {
+              "key": "active",
+              "type": "boolean",
+              "label": "t:settings.rulesActive",
+              "value": true
+            }
+          ]
+        }
+      },
+      {
+        "key": "providers",
+        "type": "list",
+        "label": "t:settings.providers",
+        "description": "t:settings.providersDesc",
+        "addLabel": "t:settings.providersAdd",
+        "maxItems": 6,
+        "item": {
+          "title": "t:settings.providersItem",
+          "fields": [
+            {
+              "key": "name",
+              "type": "input",
+              "label": "t:settings.providersName",
+              "span": 6,
+              "required": true,
+              "maxLength": 40
+            },
+            {
+              "key": "protocol",
+              "type": "select",
+              "label": "t:settings.providersProtocol",
+              "span": 6,
+              "value": "openai",
+              "options": [
+                { "label": "t:settings.providersProtocol.openai", "value": "openai" },
+                { "label": "t:settings.providersProtocol.anthropic", "value": "anthropic" },
+                { "label": "t:settings.providersProtocol.custom", "value": "custom" }
+              ]
+            },
+            {
+              "key": "baseUrl",
+              "type": "input",
+              "label": "t:settings.providersBaseUrl",
+              "description": "t:settings.providersBaseUrlDesc",
+              "span": 8,
+              "maxLength": 2048
+            },
+            {
+              "key": "weight",
+              "type": "number",
+              "label": "t:settings.providersWeight",
+              "span": 4,
+              "min": 0,
+              "max": 10,
+              "step": 0.5,
+              "value": 1
+            },
+            {
+              "key": "apiKey",
+              "type": "password",
+              "label": "t:settings.providersApiKey",
+              "description": "t:settings.providersApiKeyDesc",
+              "span": 12
+            },
+            {
+              "key": "enabled",
+              "type": "boolean",
+              "label": "t:settings.providersEnabled",
+              "span": 12,
+              "value": true
+            },
+            {
+              "key": "originTag",
+              "type": "input",
+              "hidden": true,
+              "value": "demo"
+            }
+          ]
+        }
       }
     ]
   },
@@ -275,7 +835,6 @@
     "files:read",
     "files:write",
     "notifications:show",
-    "developer:manage",
     "secrets:read",
     "icons:read",
     "assets:export",

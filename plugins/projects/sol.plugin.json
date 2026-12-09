@@ -97,7 +97,7 @@
           "mode": "fuzzy"
         }
       ],
-      "icon": "public/vscode.png"
+      "icon": "public/vscode.svg"
     },
     {
       "code": "idea",

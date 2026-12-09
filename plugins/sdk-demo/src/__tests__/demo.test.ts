@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import { createApp, type App } from "vue";
 import { sol } from "@sol/sdk";
 import { eventMethods, scriptMethods, useDemo } from "../demo";
+import manifest from "../../sol.plugin.json";
 
 let app: App;
 let root: HTMLDivElement;
@@ -72,5 +73,59 @@ describe("SDK 全能力演示", () => {
     await demo.run(demo.actions.find((action) => action.id === "network.interfaces")!);
     expect(demo.error.value).toBe("PERMISSION_DENIED: 需要授权");
     expect(demo.busy.value).toBe("");
+  });
+
+  it("settingsSchema 覆盖全部组件类型、布局与嵌套用法", () => {
+    interface Field {
+      key: string;
+      type: string;
+      label?: unknown;
+      description?: unknown;
+      span?: number;
+      layout?: string;
+      hidden?: boolean;
+      fields?: Field[];
+      item?: { fields?: Field[] };
+    }
+    const top = manifest.settingsSchema.fields as Field[];
+    const all: Field[] = [];
+    const visit = (items: Field[]) => {
+      for (const field of items) {
+        all.push(field);
+        if (field.fields) visit(field.fields);
+        if (field.item?.fields) visit(field.item.fields);
+      }
+    };
+    visit(top);
+
+    expect(new Set(all.map((field) => field.type))).toEqual(
+      new Set(["input", "number", "integer", "boolean", "select", "password", "list", "object"]),
+    );
+    expect(all.some((field) => field.layout === "inline")).toBe(true);
+    expect(all.some((field) => field.layout === "vertical")).toBe(true);
+    expect(new Set(all.map((field) => field.span).filter(Boolean))).toEqual(new Set([4, 6, 8, 12]));
+    expect(all.some((field) => field.hidden === true)).toBe(true);
+    expect(all.some((field) => typeof field.label === "object" && field.label !== null)).toBe(true);
+    expect(
+      top.some(
+        (field) =>
+          field.type === "object" && field.fields?.some((child) => child.type === "password"),
+      ),
+    ).toBe(true);
+    expect(
+      top.some(
+        (field) =>
+          field.type === "object" && field.fields?.some((child) => child.type === "object"),
+      ),
+    ).toBe(true);
+    const lists = top.filter((field) => field.type === "list");
+    expect(lists.some((field) => (field.item?.fields?.length ?? 0) <= 3)).toBe(true);
+    expect(
+      lists.some(
+        (field) =>
+          (field.item?.fields?.length ?? 0) > 3 &&
+          field.item?.fields?.some((child) => child.type === "password"),
+      ),
+    ).toBe(true);
   });
 });

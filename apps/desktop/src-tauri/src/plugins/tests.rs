@@ -1287,6 +1287,18 @@ fn window_icon_only_decodes_local_command_data_urls() {
 }
 
 #[test]
+fn window_icon_decodes_svg_icons_into_square_rgba() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 48"><rect width="24" height="48" fill="#3b82f6"/></svg>"##;
+    let icon = sessions::decode_window_icon(svg).expect("SVG 图标应能光栅化为窗口图标");
+    assert_eq!(icon.width(), 256);
+    assert_eq!(icon.height(), 256);
+    assert_eq!(icon.rgba().len(), 256 * 256 * 4);
+    // 中心像素应被蓝色矩形覆盖，确保 SVG 实际已居中渲染。
+    let center = (128 * 256 + 128) * 4;
+    assert_eq!(&icon.rgba()[center..center + 4], &[0x3b, 0x82, 0xf6, 0xff]);
+}
+
+#[test]
 fn showing_a_detached_session_emits_window_shown_for_its_own_window_only() {
     use std::sync::{Arc, Mutex};
     use tauri::test::{mock_builder, mock_context, noop_assets};
