@@ -157,7 +157,6 @@ pub fn run(
         "sol:logs" => crate::platform::open_path(&crate::paths::log_dir())
             .map_err(|error| HostError::with_detail("open_failed", "无法打开日志目录", error))?,
         "sol:open-url" => files::open_url(text.to_owned())?,
-        "sol:copy-text" => copy_text(&app.state::<AppState>(), text)?,
         "sol:open-path" | "sol:open-file" | "sol:open-directory" | "sol:reveal-path"
         | "sol:copy-path" => run_path_action(&state, id, text, path_tokens)?,
         "sol:quit" => {

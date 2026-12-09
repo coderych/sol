@@ -19,10 +19,7 @@ export function hostCommandDescriptors(
   return [
     ...[
       ["sol:plugins", "plugins.title", "插件管理", "plugins"],
-      ["sol:show", "command.show", "显示 Sol", "show Sol"],
       ["sol:quick-center", "shortcuts.quickCenter", "快捷中心", "quick center"],
-      ["sol:toggle-top", "general.alwaysOnTop", "置顶", "always on top"],
-      ["sol:toggle-autostart", "general.autostart", "自启", "autostart"],
       ["sol:config", "command.config", "配置目录", "configuration folder"],
       ["sol:logs", "command.logs", "日志", "logs"],
       ["sol:about", "more.about", "关于", "about"],
@@ -36,12 +33,6 @@ export function hostCommandDescriptors(
       id: "sol:settings",
       name: t("search.settings"),
       matches: keywordMatches([t("search.settings"), "settings", "设置", "偏好"]),
-      accepts: [],
-    },
-    {
-      id: "sol:settings-detached",
-      name: t("more.separate"),
-      matches: keywordMatches([t("more.separate"), "detached", "分离窗口", "独立设置"]),
       accepts: [],
     },
     {
@@ -79,11 +70,6 @@ export function hostCommandDescriptors(
       id: "sol:open-url",
       name: t("command.openUrl"),
       matches: [{ type: "text", format: "url" }],
-    },
-    {
-      id: "sol:copy-text",
-      name: t("command.copyText"),
-      matches: [{ type: "text", minLength: 1 }],
     },
     {
       id: "sol:reveal-path",

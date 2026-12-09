@@ -200,6 +200,15 @@ mod tests {
             "sol:settings-detached",
         ] {
             assert!(entries.iter().any(|entry| entry.0 == id));
+        }
+        for id in [
+            "sol:settings",
+            "sol:quick-center",
+            "sol:config",
+            "sol:logs",
+            "sol:about",
+            "sol:quit",
+        ] {
             assert!(crate::settings::HOST_COMMANDS.contains(&id));
         }
         assert_eq!(

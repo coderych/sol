@@ -19,22 +19,17 @@ pub const OFFICIAL_SOURCE_URL: &str = "sol://official-market";
 
 /// 快捷中心可执行目标白名单；命令由宿主路由，不执行任意 shell。
 pub const HOST_COMMANDS: &[&str] = &[
-    "sol:show",
     "sol:quick-center",
-    "sol:toggle-top",
-    "sol:toggle-autostart",
     "sol:config",
     "sol:logs",
     "sol:about",
     "sol:settings",
     "sol:plugins",
-    "sol:settings-detached",
     "sol:rescan",
     "sol:rescan-files",
     "sol:clear-cache",
     "sol:toggle-display",
     "sol:open-url",
-    "sol:copy-text",
     "sol:reveal-path",
     "sol:open-path",
     "sol:open-file",

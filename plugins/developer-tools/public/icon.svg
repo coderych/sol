@@ -1,14 +1,25 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#4a5bc4"/>
-      <stop offset="1" stop-color="#3546a8"/>
+    <linearGradient id="bg-developer-tools" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#a78bfa"/>
+      <stop offset="100%" stop-color="#6d28d9"/>
     </linearGradient>
+    <radialGradient id="gl-developer-tools" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(18 10) rotate(50) scale(48)">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="sh-developer-tools" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(32 36) rotate(90) scale(22 22)">
+      <stop offset="0%" stop-color="#000000" stop-opacity="0.2"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
   </defs>
-  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
-  <path d="M198 154L114 256l84 102" fill="none" stroke="#fff" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M314 154l84 102-84 102" fill="none" stroke="#fff" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M256 207l11 38 38 11-38 11-11 38-11-38-38-11 38-11 11-38z" fill="#fff"/>
-  <circle cx="368" cy="346" r="14" fill="#aab4f5"/>
-  <circle cx="330" cy="374" r="9" fill="#d6dbff"/>
+  <rect width="64" height="64" rx="15" fill="url(#bg-developer-tools)"/>
+  <rect width="64" height="64" rx="15" fill="url(#gl-developer-tools)"/>
+  <rect x="0.75" y="0.75" width="62.5" height="62.5" rx="14.25" stroke="#ffffff" stroke-opacity="0.24" stroke-width="1.5"/>
+  <circle cx="32" cy="36" r="22" fill="url(#sh-developer-tools)"/>
+  <g>
+    <path d="M32 12L49 21.5V42.5L32 52L15 42.5V21.5L32 12Z" fill="#ffffff" fill-opacity="0.3"/>
+    <path d="M32 12L49 21.5L32 31L15 21.5L32 12Z" fill="#ffffff" fill-opacity="0.28"/>
+    <path d="M34 20L24.5 33.5H31.8L30 44L39.5 30.5H32.2L34 20Z" fill="#ffffff"/>
+  </g>
 </svg>

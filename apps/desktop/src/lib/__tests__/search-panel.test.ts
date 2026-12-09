@@ -276,19 +276,19 @@ afterEach(() => {
 
 describe("搜索快照与输入", () => {
   it("语言切换重新计算当前查询的宿主指令名称", async () => {
-    await input("original input");
-    const copyRow = () =>
+    await input("https://example.com");
+    const urlRow = () =>
       [...root.querySelectorAll<HTMLElement>('[role="option"]')].find(
-        (row) => row.title === "sol:copy-text",
+        (row) => row.title === "sol:open-url",
       );
-    expect(copyRow()?.textContent).toContain("复制文本");
+    expect(urlRow()?.textContent).toContain("打开链接");
     setLanguage("en-US");
     await vi.advanceTimersByTimeAsync(150);
-    expect(copyRow()?.textContent).toContain("Copy text");
-    expect(root.querySelector("input")!.value).toBe("original input");
+    expect(urlRow()?.textContent).toContain("Open link");
+    expect(root.querySelector("input")!.value).toBe("https://example.com");
     setLanguage("zh-CN");
     await vi.advanceTimersByTimeAsync(150);
-    expect(copyRow()?.textContent).toContain("复制文本");
+    expect(urlRow()?.textContent).toContain("打开链接");
   });
   it("执行期间重复点击和 Enter 只启动一次，结束后可以再次执行", async () => {
     app.unmount();
@@ -371,13 +371,17 @@ describe("搜索快照与输入", () => {
     app = createApp(SearchPanel, { active: true });
     app.mount(root);
     await vi.advanceTimersByTimeAsync(0);
-    await input("hello-world");
+    await input("https://example.com");
     const row = [...root.querySelectorAll<HTMLElement>('[role="option"]')].find(
-      (option) => option.title === "sol:copy-text",
+      (option) => option.title === "sol:open-url",
     )!;
     row.click();
     await vi.advanceTimersByTimeAsync(0);
-    expect(mocks.command).toHaveBeenCalledWith("sol:copy-text", "hello-world", expect.any(String));
+    expect(mocks.command).toHaveBeenCalledWith(
+      "sol:open-url",
+      "https://example.com",
+      expect.any(String),
+    );
     expect(root.querySelector("input")!.value).toBe("");
     expect(mocks.hide).toHaveBeenCalled();
   });
@@ -388,14 +392,14 @@ describe("搜索快照与输入", () => {
     app = createApp(SearchPanel, { active: true });
     app.mount(root);
     await vi.advanceTimersByTimeAsync(0);
-    await input("hello-world");
+    await input("https://example.com");
     const row = [...root.querySelectorAll<HTMLElement>('[role="option"]')].find(
-      (option) => option.title === "sol:copy-text",
+      (option) => option.title === "sol:open-url",
     )!;
     row.click();
     await vi.advanceTimersByTimeAsync(0);
     expect(mocks.command).toHaveBeenCalledTimes(1);
-    expect(root.querySelector("input")!.value).toBe("hello-world");
+    expect(root.querySelector("input")!.value).toBe("https://example.com");
   });
 
   it.each([
@@ -618,22 +622,26 @@ describe("搜索快照与输入", () => {
     expect(mocks.candidates).toHaveBeenCalledWith("calculator", "calculator", expect.any(Array));
   });
 
-  it("数据库查询失败保留复制文本，下一次输入重试应用搜索", async () => {
+  it("数据库查询失败保留宿主指令，下一次输入重试应用搜索", async () => {
     mocks.candidates.mockRejectedValueOnce(new Error("database unavailable"));
-    await input("chrome");
-    expect(firstRow()?.title).toBe("sol:copy-text");
+    await input("https://example.com");
+    expect(firstRow()?.title).toBe("sol:open-url");
     expect(mocks.notify).toHaveBeenCalledWith(expect.stringContaining("database unavailable"));
     await input("calculator");
     expect(firstRow()?.title).toBe("Calculator.exe");
   });
-  it("Provider 和宿主执行保留查询原文的前后空白", async () => {
-    const raw = "  user@example.com  ";
+  it("Provider 保留查询原文的前后空白", async () => {
+    const raw = "  https://example.com  ";
     await input(raw);
     expect(callsFor(raw)).toHaveLength(1);
-    expect(firstRow()?.textContent).toContain("复制文本");
+    expect(firstRow()?.textContent).toContain("打开链接");
     firstRow()!.click();
     await vi.advanceTimersByTimeAsync(0);
-    expect(mocks.command).toHaveBeenCalledWith("sol:copy-text", raw, expect.any(String));
+    expect(mocks.command).toHaveBeenCalledWith(
+      "sol:open-url",
+      "https://example.com",
+      expect.any(String),
+    );
   });
   it("固定项写入失败保留原状态，成功才出现在空查询聚合中", async () => {
     mocks.settings.value.value.displayMode = "aggregate";
@@ -700,7 +708,7 @@ describe("搜索快照与输入", () => {
     expect(firstRow()).toBeNull();
   });
 
-  it("首次扫描或索引失败时仍可复制文本", async () => {
+  it("首次扫描或索引失败时仍可匹配宿主指令", async () => {
     mocks.files.mockResolvedValueOnce({
       files: [],
       roots: [],
@@ -713,14 +721,14 @@ describe("搜索快照与输入", () => {
     });
     mocks.listeners.get("files:indexed")!(undefined);
     await vi.advanceTimersByTimeAsync(0);
-    await input("unknown");
-    expect(firstRow()?.title).toBe("sol:copy-text");
+    await input("https://example.com");
+    expect(firstRow()?.title).toBe("sol:open-url");
     expect(root.textContent).not.toContain("未找到匹配结果");
     mocks.files.mockRejectedValueOnce(new Error("file access failed"));
     mocks.listeners.get("files:indexed")!(undefined);
     await vi.advanceTimersByTimeAsync(0);
     expect(root.textContent).not.toContain("未找到匹配结果");
-    expect(firstRow()?.title).toBe("sol:copy-text");
+    expect(firstRow()?.title).toBe("sol:open-url");
     expect(mocks.notify).toHaveBeenCalledWith(expect.stringContaining("file access failed"));
   });
   it("restores text and a backward selection when the window is shown again", async () => {
@@ -1014,7 +1022,7 @@ describe("搜索快照与输入", () => {
     { mode: "automatic", text: "  第一行\r\n第二行".repeat(300) + "  " },
     { mode: "manual", text: "https://?" },
     { mode: "automatic", text: "  https://example.com/保留原文  " },
-  ])("$mode: 粘贴文本后可复制完整原文（$text.length）", async ({ mode, text }) => {
+  ])("$mode: 粘贴文本后按格式匹配宿主指令（$text.length）", async ({ mode, text }) => {
     app.unmount();
     app = createApp(SearchPanel, { active: true });
     app.mount(root);
@@ -1044,14 +1052,15 @@ describe("搜索快照与输入", () => {
     }
     await vi.advanceTimersByTimeAsync(300);
     const rows = [...root.querySelectorAll<HTMLElement>('[role="option"]')];
-    const copy = rows.find((row) => row.title === "sol:copy-text");
-    expect(copy).toBeDefined();
-    if (text === "https://?") {
+    if (text.trim() === "https://example.com/保留原文") {
+      const openUrl = rows.find((row) => row.title === "sol:open-url");
+      expect(openUrl).toBeDefined();
+      openUrl!.click();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mocks.command).toHaveBeenCalledWith("sol:open-url", text.trim(), expect.any(String));
+    } else {
       expect(rows.some((row) => row.title === "sol:open-url")).toBe(false);
     }
-    copy!.click();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(mocks.command).toHaveBeenCalledWith("sol:copy-text", text, expect.any(String));
   });
 
   it.each([
@@ -1271,13 +1280,13 @@ describe("搜索快照与输入", () => {
     expect(firstRow()?.title).toBe("Chrome.exe");
   });
 
-  it("加载失败移除旧应用但保留复制文本，恢复后重新查询", async () => {
+  it("加载失败移除旧应用，恢复后重新查询", async () => {
     await input("chrome");
     expect(firstRow()?.title).toBe("Chrome.exe");
     mocks.files.mockRejectedValueOnce(new Error("scan failed"));
     mocks.listeners.get("files:indexed")!(undefined);
     await vi.advanceTimersByTimeAsync(0);
-    expect(firstRow()?.title).toBe("sol:copy-text");
+    expect(firstRow()).toBeNull();
     root
       .querySelector("input")!
       .dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
@@ -1505,9 +1514,8 @@ describe("搜索快照与输入", () => {
     expect(root.querySelector('section[aria-label="最佳匹配"]')).not.toBeNull();
     expect(root.querySelector('section[aria-label="固定"]')).toBeNull();
     const cards = [...root.querySelectorAll<HTMLElement>('[role="option"]')];
-    expect(cards).toHaveLength(3);
-    expect(new Set(cards.map((card) => card.id)).size).toBe(3);
-    expect(cards[2]?.textContent).toContain("复制文本");
+    expect(cards).toHaveLength(2);
+    expect(new Set(cards.map((card) => card.id)).size).toBe(2);
     root
       .querySelector("input")!
       .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
@@ -1562,7 +1570,7 @@ describe("搜索快照与输入", () => {
     await input("zzzz");
     await vi.advanceTimersByTimeAsync(300);
     await nextTick();
-    expect(firstRow()?.textContent).toContain("复制文本");
+    expect(firstRow()).toBeNull();
     expect(root.querySelector('section[aria-label="最佳匹配"]')).toBeNull();
 
     await input("");

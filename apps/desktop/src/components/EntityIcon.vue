@@ -47,6 +47,9 @@ const resolved = ref<string | null>(null);
 const failed = ref(false);
 const colors = ref<IconColors | null>(null);
 const commandBackground = computed(() => (icon.value ? icon.value.color : undefined));
+const commandGradient = computed(() =>
+  icon.value && !resolved.value ? icon.value.gradient : null,
+);
 const imageStyle = computed(() => {
   const bounds = colors.value?.bounds;
   return bounds
@@ -153,12 +156,15 @@ watch(
       height: `${size}px`,
       '--icon-size': `${size}px`,
       '--icon-background': colors?.background ?? commandBackground,
+      '--icon-bg-from': commandGradient?.[0],
+      '--icon-bg-to': commandGradient?.[1],
     }"
   >
     <span
       class="sol-entity-icon__surface inline-flex h-full w-full items-center justify-center overflow-hidden"
       :class="{
         'sol-entity-icon--tile': !thumbnail && !pluginAsset,
+        'sol-entity-icon--command': Boolean(commandGradient),
         'sol-entity-icon--plugin': pluginAsset,
         'sol-entity-icon--square': colors?.bounds,
       }"
@@ -166,9 +172,10 @@ watch(
       <component
         :is="icon.component"
         v-if="icon && !resolved"
-        :size="size * 0.6"
+        :size="size * 0.62"
         color="#ffffff"
-        weight="regular"
+        weight="duotone"
+        class="sol-entity-icon__glyph"
         :role="alt ? 'img' : undefined"
         :aria-label="alt || undefined"
         :aria-hidden="alt ? undefined : true"
@@ -231,6 +238,22 @@ watch(
 .sol-entity-icon--tile {
   border-radius: 23%;
   background: var(--icon-background, #f2f2f2);
+}
+
+.sol-entity-icon--command {
+  background:
+    radial-gradient(circle at 28% 16%, rgb(255 255 255 / 0.34) 0%, rgb(255 255 255 / 0) 72%),
+    linear-gradient(135deg, var(--icon-bg-from), var(--icon-bg-to));
+}
+
+.sol-entity-icon--command::after {
+  border-color: rgb(255 255 255 / 0.24);
+}
+
+.sol-entity-icon__glyph {
+  position: relative;
+  z-index: 1;
+  filter: drop-shadow(0 1px 1.5px rgb(0 0 0 / 0.22));
 }
 
 .sol-entity-icon--plugin {

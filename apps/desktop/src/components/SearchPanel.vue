@@ -1068,9 +1068,6 @@ function commandQuery(result: SearchResult): string | undefined {
         .join("\n") || contentText.value.trim()
     );
   }
-  if (result.commandId === "sol:copy-text") {
-    return contentText.value;
-  }
   return undefined;
 }
 
@@ -1083,10 +1080,7 @@ const PATH_COMMAND_IDS = [
 ];
 
 function hideAfterCommand(id: string): boolean {
-  return (
-    ["sol:open-url", "sol:copy-text", ...PATH_COMMAND_IDS].includes(id) ||
-    id.startsWith("sol:system:")
-  );
+  return ["sol:open-url", ...PATH_COMMAND_IDS].includes(id) || id.startsWith("sol:system:");
 }
 
 async function execute(index: number): Promise<void> {
