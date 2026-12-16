@@ -32,6 +32,7 @@ vi.mock("@/lib/host", () => ({
     windowSearch: async () => mocks.search(),
     windowSetSize: async () => {},
     hotkeySetRecording: async () => false,
+    schedulesList: async () => [],
   },
   listenHost: async (name: string, handler: () => void) => {
     mocks.listeners.set(name, handler);
@@ -83,6 +84,7 @@ vi.mock("@/components/settings/ShortcutSettings.vue", () => ({
   },
 }));
 vi.mock("@/components/settings/AboutSettings.vue", () => ({ default: { render: () => null } }));
+vi.mock("@/components/settings/ScheduleSettings.vue", () => ({ default: { render: () => null } }));
 vi.mock("@sol/ui", () => ({
   ScrollArea: { template: '<div data-slot="scroll-area-viewport"><slot /></div>' },
   Button: { template: "<button><slot /></button>" },
@@ -174,7 +176,7 @@ describe("settings window separation", () => {
     mount(detached, true);
     await nextTick();
     expect(root.querySelector("[data-header-context]")!.textContent).toBe("nav.general");
-    for (const section of ["shortcuts", "about", "general"]) {
+    for (const section of ["shortcuts", "schedules", "about", "general"]) {
       [...root.querySelectorAll<HTMLButtonElement>("nav button")]
         .find((button) => button.textContent?.includes(`nav.${section}`))!
         .click();

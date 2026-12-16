@@ -105,13 +105,12 @@ fn development_preview_tolerates_missing_build_entries() {
 }
 
 #[test]
-fn manifest_rejects_removed_version_fields_with_readable_error() {
+fn manifest_rejects_unknown_root_fields() {
     let fixture = Fixture::new();
     let mut value = mixed();
     value["schemaVersion"] = json!(1);
     fixture.manifest(&value);
-    let error = fixture.load().unwrap_err();
-    assert!(error.message.contains("schemaVersion"));
+    assert!(fixture.load().is_err());
 }
 
 #[test]
@@ -203,9 +202,9 @@ fn session_context_carries_active_locale() {
         kind: "script".into(),
         matches: None,
         icon_url: String::new(),
-        role: None,
         variant_id: None,
         development: false,
+        minimizable: false,
         command: serde_json::from_value(json!({"code":"copy","type":"script"})).unwrap(),
     };
     let request: sessions::RunRequest =
@@ -280,6 +279,29 @@ fn window_options_require_presentation_consistent_header_and_chrome() {
     fixture.manifest(&value);
     assert!(fixture.load().is_ok());
 
+    value["commands"][1]["window"] = json!({
+        "header":"host",
+        "chrome":"system",
+        "minimizeTo":"tray",
+        "contextMenu":[
+            {"type":"item","id":"open-project","label":"显示"},
+            {"type":"separator"},
+            {"type":"item","id":"archive:today","label":"关闭"}
+        ]
+    });
+    fixture.manifest(&value);
+    let package = fixture.load().unwrap();
+    let options = package.manifest.commands[1].window.as_ref().unwrap();
+    assert_eq!(options.minimize_target(), manifest::MinimizeTarget::Tray);
+    assert_eq!(options.context_menu.as_ref().unwrap().len(), 3);
+
+    value["commands"][1]["window"] = json!({
+        "minimizeTo":"tray",
+        "contextMenu":[{"type":"separator"}]
+    });
+    fixture.manifest(&value);
+    assert!(fixture.load().is_err());
+
     value["commands"][1]["window"] = json!({"header":"host","chrome":"none"});
     fixture.manifest(&value);
     assert!(fixture.load().is_err());
@@ -292,6 +314,86 @@ fn window_options_require_presentation_consistent_header_and_chrome() {
     value["commands"][1]["window"] = json!({"header":"none"});
     fixture.manifest(&value);
     assert!(fixture.load().is_err());
+}
+
+#[test]
+fn command_minimize_preference_overrides_manifest_then_inherits() {
+    let mut options = manifest::WindowOptions {
+        minimize_to: Some(manifest::MinimizeTarget::Tray),
+        ..Default::default()
+    };
+    let preference = crate::settings::CommandPreference {
+        enabled: true,
+        minimize_to: "taskbar".into(),
+    };
+    assert_eq!(
+        sessions::resolve_minimize_target(Some(&preference), &options),
+        manifest::MinimizeTarget::Taskbar
+    );
+    let inherited = crate::settings::CommandPreference {
+        enabled: true,
+        minimize_to: "inherit".into(),
+    };
+    assert_eq!(
+        sessions::resolve_minimize_target(Some(&inherited), &options),
+        manifest::MinimizeTarget::Tray
+    );
+    assert_eq!(
+        sessions::resolve_minimize_target(None, &options),
+        manifest::MinimizeTarget::Tray
+    );
+    options.minimize_to = None;
+    assert_eq!(
+        sessions::resolve_minimize_target(None, &options),
+        manifest::MinimizeTarget::Taskbar
+    );
+}
+
+#[test]
+fn tray_minimize_keeps_tray_and_hides_taskbar_after_restore() {
+    assert_eq!(
+        sessions::minimize_window_placement(manifest::MinimizeTarget::Tray, true, false),
+        (true, true)
+    );
+    assert_eq!(
+        sessions::minimize_window_placement(manifest::MinimizeTarget::Tray, false, false),
+        (true, true)
+    );
+    assert_eq!(
+        sessions::minimize_window_placement(manifest::MinimizeTarget::Taskbar, true, true),
+        (false, false)
+    );
+    assert_eq!(
+        sessions::minimize_window_placement(manifest::MinimizeTarget::Taskbar, false, true),
+        (true, false)
+    );
+}
+
+#[test]
+fn tray_minimized_window_is_kept_out_of_idle_reclaim() {
+    let mut entry = session();
+    entry.visible = false;
+    assert!(!super::idle::counts_as_visible(&entry, false));
+    entry.minimized = true;
+    assert!(super::idle::counts_as_visible(&entry, false));
+}
+
+#[test]
+fn only_independent_window_commands_are_minimizable() {
+    let command = |presentation: &str, detachable: bool| {
+        serde_json::from_value::<manifest::Command>(json!({
+            "code": "view",
+            "name": "View",
+            "type": "ui",
+            "presentation": presentation,
+            "detachable": detachable
+        }))
+        .unwrap()
+    };
+    assert!(command_minimizable(&command("detached", false)));
+    assert!(command_minimizable(&command("embedded", true)));
+    assert!(!command_minimizable(&command("embedded", false)));
+    assert!(!command_minimizable(&command("overlay", false)));
 }
 
 #[test]
@@ -322,11 +424,18 @@ fn sdk_demo_manifest_passes_schema_and_session_kind_validation() {
         "../../../../../plugins/sdk-demo/sol.plugin.json"
     ))
     .unwrap();
-    std::fs::write(
-        fixture.0.join("public/icon.svg"),
-        include_str!("../../../../../plugins/sdk-demo/public/icon.svg"),
-    )
-    .unwrap();
+    let sdk_demo_public =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../plugins/sdk-demo/public");
+    for entry in std::fs::read_dir(&sdk_demo_public).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_file() {
+            std::fs::copy(
+                entry.path(),
+                fixture.0.join("public").join(entry.file_name()),
+            )
+            .unwrap();
+        }
+    }
     for entry in ["index.html", "settings.html", "windows.html"] {
         std::fs::write(
             fixture.0.join("dist").join(entry),
@@ -336,7 +445,7 @@ fn sdk_demo_manifest_passes_schema_and_session_kind_validation() {
     }
     fixture.manifest(&value);
     let package = fixture.load().unwrap();
-    assert_eq!(package.manifest.commands.len(), 7);
+    assert_eq!(package.manifest.commands.len(), 13);
 }
 
 #[test]
@@ -779,10 +888,8 @@ fn activation_journal_omits_version_and_accepts_current_document() {
     assert!(upgrade.previous.is_none());
     assert_eq!(upgrade.document.revision, 0);
     assert!(upgrade.document.secret_refs.is_empty());
-    let file = fixture
-        .0
-        .join("plugin-settings")
-        .join(format!(".{}.activation", manifest.id));
+    let file =
+        crate::paths::plugin_settings_dir(&fixture.0).join(format!(".{}.activation", manifest.id));
     config::write_atomic(
         &file,
         &json!({"directory": manifest.version, "upgrade": upgrade.clone()}),
@@ -1167,7 +1274,10 @@ fn session() -> sessions::Session {
         shell_ready: false,
         entered: tokio::sync::watch::channel(Some(true)).0,
         visible: true,
+        minimized: false,
+        skip_taskbar: false,
         escape_enabled: true,
+        launcher_return: None,
         idle: Default::default(),
         terminal: None,
         sub_input: Value::Null,
@@ -1180,6 +1290,23 @@ fn session() -> sessions::Session {
 }
 
 #[test]
+fn only_interactive_selection_overlays_take_escape_from_sol() {
+    let mut entry = session();
+    assert!(!entry.takes_overlay_keys());
+    entry.presentation = "overlay".into();
+    entry.skip_taskbar = true;
+    assert!(entry.takes_overlay_keys());
+    entry.visible = false;
+    assert!(!entry.takes_overlay_keys());
+    entry.visible = true;
+    entry.window_options.ignore_cursor_events = Some(true);
+    assert!(!entry.takes_overlay_keys());
+    entry.window_options.ignore_cursor_events = Some(false);
+    entry.skip_taskbar = false;
+    assert!(!entry.takes_overlay_keys());
+}
+
+#[test]
 fn session_identity_follows_the_invoked_command() {
     let command = CommandInfo {
         id: "com.example.toolbox:beta".into(),
@@ -1188,9 +1315,9 @@ fn session_identity_follows_the_invoked_command() {
         kind: "ui".into(),
         matches: None,
         icon_url: "data:image/png;base64,COMMAND".into(),
-        role: None,
         variant_id: None,
         development: false,
+        minimizable: true,
         command: serde_json::from_value(json!({
             "code": "beta",
             "name": "t:command.beta",
@@ -1230,6 +1357,30 @@ fn effective_window_size_prefers_plugin_declaration() {
     current.window_options.height = None;
     current.window_size = None;
     assert_eq!(sessions::effective_window_size(&current), (720, 500));
+}
+
+#[test]
+fn embedded_content_starts_at_target_size_instead_of_launcher_size() {
+    let mut current = session();
+    current.window = "main".into();
+    current.presentation = "embedded".into();
+    current.window_options.width = Some(1180);
+    current.window_options.height = Some(720);
+    assert_eq!(
+        sessions::content_view_size(&current, (720., 58.)),
+        (1180., 720.)
+    );
+    current.window_size = Some((840., 380.));
+    assert_eq!(
+        sessions::content_view_size(&current, (720., 58.)),
+        (840., 380.)
+    );
+    current.window = "plugin-window-session".into();
+    current.presentation = "detached".into();
+    assert_eq!(
+        sessions::content_view_size(&current, (840., 600.)),
+        (840., 600.)
+    );
 }
 
 #[test]
@@ -1284,6 +1435,31 @@ fn window_icon_only_decodes_local_command_data_urls() {
         sessions::decode_icon_data_url("data:image/svg+xml,%3Csvg%2F%3E"),
         None
     );
+}
+
+#[test]
+fn official_window_icons_keep_transparent_corners() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../plugins");
+    for entry in std::fs::read_dir(root).unwrap() {
+        let dir = entry.unwrap().path();
+        if !dir.join("sol.plugin.json").exists() {
+            continue;
+        }
+        let package = manifest::load(&dir).unwrap();
+        let manifest = &package.manifest;
+        let icons = std::iter::once(&manifest.icon)
+            .chain(manifest.commands.iter().filter_map(|cmd| cmd.icon.as_ref()));
+        for path in icons {
+            let bytes = std::fs::read(dir.join(path)).unwrap();
+            let icon = sessions::decode_window_icon(&bytes).unwrap();
+            assert_eq!((icon.width(), icon.height()), (256, 256));
+            let alpha = |x: usize, y: usize| icon.rgba()[(y * 256 + x) * 4 + 3];
+            for (x, y) in [(0, 0), (255, 0), (0, 255), (255, 255)] {
+                assert_eq!(alpha(x, y), 0, "{}: {path}", manifest.id);
+            }
+            assert_eq!(alpha(128, 128), 255, "{}: {path}", manifest.id);
+        }
+    }
 }
 
 #[test]
@@ -1375,6 +1551,191 @@ fn detached_window_readiness_belongs_to_the_shell_page_of_its_own_window() {
     assert!(!sessions::shell_ready(app.handle(), &current.id, "main"));
 }
 
+fn detached_return_app(current: sessions::Session) -> tauri::App<tauri::test::MockRuntime> {
+    use tauri::Manager;
+    use tauri::test::{mock_builder, mock_context, noop_assets};
+
+    let settings = crate::settings::SettingsState {
+        value: Default::default(),
+        revision: 0,
+        diagnostics: Vec::new(),
+        file: Default::default(),
+    };
+    let app = mock_builder()
+        .manage(crate::state::AppState::new(settings, Default::default()))
+        .build(mock_context(noop_assets()))
+        .unwrap();
+    app.state::<crate::state::AppState>()
+        .plugins
+        .sessions
+        .lock()
+        .unwrap()
+        .entries
+        .insert(current.id.clone(), current);
+    app
+}
+
+fn detached_session() -> sessions::Session {
+    let mut current = session();
+    current.window = "plugin-window-session".into();
+    current.presentation = "detached".into();
+    current.webview = None;
+    current
+}
+
+#[test]
+fn launcher_open_records_query_for_recent_detached_return_once() {
+    use tauri::Manager;
+
+    let current = detached_session();
+    let app = detached_return_app(current.clone());
+    sessions::record_launcher_return(app.handle(), &current, "launcher", "剪贴板");
+    let state = app.state::<crate::state::AppState>();
+    let stored = state
+        .plugins
+        .sessions
+        .lock()
+        .unwrap()
+        .entries
+        .get(&current.id)
+        .unwrap()
+        .clone();
+    assert_eq!(
+        stored
+            .launcher_return
+            .as_ref()
+            .map(|value| value.query.as_str()),
+        Some("剪贴板")
+    );
+    assert_eq!(
+        sessions::take_recent_launcher_return(app.handle(), &current).as_deref(),
+        Some("剪贴板")
+    );
+    assert!(sessions::take_recent_launcher_return(app.handle(), &current).is_none());
+    assert!(
+        state
+            .plugins
+            .sessions
+            .lock()
+            .unwrap()
+            .entries
+            .get(&current.id)
+            .unwrap()
+            .launcher_return
+            .is_none()
+    );
+}
+
+#[test]
+fn launcher_open_records_query_for_recent_embedded_return_once() {
+    use tauri::Manager;
+
+    let current = session();
+    let app = detached_return_app(current.clone());
+    sessions::record_launcher_return(app.handle(), &current, "launcher", "计算");
+    assert_eq!(
+        sessions::take_recent_launcher_return(app.handle(), &current).as_deref(),
+        Some("计算")
+    );
+    assert!(sessions::take_recent_launcher_return(app.handle(), &current).is_none());
+    assert!(
+        app.state::<crate::state::AppState>()
+            .plugins
+            .sessions
+            .lock()
+            .unwrap()
+            .entries
+            .get(&current.id)
+            .unwrap()
+            .launcher_return
+            .is_none()
+    );
+}
+
+#[test]
+fn launcher_return_expires_at_three_seconds() {
+    use std::time::Duration;
+    use tauri::Manager;
+
+    let current = detached_session();
+    let app = detached_return_app(current.clone());
+    sessions::record_launcher_return(app.handle(), &current, "launcher", "剪贴板");
+    app.state::<crate::state::AppState>()
+        .plugins
+        .sessions
+        .lock()
+        .unwrap()
+        .entries
+        .get_mut(&current.id)
+        .unwrap()
+        .launcher_return
+        .as_mut()
+        .unwrap()
+        .opened_at -= Duration::from_secs(3);
+
+    assert!(sessions::take_recent_launcher_return(app.handle(), &current).is_none());
+    let state = app.state::<crate::state::AppState>();
+    let stored = state
+        .plugins
+        .sessions
+        .lock()
+        .unwrap()
+        .entries
+        .get(&current.id)
+        .unwrap()
+        .clone();
+    assert!(stored.launcher_return.is_none());
+}
+
+#[test]
+fn non_launcher_or_non_detached_open_clears_launcher_return() {
+    use tauri::Manager;
+
+    let current = detached_session();
+    let app = detached_return_app(current.clone());
+    sessions::record_launcher_return(app.handle(), &current, "launcher", "项目");
+    assert!(
+        app.state::<crate::state::AppState>()
+            .plugins
+            .sessions
+            .lock()
+            .unwrap()
+            .entries
+            .get(&current.id)
+            .unwrap()
+            .launcher_return
+            .is_some()
+    );
+    sessions::record_launcher_return(app.handle(), &current, "shortcut", "项目");
+    assert!(
+        app.state::<crate::state::AppState>()
+            .plugins
+            .sessions
+            .lock()
+            .unwrap()
+            .entries
+            .get(&current.id)
+            .unwrap()
+            .launcher_return
+            .is_none()
+    );
+    let mut overlay = current;
+    overlay.presentation = "overlay".into();
+    sessions::record_launcher_return(app.handle(), &overlay, "launcher", "项目");
+    assert!(
+        app.state::<crate::state::AppState>()
+            .plugins
+            .sessions
+            .lock()
+            .unwrap()
+            .entries
+            .get(&overlay.id)
+            .unwrap()
+            .launcher_return
+            .is_none()
+    );
+}
+
 #[test]
 fn bridge_refuses_missing_permission_cross_invocation_and_body_identity() {
     let current = session();
@@ -1422,6 +1783,45 @@ fn clipboard_paste_requires_both_permissions() {
         &request,
     )
     .unwrap();
+}
+
+#[test]
+fn window_create_skips_normal_reuse_even_when_the_main_window_is_gone() {
+    let mut current = session();
+    assert!(current.can_reuse("command", false));
+    assert!(!current.can_reuse("command", true));
+    current.precreated = true;
+    assert!(current.can_reuse("command", true));
+    current.precreated = false;
+    current.presentation = "detached".into();
+    assert!(current.can_reuse("command", false));
+    current.context["trigger"] = json!("window");
+    assert!(!current.can_reuse("command", false));
+    assert!(!current.can_reuse("command", true));
+}
+
+#[test]
+fn window_create_only_accepts_current_ui_command_and_args() {
+    let mut current = session();
+    let mut request: bridge::Request = serde_json::from_value(
+        json!({"requestId":"new","method":"window.create","params":{"args":{"note":"a"}}}),
+    )
+    .unwrap();
+    bridge::authorize(&current, &[], &request).unwrap();
+    for presentation in ["overlay", "settings", "script"] {
+        current.presentation = presentation.into();
+        assert_eq!(
+            bridge::authorize(&current, &[], &request).unwrap_err().code,
+            "INVALID_CONTEXT"
+        );
+    }
+    current.presentation = "detached".into();
+    bridge::authorize(&current, &[], &request).unwrap();
+    request.params = json!({"commandId":"another:command"});
+    assert_eq!(
+        bridge::authorize(&current, &[], &request).unwrap_err().code,
+        "INVALID_ARGUMENT"
+    );
 }
 
 #[test]
@@ -1554,33 +1954,6 @@ fn capture_target_apis_share_capture_or_record_permission_but_not_their_operatio
         );
         bridge::authorize(&current, &[allowed.into()], &request).unwrap();
     }
-}
-
-#[test]
-fn image_pins_require_capture_permission_and_a_page_session() {
-    let current = session();
-    let request = serde_json::from_value(json!({
-        "requestId":"pin", "method":"window.pinImage", "params":{"assetId":"image"}
-    }))
-    .unwrap();
-    for permissions in [vec![], vec!["screen:record".into()]] {
-        assert_eq!(
-            bridge::authorize(&current, &permissions, &request)
-                .unwrap_err()
-                .code,
-            "PERMISSION_DENIED"
-        );
-    }
-    bridge::authorize(&current, &["screen:capture".into()], &request).unwrap();
-    let mut script = current;
-    script.presentation = "script".into();
-    script.webview = None;
-    assert_eq!(
-        bridge::authorize(&script, &["screen:capture".into()], &request)
-            .unwrap_err()
-            .code,
-        "INVALID_CONTEXT"
-    );
 }
 
 #[test]
@@ -2287,7 +2660,7 @@ fn incompatible_installed_is_disabled_without_commands_or_configuration() {
     assert!(incompatible.message.contains(">=99.0.0"));
     assert!(incompatible.message.contains(manifest::HOST_SDK_VERSION));
     assert!(
-        !fixture.0.join("plugin-settings").exists(),
+        !crate::paths::plugin_settings_dir(&fixture.0).exists(),
         "不得读取或写入配置"
     );
 }
@@ -2343,10 +2716,8 @@ fn uninstall_broken_record_clears_stale_journals_and_removes_data() {
             .to_string(),
     )
     .unwrap();
-    let activation = fixture
-        .0
-        .join("plugin-settings")
-        .join(format!(".{}.activation", manifest.id));
+    let activation =
+        crate::paths::plugin_settings_dir(&fixture.0).join(format!(".{}.activation", manifest.id));
     std::fs::write(
         &activation,
         json!({"version":"0.1.0","directory":manifest.version,"upgrade":{"previous":null,"document":{"pluginId":manifest.id,"revision":0,"values":{"prefix":""},"secretRefs":{}}}})
@@ -2403,11 +2774,9 @@ fn reinstall_prepare_discards_stale_journals_for_broken_records() {
     let package = fixture.load().unwrap();
     let plugin_id = &package.manifest.id;
     // 旧格式激活日志与配置写入日志会让安装预览一直返回 CONFLICT。
-    std::fs::create_dir_all(fixture.0.join("plugin-settings")).unwrap();
-    let activation = fixture
-        .0
-        .join("plugin-settings")
-        .join(format!(".{plugin_id}.activation"));
+    let settings_dir = crate::paths::plugin_settings_dir(&fixture.0);
+    std::fs::create_dir_all(&settings_dir).unwrap();
+    let activation = settings_dir.join(format!(".{plugin_id}.activation"));
     std::fs::write(
         &activation,
         json!({"version":"0.1.0","directory":"0.1.0","upgrade":{"previous":null,"document":{"pluginId":plugin_id,"revision":0,"values":{"prefix":""},"secretRefs":{}}}})
@@ -2668,12 +3037,62 @@ fn translate_manifest_accepts_custom_provider_base_url_with_path() {
         &json!({
             "target":"zh-CN",
             "activeProvider":"a",
-            "providers":[{"id":"a","baseUrl":"https://workbuddy2api.hin.asia/v1"}]
+            "providers":[{"id":"a","baseUrl":"https://example.com/v1"}]
         }),
     )
     .unwrap();
-    assert_eq!(
-        resolved["http"][0]["origin"],
-        json!("https://workbuddy2api.hin.asia")
-    );
+    assert_eq!(resolved["http"][0]["origin"], json!("https://example.com"));
+}
+
+#[cfg(windows)]
+#[test]
+fn overlay_tool_window_ex_style_toggles_tool_and_app_flags_without_clobbering_other_bits() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    };
+    let preserved =
+        (WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT) as isize;
+    let initial = preserved | WS_EX_APPWINDOW as isize;
+
+    let overlay_style = sessions::overlay_tool_window_ex_style(initial, true);
+    assert_ne!(overlay_style & WS_EX_TOOLWINDOW as isize, 0);
+    assert_ne!(overlay_style & WS_EX_NOACTIVATE as isize, 0);
+    assert_eq!(overlay_style & WS_EX_APPWINDOW as isize, 0);
+    assert_eq!(overlay_style & preserved, preserved);
+
+    let preview_style = sessions::overlay_tool_window_ex_style(overlay_style, false);
+    assert_eq!(preview_style & WS_EX_TOOLWINDOW as isize, 0);
+    assert_eq!(preview_style & WS_EX_NOACTIVATE as isize, 0);
+    assert_ne!(preview_style & WS_EX_APPWINDOW as isize, 0);
+    assert_eq!(preview_style & preserved, preserved);
+}
+
+#[cfg(windows)]
+#[test]
+fn overlay_ignore_cursor_ex_style_toggles_click_through_while_preserving_overlay_bits() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    };
+    let base =
+        (WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) as isize;
+
+    let click_through = sessions::overlay_ignore_cursor_ex_style(base, true, true);
+    assert_ne!(click_through & WS_EX_LAYERED as isize, 0);
+    assert_ne!(click_through & WS_EX_TRANSPARENT as isize, 0);
+    assert_ne!(click_through & WS_EX_TOOLWINDOW as isize, 0);
+    assert_ne!(click_through & WS_EX_NOACTIVATE as isize, 0);
+    assert_ne!(click_through & WS_EX_NOREDIRECTIONBITMAP as isize, 0);
+    assert_ne!(click_through & WS_EX_TOPMOST as isize, 0);
+    assert_eq!(click_through & WS_EX_APPWINDOW as isize, 0);
+
+    let interactive = sessions::overlay_ignore_cursor_ex_style(click_through, false, true);
+    assert_eq!(interactive & WS_EX_LAYERED as isize, 0);
+    assert_eq!(interactive & WS_EX_TRANSPARENT as isize, 0);
+    assert_ne!(interactive & WS_EX_TOOLWINDOW as isize, 0);
+    assert_ne!(interactive & WS_EX_NOACTIVATE as isize, 0);
+    assert_ne!(interactive & WS_EX_NOREDIRECTIONBITMAP as isize, 0);
+    assert_ne!(interactive & WS_EX_TOPMOST as isize, 0);
+    assert_eq!(interactive & WS_EX_APPWINDOW as isize, 0);
 }

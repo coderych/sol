@@ -207,10 +207,8 @@ describe("settings parsing", () => {
     expect(readPreferences({ providers: [{ id: "x" }] }).activeProvider).toBe("x");
   });
 
-  it("defaults an invalid format to openai", () => {
-    expect(
-      readPreferences({ providers: [{ id: "a", format: "invalid" }] }).providers[0]?.format,
-    ).toBe("openai");
+  it("rejects an invalid format", () => {
+    expect(readPreferences({ providers: [{ id: "a", format: "invalid" }] }).providers).toEqual([]);
   });
 
   it("selects the initial provider by availability", () => {

@@ -5,16 +5,21 @@ pub mod bridge;
 pub mod command_calls;
 pub mod config;
 pub mod config_watch;
+pub mod confirm;
+pub mod context_info;
 pub mod developer;
+pub mod display;
 pub mod distribution;
+pub mod dynamic_commands;
 pub mod exec;
 pub mod files;
 pub mod http;
 mod icons;
 pub mod idle;
-pub(crate) mod image_pin;
 pub(crate) mod images;
 mod input;
+pub mod input_listen;
+pub mod input_sim;
 mod logging;
 pub mod manifest;
 pub mod market;
@@ -23,12 +28,14 @@ pub mod network;
 pub(crate) mod notification;
 pub(crate) mod ocr;
 mod os_permissions;
+mod overlay_keys;
 pub mod plugin_files;
 pub mod preferences;
 pub mod process;
 pub mod protocol;
 pub mod record;
 mod rounded;
+pub mod schedule;
 pub(crate) mod screen;
 pub mod script;
 pub(crate) mod scroll;
@@ -41,6 +48,7 @@ mod system;
 #[cfg(test)]
 mod tests;
 pub mod theme;
+pub mod toast;
 mod uninstall;
 pub mod workspace;
 
@@ -65,17 +73,27 @@ pub struct CommandInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub matches: Option<Vec<Value>>,
     pub icon_url: String,
-    pub role: Option<String>,
     pub variant_id: Option<String>,
     /// 开发预览插件的指令；宿主列表与搜索叠加 DEV 徽标。
     #[serde(default, skip_serializing_if = "is_false")]
     pub development: bool,
+    /// 当前指令是否具有可最小化的独立窗口形态。
+    pub minimizable: bool,
     #[serde(skip)]
     pub command: Command,
 }
 
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+pub fn command_minimizable(command: &Command) -> bool {
+    command.kind == "ui"
+        && match command.presentation.as_deref().unwrap_or("embedded") {
+            "detached" => true,
+            "embedded" => command.detachable == Some(true),
+            _ => false,
+        }
 }
 
 #[derive(Clone, Debug)]
@@ -114,7 +132,7 @@ pub struct LoadFailure {
 pub struct Registry {
     pub installed: Mutex<HashMap<String, Installed>>,
     pub sessions: Mutex<sessions::Sessions>,
-    preference_dialogs: Mutex<HashMap<String, bridge::DialogGuard>>,
+    pub(crate) preference_dialogs: Mutex<HashMap<String, bridge::DialogGuard>>,
     pub staging: Mutex<HashMap<String, distribution::Prepared>>,
     pub market: Mutex<market::State>,
     pub mutation: tokio::sync::Mutex<()>,
@@ -125,7 +143,11 @@ pub struct Registry {
     pub screen: Mutex<screen::Grants>,
     pub(crate) scroll: Mutex<scroll::Tasks>,
     pub(crate) record: Mutex<record::Tasks>,
+    pub schedules: Mutex<schedule::Store>,
+    pub search: dynamic_commands::SearchCoordinator,
     pub notifications: Mutex<notification::Quota>,
+    pub toast: Mutex<toast::State>,
+    pub confirm: confirm::ConfirmManager,
     logs: Mutex<logging::Quota>,
     os_permission_requests: Mutex<os_permissions::Requests>,
     pub config_errors: Mutex<HashMap<String, String>>,
@@ -175,10 +197,18 @@ pub(super) fn plugin_settings_form(manifest: &manifest::Manifest) -> Value {
 }
 
 pub(crate) fn icon_data_url(root: &Path, icon: &str) -> Option<String> {
+    icon_data_url_with_limit(root, icon, 512 * 1024)
+}
+
+pub(crate) fn icon_data_url_with_limit(
+    root: &Path,
+    icon: &str,
+    max_bytes: usize,
+) -> Option<String> {
     use base64::Engine;
     let path = manifest::resolve(root, icon).ok()?;
     let bytes = std::fs::read(path).ok()?;
-    if bytes.len() > 512 * 1024 {
+    if bytes.len() > max_bytes {
         return None;
     }
     let extension = Path::new(icon)
@@ -270,9 +300,9 @@ pub(super) fn project_manifest(
         kind: command.kind.clone(),
         matches,
         icon_url: String::new(),
-        role: command.role.clone(),
         variant_id: variant.map(String::from),
         development: false,
+        minimizable: command_minimizable(command),
         command: command.clone(),
     };
     let mut commands: Vec<_> = manifest
@@ -307,6 +337,7 @@ pub(super) fn project_manifest(
                 .filter(|id| {
                     !id.is_empty()
                         && id.len() <= 64
+                        && *id != "dynamic"
                         && id
                             .chars()
                             .all(|char| char.is_ascii_alphanumeric() || matches!(char, '-' | '_'))
@@ -642,7 +673,7 @@ pub fn load_all(app: &AppHandle) {
     }
 }
 
-/// 语言切换后按当前语言重新投影已安装插件的指令缓存；不重新加载插件包。
+/// 语言切换后按当前语言重新投影已安装插件的指令缓存；保留动态指令，不重新加载插件包。
 pub fn reproject_all(app: &AppHandle) -> HostResult<()> {
     let locale = active_locale(app);
     let state = app.state::<AppState>();
@@ -656,7 +687,15 @@ pub fn reproject_all(app: &AppHandle) -> HostResult<()> {
             plugin.commands.clear();
             continue;
         }
-        plugin.commands = project(&plugin.package, &plugin.document.values, &locale)?;
+        let dynamic: Vec<_> = plugin
+            .commands
+            .iter()
+            .filter(|c| c.variant_id.as_deref() == Some("dynamic"))
+            .cloned()
+            .collect();
+        let mut projected = project(&plugin.package, &plugin.document.values, &locale)?;
+        projected.extend(dynamic);
+        plugin.commands = projected;
     }
     Ok(())
 }
@@ -802,8 +841,15 @@ pub(crate) fn recover_settings(app: &AppHandle, plugin_id: &str) -> HostResult<(
     let current = plugins
         .get_mut(plugin_id)
         .ok_or_else(|| HostError::new("NOT_FOUND", "插件已移除"))?;
+    let dynamic: Vec<_> = current
+        .commands
+        .iter()
+        .filter(|c| c.variant_id.as_deref() == Some("dynamic"))
+        .cloned()
+        .collect();
     current.document = document.clone();
     current.commands = commands;
+    current.commands.extend(dynamic);
     drop(plugins);
     crate::quick_actions::refresh_plugins(app);
     sessions::broadcast_plugin(
@@ -823,11 +869,19 @@ pub fn save_settings(
     expected: u64,
 ) -> HostResult<Value> {
     let state = app.state::<AppState>();
-    let _mutation = state
-        .plugins
-        .mutation
-        .try_lock()
-        .map_err(|_| HostError::new("CONFLICT", "正在更改插件，请稍后保存"))?;
+    let _mutation = {
+        let mut guard = None;
+        for attempt in 0..50 {
+            if let Ok(lock) = state.plugins.mutation.try_lock() {
+                guard = Some(lock);
+                break;
+            }
+            if attempt < 49 {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        guard.ok_or_else(|| HostError::new("CONFLICT", "正在更改插件，请稍后保存"))?
+    };
     recover_settings(app, plugin_id)?;
     // 先读语言（settings 锁）再锁 installed：加锁顺序固定为 settings → installed。
     let locale = active_locale(app);
@@ -850,7 +904,14 @@ pub fn save_settings(
         &values,
         expected,
     )?;
+    let dynamic: Vec<_> = plugin
+        .commands
+        .iter()
+        .filter(|c| c.variant_id.as_deref() == Some("dynamic"))
+        .cloned()
+        .collect();
     plugin.commands = commands;
+    plugin.commands.extend(dynamic);
     plugin.document = document;
     let snapshot =
         json!({ "revision": plugin.document.revision, "values": plugin.document.values });
@@ -859,6 +920,33 @@ pub fn save_settings(
     sessions::broadcast_plugin(app, plugin_id, "settings", &snapshot);
     let _ = app.emit("plugins:changed", ());
     Ok(snapshot)
+}
+
+pub(crate) fn apply_workspace_settings(
+    app: &AppHandle,
+    plugin_id: &str,
+    values: &Value,
+) -> HostResult<bool> {
+    let current = {
+        let state = app.state::<AppState>();
+        let plugins = state
+            .plugins
+            .installed
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        plugins
+            .get(plugin_id)
+            .filter(|plugin| plugin.compatible && plugin.development.is_none())
+            .map(|plugin| (plugin.document.revision, plugin.document.values.clone()))
+    };
+    let Some((revision, existing_values)) = current else {
+        return Ok(false);
+    };
+    if &existing_values == values {
+        return Ok(true);
+    }
+    save_settings(app, plugin_id, values, revision)?;
+    Ok(true)
 }
 
 #[tauri::command]
@@ -870,7 +958,9 @@ pub async fn plugins_settings_save(
     expected_revision: u64,
 ) -> HostResult<Value> {
     host_only(&webview)?;
-    save_settings(&app, &plugin_id, &values, expected_revision)
+    let snapshot = save_settings(&app, &plugin_id, &values, expected_revision)?;
+    crate::workspace::notify_local_change(&app);
+    Ok(snapshot)
 }
 
 #[tauri::command]

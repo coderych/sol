@@ -24,6 +24,15 @@
   };
   const listeners = new Set();
   const pending = [];
+  const ackEnter = (event) => {
+    if (event && event.type === "enter" && event.payload && event.payload.invocationId) {
+      void globalThis.__SOL_TRANSPORT__.invoke({
+        requestId: "enter-" + event.payload.invocationId,
+        method: "commands.entered",
+        invocationId: event.payload.invocationId,
+      });
+    }
+  };
   globalThis.__SOL_TRANSPORT__ = {
     kind: "ui",
     invoke: (request) => window.__TAURI_INTERNALS__.invoke("plugin_bridge", { request }),
@@ -46,7 +55,11 @@
     },
     subscribe(callback) {
       listeners.add(callback);
-      while (pending.length) callback(pending.shift());
+      while (pending.length) {
+        const event = pending.shift();
+        callback(event);
+        ackEnter(event);
+      }
       return () => listeners.delete(callback);
     },
   };
@@ -108,25 +121,37 @@
     if (!listeners.size) pending.push(event);
     else {
       for (const callback of listeners) callback(event);
-      if (event.type === "enter")
-        void globalThis.__SOL_TRANSPORT__.invoke({
-          requestId: "enter-" + event.payload.invocationId,
-          method: "commands.entered",
-          invocationId: event.payload.invocationId,
-        });
+      ackEnter(event);
     }
   };
   let theme;
   let appliedTheme;
+  const ensureThemeStyle = () => {
+    const root = document.documentElement;
+    if (!root) return null;
+    let style = document.querySelector("style[data-sol-host-theme]");
+    if (!style) {
+      style = document.createElement("style");
+      style.dataset.solHostTheme = "";
+    }
+    const target = document.head || root;
+    if (style.parentNode !== target || target.firstChild !== style) target.prepend(style);
+    return style;
+  };
   const applyTheme = () => {
     const root = document.documentElement;
     if (!root || !theme) return;
-    for (const [name, value] of Object.entries(theme.tokens)) root.style.setProperty(name, value);
+    // 宿主主题作为最低优先级的默认样式注入 <head> 首位，允许插件样式表自由覆盖。
+    const style = ensureThemeStyle();
+    if (style) {
+      const transparentRoot = clipped || Boolean(globalThis.__SOL_TRANSPARENT__);
+      const declarations = Object.entries(theme.tokens)
+        .map(([name, value]) => `${name}:${value};`)
+        .join("");
+      style.textContent = `:where(:root){${declarations}color-scheme:${theme.snapshot.appearance};background-color:${transparentRoot ? "transparent" : "var(--background)"};color:var(--foreground);font-family:var(--font-sans);}`;
+    }
     root.classList.toggle("dark", theme.snapshot.appearance === "dark");
-    root.style.colorScheme = theme.snapshot.appearance;
-    root.style.backgroundColor = clipped ? "transparent" : "var(--background)";
-    root.style.color = "var(--foreground)";
-    root.style.fontFamily = "var(--font-sans)";
+    if (clipped || globalThis.__SOL_TRANSPARENT__) root.style.backgroundColor = "transparent";
     root.dataset.solReducedMotion = String(theme.snapshot.reducedMotion);
     if (appliedTheme && JSON.stringify(appliedTheme) !== JSON.stringify(theme.snapshot))
       globalThis.__SOL_DELIVER__({ type: "theme", payload: theme.snapshot });
@@ -136,15 +161,24 @@
     theme = next;
     applyTheme();
   };
-  if (!document.documentElement) {
+  if (!document.head) {
     const observer = new MutationObserver(() => {
-      if (document.documentElement) {
-        applyTheme();
-        observer.disconnect();
-      }
+      if (document.documentElement) applyTheme();
+      if (document.head) observer.disconnect();
     });
-    observer.observe(document, { childList: true });
+    observer.observe(document, { childList: true, subtree: true });
   }
+  // 防止全局快捷键（如 Alt+A / Alt+S）秒开窗口后，松开 Alt 键触发 WebView2/Chromium 菜单焦点模式，
+  // 导致第一下 Escape 被浏览器吞掉而不是关闭覆盖层。
+  window.addEventListener(
+    "keyup",
+    (event) => {
+      if (event.key === "Alt") {
+        event.preventDefault();
+      }
+    },
+    true,
+  );
   window.addEventListener("keydown", (event) => {
     if (
       (event.ctrlKey || event.metaKey) &&

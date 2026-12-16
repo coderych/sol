@@ -10,7 +10,6 @@ lerna-debug.log*
 node_modules
 dist
 dist-ssr
-apps/desktop/plugin-ui/
 playwright-report/
 test-results/
 *.local
@@ -42,5 +41,4 @@ NVIDIA Corporation/
 # 官方插件市场打包产物
 plugins/index.json
 plugins/dev-templates.json
-plugins/developer-tools/templates.generated.json
 plugins/*/releases/

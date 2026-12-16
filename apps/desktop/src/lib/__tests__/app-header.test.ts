@@ -29,7 +29,7 @@ function context(partial: Partial<HeaderContext> = {}): HeaderContext {
 let app: App;
 let root: HTMLDivElement;
 const maximizeButton = () =>
-  root.querySelector<HTMLButtonElement>(".sol-window-controls button:nth-child(1)")!;
+  root.querySelector<HTMLButtonElement>(".sol-window-controls button:nth-child(2)")!;
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -206,16 +206,16 @@ describe("window controls", () => {
     expect(mocks.onResized).not.toHaveBeenCalled();
   });
 
-  it("keeps the maximize, minimize, close order and sends each action to the window", () => {
+  it("keeps the minimize, maximize, close order and sends each action to the window", () => {
     app.mount(root);
     const buttons = [...root.querySelectorAll<HTMLButtonElement>(".sol-window-controls button")];
     expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual([
-      "window.maximize",
       "window.minimize",
+      "window.maximize",
       "window.close",
     ]);
     buttons.forEach((button) => button.click());
-    expect(mocks.action.mock.calls).toEqual([["maximize"], ["minimize"], ["close"]]);
+    expect(mocks.action.mock.calls).toEqual([["minimize"], ["maximize"], ["close"]]);
   });
 
   it("uses different glyphs for maximize and restore and follows native resize events", async () => {

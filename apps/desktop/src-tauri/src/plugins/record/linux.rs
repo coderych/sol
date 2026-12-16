@@ -90,7 +90,7 @@ impl Mp4 {
         if audio {
             initialize(&["audioconvert", "avenc_aac", "aacparse"])?;
         }
-        let mut description = "appsrc name=video format=time is-live=true block=false ! queue max-size-buffers=2 max-size-bytes=0 max-size-time=1000000000 ! videoconvert ! video/x-raw,format=I420 ! x264enc bitrate=12000 key-int-max=1 bframes=0 tune=zerolatency speed-preset=veryfast ! h264parse ! mux.video_0 mp4mux name=mux ! filesink name=file sync=false".to_string();
+        let mut description = "appsrc name=video format=time is-live=true block=false ! queue max-size-buffers=2 max-size-bytes=0 max-size-time=1000000000 ! videoconvert ! video/x-raw,format=I420 ! x264enc bitrate=12000 key-int-max=60 bframes=0 tune=zerolatency speed-preset=veryfast ! h264parse ! mux.video_0 mp4mux name=mux ! filesink name=file sync=false".to_string();
         if audio {
             description.push_str(" appsrc name=audio format=time is-live=true block=false ! queue max-size-buffers=0 max-size-bytes=384000 max-size-time=1000000000 ! audioconvert ! avenc_aac bitrate=128000 ! aacparse ! mux.audio_0");
         }
@@ -132,7 +132,7 @@ impl Mp4 {
             frames: 0,
             audio_frames: 0,
             end: 0,
-            byte_limit: 128 * 1024 * 1024,
+            byte_limit: crate::plugins::assets::ASSET_LIMIT,
         })
     }
     pub fn video(&mut self, image: &RgbaImage, timestamp: u64, duration: u64) -> HostResult<bool> {
@@ -318,7 +318,8 @@ fn prefix(
                                 .abs_diff(until)
                                 > 100
                             || duration == gst::ClockTime::ZERO
-                            || buffer.flags().contains(gst::BufferFlags::DELTA_UNIT)
+                            || (*frames == 0
+                                && buffer.flags().contains(gst::BufferFlags::DELTA_UNIT))
                         {
                             return Err(io("independent video time"));
                         }
@@ -374,6 +375,156 @@ fn prefix(
     }
     complete?;
     Ok(audio)
+}
+
+pub(super) fn trim_mp4(
+    source: &Path,
+    target: &Path,
+    segments: &[(u64, u64)],
+    active: &dyn Fn() -> HostResult<()>,
+) -> HostResult<()> {
+    active()?;
+    if segments.is_empty() {
+        return Err(invalid());
+    }
+    let mut ranges = Vec::with_capacity(segments.len());
+    let mut prev_end = 0u64;
+    for &(start_ms, end_ms) in segments {
+        if end_ms <= start_ms || start_ms < prev_end {
+            return Err(invalid());
+        }
+        ranges.push((
+            start_ms.saturating_mul(10_000),
+            end_ms.saturating_mul(10_000),
+        ));
+        prev_end = end_ms;
+    }
+    let max_end_100ns = ranges.last().unwrap().1;
+    let in_segments = |ts: u64| ranges.iter().any(|&(s, e)| ts >= s && ts <= e);
+
+    let video_reader = Reader::new(source, false)?;
+    let audio_reader = Reader::new(source, true).ok();
+
+    let mut encoder: Option<Mp4> = None;
+    let mut out_size = (0u32, 0u32);
+    let mut out_fps = 30u32;
+    let mut written_video = 0u64;
+
+    while let Some(sample) = video_reader.next(active)? {
+        let pts_ns = sample
+            .buffer()
+            .and_then(|buffer| buffer.pts())
+            .ok_or_else(|| io("missing video PTS"))?
+            .nseconds();
+        let ts = pts_ns / 100;
+        if ts > max_end_100ns {
+            break;
+        }
+        if !in_segments(ts) {
+            continue;
+        }
+        let image = pixels(&sample)?;
+        let enc = match encoder.as_mut() {
+            Some(enc) => enc,
+            None => {
+                out_fps = sample
+                    .caps()
+                    .and_then(|caps| caps.structure(0))
+                    .and_then(|s| s.get::<gst::Fraction>("framerate").ok())
+                    .and_then(|frac| {
+                        let den = frac.denom();
+                        let num = frac.numer();
+                        (den > 0 && num > 0).then(|| ((num / den) as u32).clamp(1, 60))
+                    })
+                    .or_else(|| {
+                        sample
+                            .buffer()
+                            .and_then(|b| b.duration())
+                            .filter(|d| d.nseconds() > 0)
+                            .map(|d| ((1_000_000_000 / d.nseconds()) as u32).clamp(1, 60))
+                    })
+                    .unwrap_or(30);
+                out_size = (image.width().max(2) & !1, image.height().max(2) & !1);
+                encoder.insert(Mp4::new(target, out_size, out_fps, audio_reader.is_some())?)
+            }
+        };
+        let frame = if image.dimensions() == out_size {
+            image
+        } else {
+            let mut fitted = RgbaImage::new(out_size.0, out_size.1);
+            let copy_w = out_size.0.min(image.width());
+            let copy_h = out_size.1.min(image.height());
+            for y in 0..copy_h {
+                for x in 0..copy_w {
+                    fitted.put_pixel(x, y, *image.get_pixel(x, y));
+                }
+            }
+            fitted
+        };
+        let start = written_video * 10_000_000 / u64::from(out_fps);
+        let end = (written_video + 1) * 10_000_000 / u64::from(out_fps);
+        if !enc.video(&frame, start, (end - start).max(1))? {
+            return Err(HostError::new(
+                "QUOTA_EXCEEDED",
+                "裁剪后的视频超过 128 MiB 资产上限",
+            ));
+        }
+        written_video += 1;
+    }
+
+    let Some(mut encoder) = encoder else {
+        return Err(HostError::new(
+            "INVALID_ARGUMENT",
+            "裁剪区间内没有可用的视频帧",
+        ));
+    };
+
+    if let Some(audio_reader) = audio_reader {
+        let target_frames =
+            u64::try_from(u128::from(encoder.end) * 48000 / 10_000_000).map_err(io)?;
+        let target_samples = target_frames as usize * 2;
+        let mut kept: Vec<f32> = Vec::with_capacity(target_samples.min(48000 * 2 * 10));
+        while let Some(sample) = audio_reader.next(active)? {
+            let start_ticks = sample
+                .buffer()
+                .and_then(|b| b.pts())
+                .map(|pts| pts.nseconds() / 100)
+                .unwrap_or(0);
+            if start_ticks > max_end_100ns {
+                break;
+            }
+            let chunk = pcm(&sample)?;
+            for (index, pair) in chunk.chunks_exact(2).enumerate() {
+                let sample_ticks = start_ticks + (index as u64) * 10_000_000 / 48000;
+                if in_segments(sample_ticks) {
+                    if kept.len() >= target_samples {
+                        break;
+                    }
+                    kept.extend_from_slice(pair);
+                }
+            }
+            if kept.len() >= target_samples {
+                break;
+            }
+        }
+        kept.resize(target_samples, 0.0);
+        let mut written_frames = 0u64;
+        for chunk in kept.chunks(96000) {
+            active()?;
+            let ts = written_frames * 10_000_000 / 48000;
+            encoder.audio(chunk, ts)?;
+            written_frames += (chunk.len() / 2) as u64;
+        }
+    }
+
+    encoder.finish(target, active)?;
+    if std::fs::metadata(target).map_err(io)?.len() > crate::plugins::assets::ASSET_LIMIT {
+        return Err(HostError::new(
+            "QUOTA_EXCEEDED",
+            "裁剪后的视频超过 128 MiB 资产上限",
+        ));
+    }
+    Ok(())
 }
 fn verify(
     path: &Path,

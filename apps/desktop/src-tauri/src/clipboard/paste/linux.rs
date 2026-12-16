@@ -185,12 +185,49 @@ fn keys(connection: &NativeConnection) -> HostResult<(u8, u8)> {
         mapping
             .keysyms
             .chunks(usize::from(mapping.keysyms_per_keycode))
-            .position(|symbols| symbols.first() == Some(&symbol))
+            .position(|symbols| symbols.contains(&symbol))
             .and_then(|index| setup.min_keycode.checked_add(index as u8))
             .ok_or_else(unavailable)
     };
     Ok((key(0xffe3)?, key(u32::from(b'v'))?))
 }
+pub(super) fn target_usable(target: &Target) -> bool {
+    let Ok((connection, root, display)) = connect() else {
+        return false;
+    };
+    target.root == root && target.display == display && verify(&connection, target).is_ok()
+}
+
+pub(super) fn restore_focus(target: Target) {
+    let Ok((connection, root, display)) = connect() else {
+        return;
+    };
+    if target.root != root || target.display != display || verify(&connection, &target).is_err() {
+        return;
+    }
+    if property(&connection, root, "_NET_ACTIVE_WINDOW", AtomEnum::WINDOW).ok()
+        == Some(target.window)
+    {
+        return;
+    }
+    let Ok(active_atom) = atom(&connection, "_NET_ACTIVE_WINDOW") else {
+        return;
+    };
+    let event = ClientMessageEvent::new(
+        32,
+        target.window,
+        active_atom,
+        [2, x11rb::CURRENT_TIME, 0, 0, 0],
+    );
+    let _ = connection.send_event(
+        false,
+        root,
+        EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+        event,
+    );
+    let _ = connection.flush();
+}
+
 pub(super) fn probe() -> HostResult<()> {
     let (connection, _, _) = connect()?;
     connection
@@ -258,7 +295,7 @@ pub(super) fn paste(target: Option<Target>) -> HostResult<()> {
             let _ = self.0.flush();
         }
     }
-    let _grab = Grab(&connection);
+    let grab = Grab(&connection);
     verify(&connection, &target)?;
     let attributes = connection
         .get_window_attributes(target.window)
@@ -279,10 +316,14 @@ pub(super) fn paste(target: Option<Target>) -> HostResult<()> {
     if result.is_ok() {
         return result;
     }
-    // 只释放本次可能残留的按键，确认目标仍是活动窗口后整体重试一次。
+    // 先释放残留按键并解除 server grab，再短暂休眠重试，绝不在 grab 期间休眠冻结桌面。
     release(&connection, root, control, v);
+    drop(grab);
     std::thread::sleep(Duration::from_millis(20));
     arm(&connection);
+    connection.grab_server().map_err(io)?.check().map_err(io)?;
+    let _retry_grab = Grab(&connection);
+    verify(&connection, &target)?;
     let attributes = connection
         .get_window_attributes(target.window)
         .map_err(io)?
@@ -293,6 +334,8 @@ pub(super) fn paste(target: Option<Target>) -> HostResult<()> {
     {
         return Err(unavailable());
     }
+    wait_modifiers(&connection, root, Duration::ZERO)?;
+    arm(&connection);
     let retried = press(&connection, root, control, v);
     if retried.is_err() {
         release(&connection, root, control, v);

@@ -300,14 +300,30 @@ pub(in crate::plugins::screen) fn probe_input(manual: bool) -> HostResult<()> {
     tap(std::ptr::null_mut())?.invalidate();
     Ok(())
 }
+struct SendRunLoop(CFRetained<CFRunLoop>);
+unsafe impl Send for SendRunLoop {}
+
 pub(in crate::plugins) struct Wheel {
     target: ScrollTarget,
     signals: Arc<Signals>,
+    run_loop: Arc<std::sync::Mutex<Option<SendRunLoop>>>,
+    thread: Option<std::thread::JoinHandle<()>>,
     verified: std::sync::Mutex<Instant>,
 }
 impl Drop for Wheel {
     fn drop(&mut self) {
         self.signals.stopped.store(true, Ordering::Release);
+        if let Some(rl) = self
+            .run_loop
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            rl.0.stop();
+        }
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
     }
 }
 impl Wheel {
@@ -315,10 +331,13 @@ impl Wheel {
         permission(true)?;
         let target = ScrollTarget::new(source, rect)?;
         let signals = Arc::new(Signals::default());
+        let run_loop_slot: Arc<std::sync::Mutex<Option<SendRunLoop>>> =
+            Arc::new(std::sync::Mutex::new(None));
         let worker_signals = signals.clone();
         let worker_target = target.clone();
+        let worker_rl = run_loop_slot.clone();
         let (sender, receiver) = mpsc::channel();
-        std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("sol-scroll-input".into())
             .spawn(move || {
                 // The callback and CF run-loop objects stay on this thread; Drop invalidates before Watch is freed.
@@ -338,8 +357,13 @@ impl Wheel {
                     let source = CFMachPort::new_run_loop_source(None, Some(&port.0), 0)
                         .ok_or_else(unavailable)?;
                     let run_loop = CFRunLoop::current().ok_or_else(unavailable)?;
+                    *worker_rl.lock().unwrap_or_else(|e| e.into_inner()) =
+                        Some(SendRunLoop(run_loop.clone()));
                     run_loop.add_source(Some(&source), unsafe { kCFRunLoopDefaultMode });
                     if sender.send(Ok(())).is_err() {
+                        *worker_rl.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                        run_loop.remove_source(Some(&source), unsafe { kCFRunLoopDefaultMode });
+                        source.invalidate();
                         return Ok(());
                     }
                     while !watch.signals.stopped.load(Ordering::Acquire)
@@ -347,6 +371,7 @@ impl Wheel {
                     {
                         CFRunLoop::run_in_mode(unsafe { kCFRunLoopDefaultMode }, 0.1, true);
                     }
+                    *worker_rl.lock().unwrap_or_else(|e| e.into_inner()) = None;
                     run_loop.remove_source(Some(&source), unsafe { kCFRunLoopDefaultMode });
                     source.invalidate();
                     Ok(())
@@ -360,6 +385,8 @@ impl Wheel {
         let wheel = Self {
             target,
             signals,
+            run_loop: run_loop_slot,
+            thread: Some(thread),
             verified: std::sync::Mutex::new(Instant::now()),
         };
         receiver

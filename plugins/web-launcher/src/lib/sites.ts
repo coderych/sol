@@ -5,7 +5,7 @@ export interface Site {
   url: string;
 }
 
-/** 只保留字符串字段，忽略设置里可能残留的旧结构。 */
+/** 过滤并提取有效的网站条目。 */
 export function readSites(value: unknown): Site[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((item) => {
@@ -45,7 +45,11 @@ export function normalizeSiteUrl(raw: string): string | null {
   const host = authority.replace(/:\d{1,5}$/, "");
   if (!host) return null;
   const local = host === "localhost" || host === "127.0.0.1" || host === "[::1]";
-  if (!host.includes(".") && !host.startsWith("[") && !(local && authority.includes(":"))) {
+  if (
+    !host.includes(".") &&
+    !host.startsWith("[") &&
+    !(local && (hasScheme || authority.includes(":")))
+  ) {
     return null;
   }
   return candidate;

@@ -13,9 +13,7 @@
   "scripts": {
     "dev": "vp dev",
     "build": "vue-tsc --build",
-    "type-check": "vue-tsc --build",
-    "typecheck": "vue-tsc --build",
-    "prepare": "vp config"
+    "typecheck": "vue-tsc --build"
   },
   "dependencies": {
     "@phosphor-icons/vue": "catalog:",

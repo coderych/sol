@@ -17,7 +17,7 @@ import {
 const fixture = fileURLToPath(new URL("../../fixtures/test-toolbox/", import.meta.url));
 const pluginId = "com.sol.test-toolbox";
 const itemKey = `plugin:${pluginId}:settings`;
-const configFile = (root: string) => join(root, "plugin-settings", `${pluginId}.json`);
+const configFile = (root: string) => join(root, "data/settings", `${pluginId}.json`);
 const entries = [{ id: "stable", name: "原有动态指令" }];
 const snapshot = async (page: Page) =>
   (await invoke<PluginSummary[]>(page, "plugins_list")).find((plugin) => plugin.id === pluginId)!;

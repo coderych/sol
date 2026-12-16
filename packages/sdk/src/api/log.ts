@@ -8,17 +8,15 @@ export interface LogAPI {
   error(message: string, fields?: JsonObject): void;
 }
 
+type LogLevel = "debug" | "info" | "warn" | "error";
+
+function write(level: LogLevel, message: string, fields?: JsonObject): void {
+  void call("log.write", { level, message, fields }).catch(() => {});
+}
+
 export const log: LogAPI = {
-  debug: (message, fields) => {
-    void call("log.write", { level: "debug", message, fields }).catch(() => {});
-  },
-  info: (message, fields) => {
-    void call("log.write", { level: "info", message, fields }).catch(() => {});
-  },
-  warn: (message, fields) => {
-    void call("log.write", { level: "warn", message, fields }).catch(() => {});
-  },
-  error: (message, fields) => {
-    void call("log.write", { level: "error", message, fields }).catch(() => {});
-  },
+  debug: (message, fields) => write("debug", message, fields),
+  info: (message, fields) => write("info", message, fields),
+  warn: (message, fields) => write("warn", message, fields),
+  error: (message, fields) => write("error", message, fields),
 };

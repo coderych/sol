@@ -50,6 +50,7 @@ const unavailable = computed(
     !plugins.value.some((command) => command.id === props.action.commandId),
 );
 const usage = ref<UsageRecord[]>([]);
+const platform = ref<string | null>(null);
 const filesLoading = ref(false);
 const loadError = ref<string | null>(null);
 const unlisteners: (() => void)[] = [];
@@ -59,7 +60,6 @@ let disposed = false;
 let searchController: AbortController | null = null;
 let searchTimer: ReturnType<typeof setTimeout> | undefined;
 let requestSequence = 0;
-let appSequence = 0;
 let fileRevision = -1;
 let fileSequence = 0;
 let closeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -77,15 +77,16 @@ const selectedLabel = computed(() => {
 });
 const options = computed<ActionOption[]>(() => {
   const text = resultsQuery.value.trim();
-  const commandDescriptors = [...hostCommandDescriptors(t, language.value), ...plugins.value].map(
-    (command) => ({
-      ...command,
-      matches: [
-        { type: "keyword" as const, value: command.name, mode: "fuzzy" as const },
-        ...(command.matches?.filter((match) => match.type === "keyword") ?? []),
-      ],
-    }),
-  );
+  const commandDescriptors = [
+    ...hostCommandDescriptors(t, language.value, platform.value),
+    ...plugins.value,
+  ].map((command) => ({
+    ...command,
+    matches: [
+      { type: "keyword" as const, value: command.name, mode: "fuzzy" as const },
+      ...(command.matches?.filter((match) => match.type === "keyword") ?? []),
+    ],
+  }));
   const builtins: ActionOption[] = text
     ? []
     : BUILTINS.map((kind) => ({
@@ -233,10 +234,48 @@ function close(): void {
   query.value = "";
 }
 
+let pickerInitialized = false;
+async function ensurePickerReady(): Promise<void> {
+  if (pickerInitialized || disposed) return;
+  pickerInitialized = true;
+  for (const [event, load] of [
+    ["files:indexed", loadFiles],
+    ["apps:indexed", () => refreshCandidates()],
+    ["plugins:changed", loadPlugins],
+  ] as const) {
+    const unlisten = await listenHost(event, () => void load());
+    if (disposed) {
+      unlisten();
+      return;
+    }
+    unlisteners.push(unlisten);
+  }
+  await Promise.all([
+    loadFiles(),
+    pluginsLoaded.value ? Promise.resolve() : loadPlugins(),
+    host
+      .appInfo?.()
+      .then((info) => {
+        if (!disposed) platform.value = info.platform;
+      })
+      .catch(() => undefined),
+    host
+      .usageList(80)
+      .then((records) => {
+        if (!disposed) usage.value = records;
+      })
+      .catch(() => {
+        usage.value = [];
+      }),
+  ]);
+  if (!disposed) refreshCandidates();
+}
+
 function openDropdown(): void {
   clearTimeout(closeTimer);
   updatePopupPosition();
   open.value = true;
+  void ensurePickerReady();
 }
 
 function scheduleClose(): void {
@@ -264,20 +303,6 @@ async function loadFiles(): Promise<void> {
     if (sequence === fileSequence) {
       files.value = [];
       filesLoading.value = false;
-      loadError.value = asHostError(cause).message;
-    }
-  }
-}
-
-async function loadApps(): Promise<void> {
-  const sequence = ++appSequence;
-  try {
-    await host.appsList();
-    if (sequence !== appSequence) return;
-    void refreshCandidates();
-  } catch (cause) {
-    if (sequence === appSequence) {
-      apps.value = [];
       loadError.value = asHostError(cause).message;
     }
   }
@@ -361,41 +386,23 @@ function refreshCandidates(): void {
   else void run();
 }
 
-watch([query, usage], () => void refreshCandidates());
-watch(options, () => (selectedIndex.value = 0));
-onMounted(async () => {
-  for (const [event, load] of [
-    ["files:indexed", loadFiles],
-    ["apps:indexed", loadApps],
-    ["plugins:changed", loadPlugins],
-  ] as const) {
-    const unlisten = await listenHost(event, () => void load());
-    if (disposed) {
-      unlisten();
-      return;
-    }
-    unlisteners.push(unlisten);
-  }
-  await Promise.all([
-    loadApps(),
-    loadFiles(),
-    loadPlugins(),
-    host
-      .usageList(80)
-      .then((records) => {
-        if (!disposed) usage.value = records;
-      })
-      .catch(() => {
-        usage.value = [];
-      }),
-  ]);
+watch([query, usage], () => {
+  if (open.value) refreshCandidates();
+});
+watch(
+  () => options.value.map((option) => `${option.kind}:${option.target ?? ""}`).join("\0"),
+  () => {
+    selectedIndex.value = 0;
+  },
+);
+onMounted(() => {
+  void loadPlugins();
 });
 
 onBeforeUnmount(() => {
   clearTimeout(searchTimer);
   searchController?.abort();
   fileSequence++;
-  appSequence++;
   disposed = true;
   for (const unlisten of unlisteners) unlisten();
   clearTimeout(closeTimer);

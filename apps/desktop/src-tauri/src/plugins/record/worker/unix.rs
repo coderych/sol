@@ -24,11 +24,13 @@ fn audio(
     tracks: &Tracks,
     drain: bool,
 ) -> HostResult<()> {
-    let (start, end) = clock.audio_range(drain);
-    if end > start {
-        let samples = mixer.render(end, tracks.enabled(), tracks.volumes())?;
+    let (mut start, end) = clock.audio_range(drain);
+    while start < end {
+        let chunk_end = end.min(start + 48000);
+        let samples = mixer.render(chunk_end, tracks.enabled(), tracks.volumes())?;
         encoder.audio(&samples, start * 10_000_000 / 48000)?;
-        clock.audio_written(end);
+        clock.audio_written(chunk_end);
+        start = chunk_end;
     }
     Ok(())
 }
@@ -69,7 +71,7 @@ fn status(path: &Path, clock: &Timeline, tracks: &Tracks, paused: bool) -> HostR
 }
 
 pub(super) fn run(
-    selected: Selected,
+    mut selected: Selected,
     path: &Path,
     options: Options,
     commands: Receiver<Command>,
@@ -117,7 +119,26 @@ pub(super) fn run(
         if !paused {
             sources.as_mut().unwrap().read(&mut mixer)?;
         }
-        if !paused && clock.next(now()?)?.is_some() {
+        let has_due_tick = if paused {
+            false
+        } else {
+            match clock.next(now()?) {
+                Ok(Some(_)) => true,
+                Ok(None) => false,
+                Err(err) if err.code == "QUOTA_EXCEEDED" => {
+                    log::warn!("录屏编码滞后，自动对齐时间线继续录制");
+                    if options.format == Format::Mp4 {
+                        let _ = audio(&mut encoder, &mut mixer, &mut clock, &current_tracks, true);
+                    }
+                    let t = now()?;
+                    clock.resume(t);
+                    mixer.reset(t);
+                    false
+                }
+                Err(err) => return Err(err),
+            }
+        };
+        if has_due_tick {
             if let Some((frame, timestamp)) = stream
                 .as_mut()
                 .unwrap()
@@ -135,7 +156,27 @@ pub(super) fn run(
                     base.blend(annotation);
                 }
             }
-            while let Some((start, duration)) = clock.next(now()?)? {
+            let mut encoded_this_iter = 0u32;
+            loop {
+                if encoded_this_iter >= 2 {
+                    break;
+                }
+                let (start, duration) = match clock.next(now()?) {
+                    Ok(Some(tick)) => tick,
+                    Ok(None) => break,
+                    Err(err) if err.code == "QUOTA_EXCEEDED" => {
+                        log::warn!("录屏编码滞后，自动对齐时间线继续录制");
+                        if options.format == Format::Mp4 {
+                            let _ =
+                                audio(&mut encoder, &mut mixer, &mut clock, &current_tracks, true);
+                        }
+                        let t = now()?;
+                        clock.resume(t);
+                        mixer.reset(t);
+                        break;
+                    }
+                    Err(err) => return Err(err),
+                };
                 active()?;
                 if !encoder.video(Cow::Borrowed(frame.as_ref()), start, duration)? {
                     stop(&mut stream, &mut sources, &active)?;
@@ -154,6 +195,7 @@ pub(super) fn run(
                     return Ok(completed);
                 }
                 clock.video_written();
+                encoded_this_iter += 1;
                 if options.format == Format::Mp4 {
                     audio(&mut encoder, &mut mixer, &mut clock, &current_tracks, false)?;
                 }
@@ -318,6 +360,21 @@ pub(super) fn run(
                             let candidate = super::annotations(value, size)?;
                             layer = Some(candidate);
                             last_annotation = Some(Instant::now());
+                        }
+                        Action::Selection(next) => {
+                            if !paused {
+                                return Err(HostError::new(
+                                    "CONFLICT",
+                                    "请先暂停录制后再调整选区位置",
+                                ));
+                            }
+                            if next.rect.width != size.0 || next.rect.height != size.1 {
+                                return Err(HostError::new(
+                                    "INVALID_ARGUMENT",
+                                    "暂停后仅支持移动选区位置，不可改变大小",
+                                ));
+                            }
+                            selected = next;
                         }
                         Action::Pause | Action::Resume => {}
                         Action::Stop => unreachable!(),

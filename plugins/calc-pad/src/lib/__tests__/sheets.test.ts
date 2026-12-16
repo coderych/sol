@@ -4,9 +4,7 @@ import {
   createSheet,
   formatSheetTimestamp,
   isSheetEmpty,
-  migrateLegacyPad,
   normalizeStore,
-  rowsFromContent,
   sheetDisplayTitle,
   sheetPreview,
 } from "../sheets.js";
@@ -21,30 +19,9 @@ describe("sheets helpers", () => {
     expect(isSheetEmpty(createSheet([createRow("1+2")]))).toBe(false);
   });
 
-  it("从自由文本拆分块式行并保留备注", () => {
-    const rows = rowsFromContent("100 + 200 # 房租\n300 * 2\n# 仅备注");
-    expect(rows.map((r) => ({ text: r.text, note: r.note }))).toEqual([
-      { text: "100 + 200", note: "房租" },
-      { text: "300 * 2", note: "" },
-      { text: "", note: "仅备注" },
-    ]);
-  });
-
-  it("迁移旧版 rows 与上一版 content 结构", () => {
-    const legacy = migrateLegacyPad({
-      rows: [
-        { text: "55+88+7689*543", note: "" },
-        { text: "2^5+888+99x878.467", note: "备注说明 ABC" },
-      ],
-    });
-    expect(legacy?.sheets[0]?.rows).toHaveLength(2);
-    expect(legacy?.sheets[0]?.rows[1]?.note).toBe("备注说明 ABC");
-
-    const fromContent = normalizeStore({
-      activeId: "s1",
-      sheets: [{ id: "s1", content: "1+2 # 测试", updatedAt: 1000 }],
-    });
-    expect(fromContent?.sheets[0]?.rows[0]).toMatchObject({ text: "1+2", note: "测试" });
+  it("忽略缺少块式行的旧稿纸", () => {
+    expect(normalizeStore({ sheets: [{ id: "s1", content: "1+2" }] })).toBeNull();
+    expect(normalizeStore({ sheets: [{ id: "s1", rows: ["1+2"] }] })).toBeNull();
   });
 
   it("规范化存储并在 activeId 失效时回退到第一项", () => {

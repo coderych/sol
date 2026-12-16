@@ -41,9 +41,7 @@ test("登录成功才打开同步页，重新登录弹窗关闭后焦点回到�
   await page.getByRole("button", { name: "登录", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await authenticateWith(page, member);
-  await dialog.getByLabel("邮箱", { exact: true }).fill(member.account.email);
-  await dialog.getByLabel("密码", { exact: true }).fill("test-only");
-  await dialog.getByRole("button", { name: "登录", exact: true }).click();
+  await dialog.getByRole("button", { name: "使用 GitHub 登录" }).click();
   await expect(dialog).toHaveCount(0);
   await expect(page.getByRole("heading", { name: member.account.email })).toBeFocused();
   await expect(page.getByRole("switch", { name: "剪贴板历史" })).not.toBeChecked();
@@ -124,7 +122,7 @@ test("同步范围、云端用量、设备及冲突比较适配宽窄窗口", as
   await expect(quota).not.toContainText("单文件上限");
   await info.focus();
   const tip = page.getByRole("tooltip");
-  for (const text of ["4.5 MiB", "24 条", "10 MiB", "128 MiB", "腾不够则不删"])
+  for (const text of ["4.5 MiB", "24 条", "1 MiB", "128 MiB", "腾不够则不删"])
     await expect(tip).toContainText(text);
   await expect(info).toHaveAccessibleDescription(/单文件上限/);
   await page.keyboard.press("Escape");

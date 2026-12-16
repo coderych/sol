@@ -5,6 +5,8 @@ import {
   formatBytes,
   formatStamp,
   historyAssetIds,
+  historyQuery,
+  imagePathsOf,
   iconKeyForName,
   imageExportName,
   imageTypeName,
@@ -13,11 +15,16 @@ import {
   kindsForFilter,
   matchesKind,
   matchesPinned,
+  matchesTimeFilter,
   nextSelectionIndex,
   normalizeLimit,
+  pasteFeedback,
+  parseDateTimeRange,
   requestLimit,
+  resolveTimeRange,
   shouldHideAfterPaste,
   summaryText,
+  timeFilterCutoff,
 } from "../lib/history.js";
 
 const NOW = new Date(2026, 10, 20, 12, 0, 0).getTime();
@@ -27,7 +34,7 @@ function path(overrides: Partial<PathItem> = {}): PathItem {
     kind: overrides.kind ?? "file",
     pathToken: overrides.pathToken ?? "path-token",
     name: overrides.name ?? "file.txt",
-    displayPath: overrides.displayPath ?? "C:\\Users\\YCH\\file.txt",
+    displayPath: overrides.displayPath ?? "C:\\Users\\Alice\\file.txt",
     availability: overrides.availability ?? "available",
     ...(overrides.snapshotAssetId ? { snapshotAssetId: overrides.snapshotAssetId } : {}),
     ...(overrides.error ? { error: overrides.error } : {}),
@@ -75,6 +82,15 @@ function pathsItem(items: PathItem[]): ClipboardHistoryItem {
 }
 
 describe("history item kinds", () => {
+  it("sends kind and pinned filters to the history query", () => {
+    expect(historyQuery(60, "image", true, " cat ")).toEqual({
+      limit: 60,
+      kinds: ["image"],
+      pinnedOnly: true,
+      query: "cat",
+    });
+    expect(historyQuery(60, "all", false, "")).toEqual({ limit: 60 });
+  });
   it("detects text and image items", () => {
     expect(kindOf(textItem())).toBe("text");
     expect(kindOf(imageItem())).toBe("image");
@@ -205,6 +221,17 @@ describe("summaryText", () => {
     expect(summaryText(imageItem(0, 0))).toBe("图片");
   });
 
+  it("summarizes multiple images and preserves their order", () => {
+    const history = imageItem();
+    history.content.alternatives.push({
+      kind: "paths",
+      items: [path({ name: "first.png" }), path({ name: "second.png" })],
+    });
+    expect(summaryText(history)).toBe("2 张图片");
+    expect(imagePathsOf(history).map((entry) => entry.name)).toEqual(["first.png", "second.png"]);
+    expect(imagePathsOf(pathsItem([path()]))).toEqual([]);
+  });
+
   it("summarizes path counts", () => {
     expect(summaryText(pathsItem([path({ kind: "file" }), path({ kind: "file" })]))).toBe(
       "2 个文件",
@@ -328,9 +355,38 @@ describe("file metadata formatting", () => {
     expect(shouldHideAfterPaste({ pasted: false, clipboardRestored: false }, false)).toBe(false);
   });
 
-  it("does not hide after a failed paste even if clipboardRestored is true", () => {
-    expect(shouldHideAfterPaste({ pasted: false, clipboardRestored: true }, false)).toBe(false);
+  it("hides after copying when no paste target is available", () => {
+    expect(shouldHideAfterPaste({ pasted: false, clipboardRestored: true }, false)).toBe(true);
     expect(shouldHideAfterPaste({ pasted: false, clipboardRestored: true }, true)).toBe(false);
+  });
+
+  it("keeps the window when an automatic paste actually fails", () => {
+    expect(
+      shouldHideAfterPaste(
+        { pasted: false, clipboardRestored: true, reason: "目标窗口不可用" },
+        false,
+      ),
+    ).toBe(false);
+  });
+
+  it("uses a quiet success toast when no paste target is available", () => {
+    expect(pasteFeedback({ pasted: false, clipboardRestored: true })).toEqual({
+      message: "已复制到剪贴板",
+      tone: "success",
+    });
+  });
+
+  it("removes technical error codes from paste feedback", () => {
+    expect(
+      pasteFeedback({
+        pasted: false,
+        clipboardRestored: true,
+        reason: "TARGET_UNAVAILABLE: 目标窗口暂时不可用",
+      }),
+    ).toEqual({
+      message: "目标窗口暂时不可用。内容已复制，可直接手动粘贴。",
+      tone: "error",
+    });
   });
 
   it("derives system icon keys and image type names", () => {
@@ -340,5 +396,59 @@ describe("file metadata formatting", () => {
     expect(iconKeyForName("folder\\")).toBe("type:generic");
     expect(imageTypeName("image/jpeg")).toBe("image.jpg");
     expect(imageTypeName("image/avif")).toBe("image.png");
+  });
+
+  it("filters items by time range", () => {
+    const startOfToday = new Date(2026, 10, 20, 0, 0, 0).getTime();
+    expect(timeFilterCutoff("all", NOW)).toBeNull();
+    expect(timeFilterCutoff("today", NOW)).toBe(startOfToday);
+
+    const recentItem = item(
+      { primary: { kind: "text", text: "recent" }, alternatives: [] },
+      { createdAt: NOW - 30 * 60_000 },
+    );
+    const todayEarlier = item(
+      { primary: { kind: "text", text: "today" }, alternatives: [] },
+      { createdAt: startOfToday + 60_000 },
+    );
+    const threeDaysAgo = item(
+      { primary: { kind: "text", text: "3d" }, alternatives: [] },
+      { createdAt: NOW - 3 * 24 * 60 * 60_000 },
+    );
+    const twentyDaysAgo = item(
+      { primary: { kind: "text", text: "20d" }, alternatives: [] },
+      { createdAt: NOW - 20 * 24 * 60 * 60_000 },
+    );
+    const oldItem = item(
+      { primary: { kind: "text", text: "old" }, alternatives: [] },
+      { createdAt: NOW - 45 * 24 * 60 * 60_000 },
+    );
+
+    expect(matchesTimeFilter(oldItem, "all", NOW)).toBe(true);
+    expect(matchesTimeFilter(recentItem, "1h", NOW)).toBe(true);
+    expect(matchesTimeFilter(todayEarlier, "1h", NOW)).toBe(false);
+    expect(matchesTimeFilter(todayEarlier, "today", NOW)).toBe(true);
+    expect(matchesTimeFilter(threeDaysAgo, "today", NOW)).toBe(false);
+    expect(matchesTimeFilter(threeDaysAgo, "7d", NOW)).toBe(true);
+    expect(matchesTimeFilter(twentyDaysAgo, "7d", NOW)).toBe(false);
+    expect(matchesTimeFilter(twentyDaysAgo, "30d", NOW)).toBe(true);
+    expect(matchesTimeFilter(oldItem, "30d", NOW)).toBe(false);
+
+    const yesterdayRange = resolveTimeRange("yesterday", undefined, NOW);
+    const yesterdayItem = item(
+      { primary: { kind: "text", text: "yesterday" }, alternatives: [] },
+      { createdAt: startOfToday - 3600_000 },
+    );
+    expect(matchesTimeFilter(yesterdayItem, "yesterday", NOW)).toBe(true);
+    expect(matchesTimeFilter(todayEarlier, "yesterday", NOW)).toBe(false);
+    expect(yesterdayRange.end).toBe(startOfToday - 1);
+
+    const customRange = parseDateTimeRange("2026-11-17", "09:00", "2026-11-17", "18:00");
+    const inCustom = item(
+      { primary: { kind: "text", text: "in-custom" }, alternatives: [] },
+      { createdAt: new Date(2026, 10, 17, 12, 0, 0).getTime() },
+    );
+    expect(matchesTimeFilter(inCustom, "custom", NOW, customRange)).toBe(true);
+    expect(matchesTimeFilter(todayEarlier, "custom", NOW, customRange)).toBe(false);
   });
 });

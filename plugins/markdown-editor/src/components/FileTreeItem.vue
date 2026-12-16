@@ -3,6 +3,11 @@ import { computed, nextTick, ref, watch } from "vue";
 import { PhCaretRight, PhFilePlus, PhFileText, PhFolder, PhNote } from "@phosphor-icons/vue";
 import { isVisibleEntry, type TreeNode } from "../lib/workspace.js";
 
+const modPrefix =
+  typeof navigator !== "undefined" && /mac/i.test(navigator.platform || navigator.userAgent)
+    ? "⌘"
+    : "Ctrl+";
+
 const props = withDefaults(
   defineProps<{
     node: TreeNode;
@@ -207,7 +212,7 @@ function onRenameInput(event: Event): void {
     :style="{ paddingLeft: `${indent + 18}px` }"
     role="button"
     tabindex="0"
-    :title="`${node.path}　Ctrl+点击在新窗口打开`"
+    :title="`${node.path}　${modPrefix}点击在新窗口打开`"
     @click="openFile($event)"
     @dblclick="!isRenaming && emit('pin', node)"
     @keydown="onKeydown"

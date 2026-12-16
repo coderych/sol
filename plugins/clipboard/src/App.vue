@@ -17,30 +17,51 @@ import {
   PhDownloadSimple,
   PhFile,
   PhFolder,
+  PhFolderMinus,
   PhImage,
   PhMagicWand,
+  PhPlus,
   PhStar,
   PhTextAa,
   PhTrash,
+  PhX,
 } from "@phosphor-icons/vue";
-import { beautifyText, detectTextFormat, formatLabel } from "./lib/beautify";
+import TimePickerPopover from "./components/TimePickerPopover.vue";
+import {
+  addItemToCustomTab,
+  createCustomTab,
+  deleteCustomTab,
+  loadCustomTabs,
+  loadCustomTabItems,
+  removeItemFromCustomTab,
+  saveCustomTabs,
+  type CustomTab,
+} from "./lib/customTabs";
+import { analyzeText, formatLabel } from "./lib/beautify";
 import {
   formatAgo,
   formatBytes,
   formatStamp,
   historyAssetIds,
+  historyQuery,
   iconKeyForName,
   imageExportName,
+  imagePathsOf,
   imageTypeName,
   kindLabel,
   kindOf,
-  kindsForFilter,
+  matchesKind,
+  matchesPinned,
+  matchesTimeFilter,
   nextSelectionIndex,
   normalizeLimit,
+  pasteFeedback,
   requestLimit,
   shouldHideAfterPaste,
   summaryText,
   type HistoryFilter,
+  type TimeFilter,
+  type TimeRange,
 } from "./lib/history";
 
 const filterChips: { id: HistoryFilter; label: string }[] = [
@@ -51,20 +72,54 @@ const filterChips: { id: HistoryFilter; label: string }[] = [
   { id: "folder", label: "目录" },
 ];
 
+const platformInfo =
+  typeof navigator !== "undefined" ? `${navigator.platform} ${navigator.userAgent}` : "";
+const revealLabel = /mac/i.test(platformInfo)
+  ? "在访达中显示"
+  : /win/i.test(platformInfo)
+    ? "在资源管理器中显示"
+    : "在文件管理器中显示";
+
 const items = ref<ClipboardHistoryItem[]>([]);
 const context = ref<InvocationContext | null>(null);
 const search = ref("");
 const filter = ref<HistoryFilter>("all");
+const customTabs = ref<CustomTab[]>([]);
+const activeCustomTabId = ref<string | null>(null);
+const addingTab = ref(false);
+const newTabName = ref("");
+const newTabInput = ref<HTMLInputElement | null>(null);
+const deleteDialogOpen = ref(false);
+const customTabStripRef = ref<HTMLElement | null>(null);
+const customTabMask = ref<"" | "sol-tab-mask-left" | "sol-tab-mask-right" | "sol-tab-mask-both">(
+  "",
+);
+let customTabResizeObserver: ResizeObserver | undefined;
+const draggingItemId = ref<string | null>(null);
+const dragOverTabId = ref<string | null>(null);
+const dragOverTrash = ref(false);
+const dragGhostPos = ref<{ x: number; y: number }>({ x: 0, y: 0 });
+const dragGhostLabel = ref("");
+let pointerDrag: {
+  item: ClipboardHistoryItem;
+  startX: number;
+  startY: number;
+  active: boolean;
+} | null = null;
+let suppressNextClick = false;
+const timeFilter = ref<TimeFilter>("all");
+const customTimeRange = ref<TimeRange>({});
 const pinnedOnly = ref(false);
 const limit = ref(60);
 const nextCursor = ref<string | undefined>();
 const loading = ref(false);
 const loadingMore = ref(false);
 const pastingId = ref<string | null>(null);
-const pasteNotice = ref<{ text: string; permission: boolean } | null>(null);
 const actionBusy = ref<string | null>(null);
 const selectedId = ref<string | null>(null);
 const imageUrls = ref<Record<string, string>>({});
+const detailImageUrls = ref<Record<string, string>>({});
+const failedDetailImages = ref<Record<string, boolean>>({});
 const iconUrls = ref<Record<string, string>>({});
 const failedImages = ref<Record<string, string>>({});
 const now = ref(Date.now());
@@ -77,28 +132,66 @@ let loadMoreObserver: IntersectionObserver | undefined;
 const FOLDER_ICON_KEY = "system:folder";
 const ICON_CONCURRENCY = 4;
 const leases = new Map<string, { assetId: string; release: () => void }>();
+const detailLeases = new Map<string, () => void>();
+let detailRevision = 0;
 const iconLeases = new Map<string, { assetId: string; release: () => void }>();
 const historyAssets = new Set<string>();
 const pendingImages = new Set<string>();
 const pendingIcons = new Set<string>();
+const pageCache = new Map<string, { items: ClipboardHistoryItem[]; nextCursor?: string }>();
+const CACHE_LIMIT = 6;
 let wantedIconKeys = new Set<string>();
 let disposed = false;
 let requestToken = 0;
 let searchTimer: ReturnType<typeof setTimeout> | undefined;
-let historyTimer: ReturnType<typeof setTimeout> | undefined;
 let skipDebounce = false;
+let historyDirty = false;
+let historyRevision = 0;
+let historyViewport: HTMLElement | null = null;
+const FIRST_PAGE_OFFSET = 24;
 
-const hasFilters = computed(
-  () => filter.value !== "all" || pinnedOnly.value || search.value.trim().length > 0,
+const activeCustomTab = computed(
+  () => customTabs.value.find((tab) => tab.id === activeCustomTabId.value) ?? null,
 );
+const hasFilters = computed(
+  () =>
+    filter.value !== "all" ||
+    activeCustomTabId.value !== null ||
+    timeFilter.value !== "all" ||
+    pinnedOnly.value ||
+    search.value.trim().length > 0,
+);
+const filteredItems = computed(() => {
+  let list = items.value.filter(
+    (item) => matchesKind(item, filter.value) && matchesPinned(item, pinnedOnly.value),
+  );
+  if (activeCustomTab.value) {
+    const allowed = new Set(activeCustomTab.value.itemIds);
+    list = list.filter((item) => allowed.has(item.id));
+    const query = search.value.trim().toLowerCase();
+    if (query)
+      list = list.filter((item) =>
+        `${item.preview}\n${item.content.primary.kind === "text" ? item.content.primary.text : ""}`
+          .toLowerCase()
+          .includes(query),
+      );
+  }
+  if (timeFilter.value !== "all") {
+    list = list.filter((item) =>
+      matchesTimeFilter(item, timeFilter.value, now.value, customTimeRange.value),
+    );
+  }
+  return list;
+});
 const canAct = computed(() => context.value !== null);
 const previewItem = computed(
-  () => items.value.find((item) => item.id === selectedId.value) ?? null,
+  () => filteredItems.value.find((item) => item.id === selectedId.value) ?? null,
 );
 const previewTitle = computed(() => {
   const item = previewItem.value;
   if (!item) return "";
   const primary = item.content.primary;
+  if (imagePathsOf(item).length) return summaryText(item);
   if (primary.kind === "image" && primary.name) return primary.name;
   return kindLabel(kindOf(item));
 });
@@ -116,6 +209,7 @@ const previewValues = computed<string[]>(() => {
   if (!item) return [];
   const primary = item.content.primary;
   if (primary.kind === "image") {
+    if (imagePathsOf(item).length) return [];
     return [
       primary.mimeType.replace(/^image\//, "").toUpperCase(),
       primary.width > 0 && primary.height > 0 ? `${primary.width} × ${primary.height}` : "",
@@ -125,44 +219,280 @@ const previewValues = computed<string[]>(() => {
   if (primary.kind === "text") {
     return [`${Array.from(primary.text || item.preview).length} 字符`];
   }
+  if (primary.kind !== "paths") return [];
   const bytes = primary.items.reduce((sum, path) => sum + (path.byteSize ?? 0), 0);
-  return [`${primary.items.length} 个项目`, bytes > 0 ? formatBytes(bytes) : ""].filter(Boolean);
+  const referencesOriginal = primary.items.some(
+    (path) => path.kind === "file" && path.availability === "available" && !path.snapshotAssetId,
+  );
+  return [
+    `${primary.items.length} 个项目`,
+    bytes > 0 ? formatBytes(bytes) : "",
+    referencesOriginal ? "引用原文件" : "",
+  ].filter(Boolean);
 });
 const previewSnapshotLabel = computed(() => {
   const state = previewItem.value?.snapshotState;
-  if (state === "failed") return "保存失败";
-  if (state === "partial") return "部分保存";
+  if (state === "failed" || state === "partial")
+    return (
+      previewItem.value?.snapshotError?.message || (state === "failed" ? "保存失败" : "部分保存")
+    );
   if (state === "saving") return "保存中";
   return "";
 });
 const BEAUTIFY_LIMIT = 1_000_000;
-const detectedFormat = computed(() => {
+const analyzedPreview = computed(() => {
   const item = previewItem.value;
   if (!item || item.content.primary.kind !== "text") return null;
   const text = textOf(item);
   if (text.length > BEAUTIFY_LIMIT) return null;
-  return detectTextFormat(text);
+  return analyzeText(text);
 });
+const detectedFormat = computed(() => analyzedPreview.value?.format ?? null);
 const detectedFormatLabel = computed(() =>
   detectedFormat.value ? formatLabel(detectedFormat.value) : "",
 );
-const beautified = computed(() => {
-  const item = previewItem.value;
-  const format = detectedFormat.value;
-  if (!beautifyEnabled.value || !item || !format) return null;
-  return beautifyText(textOf(item), format);
-});
+const beautified = computed(() =>
+  beautifyEnabled.value ? (analyzedPreview.value?.beautified ?? null) : null,
+);
 function selectItem(item: ClipboardHistoryItem): void {
+  if (suppressNextClick) return;
   selectedId.value = item.id;
 }
+function selectBuiltInFilter(id: HistoryFilter): void {
+  activeCustomTabId.value = null;
+  filter.value = id;
+}
+
+function selectCustomTab(tabId: string): void {
+  activeCustomTabId.value = tabId;
+  if (filter.value !== "all") {
+    filter.value = "all";
+  }
+}
+
+function startAddTab(): void {
+  addingTab.value = true;
+  newTabName.value = "";
+  void nextTick(() => {
+    const el = customTabStripRef.value;
+    if (el) el.scrollLeft = el.scrollWidth;
+    updateCustomTabsMask();
+    newTabInput.value?.focus();
+  });
+}
+
+function updateCustomTabsMask(): void {
+  const el = customTabStripRef.value;
+  if (!el) {
+    customTabMask.value = "";
+    return;
+  }
+  const canLeft = el.scrollLeft > 4;
+  const canRight = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
+  if (canLeft && canRight) customTabMask.value = "sol-tab-mask-both";
+  else if (canRight) customTabMask.value = "sol-tab-mask-right";
+  else if (canLeft) customTabMask.value = "sol-tab-mask-left";
+  else customTabMask.value = "";
+}
+
+function onCustomTabsWheel(event: WheelEvent): void {
+  const el = customTabStripRef.value;
+  if (!el || el.scrollWidth <= el.clientWidth) return;
+  if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
+    event.preventDefault();
+    el.scrollLeft += event.deltaY;
+    updateCustomTabsMask();
+  }
+}
+
+function persistCustomTabs(tabs: CustomTab[]): void {
+  void saveCustomTabs(tabs).catch((cause) => {
+    notify(`保存分组失败：${messageOf(cause)}`);
+  });
+}
+
+function confirmAddTab(): void {
+  if (!addingTab.value) return;
+  const { tabs, created } = createCustomTab(customTabs.value, newTabName.value);
+  addingTab.value = false;
+  newTabName.value = "";
+  if (created) {
+    customTabs.value = tabs;
+    persistCustomTabs(tabs);
+    selectCustomTab(created.id);
+    void nextTick(() => {
+      const el = customTabStripRef.value;
+      if (el) el.scrollLeft = el.scrollWidth;
+      updateCustomTabsMask();
+    });
+  }
+}
+
+function cancelAddTab(): void {
+  addingTab.value = false;
+  newTabName.value = "";
+  focusProxy();
+}
+
+async function requestDeleteCustomTab(tab: CustomTab): Promise<void> {
+  if (deleteDialogOpen.value) return;
+  deleteDialogOpen.value = true;
+  let confirmed = false;
+  try {
+    confirmed = await sol.ui
+      .confirm({
+        title: `删除分组「${tab.name}」？`,
+        message: "删除分组只会移除该自定义分类，不会删除剪贴板历史记录本身。",
+        tone: "destructive",
+        confirmLabel: "删除",
+        cancelLabel: "取消",
+      })
+      .catch(() => false);
+  } finally {
+    deleteDialogOpen.value = false;
+  }
+  if (confirmed) {
+    removeCustomTabById(tab.id);
+  }
+  focusProxy();
+}
+
+function removeCustomTabById(tabId: string): void {
+  const next = deleteCustomTab(customTabs.value, tabId);
+  customTabs.value = next;
+  persistCustomTabs(next);
+  if (activeCustomTabId.value === tabId) {
+    activeCustomTabId.value = null;
+  }
+}
+
+function removeFromActiveCustomTab(item: ClipboardHistoryItem): void {
+  if (!activeCustomTabId.value) return;
+  const next = removeItemFromCustomTab(customTabs.value, activeCustomTabId.value, item.id);
+  customTabs.value = next;
+  persistCustomTabs(next);
+  ensureSelection();
+}
+
+function onItemPointerDown(item: ClipboardHistoryItem, event: PointerEvent): void {
+  if (
+    event.button !== 0 ||
+    !canAct.value ||
+    pastingId.value !== null ||
+    actionBusy.value !== null
+  ) {
+    return;
+  }
+  pointerDrag = {
+    item,
+    startX: event.clientX,
+    startY: event.clientY,
+    active: false,
+  };
+}
+
+function onWindowPointerMove(event: PointerEvent): void {
+  if (!pointerDrag) return;
+  if (!pointerDrag.active) {
+    if (Math.hypot(event.clientX - pointerDrag.startX, event.clientY - pointerDrag.startY) < 6) {
+      return;
+    }
+    pointerDrag.active = true;
+    draggingItemId.value = pointerDrag.item.id;
+    dragGhostLabel.value = labelOf(pointerDrag.item);
+  }
+  dragGhostPos.value = { x: event.clientX, y: event.clientY };
+  const target = document.elementFromPoint(event.clientX, event.clientY) as HTMLElement | null;
+  dragOverTrash.value = Boolean(target?.closest("[data-clipboard-trash]"));
+  const tabEl = target?.closest<HTMLElement>("[data-custom-tab-id]");
+  dragOverTabId.value = dragOverTrash.value ? null : (tabEl?.dataset.customTabId ?? null);
+}
+
+function onWindowPointerUp(event: PointerEvent): void {
+  if (!pointerDrag) return;
+  const wasActive = pointerDrag.active;
+  const itemId = pointerDrag.item.id;
+  const targetTabId = dragOverTabId.value;
+  const remove = dragOverTrash.value;
+  const cancelled = event.type === "pointercancel";
+  pointerDrag = null;
+  draggingItemId.value = null;
+  dragOverTabId.value = null;
+  dragOverTrash.value = false;
+  dragGhostLabel.value = "";
+  if (wasActive && !cancelled) {
+    suppressNextClick = true;
+    setTimeout(() => {
+      suppressNextClick = false;
+    }, 60);
+    if (remove) {
+      const item = items.value.find((entry) => entry.id === itemId);
+      if (item) void removeItem(item);
+    } else if (targetTabId) {
+      const next = addItemToCustomTab(customTabs.value, targetTabId, itemId);
+      customTabs.value = next;
+      persistCustomTabs(next);
+    }
+  }
+}
+
 function focusProxy(): void {
+  if (addingTab.value || deleteDialogOpen.value) return;
   applySubInput(search.value, true);
   proxy.value?.focus();
 }
 
+function onRootClick(event: MouseEvent): void {
+  const target = event.target instanceof HTMLElement ? event.target : null;
+  if (target?.closest("ul[data-history-list]")) return;
+  focusProxy();
+}
+
+function onMarkdownClick(event: MouseEvent): void {
+  const target = event.target instanceof HTMLElement ? event.target : null;
+  const anchor = target?.closest("a[href]");
+  if (!anchor) return;
+  const href = anchor.getAttribute("href")?.trim() ?? "";
+  if (!href) return;
+  event.preventDefault();
+  if (/^(?:https?:|mailto:)/i.test(href)) {
+    void sol.system.openUrl(href, callOptions() ?? undefined).catch(() => {});
+  }
+}
+
+function scrollCustomTabIntoView(tabId: string): void {
+  void nextTick(() => {
+    const strip = customTabStripRef.value;
+    if (!strip) return;
+    const selector = `[data-custom-tab-id="${CSS.escape(tabId)}"]`;
+    strip.querySelector<HTMLElement>(selector)?.scrollIntoView({
+      block: "nearest",
+      inline: "nearest",
+    });
+    updateCustomTabsMask();
+  });
+}
+
 function cycleFilter(delta: number): void {
-  const index = filterChips.findIndex((chip) => chip.id === filter.value);
-  filter.value = filterChips[(index + delta + filterChips.length) % filterChips.length]!.id;
+  const entries: ({ kind: "builtin"; id: HistoryFilter } | { kind: "custom"; id: string })[] = [
+    ...filterChips.map((chip) => ({ kind: "builtin" as const, id: chip.id })),
+    ...customTabs.value.map((tab) => ({ kind: "custom" as const, id: tab.id })),
+  ];
+  if (!entries.length) return;
+  const currentIndex =
+    activeCustomTabId.value !== null
+      ? entries.findIndex(
+          (entry) => entry.kind === "custom" && entry.id === activeCustomTabId.value,
+        )
+      : entries.findIndex((entry) => entry.kind === "builtin" && entry.id === filter.value);
+  const baseIndex = currentIndex >= 0 ? currentIndex : 0;
+  const next = entries[(baseIndex + delta + entries.length) % entries.length]!;
+  if (next.kind === "builtin") {
+    selectBuiltInFilter(next.id);
+  } else {
+    selectCustomTab(next.id);
+    scrollCustomTabIntoView(next.id);
+  }
 }
 function onProxyInput(event: Event): void {
   search.value = (event.target as HTMLInputElement).value;
@@ -197,14 +527,11 @@ function messageOf(cause: unknown): string {
 }
 
 function notify(message: string): void {
-  const current = context.value;
-  if (!current) return;
-  void sol.notification
-    .show(
-      { title: "剪贴板历史", body: message },
-      { invocationId: current.invocationId, signal: current.signal },
-    )
-    .catch(() => {});
+  toast(message, "error");
+}
+
+function toast(message: string, tone: "info" | "success" | "warning" | "error"): void {
+  void sol.ui.toast({ message, tone }).catch(() => {});
 }
 
 function callOptions(): { invocationId: string; signal: AbortSignal } | null {
@@ -234,12 +561,6 @@ async function ensurePastePermission(options: {
   }
 }
 
-function requestPastePermission(): void {
-  const options = callOptions();
-  if (!options) return;
-  void sol.host.requestOsPermission("clipboard:paste", options).catch(() => {});
-}
-
 async function loadSettings(): Promise<void> {
   try {
     const snapshot = await sol.settings.get<{ limit: number }>();
@@ -250,19 +571,26 @@ async function loadSettings(): Promise<void> {
 }
 
 function buildQuery(cursor?: string): HistoryQuery {
-  const query: HistoryQuery = { limit: requestLimit(limit.value) };
-  const text = search.value.trim();
-  if (text) query.query = text;
-  const kinds = kindsForFilter(filter.value);
-  if (kinds) query.kinds = kinds;
-  if (pinnedOnly.value) query.pinnedOnly = true;
-  if (cursor) query.cursor = cursor;
-  return query;
+  return historyQuery(limit.value, filter.value, pinnedOnly.value, search.value, cursor);
+}
+
+function cacheKey(): string {
+  return JSON.stringify([buildQuery(), activeCustomTab.value?.id, activeCustomTab.value?.itemIds]);
+}
+
+function cachePage(key: string): void {
+  pageCache.delete(key);
+  pageCache.set(key, { items: items.value, nextCursor: nextCursor.value });
+  if (pageCache.size > CACHE_LIMIT) pageCache.delete(pageCache.keys().next().value!);
+}
+
+function retainedItems(): ClipboardHistoryItem[] {
+  return [...items.value, ...[...pageCache.values()].flatMap((page) => page.items)];
 }
 
 function ensureSelection(): void {
-  if (selectedId.value && items.value.some((item) => item.id === selectedId.value)) return;
-  selectedId.value = items.value[0]?.id ?? null;
+  if (selectedId.value && filteredItems.value.some((item) => item.id === selectedId.value)) return;
+  selectedId.value = filteredItems.value[0]?.id ?? null;
 }
 
 function releaseImage(itemId: string): void {
@@ -278,7 +606,7 @@ function releaseImage(itemId: string): void {
 function reconcileImages(): void {
   if (disposed) return;
   const wanted = new Map<string, { assetId: string; ready: boolean }>();
-  for (const item of items.value) {
+  for (const item of retainedItems()) {
     const primary = item.content.primary;
     if (primary.kind === "image") {
       // 宿主可能仍在落盘快照；此时资产尚未登记，提前取 URL 只会得到失败。
@@ -317,7 +645,7 @@ function reconcileImages(): void {
       .getUrl(assetId)
       .then((asset) => {
         pendingImages.delete(itemId);
-        const item = items.value.find((entry) => entry.id === itemId);
+        const item = retainedItems().find((entry) => entry.id === itemId);
         const primary = item?.content.primary;
         if (disposed || primary?.kind !== "image" || primary.assetId !== assetId) {
           asset.release();
@@ -328,7 +656,7 @@ function reconcileImages(): void {
       })
       .catch(() => {
         pendingImages.delete(itemId);
-        const item = items.value.find((entry) => entry.id === itemId);
+        const item = retainedItems().find((entry) => entry.id === itemId);
         const primary = item?.content.primary;
         if (disposed || primary?.kind !== "image" || primary.assetId !== assetId) return;
         failedImages.value = { ...failedImages.value, [itemId]: assetId };
@@ -345,7 +673,7 @@ function imageFailed(itemId: string): void {
 function reconcileGrants(): void {
   if (disposed) return;
   const wanted = new Set<string>();
-  for (const item of items.value) {
+  for (const item of retainedItems()) {
     for (const id of historyAssetIds(item)) wanted.add(id);
   }
   for (const id of historyAssets) {
@@ -365,6 +693,7 @@ function leadingIconKey(item: ClipboardHistoryItem): string | null {
   const primary = item.content.primary;
   if (primary.kind === "text") return null;
   if (primary.kind === "image") return iconKeyForName(imageTypeName(primary.mimeType));
+  if (primary.kind !== "paths") return null;
   const first = primary.items[0];
   if (!first) return "type:generic";
   return pathIconKey(first);
@@ -401,7 +730,7 @@ function reconcileIcons(): void {
     const source = iconSource(key);
     if (source) wanted.set(key, source);
   };
-  for (const item of items.value) {
+  for (const item of retainedItems()) {
     const key = leadingIconKey(item);
     if (key) add(key);
     for (const path of pathsOf(item)) add(pathIconKey(path));
@@ -418,10 +747,14 @@ function reconcileIcons(): void {
   }
   const queue = [...wanted].filter(([key]) => !iconLeases.has(key) && !pendingIcons.has(key));
   for (const [key] of queue) pendingIcons.add(key);
-  for (let index = 0; index < queue.length; index += ICON_CONCURRENCY) {
-    const chunk = queue.slice(index, index + ICON_CONCURRENCY);
+  let cursor = 0;
+  const workerCount = Math.min(ICON_CONCURRENCY, queue.length);
+  for (let worker = 0; worker < workerCount; worker += 1) {
     void (async () => {
-      for (const [key, source] of chunk) {
+      while (!disposed && cursor < queue.length) {
+        const entry = queue[cursor++];
+        if (!entry) break;
+        const [key, source] = entry;
         let assetId: string | null = null;
         try {
           const asset = await sol.icons.resolve({ source, size: 32 });
@@ -448,25 +781,62 @@ function reconcileIcons(): void {
 async function refresh(): Promise<void> {
   if (disposed) return;
   const token = ++requestToken;
+  const revisionAtStart = historyRevision;
+  let refreshAgain = false;
+  let loaded = false;
   loading.value = true;
   loadingMore.value = false;
   try {
-    const page = await sol.clipboard.history.list(buildQuery());
+    const cached = !historyDirty ? pageCache.get(cacheKey()) : undefined;
+    if (cached) {
+      loaded = true;
+      items.value = cached.items;
+      nextCursor.value = cached.nextCursor;
+      cachePage(cacheKey());
+      ensureSelection();
+      reconcileImages();
+      reconcileIcons();
+      reconcileGrants();
+      return;
+    }
+    const tab = activeCustomTab.value;
+    const result = tab
+      ? await loadCustomTabItems(tab, (id) => sol.clipboard.history.get(id))
+      : null;
+    const page = result
+      ? { items: result.items, nextCursor: undefined }
+      : await sol.clipboard.history.list(buildQuery());
     trackGrants(page.items);
     if (token === requestToken) {
+      loaded = true;
+      if (tab && result?.missingIds.length) {
+        const missing = new Set(result.missingIds);
+        customTabs.value = customTabs.value.map((entry) =>
+          entry.id === tab.id
+            ? { ...entry, itemIds: entry.itemIds.filter((id) => !missing.has(id)) }
+            : entry,
+        );
+        persistCustomTabs(customTabs.value);
+      }
       items.value = page.items;
       nextCursor.value = page.nextCursor;
+      historyDirty = historyRevision !== revisionAtStart;
+      if (!historyDirty) cachePage(cacheKey());
       ensureSelection();
       reconcileImages();
       reconcileIcons();
     }
     reconcileGrants();
+    if (token === requestToken && historyDirty && isHistoryAtFirstPage()) refreshAgain = true;
   } catch (cause) {
     if (token === requestToken) notify(messageOf(cause));
   } finally {
     if (token === requestToken) {
       loading.value = false;
       loadingMore.value = false;
+      if (refreshAgain) void refresh();
+      else if (loaded && nextCursor.value && filteredItems.value.length < requestLimit(limit.value))
+        void loadMore();
     }
   }
 }
@@ -475,14 +845,17 @@ async function loadMore(): Promise<void> {
   if (disposed || !nextCursor.value || loading.value || loadingMore.value) return;
   const cursor = nextCursor.value;
   const token = ++requestToken;
+  let loaded = false;
   loadingMore.value = true;
   try {
     const page = await sol.clipboard.history.list(buildQuery(cursor));
     trackGrants(page.items);
     if (token === requestToken) {
+      loaded = true;
       const known = new Set(items.value.map((item) => item.id));
       items.value = [...items.value, ...page.items.filter((item) => !known.has(item.id))];
       nextCursor.value = page.nextCursor;
+      if (!historyDirty) cachePage(cacheKey());
       ensureSelection();
       reconcileImages();
       reconcileIcons();
@@ -491,7 +864,11 @@ async function loadMore(): Promise<void> {
   } catch (cause) {
     if (token === requestToken) notify(messageOf(cause));
   } finally {
-    if (token === requestToken) loadingMore.value = false;
+    if (token === requestToken) {
+      loadingMore.value = false;
+      if (loaded && nextCursor.value && filteredItems.value.length < requestLimit(limit.value))
+        void loadMore();
+    }
   }
 }
 
@@ -503,12 +880,28 @@ function scrollSelected(): void {
   });
 }
 
+function isHistoryAtFirstPage(): boolean {
+  return !historyViewport || historyViewport.scrollTop <= FIRST_PAGE_OFFSET;
+}
+
+function syncHistoryViewport(): void {
+  const next = listEl.value?.closest<HTMLElement>('[data-slot="scroll-area-viewport"]') ?? null;
+  if (historyViewport === next) return;
+  historyViewport?.removeEventListener("scroll", onHistoryScroll);
+  historyViewport = next;
+  historyViewport?.addEventListener("scroll", onHistoryScroll, { passive: true });
+}
+
+function onHistoryScroll(): void {
+  if (historyDirty && !loading.value && isHistoryAtFirstPage()) void refresh();
+}
+
 function moveSelection(delta: number): void {
-  if (!items.value.length) return;
-  const currentIndex = items.value.findIndex((item) => item.id === selectedId.value);
-  const nextIndex = nextSelectionIndex(currentIndex, delta, items.value.length);
+  if (!filteredItems.value.length) return;
+  const currentIndex = filteredItems.value.findIndex((item) => item.id === selectedId.value);
+  const nextIndex = nextSelectionIndex(currentIndex, delta, filteredItems.value.length);
   if (nextIndex < 0) return;
-  selectedId.value = items.value[nextIndex]!.id;
+  selectedId.value = filteredItems.value[nextIndex]!.id;
   scrollSelected();
 }
 
@@ -541,26 +934,14 @@ async function pasteItem(item: ClipboardHistoryItem): Promise<void> {
   if (!options) return;
   selectedId.value = item.id;
   pastingId.value = item.id;
-  pasteNotice.value = null;
   try {
     if (!(await ensurePastePermission(options))) {
-      pasteNotice.value = {
-        text: "自动粘贴需要“辅助功能”权限。请在“系统设置 → 隐私与安全性 → 辅助功能”中勾选 Sol（若列表中没有，请点“+”添加 Sol.app），完成后回到 Sol 重试。若 Sol 仍在下载目录或磁盘映像中运行，请先移到「应用程序」并解除隔离。",
-        permission: true,
-      };
+      toast("自动粘贴需要辅助功能权限，请在系统设置中允许 Sol。", "error");
       return;
     }
     const result = await sol.clipboard.paste(item.id, options);
-    // 自动粘贴失败时保留完整结果并提示手动粘贴，不静默收起固定窗口。
-    if (!result.pasted) {
-      const reason = result.reason?.trim();
-      pasteNotice.value = {
-        text: `无法自动粘贴${reason ? `：${reason}` : ""}。${
-          result.clipboardRestored ? "内容已写入剪贴板，可直接手动粘贴。" : "请完成授权后重试。"
-        }`,
-        permission: /权限|辅助功能|accessibility/i.test(reason ?? ""),
-      };
-    }
+    const feedback = pasteFeedback(result);
+    if (feedback) toast(feedback.message, feedback.tone);
     try {
       const state = await sol.window.getState(options);
       if (shouldHideAfterPaste(result, state.alwaysOnTop)) await sol.window.hide();
@@ -568,10 +949,9 @@ async function pasteItem(item: ClipboardHistoryItem): Promise<void> {
       // 窗口状态不可用时保留当前页面，避免吞掉粘贴结果。
     }
   } catch (cause) {
-    pasteNotice.value = { text: messageOf(cause), permission: false };
+    toast(messageOf(cause), "error");
   } finally {
     pastingId.value = null;
-    void refresh();
   }
 }
 
@@ -616,7 +996,6 @@ async function togglePin(item: ClipboardHistoryItem): Promise<void> {
   item.pinned = next;
   try {
     await sol.clipboard.history.pin(item.id, next, options);
-    await refresh();
   } catch (cause) {
     item.pinned = !next;
     notify(messageOf(cause));
@@ -634,9 +1013,18 @@ async function removeItem(item: ClipboardHistoryItem): Promise<void> {
   actionBusy.value = token;
   try {
     await sol.clipboard.history.remove([item.id], options);
+    if (customTabs.value.some((tab) => tab.itemIds.includes(item.id))) {
+      const cleaned = customTabs.value.map((tab) =>
+        tab.itemIds.includes(item.id)
+          ? { ...tab, itemIds: tab.itemIds.filter((id) => id !== item.id) }
+          : tab,
+      );
+      customTabs.value = cleaned;
+      persistCustomTabs(cleaned);
+    }
     if (selectedId.value === item.id) selectedId.value = null;
     await refresh();
-    notify("已删除该条记录。");
+    toast("已删除该条记录", "success");
   } catch (cause) {
     notify(messageOf(cause));
   } finally {
@@ -673,19 +1061,22 @@ async function revealPath(path: PathItem): Promise<void> {
 
 function onListKeydown(event: KeyboardEvent): void {
   if (event.ctrlKey || event.metaKey || event.altKey) return;
-  const target = event.target instanceof HTMLElement ? event.target : null;
   if (event.key === "ArrowDown" || event.key === "ArrowUp") {
     event.preventDefault();
     moveSelection(event.key === "ArrowDown" ? 1 : -1);
     return;
   }
+  if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+    event.preventDefault();
+    cycleFilter(event.key === "ArrowRight" ? 1 : -1);
+    return;
+  }
   if (event.key === "Enter") {
-    if (target !== listEl.value) return;
     event.preventDefault();
     pasteSelected();
     return;
   }
-  if (event.key === "Delete") {
+  if (event.key === "Delete" || event.key === "Backspace") {
     event.preventDefault();
     removeSelected();
     return;
@@ -708,6 +1099,7 @@ function textOf(item: ClipboardHistoryItem): string {
 
 function titleOf(item: ClipboardHistoryItem): string {
   const primary = item.content.primary;
+  if (imagePathsOf(item).length) return summaryText(item);
   if (primary.kind === "image") return primary.name || "图片";
   if (primary.kind === "paths") return summaryText(item);
   return textOf(item);
@@ -722,10 +1114,11 @@ function labelOf(item: ClipboardHistoryItem): string {
 function metaOf(item: ClipboardHistoryItem): string[] {
   const kind = kindOf(item);
   if (kind === "image") {
+    if (imagePathsOf(item).length) return ["图片"];
     const image = imagePayloadOf(item);
     const format = image?.mimeType.split("/")[1]?.toUpperCase() ?? "";
     const dimensions =
-      image && image.width > 0 && image.height > 0 ? `${image.width} × ${image.height}` : "";
+      image && image.width > 0 && image.height > 0 ? `${image.width}×${image.height}` : "";
     return [format, dimensions, image ? formatBytes(image.byteSize) : ""].filter(Boolean);
   }
   return [kindLabel(kind)];
@@ -748,6 +1141,17 @@ function submitSearch(): void {
 }
 
 const settingsReady = loadSettings();
+const customTabsReady = loadCustomTabs().then((loaded) => {
+  if (!disposed) customTabs.value = loaded;
+});
+const unsubscribeSettings = sol.settings.onChange<{ limit?: number }>((snapshot) => {
+  const nextLimit = normalizeLimit(snapshot.values.limit);
+  if (nextLimit !== limit.value) {
+    limit.value = nextLimit;
+    pageCache.clear();
+    if (!loading.value) void refresh();
+  }
+});
 const unsubscribeEnter = sol.lifecycle.onEnter((ctx) => {
   context.value = ctx;
   const next = stripTrigger(ctx.input?.kind === "text" ? ctx.input.text : ctx.query);
@@ -756,14 +1160,13 @@ const unsubscribeEnter = sol.lifecycle.onEnter((ctx) => {
   applySubInput(next, true);
   loading.value = true;
   void nextTick(focusProxy);
-  void settingsReady.then(() => refresh());
+  void Promise.all([settingsReady, customTabsReady]).then(() => refresh());
 });
 const unsubscribeHistory = sol.clipboard.history.onChange(() => {
-  if (historyTimer) clearTimeout(historyTimer);
-  historyTimer = setTimeout(() => {
-    historyTimer = undefined;
-    void refresh();
-  }, 250);
+  historyRevision++;
+  historyDirty = true;
+  pageCache.clear();
+  if (!loading.value && isHistoryAtFirstPage()) void refresh();
 });
 const unsubscribeSubInput = sol.ui.onSubInput((event) => {
   if (event.event === "navigate") {
@@ -807,20 +1210,36 @@ watch(search, () => {
     void refresh();
   }, 200);
 });
-watch([filter, pinnedOnly], () => {
-  if (searchTimer) {
-    clearTimeout(searchTimer);
-    searchTimer = undefined;
-  }
-  nextCursor.value = undefined;
+watch([filter, pinnedOnly, activeCustomTabId], () => {
+  ensureSelection();
   void refresh();
+});
+watch([timeFilter, customTimeRange], () => {
+  ensureSelection();
+  if (historyDirty) void refresh();
+  else if (nextCursor.value && filteredItems.value.length < requestLimit(limit.value))
+    void loadMore();
 });
 
 const clock = setInterval(() => {
   now.value = Date.now();
 }, 30_000);
 
+watch(
+  customTabs,
+  () => {
+    void nextTick(updateCustomTabsMask);
+  },
+  { deep: true },
+);
+
 onMounted(() => {
+  window.addEventListener("pointermove", onWindowPointerMove);
+  window.addEventListener("pointerup", onWindowPointerUp);
+  window.addEventListener("pointercancel", onWindowPointerUp);
+  customTabResizeObserver = new ResizeObserver(updateCustomTabsMask);
+  if (customTabStripRef.value) customTabResizeObserver.observe(customTabStripRef.value);
+  updateCustomTabsMask();
   loadMoreObserver = new IntersectionObserver(
     (entries) => {
       if (
@@ -843,18 +1262,67 @@ watch(loadMoreSentinel, (element) => {
   if (element) loadMoreObserver.observe(element);
 });
 
+watch(
+  previewItem,
+  (item) => {
+    const revision = ++detailRevision;
+    for (const release of detailLeases.values()) release();
+    detailLeases.clear();
+    detailImageUrls.value = {};
+    failedDetailImages.value = {};
+    if (!item || item.snapshotState === "saving") return;
+    for (const path of imagePathsOf(item)) {
+      const id = path.snapshotAssetId;
+      if (!id) continue;
+      void sol.assets
+        .getUrl(id)
+        .then((asset) => {
+          if (disposed || revision !== detailRevision) {
+            asset.release();
+            return;
+          }
+          detailLeases.set(id, asset.release);
+          detailImageUrls.value = { ...detailImageUrls.value, [id]: asset.url };
+        })
+        .catch(() => {
+          if (!disposed && revision === detailRevision) {
+            failedDetailImages.value = { ...failedDetailImages.value, [id]: true };
+          }
+        });
+    }
+  },
+  { immediate: true },
+);
+
+watch(
+  listEl,
+  () => {
+    void nextTick(syncHistoryViewport);
+  },
+  { flush: "post" },
+);
+
 onBeforeUnmount(() => {
   disposed = true;
   requestToken++;
+  window.removeEventListener("pointermove", onWindowPointerMove);
+  window.removeEventListener("pointerup", onWindowPointerUp);
+  window.removeEventListener("pointercancel", onWindowPointerUp);
   loadMoreObserver?.disconnect();
+  customTabResizeObserver?.disconnect();
+  historyViewport?.removeEventListener("scroll", onHistoryScroll);
+  historyViewport = null;
   unsubscribeEnter();
+  unsubscribeSettings();
   unsubscribeHistory();
   unsubscribeSubInput();
   void sol.ui.setSubInput(null).catch(() => {});
   if (searchTimer) clearTimeout(searchTimer);
-  if (historyTimer) clearTimeout(historyTimer);
   clearInterval(clock);
   for (const lease of leases.values()) lease.release();
+  detailRevision++;
+  for (const release of detailLeases.values()) release();
+  detailLeases.clear();
   leases.clear();
   for (const lease of iconLeases.values()) {
     lease.release();
@@ -863,6 +1331,7 @@ onBeforeUnmount(() => {
   iconLeases.clear();
   for (const id of historyAssets) void sol.assets.release(id).catch(() => {});
   historyAssets.clear();
+  pageCache.clear();
   pendingImages.clear();
   pendingIcons.clear();
 });
@@ -871,7 +1340,7 @@ onBeforeUnmount(() => {
 <template>
   <div
     class="@container/clipboard flex h-full min-w-0 flex-col bg-background text-foreground"
-    @click="focusProxy"
+    @click="onRootClick"
   >
     <input
       ref="proxy"
@@ -883,74 +1352,137 @@ onBeforeUnmount(() => {
       @input="onProxyInput"
       @keydown="onProxyKeydown"
     />
-    <header class="flex h-10 shrink-0 items-stretch gap-1 border-b border-border pl-3 pr-2">
-      <div class="flex items-stretch gap-0.5" role="group" aria-label="筛选剪贴板类型">
+    <header
+      class="flex h-10 shrink-0 items-center gap-1.5 border-b border-border bg-background px-2.5"
+    >
+      <div class="flex shrink-0 items-center gap-0.5" role="group" aria-label="筛选剪贴板类型">
         <button
           v-for="chip in filterChips"
           :key="chip.id"
           type="button"
-          class="relative flex items-center px-2.5 text-xs font-medium transition-colors duration-100 focus-visible:bg-hover-background"
+          class="inline-flex h-7 items-center justify-center rounded-md px-2 text-xs leading-none font-medium transition-colors duration-100 focus-visible:bg-hover-background"
           :class="
-            filter === chip.id ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
+            activeCustomTabId === null && filter === chip.id
+              ? 'bg-primary font-medium text-primary-foreground'
+              : 'text-muted-foreground hover:bg-hover-background hover:text-foreground'
           "
-          :aria-pressed="filter === chip.id"
-          @click="filter = chip.id"
+          :aria-pressed="activeCustomTabId === null && filter === chip.id"
+          @click="selectBuiltInFilter(chip.id)"
         >
           {{ chip.label }}
-          <span
-            v-if="filter === chip.id"
-            class="absolute inset-x-2 -bottom-px h-0.5 rounded-full bg-foreground"
-            aria-hidden="true"
-          ></span>
         </button>
       </div>
-      <span class="my-2 ml-auto w-px bg-border" aria-hidden="true"></span>
-      <button
-        type="button"
-        class="h-7 self-center rounded-md px-2 text-xs transition-colors duration-100 focus-visible:bg-hover-background"
-        :class="
-          pinnedOnly
-            ? 'bg-muted font-medium text-foreground'
-            : 'text-muted-foreground hover:bg-hover-background hover:text-foreground'
-        "
-        :aria-pressed="pinnedOnly"
-        @click="pinnedOnly = !pinnedOnly"
+      <div
+        ref="customTabStripRef"
+        class="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1"
+        :class="customTabMask"
+        role="group"
+        aria-label="自定义分组 Tab"
+        @wheel="onCustomTabsWheel"
+        @scroll="updateCustomTabsMask"
       >
-        <span class="flex items-center gap-1">
+        <div
+          v-for="tab in customTabs"
+          :key="tab.id"
+          :data-custom-tab-id="tab.id"
+          class="group relative inline-flex h-7 shrink-0 items-center rounded-md transition-colors duration-100"
+          :class="[
+            dragOverTabId === tab.id
+              ? 'bg-primary/15 text-primary outline-1 outline-primary -outline-offset-1'
+              : activeCustomTabId === tab.id
+                ? 'bg-primary font-medium text-primary-foreground'
+                : draggingItemId
+                  ? 'bg-[var(--chip)] text-muted-foreground outline-1 outline-dashed outline-muted-foreground/50 -outline-offset-1 hover:text-foreground'
+                  : 'bg-[var(--chip)] text-muted-foreground hover:bg-[var(--chip-hover)] hover:text-foreground',
+          ]"
+        >
+          <button
+            type="button"
+            class="inline-flex h-full items-center gap-1.5 px-2 text-xs leading-none outline-none"
+            :aria-pressed="activeCustomTabId === tab.id"
+            @click="selectCustomTab(tab.id)"
+          >
+            <span class="max-w-24 truncate leading-none">{{ tab.name }}</span>
+            <span
+              v-if="tab.itemIds.length > 0"
+              class="text-[10px] leading-none tabular-nums opacity-70"
+            >
+              {{ tab.itemIds.length }}
+            </span>
+          </button>
+          <button
+            type="button"
+            class="inline-flex h-4 w-0 shrink-0 scale-75 items-center justify-center overflow-hidden rounded opacity-0 transition-all duration-150 ease-out group-hover:mr-1 group-hover:w-4 group-hover:scale-100 group-hover:opacity-75 hover:opacity-100! focus-visible:mr-1 focus-visible:w-4 focus-visible:scale-100 focus-visible:opacity-100"
+            :class="
+              activeCustomTabId === tab.id
+                ? 'hover:bg-primary-foreground/15'
+                : 'hover:bg-background/70'
+            "
+            :aria-label="`删除 ${tab.name}`"
+            title="删除分组"
+            @click.stop="requestDeleteCustomTab(tab)"
+          >
+            <PhX class="size-2.5 shrink-0" aria-hidden="true" />
+          </button>
+        </div>
+        <input
+          v-if="addingTab"
+          ref="newTabInput"
+          v-model="newTabName"
+          type="text"
+          maxlength="24"
+          placeholder="分组名…"
+          aria-label="新建分组名称"
+          class="h-7 w-20 shrink-0 rounded-md border border-border bg-background px-2 text-xs leading-none text-foreground outline-none focus:border-primary"
+          @click.stop
+          @keydown.enter.prevent="confirmAddTab"
+          @keydown.escape.prevent="cancelAddTab"
+          @blur="confirmAddTab"
+        />
+        <button
+          v-else
+          type="button"
+          class="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-hover-background hover:text-foreground"
+          title="新建分组 Tab"
+          aria-label="新建分组 Tab"
+          @click.stop="startAddTab"
+        >
+          <PhPlus class="size-3.5" aria-hidden="true" />
+        </button>
+      </div>
+      <div class="flex shrink-0 items-center gap-0.5">
+        <TimePickerPopover
+          v-model:filter="timeFilter"
+          v-model:custom-range="customTimeRange"
+          @close="focusProxy"
+        />
+        <button
+          type="button"
+          class="inline-flex size-7 shrink-0 items-center justify-center rounded-md transition-colors duration-100 focus-visible:bg-hover-background"
+          :class="
+            pinnedOnly
+              ? 'bg-muted text-foreground'
+              : 'text-muted-foreground hover:bg-hover-background hover:text-foreground'
+          "
+          :title="pinnedOnly ? '显示全部记录' : '仅看收藏'"
+          aria-label="仅看收藏"
+          :aria-pressed="pinnedOnly"
+          @click="pinnedOnly = !pinnedOnly"
+        >
           <PhStar class="size-3.5" :weight="pinnedOnly ? 'fill' : 'regular'" aria-hidden="true" />
-          仅收藏
-        </span>
-      </button>
+        </button>
+      </div>
     </header>
-    <div
-      v-if="pasteNotice"
-      role="status"
-      class="flex shrink-0 items-start gap-2 border-b border-border bg-muted/60 px-3 py-2 text-xs leading-5 text-muted-foreground"
-    >
-      <span class="min-w-0 flex-1">{{ pasteNotice.text }}</span>
-      <button
-        v-if="pasteNotice.permission"
-        type="button"
-        class="shrink-0 rounded px-1.5 py-0.5 font-medium text-foreground hover:bg-hover-background"
-        @click="requestPastePermission"
-      >
-        打开系统设置
-      </button>
-      <button
-        type="button"
-        class="shrink-0 rounded px-1.5 py-0.5 hover:bg-hover-background hover:text-foreground"
-        aria-label="关闭提示"
-        @click="pasteNotice = null"
-      >
-        关闭
-      </button>
-    </div>
     <div class="flex min-h-0 flex-1">
       <div
-        class="flex min-h-0 min-w-0 flex-1 flex-col @min-[600px]/clipboard:w-[300px] @min-[600px]/clipboard:flex-none"
+        class="flex min-h-0 min-w-0 flex-1 flex-col bg-sidebar text-sidebar-foreground @min-[600px]/clipboard:w-[265px] @min-[600px]/clipboard:flex-none @min-[820px]/clipboard:w-[280px]"
       >
-        <ScrollArea class="min-h-0 flex-1" aria-label="剪贴板历史列表">
-          <div v-if="loading && !items.length" role="status">
+        <ScrollArea
+          :horizontal="false"
+          class="sol-clipboard-scroll min-h-0 flex-1"
+          aria-label="剪贴板历史列表"
+        >
+          <div v-if="loading && !filteredItems.length" role="status">
             <div
               v-for="row in 6"
               :key="row"
@@ -976,38 +1508,47 @@ onBeforeUnmount(() => {
             <span class="sr-only">正在读取…</span>
           </div>
           <div
-            v-else-if="!items.length"
+            v-else-if="!filteredItems.length"
             class="flex min-h-full flex-col items-center justify-center gap-3 p-6 text-center"
           >
             <span class="flex size-12 items-center justify-center rounded-xl bg-muted/50">
               <PhClipboardText class="size-6 text-muted-foreground" aria-hidden="true" />
             </span>
             <p class="text-sm font-medium">
-              {{ hasFilters ? "没有匹配的记录" : "暂无剪贴板历史" }}
+              {{
+                activeCustomTab
+                  ? `拖入剪贴板记录即可添加到「${activeCustomTab.name}」`
+                  : hasFilters
+                    ? "没有匹配的记录"
+                    : "暂无剪贴板历史"
+              }}
             </p>
           </div>
           <div v-else>
             <ul
               ref="listEl"
+              data-history-list
               class="space-y-0.5 p-2 outline-none"
               tabindex="0"
               aria-label="剪贴板历史"
               @keydown="onListKeydown"
             >
               <li
-                v-for="item in items"
+                v-for="item in filteredItems"
                 :key="item.id"
-                class="scroll-my-2 rounded-md"
-                :class="
+                class="scroll-my-2 rounded-md select-none"
+                :class="[
                   selectedId === item.id
                     ? 'bg-[var(--result-selected-background)]'
-                    : 'hover:bg-hover-background'
-                "
+                    : 'hover:bg-sidebar-accent',
+                  draggingItemId === item.id ? 'opacity-50' : '',
+                ]"
                 :data-selected="selectedId === item.id ? 'true' : undefined"
+                @pointerdown="onItemPointerDown(item, $event)"
               >
                 <button
                   type="button"
-                  class="flex w-full items-center gap-3 px-3 py-2.5 text-left outline-none disabled:cursor-not-allowed disabled:opacity-60"
+                  class="flex w-full items-center gap-2.5 px-2.5 py-2.5 text-left outline-none disabled:cursor-not-allowed disabled:opacity-60"
                   :title="!canAct ? '请重新打开剪贴板历史后再粘贴' : undefined"
                   :aria-label="`选择${kindLabel(kindOf(item))}：${labelOf(item)}`"
                   :aria-current="selectedId === item.id ? 'true' : undefined"
@@ -1016,9 +1557,7 @@ onBeforeUnmount(() => {
                   @dblclick="pasteItem(item)"
                   @focus="selectedId = item.id"
                 >
-                  <span
-                    class="flex w-10 shrink-0 items-center justify-center text-muted-foreground"
-                  >
+                  <span class="flex w-9 shrink-0 items-center justify-center text-muted-foreground">
                     <span
                       v-if="kindOf(item) === 'image'"
                       class="flex h-6 w-9 items-center justify-center overflow-hidden rounded-sm bg-muted"
@@ -1051,12 +1590,12 @@ onBeforeUnmount(() => {
                       {{ (kindOf(item) === "text" ? textOf(item) : titleOf(item)) || "空文本" }}
                     </span>
                     <span
-                      class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs leading-none text-muted-foreground"
+                      class="mt-0.5 flex items-center gap-x-1.5 overflow-hidden text-[11px] leading-none text-muted-foreground"
                     >
                       <span
                         v-for="(value, index) in metaOf(item)"
                         :key="index"
-                        class="whitespace-nowrap"
+                        class="truncate whitespace-nowrap"
                       >
                         {{ value }}
                       </span>
@@ -1088,12 +1627,12 @@ onBeforeUnmount(() => {
         </ScrollArea>
       </div>
       <div
-        class="hidden w-px shrink-0 bg-border @min-[600px]/clipboard:block"
+        class="hidden w-px shrink-0 bg-sidebar-border @min-[600px]/clipboard:block"
         aria-hidden="true"
       ></div>
-      <div class="hidden min-h-0 min-w-0 flex-1 flex-col @min-[600px]/clipboard:flex">
+      <div class="hidden min-h-0 min-w-0 flex-1 flex-col bg-background @min-[600px]/clipboard:flex">
         <template v-if="previewItem">
-          <div class="flex shrink-0 items-center gap-3 border-b border-border px-4 py-3">
+          <div class="flex shrink-0 items-center gap-3 border-b border-border/70 px-4 py-3">
             <span
               class="flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-muted text-muted-foreground"
             >
@@ -1198,12 +1737,23 @@ onBeforeUnmount(() => {
                 v-if="previewRevealPath"
                 variant="ghost"
                 size="icon-xs"
-                aria-label="在资源管理器中显示"
-                title="在资源管理器中显示"
+                :aria-label="revealLabel"
+                :title="revealLabel"
                 :disabled="!canAct || actionBusy !== null"
                 @click="previewRevealPath && revealPath(previewRevealPath)"
               >
                 <PhArrowSquareOut class="size-4" />
+              </Button>
+              <Button
+                v-if="activeCustomTabId"
+                variant="ghost"
+                size="icon-xs"
+                aria-label="从当前分组移出"
+                title="从当前分组移出"
+                :disabled="!canAct || pastingId !== null || actionBusy !== null"
+                @click="previewItem && removeFromActiveCustomTab(previewItem)"
+              >
+                <PhFolderMinus class="size-4" />
               </Button>
               <Button
                 variant="ghost"
@@ -1228,28 +1778,60 @@ onBeforeUnmount(() => {
               </Button>
             </div>
           </div>
-          <ScrollArea class="min-h-0 flex-1" aria-label="剪贴板条目预览" @click.stop>
+          <ScrollArea
+            :horizontal="false"
+            class="sol-clipboard-scroll min-h-0 flex-1"
+            aria-label="剪贴板条目预览"
+            @click.stop
+          >
             <template v-if="kindOf(previewItem) === 'text'">
               <div
                 v-if="beautified?.html"
                 class="sol-markdown select-text px-4 py-2.5 text-sm leading-7"
+                @click="onMarkdownClick"
                 v-html="beautified.html"
               ></div>
               <pre
                 v-else-if="beautified?.code"
-                class="m-0 select-text whitespace-pre-wrap break-words px-4 py-2.5 font-mono text-xs leading-relaxed text-foreground"
+                class="m-0 select-text whitespace-pre-wrap wrap-anywhere px-4 py-2.5 font-mono text-xs leading-relaxed text-foreground"
                 >{{ beautified.code }}</pre>
               <p
                 v-else
-                class="select-text px-4 py-2.5 text-sm leading-7 whitespace-pre-wrap break-words text-foreground"
+                class="select-text px-4 py-2.5 text-sm leading-7 whitespace-pre-wrap wrap-anywhere text-foreground"
               >
                 {{ textOf(previewItem) || "（空文本）" }}
               </p>
             </template>
 
             <template v-else-if="kindOf(previewItem) === 'image'">
+              <div v-if="imagePathsOf(previewItem).length" class="flex flex-col gap-3 px-4 py-2.5">
+                <div
+                  v-for="(path, index) in imagePathsOf(previewItem)"
+                  :key="index"
+                  class="flex min-h-24 items-center justify-center"
+                >
+                  <img
+                    v-if="
+                      path.snapshotAssetId &&
+                      detailImageUrls[path.snapshotAssetId] &&
+                      !failedDetailImages[path.snapshotAssetId]
+                    "
+                    :src="detailImageUrls[path.snapshotAssetId]"
+                    :alt="path.name || `图片 ${index + 1}`"
+                    class="max-h-64 w-full object-contain"
+                    @error="failedDetailImages[path.snapshotAssetId!] = true"
+                  />
+                  <span v-else class="text-xs text-muted-foreground">{{
+                    path.availability === "failed" ||
+                    path.availability === "missing" ||
+                    (path.snapshotAssetId && failedDetailImages[path.snapshotAssetId])
+                      ? "预览不可用"
+                      : "正在加载图片…"
+                  }}</span>
+                </div>
+              </div>
               <div
-                v-if="imageUrls[previewItem.id]"
+                v-else-if="imageUrls[previewItem.id]"
                 class="flex items-center justify-center px-4 py-2.5"
               >
                 <img
@@ -1307,10 +1889,10 @@ onBeforeUnmount(() => {
                   >保存中</span
                 >
                 <span
-                  v-else-if="path.availability === 'failed'"
+                  v-else-if="path.availability === 'failed' && previewPaths.length > 1"
                   class="shrink-0 text-xs text-destructive"
                   :title="path.error?.message"
-                  >保存失败</span
+                  >{{ path.error?.message || "保存失败" }}</span
                 >
                 <span
                   v-else-if="formatBytes(path.byteSize)"
@@ -1321,8 +1903,8 @@ onBeforeUnmount(() => {
                   v-if="path.availability === 'available'"
                   variant="ghost"
                   size="icon-xs"
-                  aria-label="在资源管理器中显示"
-                  title="在资源管理器中显示"
+                  :aria-label="revealLabel"
+                  :title="revealLabel"
                   :disabled="!canAct || actionBusy !== null"
                   @click.stop="revealPath(path)"
                 >
@@ -1339,6 +1921,26 @@ onBeforeUnmount(() => {
           {{ loading ? "正在读取…" : "选择左侧记录以预览" }}
         </div>
       </div>
+    </div>
+    <div
+      v-if="draggingItemId && dragGhostLabel"
+      class="pointer-events-none fixed z-50 max-w-52 -translate-y-1/2 translate-x-3 truncate rounded-full border border-border bg-popover/95 px-2.5 py-1 text-xs font-medium text-popover-foreground shadow-lg backdrop-blur-sm"
+      :style="{ left: `${dragGhostPos.x}px`, top: `${dragGhostPos.y}px` }"
+    >
+      {{ dragGhostLabel }}
+    </div>
+    <div
+      v-if="draggingItemId"
+      data-clipboard-trash
+      class="fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-medium shadow-xl transition-colors duration-100"
+      :class="
+        dragOverTrash
+          ? 'border-destructive bg-destructive text-white'
+          : 'border-border bg-popover/95 text-popover-foreground backdrop-blur-sm'
+      "
+    >
+      <PhTrash class="size-4" aria-hidden="true" />
+      {{ dragOverTrash ? "松开即可删除" : "拖到这里删除" }}
     </div>
   </div>
 </template>

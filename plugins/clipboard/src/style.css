@@ -13,6 +13,42 @@ body {
   font-family: var(--font-sans);
 }
 
+/* Reka 的滚动内容默认使用 display: table 且 min-width: 100%，长内容会撑宽列表和预览区导致横向溢出与裁切。 */
+.sol-clipboard-scroll [data-slot="scroll-area-viewport"] {
+  overflow-x: hidden !important;
+}
+
+.sol-clipboard-scroll [data-slot="scroll-area-viewport"] > div {
+  display: block !important;
+  min-width: 0 !important;
+  width: 100%;
+}
+
+.sol-tab-mask-both {
+  mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    black 16px,
+    black calc(100% - 16px),
+    transparent 100%
+  );
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    black 16px,
+    black calc(100% - 16px),
+    transparent 100%
+  );
+}
+.sol-tab-mask-right {
+  mask-image: linear-gradient(to right, black 0, black calc(100% - 18px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, black 0, black calc(100% - 18px), transparent 100%);
+}
+.sol-tab-mask-left {
+  mask-image: linear-gradient(to right, transparent 0, black 18px, black 100%);
+  -webkit-mask-image: linear-gradient(to right, transparent 0, black 18px, black 100%);
+}
+
 .sol-markdown {
   overflow-wrap: anywhere;
 }

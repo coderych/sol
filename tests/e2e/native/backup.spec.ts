@@ -153,7 +153,7 @@ test("真实备份包含 WAL 数据与资产，排除凭据和授权；恢复保
     value: "test-key-before",
   });
   const originalConfig = JSON.parse(
-    await readFile(join(native.root, `plugin-settings/${pluginId}.json`), "utf8"),
+    await readFile(join(native.root, `data/settings/${pluginId}.json`), "utf8"),
   );
   const db = new DatabaseSync(join(native.root, "sol.db"));
   const assetId = `asset-${crypto.randomUUID()}`;
@@ -200,7 +200,7 @@ test("真实备份包含 WAL 数据与资产，排除凭据和授权；恢复保
     ).toEqual([]);
     const entries = archive(path);
     expect(entries[`assets/${assetId}`]).toEqual(asset);
-    const config = JSON.parse(entries[`plugin-settings/${pluginId}.json`]!.toString());
+    const config = JSON.parse(entries[`data/settings/${pluginId}.json`]!.toString());
     expect(config.values).toEqual({ prefix: "backup" });
     expect(config.secretRefs).toEqual({});
     for (const bytes of Object.values(entries)) {
@@ -238,7 +238,7 @@ test("真实备份包含 WAL 数据与资产，排除凭据和授权；恢复保
     value: "test-key-after",
   });
   const localConfig = JSON.parse(
-    await readFile(join(native.root, `plugin-settings/${pluginId}.json`), "utf8"),
+    await readFile(join(native.root, `data/settings/${pluginId}.json`), "utf8"),
   );
   await invoke(page, "plugins_enable", { pluginId, enabled: false });
   // 基线 fixture 还会自动安装官方插件，预览的插件数等于当前已安装行数。
@@ -249,7 +249,7 @@ test("真实备份包含 WAL 数据与资产，排除凭据和授权；恢复保
     (await invoke<BackupStatus>(page, "backups_schedule", { token: preview.token })).queued,
   ).toBe(true);
   expect(
-    JSON.parse(await readFile(join(native.root, `plugin-settings/${pluginId}.json`), "utf8")).values
+    JSON.parse(await readFile(join(native.root, `data/settings/${pluginId}.json`), "utf8")).values
       .prefix,
   ).toBe("new local");
   page = await native.restart();
@@ -257,7 +257,7 @@ test("真实备份包含 WAL 数据与资产，排除凭据和授权；恢复保
   expect(report.outcome, report.message ?? "恢复结果").toBe("restored");
   expect(await readFile(join(report.snapshotPath!, "database-before.db"))).toBeTruthy();
   const restored = JSON.parse(
-    await readFile(join(native.root, `plugin-settings/${pluginId}.json`), "utf8"),
+    await readFile(join(native.root, `data/settings/${pluginId}.json`), "utf8"),
   );
   expect(restored.values).toEqual({ prefix: "backup" });
   expect(restored.secretRefs).toEqual(localConfig.secretRefs);
@@ -523,9 +523,8 @@ test("真实进程重启回滚半途切换；文件占用时保持原设置", as
     "sol.db-wal",
     "sol.db-shm",
     "sol.db",
-    "plugin-settings",
-    "config",
-    "public",
+    "data/settings",
+    "assets",
   ]) {
     if (
       await stat(join(native.root, name)).then(
@@ -581,69 +580,4 @@ test("设置界面通过真实保存和打开对话框导出、预览、排队�
   expect((await invoke<BackupStatus>(page, "backups_status", { cancel: false })).queued).toBe(
     false,
   );
-});
-
-test("旧备份恢复宿主设置并报告跳过的旧插件", async ({ page: initial, native }) => {
-  let page = initial;
-  const installed = await plugin(page, native.root);
-  await invoke(page, "plugins_settings_save", {
-    pluginId,
-    values: { prefix: "备份内配置" },
-    expectedRevision: installed.settings.revision,
-  });
-  const host = await nativeSettings(page);
-  await invoke(page, "settings_save", {
-    request: {
-      value: { ...host.value, placeholder: "备份内宿主设置" },
-      expectedRevision: host.revision,
-    },
-  });
-  await native.terminate();
-  // 把安装行改写成硬切前的清单：隐藏字段会让备份校验只跳过该插件。
-  const database = new DatabaseSync(join(native.root, "sol.db"));
-  try {
-    const row = database
-      .prepare("SELECT manifest_json FROM installed_plugin WHERE id=?")
-      .get(pluginId) as { manifest_json: string };
-    const manifest = JSON.parse(row.manifest_json) as Record<string, unknown>;
-    delete manifest.engines;
-    Object.assign(manifest, {
-      schemaVersion: 1,
-      apiVersion: 1,
-      settingsVersion: 1,
-      minHostVersion: "0.0.0",
-    });
-    database
-      .prepare("UPDATE installed_plugin SET manifest_json=? WHERE id=?")
-      .run(JSON.stringify(manifest), pluginId);
-  } finally {
-    database.close();
-  }
-  page = await native.restart();
-  const path = join(native.root, "legacy-backup.zip");
-  await invoke(page, "backups_export", { path });
-  const changed = await nativeSettings(page);
-  await invoke(page, "settings_save", {
-    request: {
-      value: { ...changed.value, placeholder: "备份后被本机修改" },
-      expectedRevision: changed.revision,
-    },
-  });
-  const preview = await invoke<BackupPreview>(page, "backups_prepare", { path });
-  // 只有测试插件的旧清单被跳过；自动安装的官方插件仍然有效并计入预览。
-  expect(preview.plugins).toBe((await invoke<PluginSummary[]>(page, "plugins_list")).length - 1);
-  expect(preview.skippedPlugins).toEqual([pluginId]);
-  await invoke(page, "backups_schedule", { token: preview.token });
-  page = await native.restart();
-  const status = await invoke<BackupStatus>(page, "backups_status", { cancel: false });
-  expect(status).toMatchObject({ outcome: "restored", skippedPlugins: [pluginId] });
-  expect((await nativeSettings(page)).value.placeholder).toBe("备份内宿主设置");
-  expect(
-    (await invoke<PluginSummary[]>(page, "plugins_list")).some((plugin) => plugin.id === pluginId),
-  ).toBe(false);
-  expect(
-    await readFile(join(native.root, "plugin-settings", `${pluginId}.json`), "utf8").catch(
-      () => null,
-    ),
-  ).toBeNull();
 });

@@ -13,23 +13,32 @@ use windows::{
     core::{GUID, PCWSTR},
 };
 
-struct Media;
+struct Media(bool);
 impl Media {
     fn new() -> HostResult<Self> {
-        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
-            .ok()
-            .map_err(io)?;
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let own_com = if hr.is_ok() {
+            true
+        } else if hr == windows::Win32::Foundation::RPC_E_CHANGED_MODE {
+            false
+        } else {
+            return Err(io(windows::core::Error::from(hr)));
+        };
         if let Err(error) = unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL) } {
-            unsafe { CoUninitialize() };
+            if own_com {
+                unsafe { CoUninitialize() };
+            }
             return Err(io(error));
         }
-        Ok(Self)
+        Ok(Self(own_com))
     }
 }
 impl Drop for Media {
     fn drop(&mut self) {
         let _ = unsafe { MFShutdown() };
-        unsafe { CoUninitialize() };
+        if self.0 {
+            unsafe { CoUninitialize() };
+        }
     }
 }
 fn wide(path: &Path) -> Vec<u16> {
@@ -212,14 +221,45 @@ impl Mp4 {
             return Ok(false);
         }
         let frame = sample(image.as_raw().len(), timestamp, duration, |target| {
-            for (pixel, destination) in image.pixels().zip(target.as_chunks_mut::<4>().0) {
-                let alpha = u32::from(pixel[3]);
-                *destination = [
-                    (u32::from(pixel[2]) * alpha / 255) as u8,
-                    (u32::from(pixel[1]) * alpha / 255) as u8,
-                    (u32::from(pixel[0]) * alpha / 255) as u8,
-                    255,
-                ];
+            let raw = image.as_raw();
+            let (src_pre, src_u32, src_suf) = unsafe { raw.align_to::<u32>() };
+            let (dst_pre, dst_u32, dst_suf) = unsafe { target.align_to_mut::<u32>() };
+            if src_pre.is_empty() && src_suf.is_empty() && dst_pre.is_empty() && dst_suf.is_empty()
+            {
+                for (d, &s) in dst_u32.iter_mut().zip(src_u32.iter()) {
+                    if (s & 0xFF00_0000) == 0xFF00_0000 {
+                        *d = (s & 0xFF00_FF00)
+                            | ((s & 0x00FF_0000) >> 16)
+                            | ((s & 0x0000_00FF) << 16);
+                    } else {
+                        let a = (s >> 24) & 0xFF;
+                        let r = (s & 0xFF) * a / 255;
+                        let g = ((s >> 8) & 0xFF) * a / 255;
+                        let b = ((s >> 16) & 0xFF) * a / 255;
+                        *d = 0xFF00_0000 | (r << 16) | (g << 8) | b;
+                    }
+                }
+            } else {
+                for (pixel, destination) in raw
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(target.as_chunks_mut::<4>().0)
+                {
+                    let a = pixel[3];
+                    if a == 255 {
+                        destination[0] = pixel[2];
+                        destination[1] = pixel[1];
+                        destination[2] = pixel[0];
+                        destination[3] = 255;
+                    } else {
+                        let alpha = u32::from(a);
+                        destination[0] = (u32::from(pixel[2]) * alpha / 255) as u8;
+                        destination[1] = (u32::from(pixel[1]) * alpha / 255) as u8;
+                        destination[2] = (u32::from(pixel[0]) * alpha / 255) as u8;
+                        destination[3] = 255;
+                    }
+                }
             }
         })?;
         unsafe {
@@ -791,6 +831,195 @@ fn decode(path: &Path, limit: usize) -> HostResult<Vec<Decoded>> {
         }
     }
     Ok(output)
+}
+
+pub(super) fn trim_mp4(
+    source: &Path,
+    target: &Path,
+    segments: &[(u64, u64)],
+    active: &dyn Fn() -> HostResult<()>,
+) -> HostResult<()> {
+    active()?;
+    if segments.is_empty() {
+        return Err(invalid());
+    }
+    let mut mapped_segments = Vec::with_capacity(segments.len());
+    let mut acc_offset = 0u64;
+    let mut prev_end = 0u64;
+    for &(start_ms, end_ms) in segments {
+        if end_ms <= start_ms || start_ms < prev_end {
+            return Err(invalid());
+        }
+        let start_100ns = start_ms.saturating_mul(10_000);
+        let end_100ns = end_ms.saturating_mul(10_000);
+        mapped_segments.push((start_100ns, end_100ns, acc_offset));
+        acc_offset = acc_offset.saturating_add(end_100ns - start_100ns);
+        prev_end = end_ms;
+    }
+    let max_end_100ns = mapped_segments.last().unwrap().1;
+    let _media = Media::new()?;
+    let video_stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+    let audio_stream = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
+
+    let video_reader = stream_reader(source, video_stream, Some(&rgb_type()?))?;
+    let video_media = unsafe { video_reader.GetCurrentMediaType(video_stream) }.map_err(io)?;
+    let fps = unsafe { video_media.GetUINT64(&MF_MT_FRAME_RATE) }
+        .ok()
+        .map(|packed| {
+            let num = (packed >> 32) as u32;
+            let den = (packed as u32).max(1);
+            (num / den).max(1)
+        })
+        .unwrap_or(30);
+
+    let audio_reader =
+        stream_reader(source, audio_stream, Some(&audio_type(&MFAudioFormat_PCM)?)).ok();
+
+    let map_ts = |ts: u64| -> Option<u64> {
+        for &(start, end, offset) in &mapped_segments {
+            if ts >= start && ts <= end {
+                return Some(offset + (ts - start));
+            }
+        }
+        None
+    };
+
+    type VideoFrame = ((u32, u32), Vec<u8>, u64, u64);
+    let next_video = || -> HostResult<Option<VideoFrame>> {
+        while let Some(raw_sample) = next_sample(&video_reader, video_stream, active)? {
+            let ts = timestamp(&raw_sample)?;
+            if ts > max_end_100ns {
+                return Ok(None);
+            }
+            if let Some(out_ts) = map_ts(ts) {
+                let dur = u64::try_from(unsafe { raw_sample.GetSampleDuration() }.unwrap_or(0))
+                    .unwrap_or(0);
+                let dur = if dur > 0 {
+                    dur
+                } else {
+                    10_000_000 / u64::from(fps)
+                };
+                let (size, pixels) = read_pixels(&video_reader, video_stream, &raw_sample)?;
+                return Ok(Some((size, pixels, out_ts, dur)));
+            }
+        }
+        Ok(None)
+    };
+    let next_audio = || -> HostResult<Option<(IMFSample, u64)>> {
+        let Some(reader) = &audio_reader else {
+            return Ok(None);
+        };
+        while let Some(sample) = next_sample(reader, audio_stream, active)? {
+            let ts = timestamp(&sample)?;
+            if ts > max_end_100ns {
+                return Ok(None);
+            }
+            if let Some(out_ts) = map_ts(ts) {
+                return Ok(Some((sample, out_ts)));
+            }
+        }
+        Ok(None)
+    };
+
+    let mut frame = next_video()?;
+    let Some(((vis_w, vis_h), _, _, _)) = frame else {
+        return Err(HostError::new(
+            "INVALID_ARGUMENT",
+            "裁剪区间内没有可用的视频帧",
+        ));
+    };
+    let width = vis_w.max(2) & !1;
+    let height = vis_h.max(2) & !1;
+
+    let name = wide(target);
+    let writer = unsafe { MFCreateSinkWriterFromURL(PCWSTR(name.as_ptr()), None, None) }
+        .map_err(|_| HostError::new("UNSUPPORTED_FEATURE", "Windows MP4 编码器不可用"))?;
+    let output_video = video_type((width, height), fps, &MFVideoFormat_H264)?;
+    let rate =
+        (u64::from(width) * u64::from(height) * u64::from(fps) / 2).clamp(256000, 32000000) as u32;
+    unsafe { output_video.SetUINT32(&MF_MT_AVG_BITRATE, rate) }.map_err(io)?;
+    let video_target = unsafe { writer.AddStream(&output_video) }.map_err(io)?;
+    let input_video = video_type((width, height), fps, &MFVideoFormat_RGB32)?;
+    unsafe { input_video.SetUINT32(&MF_MT_DEFAULT_STRIDE, width * 4) }.map_err(io)?;
+    unsafe { writer.SetInputMediaType(video_target, &input_video, None) }
+        .map_err(|error| mf("SetInputMediaType video", error))?;
+
+    let audio_target = if audio_reader.is_some() {
+        let stream = unsafe { writer.AddStream(&audio_type(&MFAudioFormat_AAC)?) }.map_err(io)?;
+        unsafe { writer.SetInputMediaType(stream, &audio_type(&MFAudioFormat_PCM)?, None) }
+            .map_err(|error| mf("SetInputMediaType audio", error))?;
+        Some(stream)
+    } else {
+        None
+    };
+
+    unsafe { writer.BeginWriting() }.map_err(io)?;
+
+    let mut sound = next_audio()?;
+    let mut written_video = 0u64;
+
+    loop {
+        active()?;
+        let write_audio = match (&frame, &sound) {
+            (Some((_, _, vt, _)), Some((_, at))) => at <= vt,
+            (None, Some(_)) => true,
+            _ => false,
+        };
+        if write_audio {
+            if let Some((sample, out_ts)) = sound.take() {
+                unsafe { sample.SetSampleTime(out_ts as i64) }.map_err(io)?;
+                unsafe { writer.WriteSample(audio_target.unwrap(), &sample) }.map_err(io)?;
+                sound = next_audio()?;
+            }
+        } else if let Some(((fw, fh), pixels, out_ts, dur)) = frame.take() {
+            if written_video > 0
+                && written_video.is_multiple_of(15)
+                && std::fs::metadata(target).map(|m| m.len()).unwrap_or(0)
+                    >= crate::plugins::assets::ASSET_LIMIT
+            {
+                return Err(HostError::new(
+                    "QUOTA_EXCEEDED",
+                    "裁剪后的视频超过 128 MiB 资产上限",
+                ));
+            }
+            let row_bytes = width as usize * 4;
+            let src_row_bytes = fw as usize * 4;
+            let mf_sample = sample(row_bytes * height as usize, out_ts, dur, |dst| {
+                let copy_rows = (height as usize).min(fh as usize);
+                let copy_cols = row_bytes.min(src_row_bytes);
+                for r in 0..copy_rows {
+                    let s_off = r * src_row_bytes;
+                    let d_off = r * row_bytes;
+                    dst[d_off..d_off + copy_cols]
+                        .copy_from_slice(&pixels[s_off..s_off + copy_cols]);
+                }
+            })?;
+            unsafe { writer.WriteSample(video_target, &mf_sample) }
+                .map_err(|error| mf("WriteSample video", error))?;
+            written_video += 1;
+            frame = next_video()?;
+        } else {
+            break;
+        }
+    }
+
+    if written_video == 0 {
+        return Err(HostError::new(
+            "INVALID_ARGUMENT",
+            "裁剪区间内没有可用的视频帧",
+        ));
+    }
+
+    active()?;
+    unsafe { writer.Finalize() }.map_err(|error| mf("Finalize trimmed MP4", error))?;
+    drop(writer);
+    if std::fs::metadata(target).map_err(io)?.len() > crate::plugins::assets::ASSET_LIMIT {
+        return Err(HostError::new(
+            "QUOTA_EXCEEDED",
+            "裁剪后的视频超过 128 MiB 资产上限",
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

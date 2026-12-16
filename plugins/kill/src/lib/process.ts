@@ -1,4 +1,4 @@
-import type { ProcessEntry, ProcessQuery } from "@sol/sdk";
+import type { ProcessEntry } from "@sol/sdk";
 
 export interface ParsedProcessQuery {
   text?: string;
@@ -32,11 +32,6 @@ export function extractFilterQuery(text: string): string {
   return trimmed;
 }
 
-export function toServerQuery(_text: string): ProcessQuery {
-  // 名称、PID 与端口都在客户端做模糊匹配，宿主预过滤会漏掉部分候选项。
-  return {};
-}
-
 function fuzzyIncludes(text: string, needle: string): boolean {
   if (text.includes(needle)) return true;
   if (needle.length < 2) return false;
@@ -59,16 +54,6 @@ export function matchesProcess(entry: ProcessEntry, query: ParsedProcessQuery): 
     ...entry.ports.map((item) => String(item.port)),
   ];
   return fields.some((field) => fuzzyIncludes(field, needle));
-}
-
-export function sortProcesses(entries: readonly ProcessEntry[]): ProcessEntry[] {
-  return [...entries].sort((left, right) => {
-    if (left.terminationAllowed !== right.terminationAllowed) {
-      return left.terminationAllowed ? -1 : 1;
-    }
-    const byName = left.name.localeCompare(right.name, "en", { sensitivity: "base" });
-    return byName !== 0 ? byName : left.pid - right.pid;
-  });
 }
 
 export function portSummary(ports: ProcessEntry["ports"], portsAvailable = true): string {
@@ -94,23 +79,13 @@ export function formatMemory(bytes: number | null | undefined): string {
   return `${mib.toFixed(1)} MB`;
 }
 
-export function queryHint(query: ParsedProcessQuery): string {
-  return query.text ? `匹配名称、PID 或端口：${query.text}` : "全部进程";
-}
-
 export function terminationHint(entry: Pick<ProcessEntry, "terminationAllowed">): string | null {
   return entry.terminationAllowed ? null : PROTECTED_PROCESS_MESSAGE;
 }
 
 export function normalizeAutoRefresh(value: unknown, fallback = 5): number {
-  const number =
-    typeof value === "number"
-      ? value
-      : typeof value === "string" && value.trim()
-        ? Number(value)
-        : Number.NaN;
-  if (!Number.isFinite(number)) return fallback;
-  return Math.min(30, Math.max(0, Math.trunc(number)));
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.min(30, Math.max(0, Math.trunc(value)));
 }
 
 export function parseStartedAt(startedAt: string): Date | null {

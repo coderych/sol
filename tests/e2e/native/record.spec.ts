@@ -1,24 +1,18 @@
 import { createHash, randomUUID } from "node:crypto";
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { cp, mkdir, readFile, writeFile, access } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import type { Page } from "@playwright/test";
 import type { AssetInfo, CaptureSelection, CaptureSource, RecordingSnapshot } from "@sol/core";
-import { expect, invoke, test, type NativeSession } from "../support/native-host";
+import { expect, invoke, powershell, test, type NativeSession } from "../support/native-host";
 import { redGif } from "../support/recording-assets";
 
 const fixture = fileURLToPath(new URL("../../fixtures/test-toolbox/", import.meta.url));
 const owner = "com.sol.test-record";
 const screenHelper = fileURLToPath(new URL("../../fixtures/screen-target.ps1", import.meta.url));
-const confirmHelper = fileURLToPath(new URL("../../fixtures/confirm-dialog.ps1", import.meta.url));
-const saveHelper = fileURLToPath(new URL("../../fixtures/select-folder.ps1", import.meta.url));
-const menuHelper = fileURLToPath(new URL("../../fixtures/select-menu.ps1", import.meta.url));
-const windowHelper = fileURLToPath(new URL("../../fixtures/record-window.ps1", import.meta.url));
-const execute = promisify(execFile);
 type Reply<T> = { ok: boolean; result?: T; error?: { code: string; message: string } };
 let sequence = 0;
 function call<T>(page: Page, method: string, params: object = {}, invocationId?: string) {
@@ -191,56 +185,6 @@ async function recordingSelection(view: Page, invocationId: string) {
   return reply.result!;
 }
 
-async function controller(native: NativeSession, taskId: string, format = "GIF") {
-  let view: Page | undefined;
-  await expect
-    .poll(() => {
-      view = native.browser
-        .contexts()[0]!
-        .pages()
-        .find((page) => page.url().endsWith(`/__record/${taskId}`));
-      return Boolean(view);
-    })
-    .toBe(true);
-  await expect(view!.locator("#status")).toContainText(format);
-  return view!;
-}
-
-async function confirm(native: NativeSession, buttonId: number) {
-  await execute(
-    "powershell.exe",
-    [
-      "-NoProfile",
-      "-NonInteractive",
-      "-File",
-      confirmHelper,
-      "-ProcessId",
-      String(native.pid),
-      "-Title",
-      "Sol",
-      "-ButtonId",
-      String(buttonId),
-    ],
-    { windowsHide: true, timeout: 15000 },
-  );
-}
-
-async function saveDialog(native: NativeSession, path: string, buttonId = 1) {
-  await execute(
-    "powershell.exe",
-    [
-      "-NoProfile",
-      "-NonInteractive",
-      "-File",
-      saveHelper,
-      String(native.pid),
-      path,
-      String(buttonId),
-    ],
-    { windowsHide: true, timeout: 15000 },
-  );
-}
-
 async function videoPixels(view: Page, assetId: string, times: number[]) {
   const resource = await ok<{ url: string; token: string }>(view, "assets.getUrl", { assetId });
   try {
@@ -313,7 +257,7 @@ async function videoPixels(view: Page, assetId: string, times: number[]) {
   }
 }
 
-test("录制授权、参数及控制器 IPC 边界在采集前拒绝", async ({ native }) => {
+test("录制前校验授权与参数", async ({ native }) => {
   const page = native.page;
   const denied = "com.sol.record-denied";
   await install(page, native, denied, []);
@@ -322,11 +266,6 @@ test("录制授权、参数及控制器 IPC 边界在采集前拒绝", async ({ 
     ok: false,
     error: { code: "PERMISSION_DENIED" },
   });
-  await expect(
-    invoke(current.view, "record_control", {
-      request: { taskId: "record-task-fake", action: "stop" },
-    }),
-  ).rejects.toBeTruthy();
   await install(page, native);
   current = await open(page, native);
   const recording = {
@@ -481,45 +420,6 @@ test("容量停止的完整结果重启后仍可重复停止并读取", async ({
   });
 });
 
-test("托盘重建已封装结果控制器并原生保存，不重新获取录屏授权", async ({ native }) => {
-  let page = native.page;
-  await install(page, native, owner, []);
-  const before = await seed(native, "completed");
-  page = await native.restart();
-  await execute(
-    "powershell.exe",
-    [
-      "-NoProfile",
-      "-NonInteractive",
-      "-File",
-      menuHelper,
-      String(native.pid),
-      "恢复录制：插件测试工具箱",
-      "-Tray",
-    ],
-    { windowsHide: true, timeout: 15000 },
-  );
-  const controls = await controller(native, before.taskId);
-  await expect(controls.locator("#status")).toContainText("待保存");
-  await expect
-    .poll(() =>
-      controls.locator("#gif").evaluate((image) => (image as HTMLImageElement).naturalWidth),
-    )
-    .toBe(32);
-  const { view } = await open(page, native);
-  expect(await call(view, "screen.record.getCurrent")).toMatchObject({
-    ok: false,
-    error: { code: "PERMISSION_DENIED" },
-  });
-  const destination = join(native.root, "tray-restored.gif");
-  await controls.locator("#save").click();
-  await saveDialog(native, destination);
-  await expect(controls.locator("#status")).toContainText("已保存");
-  expect(await readFile(destination)).toEqual(redGif());
-  await invoke(page, "plugins_enable", { pluginId: owner, enabled: false });
-  await expect.poll(() => controls.isClosed()).toBe(true);
-});
-
 test("WGC MP4 真实像素、暂停续接、实时标注及页面隐藏后录制，封装后重启恢复", async ({ native }) => {
   test.setTimeout(60000);
   let page = native.page;
@@ -635,7 +535,7 @@ test("WGC MP4 真实像素、暂停续接、实时标注及页面隐藏后录制
   }
 });
 
-test("WGC 桌面区域录制排除实际覆盖目标的 Sol 控制器，保留底层像素", async ({ native }) => {
+test("WGC 桌面区域录制排除 Sol 窗口覆盖，保留底层像素", async ({ native }) => {
   await install(native.page, native);
   const { view, invocationId } = await open(native.page, native);
   const target = await screenTarget(native);
@@ -677,30 +577,6 @@ test("WGC 桌面区域录制排除实际覆盖目标的 Sol 控制器，保留�
     );
     expect(created, JSON.stringify(created.error)).toMatchObject({ ok: true });
     taskId = created.result!.taskId;
-    const controls = await controller(native, taskId, "MP4");
-    await controls.evaluate(() => {
-      document.body.style.background = "#ff00ff";
-    });
-    const probe = await execute(
-      "powershell.exe",
-      [
-        "-NoProfile",
-        "-NonInteractive",
-        "-File",
-        windowHelper,
-        String(native.pid),
-        "Sol 录制",
-        String(window.bounds.x),
-        String(window.bounds.y),
-        "-Move",
-      ],
-      { windowsHide: true, timeout: 15000 },
-    );
-    expect(JSON.parse(probe.stdout)).toMatchObject({
-      affinity: 0x11,
-      visible: true,
-      unobscured: true,
-    });
     const covered = await ok<RecordingSnapshot>(view, "screen.record.get", { taskId });
     await expect
       .poll(
@@ -785,7 +661,7 @@ test("WGC GIF 取消释放结果槽位，真实目标关闭后录制失败且不
   }
 });
 
-test("WGC 控制器取消完成后关闭窗口，立即重新启动录制不冲突", async ({ page, native }) => {
+test("WGC 取消后立即重新启动录制不冲突", async ({ page, native }) => {
   await install(page, native);
   const { view, invocationId } = await open(page, native);
   const target = await screenTarget(native);
@@ -813,9 +689,7 @@ test("WGC 控制器取消完成后关闭窗口，立即重新启动录制不冲�
         async () => (await ok<RecordingSnapshot>(view, "screen.record.get", { taskId })).elapsedMs,
       )
       .toBeGreaterThanOrEqual(200);
-    const controls = await controller(native, taskId);
-    await controls.getByRole("button", { name: "取消录制", exact: true }).click();
-    await expect.poll(() => controls.isClosed()).toBe(true);
+    await ok(view, "screen.record.cancel", { taskId });
     expect(await ok(view, "screen.record.getCurrent")).toBeNull();
     const restarted = await call<RecordingSnapshot>(
       view,
@@ -832,13 +706,10 @@ test("WGC 控制器取消完成后关闭窗口，立即重新启动录制不冲�
   }
 });
 
-test("WGC 原生关闭三选项保留任务，保存取消不释放结果，重新保存后解除管理保护", async ({
-  page,
-  native,
-}) => {
+test("WGC 录制及未保存完成结果期间阻塞插件更新、禁用、卸载与退出", async ({ page, native }) => {
   test.setTimeout(60000);
   await install(page, native);
-  let { view, invocationId, sessionId } = await open(page, native);
+  const { view, invocationId } = await open(page, native);
   const target = await screenTarget(native);
   let taskId: string | undefined;
   try {
@@ -860,32 +731,11 @@ test("WGC 原生关闭三选项保留任务，保存取消不释放结果，重�
     );
     expect(created, JSON.stringify(created.error)).toMatchObject({ ok: true });
     taskId = created.result!.taskId;
-    const controls = await controller(native, taskId);
     await expect
       .poll(
         async () => (await ok<RecordingSnapshot>(view, "screen.record.get", { taskId })).elapsedMs,
       )
       .toBeGreaterThanOrEqual(300);
-    const before = await ok<RecordingSnapshot>(view, "screen.record.get", { taskId });
-    const cancelledClosing = call(view, "window.close");
-    await confirm(native, 1001);
-    expect(await cancelledClosing).toMatchObject({ ok: true });
-    expect(view.isClosed()).toBe(false);
-    expect(
-      await invoke(page, "plugin:window|is_visible", { label: `plugin-window-${sessionId}` }),
-    ).toBe(true);
-    const continuedClosing = call(view, "window.close");
-    await confirm(native, 1008);
-    expect(await continuedClosing).toMatchObject({ ok: true });
-    await expect
-      .poll(() => invoke(page, "plugin:window|is_visible", { label: `plugin-window-${sessionId}` }))
-      .toBe(false);
-    await expect
-      .poll(
-        async () => (await ok<RecordingSnapshot>(view, "screen.record.get", { taskId })).elapsedMs,
-      )
-      .toBeGreaterThan(before.elapsedMs + 300);
-    ({ view, invocationId, sessionId } = await open(page, native));
     const packagePath = join(native.root, `record-package-${owner}`);
     const manifestPath = join(packagePath, "sol.plugin.json");
     const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
@@ -918,13 +768,7 @@ test("WGC 原生关闭三选项保留任务，保存取消不释放结果，重�
         (plugin) => plugin.id === owner,
       )?.version,
     ).toBe("0.1.0");
-    await controls.locator("#close").click();
-    await confirm(native, 1004);
-    await expect
-      .poll(() => ok<RecordingSnapshot>(view, "screen.record.get", { taskId }))
-      .toMatchObject({ state: "completed" });
-    await saveDialog(native, join(native.root, "cancelled.gif"), 2);
-    await expect(controls.locator("#status")).toContainText("待保存");
+    await ok(view, "screen.record.stop", { taskId });
     const completed = await ok<RecordingSnapshot>(view, "screen.record.getCurrent");
     expect(completed).toMatchObject({
       taskId,
@@ -932,27 +776,9 @@ test("WGC 原生关闭三选项保留任务，保存取消不释放结果，重�
       resultAssetId: expect.any(String),
     });
     expect(completed.error).toBeUndefined();
-    expect(
-      await invoke(page, "plugin:window|is_visible", { label: `record-control-${taskId}` }),
-    ).toBe(true);
-    await expect(controls.locator("#gif")).toBeVisible();
-    await expect
-      .poll(() =>
-        controls.locator("#gif").evaluate((image) => (image as HTMLImageElement).naturalWidth),
-      )
-      .toBe(640);
     await expect(
       invoke(page, "plugins_enable", { pluginId: owner, enabled: false }),
     ).rejects.toMatchObject({ code: "CONFLICT" });
-    const destination = join(native.root, "native-close.gif");
-    const bytes = await readFile(join(native.root, "assets", completed.resultAssetId!));
-    await controls.locator("#save").click();
-    await saveDialog(native, destination);
-    await expect(controls.locator("#status")).toContainText("已保存");
-    expect(await readFile(destination)).toEqual(bytes);
-    expect(await ok(view, "screen.record.getCurrent")).toBeNull();
-    await invoke(page, "plugins_enable", { pluginId: owner, enabled: false });
-    await expect.poll(() => controls.isClosed()).toBe(true);
   } finally {
     if (taskId && !view.isClosed())
       await Promise.race([
@@ -1116,6 +942,217 @@ test("WGC 双音源 MP4 的实际 AAC、独立开关和音量，暂停续接保�
       })
       .catch(() => undefined);
     if (taskId && !view.isClosed()) await call(view, "screen.record.cancel", { taskId });
+    await target.stop();
+  }
+});
+
+test("录屏插件录制中保持覆盖层可见并显示蒙版、双色虚线框与悬浮工具栏", async ({ page, native }) => {
+  const source = fileURLToPath(new URL("../../../plugins/screen-recorder/", import.meta.url));
+  const path = join(native.root, "screen-recorder-package");
+  await mkdir(path);
+  for (const name of ["sol.plugin.json", "dist", "public"]) {
+    await cp(join(source, name), join(path, name), { recursive: true });
+  }
+  const manifest = JSON.parse(await readFile(join(path, "sol.plugin.json"), "utf8"));
+  const prepared = await invoke<{ token: string }>(page, "plugins_prepare", { path });
+  await invoke(page, "plugins_install", {
+    token: prepared.token,
+    permissions: manifest.permissions,
+  });
+
+  const target = await screenTarget(native);
+
+  await invoke(page, "plugins_run", {
+    request: { commandId: "com.sol.screen-recorder:record", query: "" },
+  });
+
+  const findView = () =>
+    native.browser
+      .contexts()[0]!
+      .pages()
+      .find((p) => p.url().includes("com.sol.screen-recorder/dist/index.html"));
+  await expect.poll(() => Boolean(findView())).toBe(true);
+  const view = findView()!;
+
+  const probeOverlay = () =>
+    JSON.parse(
+      powershell(`
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class OverlayProbe {
+  public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc lpEnumFunc, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int max);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern IntPtr FindWindow(string cls, string title);
+  [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+  [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] public static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
+  public static object Find(uint targetPid) {
+    IntPtr found = IntPtr.Zero;
+    EnumWindows((h, l) => {
+      uint pid = 0;
+      GetWindowThreadProcessId(h, out pid);
+      if (pid != targetPid) return true;
+      var sb = new StringBuilder(128);
+      GetWindowText(h, sb, sb.Capacity);
+      if (sb.ToString() == "屏幕录制") { found = h; return false; }
+      return true;
+    }, IntPtr.Zero);
+    if (found == IntPtr.Zero) return new { found = false, visible = false, exStyle = 0L, aboveTaskbar = false };
+    IntPtr tb = FindWindow("Shell_TrayWnd", null);
+    int ovIndex = -1, tbIndex = -1, idx = 0;
+    IntPtr cur = GetWindow(found, 0);
+    while (cur != IntPtr.Zero) {
+      if (cur == found) ovIndex = idx;
+      if (cur == tb) tbIndex = idx;
+      cur = GetWindow(cur, 2);
+      idx++;
+    }
+    return new {
+      found = true,
+      visible = IsWindowVisible(found),
+      exStyle = GetWindowLongPtr(found, -20).ToInt64(),
+      aboveTaskbar = tb == IntPtr.Zero || (ovIndex >= 0 && tbIndex >= 0 && ovIndex < tbIndex)
+    };
+  }
+}
+"@
+[OverlayProbe]::Find(${native.pid}) | ConvertTo-Json -Compress
+`),
+    ) as { found: boolean; visible: boolean; exStyle: number; aboveTaskbar: boolean };
+
+  try {
+    await expect(view.getByText("点击自动吸附窗口，或拖拽框选录制区域，Esc 取消")).toBeVisible();
+    await expect.poll(() => probeOverlay().aboveTaskbar, { timeout: 5000 }).toBe(true);
+
+    // 定位红/绿/蓝/黄四象限测试目标窗口，在纯红左上象限内框选一块纯色区域以验证录制结果无选区线残留
+    const sources = await ok<CaptureSource[]>(view, "screen.sources");
+    const targetWin = sources.find(
+      (s) => s.kind === "window" && s.name === "Sol Screen Pixel Target",
+    )!;
+    const disp = sources.find((s) => s.kind === "display")!;
+    expect(targetWin).toBeTruthy();
+    const scale = disp.scaleFactor || 1;
+    const rx1 = Math.round((targetWin.bounds.x - disp.bounds.x) / scale) + 24;
+    const ry1 = Math.round((targetWin.bounds.y - disp.bounds.y) / scale) + 24;
+    const rx2 = rx1 + Math.max(80, Math.round(targetWin.bounds.width / scale / 2) - 48);
+    const ry2 = ry1 + Math.max(80, Math.round(targetWin.bounds.height / scale / 2) - 48);
+
+    await view.mouse.move(rx1, ry1);
+    await view.mouse.down();
+    await view.mouse.move(rx2, ry2, { steps: 6 });
+    await view.mouse.up();
+
+    const startBtn = view.getByRole("button", { name: "开始录制" });
+    await expect(startBtn).toBeVisible();
+
+    // 验证黑白交替双色虚线框渲染
+    const dashRects = view.locator('[data-selbox="1"] svg rect');
+    await expect(dashRects).toHaveCount(2);
+    expect(await dashRects.nth(0).getAttribute("stroke-dashoffset")).toBe("0");
+    expect(await dashRects.nth(1).getAttribute("stroke-dashoffset")).toBe("6");
+
+    await startBtn.click();
+    const skipBtn = view.getByRole("button", { name: "跳过" });
+    await expect(skipBtn).toBeVisible();
+    await skipBtn.click();
+
+    const stopBtn = view.getByRole("button", { name: "结束录制" });
+    await expect(stopBtn).toBeVisible({ timeout: 15_000 });
+
+    // 等待鼠标穿透与 25ms 轮询生效多个周期，确认原生覆盖层窗口依然可见且位于任务栏之上
+    await page.waitForTimeout(600);
+    await expect(stopBtn).toBeVisible();
+    await expect(view.locator('[data-selbox="1"]')).toBeVisible();
+    await expect(view.locator(".bg-black\\/45")).toHaveCount(4);
+
+    const winState = probeOverlay();
+    expect(winState.found).toBe(true);
+    expect(winState.visible, "录制期间覆盖层原生窗口必须保持可见，不能被 tao SW_HIDE 隐藏").toBe(
+      true,
+    );
+    expect(winState.aboveTaskbar, "覆盖层窗口应位于 Windows 任务栏之上").toBe(true);
+    expect(winState.exStyle & 0x0000_0080, "应保留 WS_EX_TOOLWINDOW").not.toBe(0);
+    expect(winState.exStyle & 0x0800_0000, "应保留 WS_EX_NOACTIVATE").not.toBe(0);
+    expect(winState.exStyle & 0x0008_0000, "录制穿透态应设置 WS_EX_LAYERED").not.toBe(0);
+    expect(winState.exStyle & 0x0000_0020, "录制穿透态应设置 WS_EX_TRANSPARENT").not.toBe(0);
+
+    // 结束录制并检查视频四条最外缘像素（y=0, y=h-1, x=0, x=w-1），确保没有白色/黑色虚线选区框被录进视频
+    await stopBtn.click();
+    await expect(view.locator("video")).toBeVisible({ timeout: 15_000 });
+    const edgeCheck = await view.evaluate(async () => {
+      const video = document.querySelector("video") as HTMLVideoElement;
+      if (video.readyState < 2) {
+        await new Promise<void>((resolve) =>
+          video.addEventListener("loadeddata", () => resolve(), { once: true }),
+        );
+      }
+      const w = video.videoWidth;
+      const h = video.videoHeight;
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d")!;
+      const sampleEdges = () => {
+        ctx.drawImage(video, 0, 0);
+        const data = ctx.getImageData(0, 0, w, h).data;
+        let maxDiff = 0;
+        // 左上象限背景为纯红 (240, 32, 16)
+        const check = (x: number, y: number) => {
+          const idx = (y * w + x) * 4;
+          const dr = Math.abs(data[idx]! - 240);
+          const dg = Math.abs(data[idx + 1]! - 32);
+          const db = Math.abs(data[idx + 2]! - 16);
+          const diff = Math.max(dr, dg, db);
+          if (diff > maxDiff) maxDiff = diff;
+        };
+        for (let x = 0; x < w; x += 2) {
+          check(x, 0);
+          check(x, 1);
+          check(x, h - 1);
+          check(x, h - 2);
+        }
+        for (let y = 0; y < h; y += 2) {
+          check(0, y);
+          check(1, y);
+          check(w - 1, y);
+          check(w - 2, y);
+        }
+        return maxDiff;
+      };
+      const firstFrameMaxDiff = sampleEdges();
+      if (video.duration > 0.2) {
+        await new Promise<void>((resolve) => {
+          video.addEventListener("seeked", () => resolve(), { once: true });
+          video.currentTime = Math.min(video.duration - 0.05, 0.25);
+        });
+      }
+      const midFrameMaxDiff = sampleEdges();
+      return { w, h, firstFrameMaxDiff, midFrameMaxDiff };
+    });
+    expect(edgeCheck.w).toBeGreaterThan(40);
+    expect(edgeCheck.h).toBeGreaterThan(40);
+    expect(
+      edgeCheck.firstFrameMaxDiff,
+      `首帧四边像素不应出现选区线或倒计时残留: ${JSON.stringify(edgeCheck)}`,
+    ).toBeLessThan(35);
+    expect(
+      edgeCheck.midFrameMaxDiff,
+      `录制中帧四边像素不应出现选区线残留: ${JSON.stringify(edgeCheck)}`,
+    ).toBeLessThan(35);
+  } finally {
+    if (!view.isClosed()) {
+      const current = await call<RecordingSnapshot | null>(view, "screen.record.getCurrent").catch(
+        () => null,
+      );
+      if (current?.ok && current.result?.taskId) {
+        await call(view, "screen.record.cancel", { taskId: current.result.taskId }).catch(() => {});
+      }
+      await call(view, "window.close").catch(() => {});
+    }
     await target.stop();
   }
 });

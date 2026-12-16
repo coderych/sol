@@ -11,10 +11,7 @@ import {
   parseStartedAt,
   portSummary,
   processKey,
-  queryHint,
-  sortProcesses,
   terminationHint,
-  toServerQuery,
 } from "../lib/process.js";
 
 function makeProcess(
@@ -70,14 +67,6 @@ describe("extractFilterQuery", () => {
   });
 });
 
-describe("toServerQuery", () => {
-  it("lets the client fuzzy-filter every field", () => {
-    expect(toServerQuery("3000")).toEqual({});
-    expect(toServerQuery("chrome")).toEqual({});
-    expect(toServerQuery("  ")).toEqual({});
-  });
-});
-
 describe("matchesProcess", () => {
   it("matches names case-insensitively as substrings or subsequences", () => {
     expect(matchesProcess(chrome, { text: "CHR" })).toBe(true);
@@ -122,20 +111,6 @@ describe("portSummary", () => {
   });
 });
 
-describe("sortProcesses", () => {
-  it("sorts protected processes last, then by name, then by pid", () => {
-    const entries = [
-      makeProcess({ pid: 3, name: "zeta", terminationAllowed: false }),
-      makeProcess({ pid: 2, name: "beta" }),
-      makeProcess({ pid: 1, name: "Alpha" }),
-      makeProcess({ pid: 4, name: "alpha" }),
-      makeProcess({ pid: 0, name: "Alpha", terminationAllowed: false }),
-    ];
-    expect(sortProcesses(entries).map((entry) => entry.pid)).toEqual([1, 4, 2, 0, 3]);
-    expect(entries.map((entry) => entry.pid)).toEqual([3, 2, 1, 4, 0]);
-  });
-});
-
 describe("terminationHint", () => {
   it("explains why protected processes cannot be terminated", () => {
     expect(terminationHint(chrome)).toBeNull();
@@ -152,12 +127,12 @@ describe("normalizeAutoRefresh", () => {
     expect(normalizeAutoRefresh(45)).toBe(30);
     expect(normalizeAutoRefresh(-2)).toBe(0);
     expect(normalizeAutoRefresh(2.9)).toBe(2);
-    expect(normalizeAutoRefresh("7")).toBe(7);
   });
 
   it("falls back to five seconds for unusable values", () => {
     expect(normalizeAutoRefresh(undefined)).toBe(5);
     expect(normalizeAutoRefresh(null)).toBe(5);
+    expect(normalizeAutoRefresh("7")).toBe(5);
     expect(normalizeAutoRefresh("fast")).toBe(5);
     expect(normalizeAutoRefresh(Number.NaN)).toBe(5);
   });
@@ -178,14 +153,6 @@ describe("formatMemory", () => {
   });
 });
 
-describe("queryHint", () => {
-  it("describes the fuzzy query", () => {
-    expect(queryHint({ text: "3000" })).toBe("匹配名称、PID 或端口：3000");
-    expect(queryHint({ text: "chrome" })).toBe("匹配名称、PID 或端口：chrome");
-    expect(queryHint({})).toBe("全部进程");
-  });
-});
-
 describe("processKey", () => {
   it("combines pid and birth identifier", () => {
     expect(processKey({ pid: 10, startedAt: "windows-filetime:20" })).toBe(
@@ -195,7 +162,7 @@ describe("processKey", () => {
 });
 
 describe("startedAt formatting", () => {
-  it("parses Windows file times and macOS process times", () => {
+  it("parses Windows file times and macOS timestamps", () => {
     expect(parseStartedAt("windows-filetime:133485408000000000")?.toISOString()).toBe(
       "2024-01-01T00:00:00.000Z",
     );
@@ -204,7 +171,7 @@ describe("startedAt formatting", () => {
     );
   });
 
-  it("returns no date for Linux ticks or malformed identifiers", () => {
+  it("returns no date for Linux boot ticks or malformed identifiers", () => {
     expect(parseStartedAt("linux-proc:5c5d0f3e-2158-4476-9813-9b076af7856f:12345")).toBeNull();
     expect(parseStartedAt("macos-proc:1:1000000")).toBeNull();
     expect(parseStartedAt("windows-filetime:not-a-number")).toBeNull();

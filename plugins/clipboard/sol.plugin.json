@@ -7,7 +7,7 @@
   },
   "description": "t:description",
   "changelog": "t:changelog",
-  "icon": "public/icon.svg",
+  "icon": "public/icon.png",
   "languages": {
     "zh-CN": {
       "name": "剪贴板历史",
@@ -45,6 +45,10 @@
       "presentation": "embedded",
       "detachable": true,
       "instance": "single",
+      "window": {
+        "width": 740,
+        "height": 500
+      },
       "matches": [
         {
           "type": "keyword",
@@ -80,12 +84,11 @@
     }
   ],
   "permissions": [
-    "clipboard:read",
     "clipboard:history",
     "clipboard:paste",
     "files:read",
     "assets:export",
     "icons:read",
-    "notifications:show"
+    "system:open-url"
   ]
 }

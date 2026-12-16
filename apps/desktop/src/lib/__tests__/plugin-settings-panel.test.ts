@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { createApp, h, nextTick, shallowRef, type App } from "vue";
 import type { JsonObject, PluginSummary, SettingsSnapshot } from "@sol/core";
+import TooltipProvider from "../../../../../packages/ui/src/components/ui/tooltip/TooltipProvider.vue";
 import PluginSettingsPanel from "../../components/PluginSettingsPanel.vue";
 import { setLanguage } from "../../composables/use-i18n.js";
 
@@ -52,7 +53,11 @@ beforeEach(async () => {
   mocks.list.mockImplementation(async () => [{ ...plugin.value, settings: snapshot }]);
   root = document.createElement("div");
   document.body.append(root);
-  app = createApp(() => h(PluginSettingsPanel, { plugin: plugin.value!, disabled: false }));
+  app = createApp(() =>
+    h(TooltipProvider, null, () =>
+      h(PluginSettingsPanel, { plugin: plugin.value!, disabled: false }),
+    ),
+  );
   app.mount(root);
   await flush();
 });
@@ -311,7 +316,7 @@ describe("插件配置自动保存", () => {
     await vi.advanceTimersByTimeAsync(300);
     expect(mocks.save).toHaveBeenCalledTimes(1);
 
-    await edit("https://workbuddy2api.hin.asia/v1");
+    await edit("https://example.com/v1");
     await vi.advanceTimersByTimeAsync(300);
     expect(mocks.save).toHaveBeenCalledTimes(1);
 
@@ -321,7 +326,7 @@ describe("插件配置自动保存", () => {
     expect(mocks.save).toHaveBeenCalledTimes(2);
     expect(mocks.save).toHaveBeenLastCalledWith(
       "org.sol.settings",
-      { prefix: "https://workbuddy2api.hin.asia/v1" },
+      { prefix: "https://example.com/v1" },
       0,
     );
     expect(root.querySelector('[role="alert"]')).toBeNull();
@@ -335,5 +340,68 @@ describe("插件配置自动保存", () => {
     await vi.advanceTimersByTimeAsync(900);
     expect(mocks.save).toHaveBeenCalledTimes(1);
     expect(root.querySelector('[role="alert"]')?.textContent).toContain("HTTP 地址无效");
+  });
+
+  it("列表项新增及必填输入框为空时不立即保存，全部填完后保存，清空后失焦再校验", async () => {
+    snapshot = { revision: 0, values: { sites: [] } };
+    plugin.value = {
+      ...plugin.value!,
+      settingsForm: {
+        fields: [
+          {
+            key: "sites",
+            type: "list",
+            label: "网站列表",
+            addLabel: "添加网站",
+            item: {
+              fields: [
+                { key: "name", type: "input", label: "名称", required: true },
+                { key: "url", type: "input", label: "网址", required: true },
+              ],
+            },
+          },
+        ],
+      },
+      settings: snapshot,
+    };
+    await flush();
+
+    // 点击添加网站，新增空项时不立即触发保存。
+    const addBtn = [...root.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("添加网站"),
+    )!;
+    addBtn.click();
+    await flush();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(mocks.save).not.toHaveBeenCalled();
+
+    // 只填名称、网址仍为空时也不立即保存，且从名称切焦到网址时不触发保存。
+    const inputs = () => [...root.querySelectorAll("input")];
+    inputs()[0]!.value = "GitHub";
+    inputs()[0]!.dispatchEvent(new Event("input", { bubbles: true }));
+    await flush();
+    inputs()[0]!.dispatchEvent(
+      new FocusEvent("focusout", { bubbles: true, relatedTarget: inputs()[1]! }),
+    );
+    await vi.advanceTimersByTimeAsync(600);
+    expect(mocks.save).not.toHaveBeenCalled();
+
+    // 网址也填完后，防抖保存成功。
+    inputs()[1]!.value = "https://github.com";
+    inputs()[1]!.dispatchEvent(new Event("input", { bubbles: true }));
+    await flush();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(mocks.save).toHaveBeenCalledTimes(1);
+
+    // 清空名称时输入阶段不立即报错，失焦到行外后才触发保存校验。
+    inputs()[0]!.value = "";
+    inputs()[0]!.dispatchEvent(new Event("input", { bubbles: true }));
+    await flush();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(mocks.save).toHaveBeenCalledTimes(1);
+
+    inputs()[0]!.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: null }));
+    await flush();
+    expect(mocks.save).toHaveBeenCalledTimes(2);
   });
 });

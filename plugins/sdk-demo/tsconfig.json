@@ -6,7 +6,8 @@
     "strict": true,
     "types": ["vite-plus/client"],
     "lib": ["ES2022", "DOM"],
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    "noEmit": true
   },
   "include": ["src/**/*.ts", "src/**/*.vue"]
 }

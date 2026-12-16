@@ -9,24 +9,24 @@ import type {
 import { call } from "../core/bridge.js";
 
 export interface DeveloperAPI {
-  createProject(project: PluginProjectOptions, options: CallOptions): Promise<PluginProjectInfo>;
-  projectInfo(root: string, options: CallOptions): Promise<PluginProjectInfo>;
+  createProject(project: PluginProjectOptions, options?: CallOptions): Promise<PluginProjectInfo>;
+  projectInfo(root: string, options?: CallOptions): Promise<PluginProjectInfo>;
   updateProject(
     root: string,
     patch: PluginProjectPatch,
-    options: CallOptions,
+    options?: CallOptions,
   ): Promise<PluginProjectInfo>;
-  register(root: string, origin: string | null, options: CallOptions): Promise<string>;
-  reload(pluginId: string, options: CallOptions): Promise<void>;
-  open(pluginId: string, options: CallOptions): Promise<void>;
-  stop(pluginId: string, options: CallOptions): Promise<void>;
-  validate(root: string, options: CallOptions): Promise<ManifestDiagnostic[]>;
+  register(root: string, origin: string | null, options?: CallOptions): Promise<string>;
+  reload(pluginId: string, options?: CallOptions): Promise<void>;
+  open(pluginId: string, options?: CallOptions): Promise<void>;
+  stop(pluginId: string, options?: CallOptions): Promise<void>;
+  validate(root: string, options?: CallOptions): Promise<ManifestDiagnostic[]>;
   package(
     root: string,
     destinationToken: string,
-    options: CallOptions,
+    options?: CallOptions,
   ): Promise<PluginPackageResult>;
-  reveal(root: string, options: CallOptions): Promise<void>;
+  reveal(root: string, options?: CallOptions): Promise<void>;
 }
 
 export const developer: DeveloperAPI = {

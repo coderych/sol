@@ -60,22 +60,11 @@ pub(super) fn file_type(name: &str, size: u32) -> HostResult<Vec<u8>> {
 pub(super) fn system(object: SystemObject, size: u32) -> HostResult<Vec<u8>> {
     autoreleasepool(|_| {
         let image = match object {
-            SystemObject::Clipboard => {
-                if NSImage::class()
-                    .class_method(sel!(imageWithSystemSymbolName:accessibilityDescription:))
-                    .is_none()
-                {
-                    return Err(HostError::new(
-                        "UNSUPPORTED_FEATURE",
-                        "原生剪贴板图标需要 macOS 11 或更新版本",
-                    ));
-                }
-                NSImage::imageWithSystemSymbolName_accessibilityDescription(
-                    &NSString::from_str("clipboard"),
-                    None,
-                )
-                .ok_or_else(missing)?
-            }
+            SystemObject::Clipboard => NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                &NSString::from_str("clipboard"),
+                None,
+            )
+            .ok_or_else(missing)?,
             _ => {
                 let file_type = match object {
                     SystemObject::Text => "public.plain-text",

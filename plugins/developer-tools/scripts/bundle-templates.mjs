@@ -1,28 +1,25 @@
 import { readFile, readdir, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { parse as parseYaml } from "yaml";
 
 const templateRoot = dirname(fileURLToPath(import.meta.url));
 const pluginRoot = join(templateRoot, "..");
 const workspace = join(pluginRoot, "..", "..");
 const sourceRoot = join(pluginRoot, "templates");
-const output = join(pluginRoot, "templates.generated.json");
 const sharedOutput = join(pluginRoot, "..", "dev-templates.json");
 
 const frameworks = ["vue", "react", "vanilla"];
 const languages = ["ts", "js"];
 
-const catalog = Object.fromEntries(
-  (await readFile(join(workspace, "pnpm-workspace.yaml"), "utf8"))
-    .replaceAll("\r", "")
-    .split("catalog:\n")[1]
-    .split("\noverrides:")[0]
-    .split("\n")
-    .flatMap((line) => {
-      const match = line.match(/^  (?<name>"[^"]+"|[^: ]+): (?<version>.+)$/);
-      return match ? [[match.groups.name.replaceAll('"', ""), match.groups.version.trim()]] : [];
-    }),
-);
+const workspaceConfig = parseYaml(await readFile(join(workspace, "pnpm-workspace.yaml"), "utf8"));
+const catalog = workspaceConfig?.catalog ?? {};
+
+function catalogVersion(name) {
+  const version = catalog[name];
+  if (!version) throw new Error(`pnpm-workspace.yaml catalog 缺少依赖：${name}`);
+  return version;
+}
 
 async function readTree(directory, prefix = "") {
   const files = {};
@@ -96,9 +93,9 @@ const frameworkDependencies = {
 
 const frameworkDevDependencies = {
   vue: {
-    "@tailwindcss/vite": "^4.3.3",
+    "@tailwindcss/vite": catalogVersion("@tailwindcss/vite"),
     "@vitejs/plugin-vue": "^6.0.8",
-    tailwindcss: "^4.3.3",
+    tailwindcss: catalogVersion("tailwindcss"),
   },
   react: { "@vitejs/plugin-react": "^5.1.1" },
   vanilla: {},
@@ -120,8 +117,7 @@ const packBlock = (language) =>
   `  pack: {\n    entry: "src/commands/actions.${language}",\n    format: ["iife"],\n    globalName: "SolPlugin",\n    dts: false,\n    clean: false,\n    sourcemap: false,\n    deps: { alwaysBundle: ["@sol/sdk"] },\n    outputOptions: { entryFileNames: "actions.js" },\n  },`;
 
 function mainEntry(framework, language) {
-  if (framework === "vue" || framework === "svelte" || framework === "vanilla")
-    return `/src/main.${language}`;
+  if (framework === "vue" || framework === "vanilla") return `/src/main.${language}`;
   return `/src/main.${language === "ts" ? "tsx" : "jsx"}`;
 }
 
@@ -140,8 +136,8 @@ function packageManifest(framework, kind, language, name) {
     ...frameworkDependencies[framework],
   };
   const devDependencies = {
-    "vite-plus": "1.3.0",
-    vite: "npm:@voidzero-dev/vite-plus-core@1.3.0",
+    "vite-plus": catalogVersion("vite-plus"),
+    vite: catalogVersion("vite"),
     ...frameworkDevDependencies[framework],
     ...(language === "ts" ? { typescript: "~6.0.0", ...typeDevDependencies[framework] } : {}),
   };
@@ -252,6 +248,8 @@ async function buildCombo(framework, kind, language) {
       const text = content
         .replace(/^[ \t]*__PACK__,[ \t]*\r?\n/m, pack)
         .replaceAll("__ENTRY__", mainEntry(framework, language))
+        .replaceAll("__MAIN_FILE__", `src/main.${language}`)
+        .replaceAll("__APP_FILE__", `src/App.${language === "ts" ? "tsx" : "jsx"}`)
         .replaceAll("__SCRIPT_ATTR__", language === "ts" ? ' lang="ts"' : "");
       files[name] = text;
     }
@@ -261,11 +259,11 @@ async function buildCombo(framework, kind, language) {
 
   files["package.json"] = packageManifest(framework, kind, language, "__PLUGIN_ID__");
   files["pnpm-workspace.yaml"] =
-    "packages:\n  - vendor/*\noverrides:\n  vite: npm:@voidzero-dev/vite-plus-core@1.3.0\npeerDependencyRules:\n  allowAny:\n    - vite\n";
+    `packages:\n  - vendor/*\noverrides:\n  vite: ${catalogVersion("vite")}\npeerDependencyRules:\n  allowAny:\n    - vite\n`;
   files[".gitignore"] = "node_modules/\ndist/\n.env*\n*.log\n";
   files["README.md"] = readme(framework, kind, language);
   for (const [name, content] of Object.entries(files)) {
-    if (/__(PACK|ENTRY|SCRIPT_ATTR)__/.test(content))
+    if (/__(PACK|ENTRY|SCRIPT_ATTR|MAIN_FILE|APP_FILE)__/.test(content))
       throw new Error(`模板占位符未替换：${framework}|${kind}|${language} ${name}`);
   }
   return { files };
@@ -284,7 +282,6 @@ for (const framework of [...frameworks, "base"]) {
 const result = { icons, vendor, projects: template };
 const json = JSON.stringify(result);
 if (json.length > 64 * 1024 * 1024) throw new Error("开发模板超过大小上限");
-await writeFile(output, json);
 await writeFile(sharedOutput, json);
 console.log(
   `Generated ${Object.keys(template).length} project templates (${(json.length / 1024 / 1024).toFixed(1)} MiB)`,

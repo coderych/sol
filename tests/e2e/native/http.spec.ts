@@ -461,9 +461,9 @@ test("安装预览后修改地址拒绝激活，未授予 HTTP 时页面和 help
       { path },
     );
     expect(draft.scopes.http[0]?.origin).toBe(first.origin);
-    await mkdir(join(native.root, "plugin-settings"), { recursive: true });
+    await mkdir(join(native.root, "data/settings"), { recursive: true });
     await writeFile(
-      join(native.root, "plugin-settings", `${pluginId}.json`),
+      join(native.root, "data/settings", `${pluginId}.json`),
       JSON.stringify({
         pluginId,
         revision: 1,

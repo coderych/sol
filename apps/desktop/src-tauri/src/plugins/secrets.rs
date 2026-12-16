@@ -176,28 +176,6 @@ mod vault;
 #[cfg(target_os = "linux")]
 #[path = "secrets/linux.rs"]
 mod vault;
-#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-mod vault {
-    use super::*;
-    fn unsupported() -> HostError {
-        HostError::new("UNSUPPORTED_PLATFORM", "此平台尚未提供系统凭据服务")
-    }
-    pub fn has(_: &str) -> HostResult<bool> {
-        Err(unsupported())
-    }
-    pub fn read(_: &str) -> HostResult<Option<String>> {
-        Err(unsupported())
-    }
-    pub fn write(_: &str, _: &str) -> HostResult<()> {
-        Err(unsupported())
-    }
-    pub fn remove(_: &str) -> HostResult<()> {
-        Err(unsupported())
-    }
-    pub fn list(_: &str) -> HostResult<Vec<String>> {
-        Err(unsupported())
-    }
-}
 
 /// 账号会话与插件凭据共用系统凭据服务；命名空间由调用方区分。
 pub(crate) fn vault_read(name: &str) -> HostResult<Option<String>> {
@@ -289,11 +267,6 @@ pub fn save(
 }
 
 pub fn cleanup(root: &Path, document: &config::Document) -> HostResult<()> {
-    if !cfg!(any(windows, target_os = "macos", target_os = "linux"))
-        && document.secret_refs.is_empty()
-    {
-        return Ok(());
-    }
     let prefix = prefix(root, &document.plugin_id);
     let retained: HashSet<_> = document
         .secret_refs
@@ -313,9 +286,6 @@ pub fn cleanup(root: &Path, document: &config::Document) -> HostResult<()> {
 }
 
 pub fn recover(root: &Path) -> HostResult<()> {
-    if !cfg!(any(windows, target_os = "macos", target_os = "linux")) {
-        return Ok(());
-    }
     let namespace = namespace(root);
     let mut failed = false;
     for name in vault::list(&namespace)? {

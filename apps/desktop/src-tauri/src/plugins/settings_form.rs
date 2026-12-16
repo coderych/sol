@@ -423,22 +423,22 @@ fn compile_field(field: &Value, key: &str, depth: usize) -> HostResult<Field> {
             };
             let default = value.unwrap_or_else(|| {
                 if integer {
-                    match &minimum {
-                        Some(NumberValue::Integer(value)) => json!(value),
+                    match (&minimum, &maximum) {
+                        (Some(NumberValue::Integer(min)), _) => json!(min),
+                        (None, Some(NumberValue::Integer(max))) if *max < 0 => json!(max),
                         _ => json!(0),
                     }
                 } else {
-                    match &minimum {
-                        Some(NumberValue::Float(value)) => json!(value),
+                    match (&minimum, &maximum) {
+                        (Some(NumberValue::Float(min)), _) => json!(min),
+                        (None, Some(NumberValue::Float(max))) if *max < 0.0 => json!(max),
                         _ => json!(0),
                     }
                 }
             });
-            if let (Some(minimum), Some(value)) = (&minimum, default.as_f64())
-                && (value < minimum.value()
-                    || maximum
-                        .as_ref()
-                        .is_some_and(|maximum| value > maximum.value()))
+            if let Some(value) = default.as_f64()
+                && (minimum.as_ref().is_some_and(|min| value < min.value())
+                    || maximum.as_ref().is_some_and(|max| value > max.value()))
             {
                 return Err(invalid(format!(
                     "字段 {key} 的 value 必须在 min 和 max 之间"

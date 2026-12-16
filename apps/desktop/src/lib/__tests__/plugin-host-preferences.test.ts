@@ -1,12 +1,14 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { createApp, nextTick, shallowRef, type App } from "vue";
+import { createApp, h, nextTick, shallowRef, type App } from "vue";
 import { DEFAULT_PLUGIN_PREFERENCES, DEFAULT_SETTINGS } from "@sol/core";
+import TooltipProvider from "../../../../../packages/ui/src/components/ui/tooltip/TooltipProvider.vue";
 import PluginHostPreferences from "../../components/PluginHostPreferences.vue";
 
 const mocks = vi.hoisted(() => ({ store: null as any }));
 vi.mock("@/composables/use-settings", () => ({ useSettings: () => mocks.store }));
 const pluginId = "org.sol.preferences";
+const commandId = "org.sol.preferences:inspect";
 let app: App | undefined;
 let root: HTMLDivElement;
 const flush = async () => {
@@ -17,11 +19,25 @@ const flush = async () => {
 function control(name: string): HTMLButtonElement {
   return root.querySelector('button[role="switch"][aria-label="' + name + '"]')!;
 }
-async function mount(available = true): Promise<void> {
-  app = createApp(PluginHostPreferences, {
-    pluginId,
-    availability: { autoDetach: available, launchAtStartup: available },
-  });
+async function mount(available = true, minimizable = true): Promise<void> {
+  app = createApp(() =>
+    h(TooltipProvider, null, () =>
+      h(PluginHostPreferences, {
+        pluginId,
+        availability: { autoDetach: available, launchAtStartup: available },
+        commands: [
+          {
+            id: commandId,
+            pluginId,
+            name: "查看输入",
+            type: "ui",
+            variantId: null,
+            minimizable,
+          } as any,
+        ],
+      }),
+    ),
+  );
   app.mount(root);
   await flush();
 }
@@ -202,9 +218,43 @@ describe("插件宿主偏好自动保存", () => {
     expect(control("自动分离窗口").disabled).toBe(true);
     expect(control("跟随启动").disabled).toBe(true);
     expect(root.querySelectorAll('[role="switch"]').length).toBe(2);
-    expect(root.textContent).toContain("没有可分离");
-    expect(root.textContent).toContain("最近使用");
-    expect(root.querySelector('[role="combobox"]')?.textContent).toContain("2 分钟");
+    expect(root.querySelector('[aria-label="没有可分离的嵌入 UI 指令。"]')).not.toBeNull();
+    expect(
+      root.querySelector('[aria-label="需要启用的嵌入单实例指令，或最近使用的启用 UI 指令。"]'),
+    ).not.toBeNull();
+    expect(root.querySelector('[role="combobox"][aria-label="保活时长"]')?.textContent).toContain(
+      "2 分钟",
+    );
     expect(mocks.store.save).not.toHaveBeenCalled();
+  });
+
+  it("最小化位置按指令读取并显示宿主覆盖值", async () => {
+    mocks.store.snapshot.value = {
+      revision: 1,
+      value: {
+        ...structuredClone(DEFAULT_SETTINGS),
+        commandPreferences: {
+          [commandId]: { enabled: true, minimizeTo: "tray" },
+        },
+      },
+    };
+    await mount();
+    expect(
+      root.querySelector('[role="combobox"][aria-label="查看输入最小化到"]')?.textContent,
+    ).toContain("系统托盘");
+    expect(
+      root
+        .querySelector('[role="combobox"][aria-label="查看输入最小化到"]')
+        ?.getAttribute("data-size"),
+    ).toBe("default");
+    expect(
+      root.querySelector('[role="combobox"][aria-label="保活时长"]')?.getAttribute("data-size"),
+    ).toBe("default");
+    expect(mocks.store.save).not.toHaveBeenCalled();
+  });
+
+  it("不可最小化的指令不显示最小化位置配置", async () => {
+    await mount(true, false);
+    expect(root.querySelector('[role="combobox"][aria-label="查看输入最小化到"]')).toBeNull();
   });
 });

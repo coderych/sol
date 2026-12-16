@@ -2,6 +2,24 @@
   "changelog": "t:changelog",
   "commands": [
     {
+      "argsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "folder": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "workspace": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "code": "editor",
       "detachable": true,
       "entry": "dist/index.html",
@@ -57,61 +75,20 @@
         "height": 720,
         "width": 1180
       }
-    },
-    {
-      "argsSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "file": {
-            "type": "string"
-          },
-          "folder": {
-            "type": "string"
-          },
-          "note": {
-            "type": "string"
-          },
-          "workspace": {
-            "type": "string"
-          }
-        },
-        "type": "object"
-      },
-      "code": "window",
-      "entry": "dist/index.html",
-      "instance": "multiple",
-      "matches": [
-        {
-          "mode": "fuzzy",
-          "type": "keyword",
-          "value": "笔记窗口"
-        }
-      ],
-      "name": "t:command.window",
-      "presentation": "detached",
-      "type": "ui",
-      "window": {
-        "center": true,
-        "chrome": "host",
-        "header": "host",
-        "height": 720,
-        "width": 1180
-      }
     }
   ],
   "description": "t:description",
   "engines": {
     "sol": "^0.1.0"
   },
-  "icon": "public/icon.svg",
+  "icon": "public/icon.png",
   "id": "com.sol.markdown",
   "languages": {
     "en-US": {
       "changelog": "- Initial release.\n- Built-in note library (groups, drag-and-drop organization, inline rename) and multi-folder workspaces focused on Markdown files.\n- VSCode-style tab bar (preview/pinned tabs, drag reorder, context menu) and standalone detached window support.\n- Typora-style live edit, source, and reading views with outline navigation, syntax-highlighted code blocks, and auto-save.\n- In-file search (Ctrl+F across all three views) and document search modal (Ctrl+K / Ctrl+Shift+F) matching file names and content across workspaces.",
-      "command.editor": "Markdown Notes",
-      "command.window": "Markdown Notes (New Window)",
+      "command.editor": "Markdown",
       "description": "A built-in note library and multi-folder workspaces, with VSCode-style tabs and Typora-style live editing",
-      "name": "Markdown Notes",
+      "name": "Markdown",
       "settings.autoSave": "Auto-save",
       "settings.autoSaveHint": "Write back to disk about 0.7 seconds after typing stops; turn off to save manually",
       "settings.defaultView": "Default view",
@@ -121,10 +98,9 @@
     },
     "zh-CN": {
       "changelog": "- 首个正式版本发布。\n- 内置笔记库（支持分组、拖放整理、原位重命名）与多文件夹工作区，默认聚焦 Markdown 文件。\n- 支持 VSCode 式多标签栏（预览/固定、排序、右键菜单）与独立新窗口打开。\n- 提供 Typora 式实时预览编辑、源码与阅读三种视图，支持大纲导航、代码块高亮与自动保存。\n- 内置当前文件内查找（Ctrl+F，覆盖全部三种视图）与文档搜索弹窗（Ctrl+K / Ctrl+Shift+F，支持按文件名与正文跨工作区检索）。",
-      "command.editor": "Markdown 笔记",
-      "command.window": "Markdown 笔记（新窗口）",
+      "command.editor": "Markdown",
       "description": "内置笔记库与多文件夹工作区，VSCode 式标签与 Typora 式预览编辑",
-      "name": "Markdown 笔记",
+      "name": "Markdown",
       "settings.autoSave": "自动保存",
       "settings.autoSaveHint": "停止输入约 0.7 秒后写回磁盘，关闭后需手动保存",
       "settings.defaultView": "默认视图",
@@ -134,16 +110,7 @@
     }
   },
   "name": "t:name",
-  "permissions": [
-    "files:read",
-    "files:write",
-    "clipboard:write",
-    "system:open-url",
-    "commands:call"
-  ],
-  "scopes": {
-    "commands": ["com.sol.markdown:window"]
-  },
+  "permissions": ["files:read", "files:write", "clipboard:write", "system:open-url"],
   "settingsSchema": {
     "fields": [
       {

@@ -1,7 +1,8 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::Emitter;
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
 use crate::state::AppState;
@@ -157,8 +158,8 @@ pub fn hotkey_set_recording(
         log::info!("快捷键录制开始，已临时注销 {accelerator} 与快捷动作");
         // 前端异常或窗口未触发 blur 时，30 秒后自动恢复，避免快捷键永久失效。
         let handle = app.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(30));
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(30)).await;
             if RECORDING_GENERATION.load(Ordering::SeqCst) != generation {
                 return;
             }

@@ -1,6 +1,16 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, mkdir, readFile, rm, rmdir, writeFile } from "node:fs/promises";
+import {
+  access,
+  copyFile,
+  mkdtemp,
+  mkdir,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -24,6 +34,55 @@ export interface NativeSession {
   marker: string;
   restart: () => Promise<Page>;
   terminate: () => Promise<void>;
+}
+
+const PROBE_SOURCE =
+  'using System; using System.IO; public class SolE2EProbe { public static void Main() { File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "launched.marker"), "launched"); } }';
+const PROBE_HASH = createHash("sha256").update(PROBE_SOURCE).digest("hex").slice(0, 16);
+const PROBE_CACHE_DIR = join(tmpdir(), "sol-e2e-probe-cache");
+const PROBE_CACHE_EXE = join(PROBE_CACHE_DIR, `SolE2EProbe-${PROBE_HASH}.exe`);
+
+async function ensureProbeExecutable(): Promise<string> {
+  const exists = await access(PROBE_CACHE_EXE).then(
+    () => true,
+    () => false,
+  );
+  if (exists) return PROBE_CACHE_EXE;
+  await mkdir(PROBE_CACHE_DIR, { recursive: true });
+  const tempExe = join(
+    PROBE_CACHE_DIR,
+    `SolE2EProbe-${PROBE_HASH}-${process.pid}-${Date.now()}.exe`,
+  );
+  const compileScript = join(
+    PROBE_CACHE_DIR,
+    `compile-${PROBE_HASH}-${process.pid}-${Date.now()}.ps1`,
+  );
+  try {
+    await writeFile(
+      compileScript,
+      `param([string]$OutputPath)
+Add-Type -TypeDefinition '${PROBE_SOURCE}' -OutputAssembly $OutputPath -OutputType WindowsApplication
+`,
+    );
+    execFileSync(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-File", compileScript, tempExe],
+      { windowsHide: true, timeout: 15_000 },
+    );
+    try {
+      await rename(tempExe, PROBE_CACHE_EXE);
+    } catch {
+      const raced = await access(PROBE_CACHE_EXE).then(
+        () => true,
+        () => false,
+      );
+      if (!raced) throw new Error("无法写入缓存的 SolE2EProbe.exe");
+    }
+  } finally {
+    await rm(compileScript, { force: true }).catch(() => undefined);
+    await rm(tempExe, { force: true }).catch(() => undefined);
+  }
+  return PROBE_CACHE_EXE;
 }
 
 export function powershell(command: string): string {
@@ -100,11 +159,9 @@ export async function nativeSettings(page: Page): Promise<HostSettingsSnapshot> 
   return invoke(page, "settings_get");
 }
 
-const OFFICIAL_PLUGINS = ["com.sol.sdk-demo"];
-
-async function ensureOfficialPlugins(page: Page): Promise<void> {
+export async function ensureOfficialPlugins(page: Page, ids = ["com.sol.sdk-demo"]): Promise<void> {
   const installed = await invoke<PluginSummary[]>(page, "plugins_list");
-  const missing = OFFICIAL_PLUGINS.filter((id) => !installed.some((plugin) => plugin.id === id));
+  const missing = ids.filter((id) => !installed.some((plugin) => plugin.id === id));
   if (!missing.length) return;
   const market = await invoke<PluginMarketSnapshot>(page, "plugins_market", { refresh: true });
   for (const id of missing) {
@@ -164,13 +221,13 @@ export const test = base.extend<
           .toBe("ready");
         await use();
       } finally {
-        await writeFile(join(directory, "desktop-awake-stop"), "stop");
+        await writeFile(join(directory, "desktop-awake-stop"), "stop").catch(() => undefined);
         await Promise.race([exited, new Promise<void>((resolve) => setTimeout(resolve, 3000))]);
-        if (child.exitCode === null && child.signalCode === null) child.kill();
-        await exited;
-        await rm(join(directory, "desktop-awake-ready"), { force: true });
-        await rm(join(directory, "desktop-awake-stop"), { force: true });
-        await rmdir(directory);
+        if (child.exitCode === null && child.signalCode === null) {
+          child.kill();
+          await Promise.race([exited, new Promise<void>((resolve) => setTimeout(resolve, 3000))]);
+        }
+        await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       }
     },
     { scope: "worker", auto: true },
@@ -191,6 +248,7 @@ export const test = base.extend<
     const marker = join(files, "launched.marker");
     let child: ChildProcess | undefined;
     let browser: Browser | undefined;
+    let activeHostPage: Page | undefined;
     let clipboardGuard: ChildProcess | undefined;
     let clipboardExited: Promise<unknown[]> | undefined;
     let clipboardPreserved = false;
@@ -225,6 +283,7 @@ export const test = base.extend<
         });
       }
       if (browser) await browser.close().catch(() => undefined);
+      activeHostPage = undefined;
       browser = undefined;
       child = undefined;
     }
@@ -237,8 +296,8 @@ export const test = base.extend<
         env: {
           ...process.env,
           ...(workspaceOrigin && {
-            SOL_WORKSPACE_URL: workspaceOrigin,
-            SOL_WORKSPACE_PUBLIC_KEY: "sb_publishable_e2e",
+            SOL_SUPABASE_URL: workspaceOrigin,
+            SOL_SUPABASE_PUBLISHABLE_KEY: "sb_publishable_e2e",
           }),
           SOL_E2E_DATA_DIR: root,
           NO_PROXY: "127.0.0.1,localhost,::1",
@@ -305,6 +364,7 @@ export const test = base.extend<
         )
         .toBe(true);
       const page = hostPage!;
+      activeHostPage = page;
       page.on("pageerror", (error) => errors.push(error.message));
       await page.waitForFunction(() => Boolean(window.__TAURI_INTERNALS__?.invoke));
       const info = await invoke<AppInfo>(page, "app_info");
@@ -324,11 +384,12 @@ export const test = base.extend<
       await mkdir(join(files, "项目资料"));
       await mkdir(join(files, "node_modules"));
       await writeFile(join(files, "node_modules", "必须忽略.txt"), "ignored");
+      const cachedProbe = await ensureProbeExecutable();
+      await copyFile(cachedProbe, helper);
       const setup = join(root, "setup.ps1");
       await writeFile(
         setup,
         `param([string]$HelperPath, [string]$ShortcutPath)
-Add-Type -TypeDefinition 'using System; using System.IO; public class SolE2EProbe { public static void Main() { File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "launched.marker"), "launched"); } }' -OutputAssembly $HelperPath -OutputType WindowsApplication
 $shell = New-Object -ComObject WScript.Shell
 $shortcut = $shell.CreateShortcut($ShortcutPath)
 $shortcut.TargetPath = $HelperPath
@@ -410,7 +471,9 @@ for ($attempt = 0; $attempt -lt 30; $attempt++) {
 }
 [System.IO.File]::WriteAllText((Join-Path $Directory 'clipboard-ready'), 'ready')
 while (!(Test-Path -LiteralPath (Join-Path $Directory 'clipboard-restore'))) { Start-Sleep -Milliseconds 100 }
-while ($true) {
+$restoreDeadline = [DateTime]::UtcNow.AddSeconds(5)
+$restored = $false
+while ([DateTime]::UtcNow -lt $restoreDeadline) {
   try {
     foreach ($format in $original.GetFormats($false)) {
       $value = $original.GetData($format, $false)
@@ -418,11 +481,16 @@ while ($true) {
     }
     if ($data) { [System.Windows.Forms.Clipboard]::SetDataObject($original, $true, 30, 100) } else { [System.Windows.Forms.Clipboard]::Clear() }
     [System.IO.File]::WriteAllText((Join-Path $Directory 'clipboard-restored'), 'restored')
+    $restored = $true
     break
   } catch {
     [System.IO.File]::WriteAllText((Join-Path $Directory 'clipboard-restore-error'), 'System clipboard restore is waiting for access')
     Start-Sleep -Milliseconds 250
   }
+}
+if (-not $restored) {
+  [System.IO.File]::WriteAllText((Join-Path $Directory 'clipboard-restore-error'), 'System clipboard restore timed out')
+  exit 1
 }
 } catch {
   [System.IO.File]::WriteAllText((Join-Path $Directory 'clipboard-error'), 'System clipboard cannot be preserved')
@@ -481,7 +549,9 @@ while ($true) {
     } finally {
       if (testInfo.status !== testInfo.expectedStatus) {
         await testInfo.attach("native-host.log", { body: logs, contentType: "text/plain" });
-        const page = browser?.contexts()[0]?.pages()[0];
+        const page =
+          (activeHostPage && !activeHostPage.isClosed() ? activeHostPage : undefined) ??
+          browser?.contexts()[0]?.pages()[0];
         if (page)
           await testInfo.attach("native-page", {
             body: await page.screenshot().catch(() => Buffer.from([])),
@@ -490,8 +560,18 @@ while ($true) {
       }
       await stop();
       if (clipboardGuard) {
-        await writeFile(join(root, "clipboard-restore"), "restore");
-        await clipboardExited;
+        await writeFile(join(root, "clipboard-restore"), "restore").catch(() => undefined);
+        await Promise.race([
+          clipboardExited,
+          new Promise<void>((resolve) => setTimeout(resolve, 8000)),
+        ]);
+        if (clipboardGuard.exitCode === null && clipboardGuard.signalCode === null) {
+          clipboardGuard.kill();
+          await Promise.race([
+            clipboardExited,
+            new Promise<void>((resolve) => setTimeout(resolve, 2000)),
+          ]);
+        }
         if (clipboardPreserved) expect(clipboardGuard.exitCode, "恢复原有系统剪贴板").toBe(0);
       }
       expect(dirname(root), "只清理系统临时目录中的测试数据").toBe(resolve(tmpdir()));

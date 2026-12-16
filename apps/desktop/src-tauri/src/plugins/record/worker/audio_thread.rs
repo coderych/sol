@@ -106,10 +106,7 @@ impl Stream {
                         let packets = native(|| source.read())?;
                         for packet in &packets {
                             if packet.discontinuity && seen {
-                                return Err(HostError::new(
-                                    "PROVIDER_ERROR",
-                                    "音源采集发生间断，请重新开始录制",
-                                ));
+                                log::warn!("音源采集存在短暂间断，已按时间戳对齐继续录制");
                             }
                             seen = true;
                         }

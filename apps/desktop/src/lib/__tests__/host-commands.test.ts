@@ -21,19 +21,33 @@ it.each([
   expect(HOST_COMMAND_IDS).toContain(matches[0]!.command.id);
 });
 
-it("系统设置按语言显示名称，在其他平台隐藏 Windows 设置", () => {
-  vi.stubGlobal("navigator", { userAgent: "Windows NT 10.0" });
+it("系统设置按平台与语言显示对应命令", () => {
   expect(
-    hostCommandDescriptors((key, params) => translate(key, params, "en-US"), "en-US").find(
-      (command) => command.id === "sol:system:proxy",
-    )?.name,
+    hostCommandDescriptors(
+      (key, params) => translate(key, params, "en-US"),
+      "en-US",
+      "windows",
+    ).find((command) => command.id === "sol:system:proxy")?.name,
   ).toBe("Proxy");
   expect(
-    hostCommandDescriptors(translate).find((command) => command.id === "sol:system:proxy")?.name,
+    hostCommandDescriptors(translate, "zh-CN", "windows").find(
+      (command) => command.id === "sol:system:proxy",
+    )?.name,
   ).toBe("代理");
-  vi.stubGlobal("navigator", { userAgent: "Macintosh" });
+
+  const macos = hostCommandDescriptors(translate, "zh-CN", "macos");
+  expect(macos.some((command) => command.id === "sol:system:display")).toBe(true);
+  expect(macos.find((command) => command.id === "sol:system:update")?.name).toBe("软件更新");
+  expect(macos.some((command) => command.id === "sol:system:taskbar")).toBe(false);
+
+  const linux = hostCommandDescriptors(translate, "zh-CN", "linux");
+  expect(linux.some((command) => command.id === "sol:system:network")).toBe(true);
+  expect(linux.some((command) => command.id === "sol:system:taskbar")).toBe(false);
+
   expect(
-    hostCommandDescriptors(translate).some((command) => command.id.startsWith("sol:system:")),
+    hostCommandDescriptors(translate, "zh-CN", "unknown").some((command) =>
+      command.id.startsWith("sol:system:"),
+    ),
   ).toBe(false);
 });
 

@@ -13,8 +13,8 @@ const lockHelper = fileURLToPath(new URL("../../fixtures/config-lock.ps1", impor
 const pluginId = "com.sol.test-toolbox";
 const dynamicId = `${pluginId}:entry:stable`;
 const values = { prefix: "已保存", entries: [{ id: "stable", name: "原有指令" }] };
-const configFile = (root: string) => join(root, "plugin-settings", `${pluginId}.json`);
-const journalFile = (root: string) => join(root, "plugin-settings", `.${pluginId}.activation`);
+const configFile = (root: string) => join(root, "data/settings", `${pluginId}.json`);
+const journalFile = (root: string) => join(root, "data/settings", `.${pluginId}.activation`);
 const document = (root: string) => readFile(configFile(root), "utf8");
 const summary = async (page: Page) =>
   (await invoke<PluginSummary[]>(page, "plugins_list")).find((plugin) => plugin.id === pluginId)!;
@@ -144,28 +144,6 @@ test("升级预览和取消保持原文件，兼容升级保留 KV、动态 ID�
     result: { saved: true },
   });
   await expect(readFile(journalFile(native.root))).rejects.toMatchObject({ code: "ENOENT" });
-});
-
-test("旧 5 字段配置在加载时按默认值重建为 4 字段并保留安装", async ({ native }) => {
-  await packageFixture(native);
-  const before = JSON.parse(await document(native.root));
-  await native.terminate();
-  // 硬切前的配置文档带 settingsVersion 第五个字段，严格读取失败后按默认值重建。
-  const legacy = {
-    pluginId,
-    revision: before.revision,
-    values: before.values,
-    secretRefs: {},
-    settingsVersion: 1,
-  };
-  await writeFile(configFile(native.root), JSON.stringify(legacy));
-  const host = await native.restart();
-  const defaults = { prefix: "", entries: [] };
-  expect((await summary(host)).settings).toMatchObject({ revision: 0, values: defaults });
-  const rebuilt = JSON.parse(await document(native.root));
-  expect(Object.keys(rebuilt).sort()).toEqual(["pluginId", "revision", "secretRefs", "values"]);
-  expect(rebuilt).toMatchObject({ pluginId, revision: 0, values: defaults, secretRefs: {} });
-  await open(host, native);
 });
 
 test("已提交激活的遗留日志阻止配置发布，重启只清理日志并保留新包", async ({ page, native }) => {

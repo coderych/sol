@@ -176,14 +176,6 @@ fn resolve(
             {
                 crate::platform::file_type_icon(name, size)?
             }
-            #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-            {
-                let _ = name;
-                return Err(HostError::new(
-                    "UNSUPPORTED_PLATFORM",
-                    "此平台尚未提供文件类型图标",
-                ));
-            }
         }
         Source::Process { process: reference } => {
             let permissions = super::installed(app, &session.plugin_id)?.permissions;
@@ -218,13 +210,6 @@ fn resolve(
             {
                 crate::platform::browser_icon(size)?
             }
-            #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-            {
-                return Err(HostError::new(
-                    "UNSUPPORTED_PLATFORM",
-                    "此平台尚未提供默认浏览器图标",
-                ));
-            }
         }
         Source::System { object } => {
             #[cfg(windows)]
@@ -244,14 +229,6 @@ fn resolve(
                     SystemObject::Folder => "folder",
                 };
                 crate::platform::system_icon(name, size)?
-            }
-            #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-            {
-                let _ = object;
-                return Err(HostError::new(
-                    "UNSUPPORTED_PLATFORM",
-                    "此平台尚未提供系统对象图标",
-                ));
             }
         }
     };

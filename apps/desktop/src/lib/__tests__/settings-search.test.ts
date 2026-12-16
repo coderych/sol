@@ -18,12 +18,13 @@ describe("settings search", () => {
     expect(matchesGeneralGroup("window", "主屏幕")).toBe(true);
     expect(matchesGeneralGroup("index", "重建索引")).toBe(true);
     expect(matchesSettingsSection("shortcuts", "组合键")).toBe(true);
+    expect(matchesSettingsSection("schedules", "运行记录")).toBe(true);
     expect(matchesSettingsSection("about", "日志")).toBe(true);
     expect(matchesGeneralGroup("reset", "恢复常规")).toBe(true);
   });
 
   it("空白查询恢复所有分类和分组，分类名显示整类设置", () => {
-    for (const section of ["general", "shortcuts", "about"] as const) {
+    for (const section of ["general", "shortcuts", "schedules", "about"] as const) {
       expect(matchesSettingsSection(section, "  ")).toBe(true);
     }
     expect(matchesGeneralGroup("window", "常规")).toBe(true);
@@ -31,7 +32,7 @@ describe("settings search", () => {
   });
 
   it("未命中的查询不显示设置", () => {
-    for (const section of ["general", "shortcuts", "about"] as const) {
+    for (const section of ["general", "shortcuts", "schedules", "about"] as const) {
       expect(matchesSettingsSection(section, "不存在的设置xyz")).toBe(false);
     }
   });
@@ -43,6 +44,7 @@ describe("settings search", () => {
     expect(matchesGeneralGroup("search", "Space")).toBe(true);
     expect(matchesGeneralGroup("window", "primary monitor")).toBe(true);
     expect(matchesSettingsSection("about", "EXPORT LOGS")).toBe(true);
+    expect(matchesSettingsSection("schedules", "NEXT RUN")).toBe(true);
     expect(matchesSettingsSection("general", "主题")).toBe(false);
   });
 });

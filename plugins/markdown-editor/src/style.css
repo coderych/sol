@@ -620,6 +620,8 @@ body.sol-is-dragging {
 
 .sol-doc {
   min-height: 100%;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .sol-editor {
@@ -1156,20 +1158,38 @@ body.sol-is-dragging {
   background: var(--border);
 }
 
+.sol-markdown .tableWrapper {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 1em 0;
+}
+
 .sol-markdown table {
   width: 100%;
+  max-width: 100%;
+  table-layout: fixed;
   margin: 1em 0;
   padding: 0;
-  word-break: initial;
   border-collapse: collapse;
+}
+
+.sol-markdown .tableWrapper table {
+  margin: 0;
+  table-layout: fixed;
 }
 
 .sol-markdown th,
 .sol-markdown td {
+  position: relative;
+  box-sizing: border-box;
+  min-width: 48px;
   padding: 6px 13px;
   border: 1px solid var(--border);
   text-align: left;
   vertical-align: top;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .sol-markdown th {
@@ -1180,6 +1200,24 @@ body.sol-is-dragging {
 .sol-markdown td.selectedCell,
 .sol-markdown th.selectedCell {
   background: var(--accent);
+}
+
+.sol-markdown .column-resize-handle {
+  position: absolute;
+  right: -1px;
+  top: 0;
+  bottom: -1px;
+  width: 2px;
+  z-index: 20;
+  background-color: var(--primary);
+  opacity: 0.65;
+  pointer-events: none;
+}
+
+.sol-edit-host > .editor.resize-cursor,
+.ProseMirror.resize-cursor {
+  cursor: ew-resize;
+  cursor: col-resize;
 }
 
 .sol-markdown img {

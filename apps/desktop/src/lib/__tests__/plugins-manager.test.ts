@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { PluginSummary } from "@sol/core";
-import { bulkEnableTargets, sortInstalledPlugins, sortMarketPlugins } from "../plugins-manager.js";
+import {
+  approveStandardPermissions,
+  bulkEnableTargets,
+  isHighRiskPermission,
+  sortInstalledPlugins,
+  sortMarketPlugins,
+  splitPermissions,
+} from "../plugins-manager.js";
 
 function plugin(id: string, overrides: Partial<PluginSummary> = {}): PluginSummary {
   return {
@@ -82,5 +89,28 @@ describe("plugin list ordering", () => {
       { id: "e", publishedAt: 300 },
     ];
     expect(sortMarketPlugins(entries).map((item) => item.id)).toEqual(["c", "e", "a", "b", "d"]);
+  });
+});
+
+describe("high-risk permission handling", () => {
+  it("separates high-risk permissions from standard permissions", () => {
+    expect(isHighRiskPermission("process:exec")).toBe(true);
+    expect(isHighRiskPermission("developer:manage")).toBe(true);
+    expect(isHighRiskPermission("files:read")).toBe(false);
+
+    expect(splitPermissions(["files:read", "process:exec", "http", "developer:manage"])).toEqual({
+      standard: ["files:read", "http"],
+      highRisk: ["process:exec", "developer:manage"],
+    });
+  });
+
+  it("never auto-approves high-risk permissions unless already manually checked", () => {
+    const requested = ["files:read", "process:exec", "developer:manage", "http"];
+    expect(approveStandardPermissions(requested, [])).toEqual(["files:read", "http"]);
+    expect(approveStandardPermissions(requested, ["process:exec"])).toEqual([
+      "files:read",
+      "process:exec",
+      "http",
+    ]);
   });
 });

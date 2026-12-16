@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -8,6 +9,22 @@ use crate::error::{HostError, HostResult};
 
 pub const SCHEMA: &str =
     include_str!("../../../../../packages/core/src/contracts/plugin-manifest.schema.json");
+
+static MANIFEST_VALIDATOR: LazyLock<jsonschema::Validator> = LazyLock::new(|| {
+    let schema: Value = serde_json::from_str(SCHEMA).expect("内置清单 schema");
+    jsonschema::draft202012::new(&schema).expect("内置清单 schema 校验器")
+});
+
+static MATCH_VALIDATOR: LazyLock<jsonschema::Validator> = LazyLock::new(|| {
+    let schema: Value = serde_json::from_str(SCHEMA).expect("内置清单 schema");
+    let match_schema = json!({"$defs": schema["$defs"], "$ref": "#/$defs/match"});
+    jsonschema::draft202012::new(&match_schema).expect("内置 match schema 校验器")
+});
+
+static JS_IMPORT_REGEX: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r#"(?m)(?:^|[;\n])\s*(?:import\s|export\s)|\b(?:import|require)\s*\("#)
+        .expect("内置正则")
+});
 
 /// 宿主插件桥接协议版本；与 Tauri 应用版本及包元数据解耦。
 pub const HOST_SDK_VERSION: &str = "0.1.0";
@@ -55,8 +72,23 @@ pub struct WindowInsets {
     pub bottom: f64,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MinimizeTarget {
+    #[default]
+    Taskbar,
+    Tray,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum WindowContextMenuItem {
+    Item { id: String, label: LocalizedText },
+    Separator,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WindowOptions {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub width: Option<u32>,
@@ -73,11 +105,25 @@ pub struct WindowOptions {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub always_on_top: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub transparent: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ignore_cursor_events: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minimize_to: Option<MinimizeTarget>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_menu: Option<Vec<WindowContextMenuItem>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub header: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chrome: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<LocalizedText>,
+}
+
+impl WindowOptions {
+    pub fn minimize_target(&self) -> MinimizeTarget {
+        self.minimize_to.unwrap_or_default()
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -98,7 +144,7 @@ pub struct Command {
     pub instance: Option<String>,
     pub detachable: Option<bool>,
     pub after_success: Option<String>,
-    pub role: Option<String>,
+    pub suggest: Option<bool>,
     pub matches: Option<Vec<Value>>,
     pub args_schema: Option<Value>,
     pub result_schema: Option<Value>,
@@ -184,9 +230,34 @@ fn invalid(message: impl Into<String>) -> HostError {
 }
 
 pub fn validate_schema(schema: &Value, value: &Value) -> HostResult<()> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<String, Arc<jsonschema::Validator>>>> = OnceLock::new();
+
     reject_external_references(schema)?;
-    let validator = jsonschema::draft202012::new(schema)
-        .map_err(|_| invalid("JSON Schema 无效或引用不可用"))?;
+    let key = serde_json::to_string(schema).map_err(|_| invalid("JSON Schema 序列化失败"))?;
+    let validator = {
+        let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        let cached = cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .cloned();
+        if let Some(v) = cached {
+            v
+        } else {
+            let compiled = Arc::new(
+                jsonschema::draft202012::new(schema)
+                    .map_err(|_| invalid("JSON Schema 无效或引用不可用"))?,
+            );
+            let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
+            if map.len() >= 128 {
+                map.clear();
+            }
+            map.insert(key, Arc::clone(&compiled));
+            compiled
+        }
+    };
     if let Some(error) = validator.iter_errors(value).next() {
         // 不返回 validator 的原始错误文本，避免把实例中的凭据带入错误。
         return Err(invalid(format!(
@@ -424,6 +495,23 @@ fn validate_localized_references(manifest: &Manifest) -> HostResult<()> {
                     languages,
                 )?;
             }
+            if let Some(items) = command
+                .window
+                .as_ref()
+                .and_then(|window| window.context_menu.as_ref())
+            {
+                for (item_index, item) in items.iter().enumerate() {
+                    if let WindowContextMenuItem::Item { label, .. } = item {
+                        check_localized(
+                            label,
+                            &format!(
+                                "{collection}[{index}].window.contextMenu[{item_index}].label"
+                            ),
+                            languages,
+                        )?;
+                    }
+                }
+            }
         }
     }
     if let Some(fields) = manifest.settings_form["fields"].as_array() {
@@ -529,22 +617,12 @@ fn parse(root: &Path) -> HostResult<(PathBuf, Manifest)> {
     }
     let value: Value =
         serde_json::from_slice(&raw).map_err(|_| invalid("sol.plugin.json: JSON 无效"))?;
-    for field in [
-        "schemaVersion",
-        "apiVersion",
-        "settingsVersion",
-        "minHostVersion",
-    ] {
-        if value.get(field).is_some() {
-            return Err(invalid(format!(
-                "sol.plugin.json 不再支持 {field}，请删除 schemaVersion/apiVersion/settingsVersion/minHostVersion 版本字段"
-            )));
-        }
+    if let Some(error) = MANIFEST_VALIDATOR.iter_errors(&value).next() {
+        return Err(invalid(format!(
+            "{}: 值不符合 schema",
+            error.instance_path()
+        )));
     }
-    validate_schema(
-        &serde_json::from_str(SCHEMA).expect("内置清单 schema"),
-        &value,
-    )?;
     let mut manifest: Manifest =
         serde_json::from_value(value).map_err(|_| invalid("清单字段无效"))?;
     manifest.compile_settings()?;
@@ -588,9 +666,54 @@ fn load_with(root: &Path, remote_ui: bool) -> HostResult<Package> {
 }
 
 fn validate_window(command: &Command, presentation: &str) -> HostResult<()> {
-    let Some(window) = &command.window else {
+    validate_window_options(command.window.as_ref(), presentation, &command.code)
+}
+
+pub(super) fn validate_window_options(
+    window: Option<&WindowOptions>,
+    presentation: &str,
+    label: &str,
+) -> HostResult<()> {
+    let Some(window) = window else {
         return Ok(());
     };
+    if let Some(items) = &window.context_menu {
+        if items.len() > 16 {
+            return Err(invalid(format!("{}: 托盘菜单最多 16 项", label)));
+        }
+        let mut ids = HashSet::new();
+        let mut previous_separator = false;
+        for (index, item) in items.iter().enumerate() {
+            match item {
+                WindowContextMenuItem::Separator => {
+                    if index == 0 || index + 1 == items.len() || previous_separator {
+                        return Err(invalid(format!(
+                            "{}: 托盘菜单分隔线不能位于首尾或连续出现",
+                            label
+                        )));
+                    }
+                    previous_separator = true;
+                }
+                WindowContextMenuItem::Item { id, .. } => {
+                    if !ids.insert(id) {
+                        return Err(invalid(format!("{}: 托盘菜单 ID 不能重复", label)));
+                    }
+                    previous_separator = false;
+                }
+            }
+        }
+    }
+    if window
+        .header
+        .as_deref()
+        .is_some_and(|value| !matches!(value, "host" | "none"))
+        || window
+            .chrome
+            .as_deref()
+            .is_some_and(|value| !matches!(value, "host" | "system" | "none"))
+    {
+        return Err(invalid(format!("{}: Header 或 Chrome 取值无效", label)));
+    }
     if presentation == "embedded"
         && (window
             .header
@@ -603,7 +726,7 @@ fn validate_window(command: &Command, presentation: &str) -> HostResult<()> {
     {
         return Err(invalid(format!(
             "{}: embedded 仅支持宿主 Header 和宿主窗口按钮",
-            command.code
+            label
         )));
     }
     if presentation == "overlay"
@@ -618,7 +741,7 @@ fn validate_window(command: &Command, presentation: &str) -> HostResult<()> {
     {
         return Err(invalid(format!(
             "{}: overlay 必须使用 header=none、chrome=none",
-            command.code
+            label
         )));
     }
     if presentation == "detached"
@@ -627,29 +750,65 @@ fn validate_window(command: &Command, presentation: &str) -> HostResult<()> {
     {
         return Err(invalid(format!(
             "{}: chrome=none 时必须同时使用 header=none",
-            command.code
+            label
+        )));
+    }
+    if window.transparent == Some(true)
+        && (!matches!(presentation, "detached" | "overlay")
+            || window.header.as_deref() != Some("none")
+            || window.chrome.as_deref() != Some("none"))
+    {
+        return Err(invalid(format!(
+            "{}: transparent=true 仅支持 detached/overlay 且须 header=none、chrome=none",
+            label
+        )));
+    }
+    let borderless_floating = matches!(presentation, "detached" | "overlay")
+        && window.header.as_deref() == Some("none")
+        && window.chrome.as_deref() == Some("none");
+    let dimensions = [
+        window.width,
+        window.height,
+        window.min_width,
+        window.min_height,
+    ];
+    if dimensions
+        .into_iter()
+        .flatten()
+        .any(|value| !(48..=4096).contains(&value))
+    {
+        return Err(invalid(format!("{}: 窗口尺寸必须在 48–4096 之间", label)));
+    }
+    if !borderless_floating
+        && (window.width.is_some_and(|w| w < 320)
+            || window.height.is_some_and(|h| h < 240)
+            || window.min_width.is_some_and(|w| w < 160)
+            || window.min_height.is_some_and(|h| h < 120))
+    {
+        return Err(invalid(format!(
+            "{}: 普通窗口最小尺寸须满足 width>=320、height>=240、minWidth>=160、minHeight>=120",
+            label
         )));
     }
     if let (Some(width), Some(minimum)) = (window.width, window.min_width)
         && minimum > width
     {
-        return Err(invalid(format!(
-            "{}: minWidth 不能大于 width",
-            command.code
-        )));
+        return Err(invalid(format!("{}: minWidth 不能大于 width", label)));
     }
     if let (Some(height), Some(minimum)) = (window.height, window.min_height)
         && minimum > height
     {
-        return Err(invalid(format!(
-            "{}: minHeight 不能大于 height",
-            command.code
-        )));
+        return Err(invalid(format!("{}: minHeight 不能大于 height", label)));
     }
     Ok(())
 }
 
-fn validate_entry(root: &Path, entry: &str, extension: &str, allow_remote: bool) -> HostResult<()> {
+pub(crate) fn validate_entry(
+    root: &Path,
+    entry: &str,
+    extension: &str,
+    allow_remote: bool,
+) -> HostResult<()> {
     let relative = relative_path(entry)?;
     if relative.extension().and_then(|value| value.to_str()) != Some(extension) {
         return Err(invalid(format!("{entry}: 入口扩展名必须是 {extension}")));
@@ -666,11 +825,7 @@ fn validate_entry(root: &Path, entry: &str, extension: &str, allow_remote: bool)
     if extension == "js" {
         let source =
             std::str::from_utf8(&bytes).map_err(|_| invalid("runtime: 必须是 UTF-8 JS"))?;
-        let imports = regex::Regex::new(
-            r#"(?m)(?:^|[;\n])\s*(?:import\s|export\s)|\b(?:import|require)\s*\("#,
-        )
-        .expect("内置正则");
-        if imports.is_match(source) {
+        if JS_IMPORT_REGEX.is_match(source) {
             return Err(invalid("runtime: 必须是无外部模块的自包含 bundle"));
         }
     }
@@ -749,11 +904,12 @@ fn validate_command(
 }
 
 pub fn validate_match(rule: &Value) -> HostResult<()> {
-    let schema: Value = serde_json::from_str(SCHEMA).expect("内置清单 schema");
-    validate_schema(
-        &json!({"$defs": schema["$defs"], "$ref": "#/$defs/match"}),
-        rule,
-    )?;
+    if let Some(error) = MATCH_VALIDATOR.iter_errors(rule).next() {
+        return Err(invalid(format!(
+            "{}: 值不符合 schema",
+            error.instance_path()
+        )));
+    }
     for suffix in ["Length", "Count", "Width", "Height"] {
         if let (Some(min), Some(max)) = (
             rule[format!("min{suffix}")].as_u64(),
@@ -765,6 +921,8 @@ pub fn validate_match(rule: &Value) -> HostResult<()> {
     }
     let pattern = if rule["type"] == "keyword" && rule["mode"] == "regexp" {
         rule["value"].as_str()
+    } else if rule["type"] == "window" {
+        rule["titleRegexp"].as_str()
     } else {
         rule["regexp"].as_str()
     };
@@ -839,73 +997,77 @@ fn scan(root: &Path) -> HostResult<()> {
     Ok(())
 }
 
+pub(crate) fn validate_svg_bytes(bytes: &[u8]) -> HostResult<()> {
+    if bytes.len() > 1024 * 1024 {
+        return Err(invalid("icon: SVG 过大"));
+    }
+    let mut reader = quick_xml::Reader::from_reader(bytes);
+    let mut root_seen = false;
+    loop {
+        match reader
+            .read_event()
+            .map_err(|_| invalid("icon: SVG XML 无效"))?
+        {
+            quick_xml::events::Event::Start(element) | quick_xml::events::Event::Empty(element) => {
+                let name = element.name();
+                if !root_seen {
+                    if name.as_ref() != "svg" {
+                        return Err(invalid("icon: 必须是 SVG 文档"));
+                    }
+                    root_seen = true;
+                }
+                if !matches!(
+                    name.as_ref(),
+                    "svg"
+                        | "g"
+                        | "path"
+                        | "rect"
+                        | "circle"
+                        | "ellipse"
+                        | "line"
+                        | "polyline"
+                        | "polygon"
+                        | "defs"
+                        | "linearGradient"
+                        | "radialGradient"
+                        | "stop"
+                        | "clipPath"
+                        | "mask"
+                        | "title"
+                        | "desc"
+                ) {
+                    return Err(invalid("icon: SVG 必须为静态图形"));
+                }
+                for attribute in element.attributes() {
+                    let attribute = attribute.map_err(|_| invalid("icon: SVG 属性无效"))?;
+                    if attribute.key.as_ref().starts_with("on")
+                        || matches!(
+                            attribute.key.as_ref(),
+                            "href" | "xlink:href" | "src" | "style"
+                        )
+                    {
+                        return Err(invalid("icon: SVG 不允许执行脚本或引用外部资源"));
+                    }
+                }
+            }
+            quick_xml::events::Event::DocType(_) | quick_xml::events::Event::PI(_) => {
+                return Err(invalid("icon: SVG 不允许文档实体或处理指令"));
+            }
+            quick_xml::events::Event::Eof => break,
+            _ => {}
+        }
+    }
+    if !root_seen {
+        return Err(invalid("icon: SVG 缺少根元素"));
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_icon(root: &Path, relative: &str) -> HostResult<()> {
     let path = resolve(root, relative)?;
     if path.extension().and_then(|extension| extension.to_str()) == Some("svg") {
         let bytes = std::fs::read(path).map_err(|_| invalid("icon: 无法读取"))?;
-        if bytes.len() > 1024 * 1024 {
-            return Err(invalid("icon: SVG 过大"));
-        }
-        let mut reader = quick_xml::Reader::from_reader(bytes.as_slice());
-        let mut root_seen = false;
-        loop {
-            match reader
-                .read_event()
-                .map_err(|_| invalid("icon: SVG XML 无效"))?
-            {
-                quick_xml::events::Event::Start(element)
-                | quick_xml::events::Event::Empty(element) => {
-                    let name = element.name();
-                    if !root_seen {
-                        if name.as_ref() != "svg" {
-                            return Err(invalid("icon: 必须是 SVG 文档"));
-                        }
-                        root_seen = true;
-                    }
-                    if !matches!(
-                        name.as_ref(),
-                        "svg"
-                            | "g"
-                            | "path"
-                            | "rect"
-                            | "circle"
-                            | "ellipse"
-                            | "line"
-                            | "polyline"
-                            | "polygon"
-                            | "defs"
-                            | "linearGradient"
-                            | "radialGradient"
-                            | "stop"
-                            | "clipPath"
-                            | "mask"
-                            | "title"
-                            | "desc"
-                    ) {
-                        return Err(invalid("icon: SVG 必须为静态图形"));
-                    }
-                    for attribute in element.attributes() {
-                        let attribute = attribute.map_err(|_| invalid("icon: SVG 属性无效"))?;
-                        if attribute.key.as_ref().starts_with("on")
-                            || matches!(
-                                attribute.key.as_ref(),
-                                "href" | "xlink:href" | "src" | "style"
-                            )
-                        {
-                            return Err(invalid("icon: SVG 不允许执行脚本或引用外部资源"));
-                        }
-                    }
-                }
-                quick_xml::events::Event::DocType(_) | quick_xml::events::Event::PI(_) => {
-                    return Err(invalid("icon: SVG 不允许文档实体或处理指令"));
-                }
-                quick_xml::events::Event::Eof => break,
-                _ => {}
-            }
-        }
-        if !root_seen {
-            return Err(invalid("icon: SVG 缺少根元素"));
-        }
+        validate_svg_bytes(&bytes)?;
     } else {
         let mut reader = image::ImageReader::open(path)
             .map_err(|_| invalid("icon: 无法读取"))?

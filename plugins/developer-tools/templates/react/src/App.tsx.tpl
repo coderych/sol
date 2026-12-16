@@ -32,7 +32,7 @@ export default function App() {
           重置
         </button>
       </div>
-      <p className="hint">修改 src/App.tsx，开发服务器会热更新此页面。</p>
+      <p className="hint">修改 __APP_FILE__，开发服务器会热更新此页面。</p>
     </div>
   );
 }

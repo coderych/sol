@@ -1,19 +1,3 @@
-/** 错误码常量，前端与 Rust 宿主共用以区分可恢复错误。 */
-export const HOST_ERROR_CODES = {
-  settingsConflict: "settings_conflict",
-  settingsInvalid: "settings_invalid",
-  settingsIo: "settings_io",
-  hotkeyConflict: "hotkey_conflict",
-  autostartFailed: "autostart_failed",
-  appNotFound: "app_not_found",
-  appLaunchFailed: "app_launch_failed",
-  windowFailed: "window_failed",
-  clipboardUnavailable: "clipboard_unavailable",
-  diagnosticsFailed: "diagnostics_failed",
-} as const;
-
-export type HostErrorCode = (typeof HOST_ERROR_CODES)[keyof typeof HOST_ERROR_CODES];
-
 /** Rust 命令返回给前端的可序列化错误。 */
 export interface HostErrorPayload {
   code: string;
@@ -37,7 +21,6 @@ export interface AppEntry {
 /** Rust 应用索引快照；扫描在后台线程进行。 */
 export interface AppIndexSnapshot {
   count: number;
-  apps: AppEntry[];
   indexing: boolean;
   revision: number;
   scannedAt: number | null;
@@ -104,6 +87,7 @@ export interface QuickAction {
 
 export interface CommandPreference {
   enabled: boolean;
+  minimizeTo?: "inherit" | "taskbar" | "tray";
 }
 
 export interface PluginHostPreferences {
@@ -123,10 +107,12 @@ export interface PluginMarketSource {
 }
 
 export interface ClipboardHistorySettings {
+  enabled: boolean;
   maxItems: number;
   retentionDays: number;
   maxFileBytes: number;
   maxTotalFileBytes: number;
+  excludedApps: string[];
 }
 
 /** 宿主设置，对应 ~/.sol/settings.json。 */
@@ -141,8 +127,7 @@ export interface SolSettings {
   spaceToOpen: boolean;
   clearSearchIdle: ClearSearchIdle;
   returnToSearch: ReturnToSearch;
-  returnToSearchAfterExecute: boolean;
-  pluginEscapeBehavior: "returnToSearch" | "hide";
+  pluginReturnSeconds: number;
   pluginSessionIdleMinutes: number;
   pluginPreferences: Record<string, PluginHostPreferences>;
   pluginSources: PluginMarketSource[];
@@ -166,12 +151,6 @@ export interface SolSettings {
   autostart: boolean;
   /** 仅显式配置时让主窗口持续置顶。 */
   alwaysOnTop: boolean;
-}
-
-export interface SettingsDocument {
-  schemaVersion: number;
-  revision: number;
-  values: SolSettings;
 }
 
 export interface SettingsDiagnostic {
@@ -208,7 +187,7 @@ export interface SettingsResetRequest {
 export interface SettingsViewState {
   value: SolSettings;
   revision: number;
-  section: "general" | "shortcuts" | "plugins" | "sync" | "about";
+  section: "general" | "shortcuts" | "plugins" | "schedules" | "sync" | "about";
   search: string;
   scrolls: Record<string, number>;
   navigationScroll: number;
@@ -287,7 +266,8 @@ export type CommandMatchRule =
     }
   | { type: "file"; extensions?: string[]; minCount?: number; maxCount?: number }
   | { type: "folder"; minCount?: number; maxCount?: number }
-  | { type: "paths"; itemTypes?: Array<"file" | "folder">; minCount?: number; maxCount?: number };
+  | { type: "paths"; itemTypes?: Array<"file" | "folder">; minCount?: number; maxCount?: number }
+  | { type: "window"; app?: string; titleRegexp?: string };
 
 /** 显式 matches 只匹配声明的规则；省略时保留名称与输入类型匹配。 */
 export interface CommandDescriptor {
@@ -299,8 +279,6 @@ export interface CommandDescriptor {
   matches?: CommandMatchRule[];
   iconUrl?: string | null;
   pluginId?: string;
-  /** 兼容旧插件清单；已不参与任何匹配或排序逻辑。 */
-  role?: "text-search" | null;
   /** 开发预览插件的指令；图标叠加 DEV 徽标。 */
   development?: boolean;
 }
@@ -324,11 +302,6 @@ export interface AppInfo {
   platform: string;
   configDir: string;
   logDir: string;
-}
-
-export interface HotkeyUpdateRequest {
-  accelerator: string;
-  expectedRevision: number;
 }
 
 export interface DiagnosticsExportResult {
@@ -372,7 +345,6 @@ export interface FileSearchHit {
 }
 
 export interface FileIndexSnapshot {
-  files: FileSearchHit[];
   roots: string[];
   count: number;
   indexing: boolean;
@@ -442,7 +414,13 @@ export interface PerformanceMetrics {
   usageCount: number;
 }
 
-export { HOST_COMMAND_IDS, SYSTEM_SETTINGS } from "./host-commands";
+export {
+  HOST_COMMAND_IDS,
+  SYSTEM_SETTINGS,
+  systemSettingsForPlatform,
+  type SystemSettingEntry,
+  type SystemSettingPlatform,
+} from "./host-commands";
 export * from "./plugin";
 export * from "./plugin-host";
 export * from "./workspace";

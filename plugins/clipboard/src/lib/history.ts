@@ -1,7 +1,26 @@
-import type { ClipboardHistoryItem, HistoryQuery } from "@sol/sdk";
+import type { ClipboardHistoryItem, HistoryQuery, PathItem } from "@sol/sdk";
 
 export type HistoryKind = "text" | "image" | "file" | "folder";
 export type HistoryFilter = "all" | HistoryKind;
+export type TimeFilter = "all" | "1h" | "today" | "yesterday" | "7d" | "30d" | "custom";
+
+export interface TimeRange {
+  start?: number;
+  end?: number;
+}
+
+export const TIME_FILTER_OPTIONS: {
+  id: Exclude<TimeFilter, "custom">;
+  label: string;
+  shortLabel: string;
+}[] = [
+  { id: "all", label: "全部时间", shortLabel: "时间" },
+  { id: "1h", label: "最近 1 小时", shortLabel: "1 小时内" },
+  { id: "today", label: "今天", shortLabel: "今天" },
+  { id: "yesterday", label: "昨天", shortLabel: "昨天" },
+  { id: "7d", label: "最近 7 天", shortLabel: "7 天内" },
+  { id: "30d", label: "最近 30 天", shortLabel: "30 天内" },
+];
 
 const FILTER_KINDS: Record<HistoryFilter, HistoryKind[] | undefined> = {
   all: undefined,
@@ -31,6 +50,12 @@ export function kindOf(item: ClipboardHistoryItem): HistoryKind {
     return primary.items[0]?.kind === "folder" ? "folder" : "file";
   }
   return "text";
+}
+
+export function imagePathsOf(item: ClipboardHistoryItem): PathItem[] {
+  if (item.content.primary.kind !== "image") return [];
+  const paths = item.content.alternatives.find((payload) => payload.kind === "paths");
+  return paths?.kind === "paths" && paths.items.length > 1 ? paths.items : [];
 }
 
 /** 宿主列表为条目授予会话访问的资产：图片与文件快照副本。 */
@@ -110,6 +135,22 @@ export function kindsForFilter(filter: HistoryFilter): HistoryQuery["kinds"] {
   return kinds ? [...kinds] : undefined;
 }
 
+export function historyQuery(
+  limit: number,
+  filter: HistoryFilter,
+  pinned: boolean,
+  search: string,
+  cursor?: string,
+): HistoryQuery {
+  const query: HistoryQuery = { limit: requestLimit(limit) };
+  const kinds = kindsForFilter(filter);
+  if (kinds) query.kinds = kinds;
+  if (pinned) query.pinnedOnly = true;
+  if (search.trim()) query.query = search.trim();
+  if (cursor) query.cursor = cursor;
+  return query;
+}
+
 function collapse(value: string): string {
   return value.replace(/\s+/g, " ").trim();
 }
@@ -117,6 +158,8 @@ function collapse(value: string): string {
 export function summaryText(item: ClipboardHistoryItem): string {
   const primary = item.content.primary;
   if (primary.kind === "image") {
+    const paths = imagePathsOf(item);
+    if (paths.length) return `${paths.length} 张图片`;
     return primary.width > 0 && primary.height > 0
       ? `${primary.width} × ${primary.height}`
       : "图片";
@@ -128,7 +171,10 @@ export function summaryText(item: ClipboardHistoryItem): string {
     if (primary.items.every((path) => path.kind === "folder")) return `${count} 个目录`;
     return `${count} 个项目`;
   }
-  return collapse(item.preview) || collapse(primary.text) || "空文本";
+  if (primary.kind === "text") {
+    return collapse(item.preview) || collapse(primary.text) || "空文本";
+  }
+  return collapse(item.preview) || "空内容";
 }
 
 function pad(value: number): string {
@@ -157,6 +203,102 @@ export function matchesPinned(item: ClipboardHistoryItem, pinnedOnly: boolean): 
   return !pinnedOnly || item.pinned;
 }
 
+export function timeFilterCutoff(filter: TimeFilter, now: number = Date.now()): number | null {
+  return resolveTimeRange(filter, undefined, now).start ?? null;
+}
+
+export function resolveTimeRange(
+  filter: TimeFilter,
+  custom?: TimeRange,
+  now: number = Date.now(),
+): TimeRange {
+  if (filter === "all") return {};
+  if (filter === "custom") return custom ?? {};
+  if (filter === "1h") return { start: now - 60 * 60 * 1000 };
+  if (filter === "today") {
+    const start = new Date(now);
+    start.setHours(0, 0, 0, 0);
+    return { start: start.getTime() };
+  }
+  if (filter === "yesterday") {
+    const end = new Date(now);
+    end.setHours(0, 0, 0, 0);
+    const start = new Date(end.getTime());
+    start.setDate(start.getDate() - 1);
+    return { start: start.getTime(), end: end.getTime() - 1 };
+  }
+  if (filter === "7d") return { start: now - 7 * 24 * 60 * 60 * 1000 };
+  if (filter === "30d") return { start: now - 30 * 24 * 60 * 60 * 1000 };
+  return {};
+}
+
+export function matchesTimeRange(item: ClipboardHistoryItem, range: TimeRange): boolean {
+  if (range.start !== undefined && item.createdAt < range.start) return false;
+  if (range.end !== undefined && item.createdAt > range.end) return false;
+  return true;
+}
+
+export function matchesTimeFilter(
+  item: ClipboardHistoryItem,
+  filter: TimeFilter,
+  now: number = Date.now(),
+  custom?: TimeRange,
+): boolean {
+  return matchesTimeRange(item, resolveTimeRange(filter, custom, now));
+}
+
+export function toDateInputValue(timestamp: number): string {
+  const date = new Date(timestamp);
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+export function parseDateTimeRange(
+  startDate: string,
+  startTime: string,
+  endDate: string,
+  endTime: string,
+): TimeRange {
+  let start: number | undefined;
+  let end: number | undefined;
+  if (startDate) {
+    const [y, m, d] = startDate.split("-").map(Number);
+    const [hh, mm] = (startTime || "00:00").split(":").map(Number);
+    if (y && m && d) {
+      start = new Date(y, m - 1, d, hh || 0, mm || 0, 0, 0).getTime();
+    }
+  }
+  if (endDate) {
+    const [y, m, d] = endDate.split("-").map(Number);
+    const [hh, mm] = (endTime || "23:59").split(":").map(Number);
+    if (y && m && d) {
+      end = new Date(
+        y,
+        m - 1,
+        d,
+        Number.isFinite(hh) ? hh : 23,
+        Number.isFinite(mm) ? mm : 59,
+        59,
+        999,
+      ).getTime();
+    }
+  }
+  if (start !== undefined && end !== undefined && start > end) {
+    return { start: end, end: start };
+  }
+  return { start, end };
+}
+
+export function formatCustomRangeLabel(startDate: string, endDate: string): string {
+  const short = (s: string) => (s.length >= 10 ? s.slice(5).replace("-", "/") : s);
+  if (startDate && endDate) {
+    if (startDate === endDate) return short(startDate);
+    return `${short(startDate)}-${short(endDate)}`;
+  }
+  if (startDate) return `${short(startDate)} 起`;
+  if (endDate) return `至 ${short(endDate)}`;
+  return "自定义";
+}
+
 export function normalizeLimit(value: unknown): number {
   if (typeof value !== "number" || !Number.isFinite(value)) return FALLBACK_LIMIT;
   return Math.min(MAX_LIMIT, Math.max(MIN_LIMIT, Math.trunc(value)));
@@ -167,9 +309,33 @@ export function requestLimit(limit: number): number {
 }
 
 export function shouldHideAfterPaste(
-  result: { pasted: boolean; clipboardRestored: boolean },
+  result: { pasted: boolean; clipboardRestored: boolean; reason?: string },
   pinned: boolean,
 ): boolean {
-  // 自动粘贴成功是唯一成功标志；内容已写入剪贴板但粘贴失败时保留窗口并提示手动粘贴。
-  return result.pasted && !pinned;
+  // 没有可用目标但内容已写入剪贴板时按复制成功处理；真实粘贴失败仍保留窗口。
+  return (result.pasted || (result.clipboardRestored && !result.reason?.trim())) && !pinned;
+}
+
+export function pasteFeedback(result: {
+  pasted: boolean;
+  clipboardRestored: boolean;
+  reason?: string;
+}): { message: string; tone: "success" | "error" } | null {
+  if (result.pasted) return null;
+  const reason = result.reason
+    ?.trim()
+    .replace(/^[A-Z][A-Z0-9_]+:\s*/, "")
+    .trim();
+  if (!reason && result.clipboardRestored) {
+    return { message: "已复制到剪贴板", tone: "success" };
+  }
+  if (!reason) {
+    return { message: "无法自动粘贴，请重试。", tone: "error" };
+  }
+  return {
+    message: result.clipboardRestored
+      ? `${reason.replace(/[。.]$/, "")}。内容已复制，可直接手动粘贴。`
+      : `${reason.replace(/[。.]$/, "")}。`,
+    tone: "error",
+  };
 }

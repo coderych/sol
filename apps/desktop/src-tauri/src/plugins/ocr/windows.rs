@@ -21,10 +21,23 @@ fn missing() -> HostError {
         "没有所需的本地 OCR 语言模型，请在 Windows 语言设置中安装",
     )
 }
-struct Apartment;
+struct Apartment(bool);
+impl Apartment {
+    fn new() -> HostResult<Self> {
+        match unsafe { RoInitialize(RO_INIT_MULTITHREADED) } {
+            Ok(()) => Ok(Self(true)),
+            Err(error) if error.code() == windows::Win32::Foundation::RPC_E_CHANGED_MODE => {
+                Ok(Self(false))
+            }
+            Err(error) => Err(io(error)),
+        }
+    }
+}
 impl Drop for Apartment {
     fn drop(&mut self) {
-        unsafe { RoUninitialize() };
+        if self.0 {
+            unsafe { RoUninitialize() };
+        }
     }
 }
 struct Bitmap(SoftwareBitmap);
@@ -39,8 +52,7 @@ pub(super) fn recognize(
     language: Option<&str>,
     active: impl Fn() -> HostResult<()>,
 ) -> HostResult<Recognition> {
-    unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.map_err(io)?;
-    let _apartment = Apartment;
+    let _apartment = Apartment::new()?;
     active()?;
     let engine = if let Some(tag) = language {
         let language = Language::CreateLanguage(&HSTRING::from(tag)).map_err(|_| invalid())?;

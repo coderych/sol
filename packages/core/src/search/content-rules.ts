@@ -36,7 +36,9 @@ export type RegexCompileResult = { ok: true; regex: RegExp } | { ok: false; erro
 
 const MAX_PATTERN_LENGTH = 200;
 const MAX_INPUT_LENGTH = 2048;
+const MAX_REGEX_CACHE = 256;
 const SAFE_FLAGS = new Set(["i", "m", "s", "u"]);
+const compiledRegexCache = new Map<string, RegexCompileResult>();
 
 const DETECTORS: Record<"email" | "number", RegExp> = {
   email: /^[^\s@]+@[^\s@]+\.[^\s@]+$/,
@@ -63,21 +65,36 @@ function unsafePattern(pattern: string): string | null {
   return null;
 }
 
-/** 注册时校验并编译正则；拒绝回引、后顾与嵌套量词。 */
+/** 注册时校验并编译正则；拒绝回引、后顾与嵌套量词。结果按上限缓存。 */
 export function compileSafeRegex(source: string, flags = ""): RegexCompileResult {
+  const cacheKey = `${flags}\u0000${source}`;
+  const cached = compiledRegexCache.get(cacheKey);
+  if (cached) {
+    compiledRegexCache.delete(cacheKey);
+    compiledRegexCache.set(cacheKey, cached);
+    return cached;
+  }
+  const store = (result: RegexCompileResult): RegexCompileResult => {
+    if (compiledRegexCache.size >= MAX_REGEX_CACHE) {
+      const oldest = compiledRegexCache.keys().next().value;
+      if (oldest !== undefined) compiledRegexCache.delete(oldest);
+    }
+    compiledRegexCache.set(cacheKey, result);
+    return result;
+  };
   const reason = unsafePattern(source);
   if (reason) {
-    return { ok: false, error: reason };
+    return store({ ok: false, error: reason });
   }
   for (const flag of flags) {
     if (!SAFE_FLAGS.has(flag)) {
-      return { ok: false, error: `不支持的标志 ${flag}` };
+      return store({ ok: false, error: `不支持的标志 ${flag}` });
     }
   }
   try {
-    return { ok: true, regex: new RegExp(source, flags) };
+    return store({ ok: true, regex: new RegExp(source, flags) });
   } catch (error) {
-    return { ok: false, error: `正则无效：${String(error)}` };
+    return store({ ok: false, error: `正则无效：${String(error)}` });
   }
 }
 
@@ -292,7 +309,7 @@ export function contentCandidates(
 export function commandContentRules(commands: readonly CommandDescriptor[]): ContentRule[] {
   return commands.flatMap((command) =>
     (command.matches ?? []).flatMap((match, index): ContentRule[] => {
-      if (match.type === "keyword" || match.type === "image") return [];
+      if (match.type === "keyword" || match.type === "image" || match.type === "window") return [];
       const text = match.type === "text" ? match : undefined;
       const type: ContentType = text
         ? (text.format ?? (text.regexp ? "regex" : "text"))
@@ -338,7 +355,7 @@ export function matchCommandContents(
   );
   for (const command of commands) {
     for (const rule of command.matches ?? []) {
-      if (rule.type === "keyword" || rule.type === "text") continue;
+      if (rule.type === "keyword" || rule.type === "text" || rule.type === "window") continue;
       if (matchesBinaryContent(rule, capsule)) candidates.push({ command, score: 840 });
     }
   }
@@ -355,7 +372,7 @@ function inRange(value: number, min?: number, max?: number): boolean {
 }
 
 function matchesBinaryContent(
-  rule: Exclude<import("../contracts").CommandMatchRule, { type: "text" | "keyword" }>,
+  rule: Exclude<import("../contracts").CommandMatchRule, { type: "text" | "keyword" | "window" }>,
   capsule: InputCapsule | null,
 ): boolean {
   if (rule.type === "image") {

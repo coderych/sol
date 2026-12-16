@@ -2,14 +2,6 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { sol, type InvocationContext, type JsonValue } from "@sol/sdk";
 import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
   Button,
   Popover,
   PopoverContent,
@@ -38,8 +30,6 @@ import {
   createSheet,
   formatSheetTimestamp,
   isSheetEmpty,
-  LEGACY_PAD_KEY,
-  migrateLegacyPad,
   normalizeStore,
   sheetDisplayTitle,
   sheetPreview,
@@ -63,19 +53,6 @@ const locked = ref(false);
 const sidebarOpen = ref(true);
 const formatOpen = ref(false);
 const copiedRowId = ref<string | null>(null);
-const confirmDialog = ref<{
-  open: boolean;
-  title: string;
-  description: string;
-  confirmLabel: string;
-  onConfirm: (() => void) | null;
-}>({
-  open: false,
-  title: "",
-  description: "",
-  confirmLabel: "确定",
-  onConfirm: null,
-});
 
 const rowTextareas = new Map<string, HTMLTextAreaElement>();
 const noteInputs = new Map<string, HTMLInputElement>();
@@ -117,13 +94,47 @@ async function notify(message: string, tone: "info" | "success" | "error" = "inf
   await sol.ui.toast({ message, tone }).catch(() => {});
 }
 
-function readPreferences(values: Record<string, JsonValue>): void {
+let settingsRevision = 0;
+let settingsValues: Record<string, JsonValue> = {};
+let hydrating = false;
+
+function readPreferences(values: Record<string, JsonValue>, revision?: number): void {
+  if (typeof revision === "number") settingsRevision = revision;
+  settingsValues = { ...values };
   precision.value =
     typeof values.precision === "number" ? Math.min(10, Math.max(0, values.precision)) : 4;
   thousands.value = typeof values.thousands === "boolean" ? values.thousands : true;
 }
 
+function persistPreferences(patch: { precision?: number; thousands?: boolean }): void {
+  const nextValues: Record<string, JsonValue> = { ...settingsValues, ...patch };
+  settingsValues = nextValues;
+  void sol.settings
+    .set(nextValues, { expectedRevision: settingsRevision, ...callOptions() })
+    .then((snapshot) => {
+      settingsRevision = snapshot.revision;
+      settingsValues = { ...snapshot.values };
+    })
+    .catch((cause) => {
+      void notify(
+        `保存设置失败：${cause instanceof Error ? cause.message : String(cause)}`,
+        "error",
+      );
+    });
+}
+
+function setPrecision(value: number): void {
+  precision.value = value;
+  persistPreferences({ precision: value });
+}
+
+function setThousands(value: boolean): void {
+  thousands.value = value;
+  persistPreferences({ thousands: value });
+}
+
 function scheduleSave(): void {
+  if (hydrating) return;
   dirty = true;
   if (!entered) return;
   if (saveTimer) clearTimeout(saveTimer);
@@ -161,16 +172,14 @@ async function loadSaved(): Promise<boolean> {
   const raw = await sol.storage.get(SHEETS_KEY);
   const loaded = normalizeStore(raw);
   if (loaded) {
-    sheets.value = loaded.sheets;
-    activeId.value = loaded.activeId;
-    return true;
-  }
-  const legacy = await sol.storage.get(LEGACY_PAD_KEY);
-  const migrated = migrateLegacyPad(legacy);
-  if (migrated) {
-    sheets.value = migrated.sheets;
-    activeId.value = migrated.activeId;
-    dirty = true;
+    hydrating = true;
+    try {
+      sheets.value = loaded.sheets;
+      activeId.value = loaded.activeId;
+      await nextTick();
+    } finally {
+      hydrating = false;
+    }
     return true;
   }
   return false;
@@ -477,26 +486,24 @@ function selectSheet(id: string): void {
   focusRow(last.id);
 }
 
-function openConfirm(options: {
+async function openConfirm(options: {
   title: string;
   description: string;
   confirmLabel: string;
   onConfirm: () => void;
-}): void {
-  confirmDialog.value = {
-    open: true,
-    title: options.title,
-    description: options.description,
-    confirmLabel: options.confirmLabel,
-    onConfirm: options.onConfirm,
-  };
-}
-
-function handleConfirmAction(): void {
-  const action = confirmDialog.value.onConfirm;
-  confirmDialog.value.open = false;
-  confirmDialog.value.onConfirm = null;
-  action?.();
+}): Promise<void> {
+  const confirmed = await sol.ui
+    .confirm({
+      title: options.title,
+      message: options.description,
+      tone: "destructive",
+      confirmLabel: options.confirmLabel,
+      cancelLabel: "取消",
+    })
+    .catch(() => false);
+  if (confirmed) {
+    options.onConfirm();
+  }
 }
 
 function performDeleteSheet(id: string): void {
@@ -605,12 +612,18 @@ onMounted(async () => {
           invocationId: next.invocationId,
           signal: next.signal,
         });
-        readPreferences(snapshot.values);
+        readPreferences(snapshot.values, snapshot.revision);
         const loaded = await loadSaved();
         if (!loaded) {
-          const fresh = createSheet();
-          sheets.value = [fresh];
-          activeId.value = fresh.id;
+          hydrating = true;
+          try {
+            const fresh = createSheet();
+            sheets.value = [fresh];
+            activeId.value = fresh.id;
+            await nextTick();
+          } finally {
+            hydrating = false;
+          }
         }
 
         const rawIncoming =
@@ -648,7 +661,7 @@ onMounted(async () => {
         if (dirty) scheduleSave();
       }
     }),
-    sol.settings.onChange((snapshot) => readPreferences(snapshot.values)),
+    sol.settings.onChange((snapshot) => readPreferences(snapshot.values, snapshot.revision)),
   );
   window.addEventListener("keydown", handleGlobalKeydown);
   await sol.commands.ready();
@@ -795,7 +808,7 @@ onBeforeUnmount(() => {
                       :variant="precision === opt ? 'secondary' : 'ghost'"
                       size="xs"
                       class="h-6 min-w-7 px-1.5 font-mono text-[11px]"
-                      @click="precision = opt"
+                      @click="setPrecision(opt)"
                     >
                       {{ opt }}
                     </Button>
@@ -804,7 +817,12 @@ onBeforeUnmount(() => {
 
                 <div class="flex items-center justify-between">
                   <span class="text-muted-foreground">千分位分隔</span>
-                  <Switch v-model="thousands" size="sm" aria-label="千分位分隔" />
+                  <Switch
+                    :model-value="thousands"
+                    size="sm"
+                    aria-label="千分位分隔"
+                    @update:model-value="setThousands"
+                  />
                 </div>
 
                 <template
@@ -1010,27 +1028,5 @@ onBeforeUnmount(() => {
         </Button>
       </div>
     </aside>
-
-    <!-- 删除 / 清空二次确认弹窗（shadcn AlertDialog） -->
-    <AlertDialog v-model:open="confirmDialog.open">
-      <AlertDialogContent
-        class="gap-4 border border-border p-6 data-[size=default]:max-w-md data-[size=default]:sm:max-w-md"
-      >
-        <AlertDialogHeader class="w-full place-items-start gap-2 text-left">
-          <AlertDialogTitle class="w-full text-base font-semibold">
-            {{ confirmDialog.title }}
-          </AlertDialogTitle>
-          <AlertDialogDescription class="w-full text-sm leading-relaxed text-wrap">
-            {{ confirmDialog.description }}
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter class="mx-0 mb-0 flex-row justify-end gap-2 border-0 bg-transparent p-0">
-          <AlertDialogCancel>取消</AlertDialogCancel>
-          <AlertDialogAction variant="destructive" @click="handleConfirmAction">
-            {{ confirmDialog.confirmLabel }}
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
   </div>
 </template>

@@ -241,13 +241,6 @@ fn interfaces() -> HostResult<Vec<Interface>> {
     }
     Ok(interfaces)
 }
-#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-fn interfaces() -> HostResult<Vec<Interface>> {
-    Err(HostError::new(
-        "UNSUPPORTED_PLATFORM",
-        "此平台尚未提供网卡查询",
-    ))
-}
 
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

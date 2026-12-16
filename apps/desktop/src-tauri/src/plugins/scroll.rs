@@ -18,7 +18,6 @@ use std::{
 };
 use tauri::{AppHandle, Manager};
 
-pub(crate) mod control;
 mod stitch;
 
 #[derive(Clone, Serialize)]
@@ -29,13 +28,14 @@ struct Snapshot {
     captured_frames: u32,
     height: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
+    preview_data_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
 struct Task {
     owner: String,
     id: String,
     origin: Session,
-    rect: screen::Rect,
     snapshot: Mutex<Snapshot>,
     cancelled: AtomicBool,
     stop: AtomicBool,
@@ -46,9 +46,7 @@ struct Task {
     first: tokio::sync::watch::Sender<Option<HostResult<()>>>,
     changed: tokio::sync::watch::Sender<u64>,
     done: tokio::sync::watch::Sender<bool>,
-    ready: tokio::sync::watch::Sender<bool>,
     result: Mutex<Option<assets::Info>>,
-    controller: Mutex<Option<String>>,
 }
 #[derive(Default)]
 pub(crate) struct Tasks {
@@ -95,12 +93,39 @@ fn active(app: &AppHandle, task: &Task) -> HostResult<()> {
     }
     Ok(())
 }
+fn encode_preview(image: &image::RgbaImage) -> Option<String> {
+    use base64::Engine as _;
+    let (w, h) = image.dimensions();
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let max_w = 480u32;
+    let rgb = if w > max_w {
+        let target_h = ((u64::from(h) * u64::from(max_w)) / u64::from(w)).max(1) as u32;
+        let resized = image::imageops::resize(
+            image,
+            max_w,
+            target_h,
+            image::imageops::FilterType::Triangle,
+        );
+        image::DynamicImage::ImageRgba8(resized).to_rgb8()
+    } else {
+        image::DynamicImage::ImageRgba8(image.clone()).to_rgb8()
+    };
+    let mut buf = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 75);
+    encoder.encode_image(&rgb).ok()?;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&buf);
+    Some(format!("data:image/jpeg;base64,{b64}"))
+}
+
 fn update(
     app: &AppHandle,
     task: &Task,
     state: &'static str,
     frames: u32,
     height: u32,
+    preview: Option<String>,
     error: Option<String>,
 ) {
     let snapshot = {
@@ -114,6 +139,9 @@ fn update(
         snapshot.state = state;
         snapshot.captured_frames = frames;
         snapshot.height = height;
+        if preview.is_some() {
+            snapshot.preview_data_url = preview;
+        }
         snapshot.error = error;
         snapshot.clone()
     };
@@ -132,7 +160,6 @@ fn update(
     for session in sessions {
         sessions::event(app, &session, "scroll-progress", &json!(snapshot));
     }
-    control::update(app, task, &snapshot);
 }
 fn cancel(app: &AppHandle, task: &Task) {
     let _lifecycle = task
@@ -152,6 +179,7 @@ fn cancel(app: &AppHandle, task: &Task) {
             snapshot.captured_frames,
             snapshot.height,
             None,
+            None,
         );
         task.stop.store(true, Ordering::Release);
         task.running.store(true, Ordering::Release);
@@ -161,7 +189,6 @@ fn cancel(app: &AppHandle, task: &Task) {
             .take();
         assets::revoke(app, &task.id);
     }
-    control::close(app, task);
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -234,17 +261,16 @@ async fn start(app: &AppHandle, session: &Session, request: &bridge::Request) ->
     let (first, mut readiness) = tokio::sync::watch::channel(None);
     let (changed, _) = tokio::sync::watch::channel(0);
     let (done, _) = tokio::sync::watch::channel(false);
-    let (ready, _) = tokio::sync::watch::channel(false);
     let task = Arc::new(Task {
         owner: session.plugin_id.clone(),
         id: id.clone(),
         origin: session.clone(),
-        rect: selected.rect,
         snapshot: Mutex::new(Snapshot {
             task_id: id,
             state: "capturing",
             captured_frames: 0,
             height: 0,
+            preview_data_url: None,
             error: None,
         }),
         cancelled: AtomicBool::new(false),
@@ -256,9 +282,7 @@ async fn start(app: &AppHandle, session: &Session, request: &bridge::Request) ->
         first,
         changed,
         done,
-        ready,
         result: Mutex::new(None),
-        controller: Mutex::new(None),
     });
     {
         let mut tasks = state
@@ -334,6 +358,7 @@ async fn start(app: &AppHandle, session: &Session, request: &bridge::Request) ->
                     "failed",
                     snapshot.captured_frames,
                     snapshot.height,
+                    None,
                     Some(error.code),
                 );
             }
@@ -355,7 +380,6 @@ async fn start(app: &AppHandle, session: &Session, request: &bridge::Request) ->
     .map_err(|_| HostError::new("TIMEOUT", "长图初始帧超时"))?;
     initial?;
     bridge::ensure_active(app, &session.id, request)?;
-    control::create(app, &task).await?;
     let _mutation = state.plugins.mutation.lock().await;
     let _lifecycle = task
         .lifecycle
@@ -392,15 +416,15 @@ async fn start(app: &AppHandle, session: &Session, request: &bridge::Request) ->
     ))
 }
 
-fn capture(
-    app: &AppHandle,
-    task: &Task,
-    selected: &screen::Selected,
-) -> HostResult<image::RgbaImage> {
-    let _hidden = screen::Hidden::new(app, &task.origin)?;
-    let _control = control::Hidden::new(app, task)?;
-    selected.capture(|| active(app, task))
+fn hide_for_scroll(app: &AppHandle, task: &Task) -> HostResult<Option<screen::Hidden>> {
+    // 透明 overlay 窗口自身已留空选区内部并启用鼠标穿透，长截图期间不隐藏主窗口或其它插件窗口。
+    if task.origin.presentation == "overlay" {
+        Ok(None)
+    } else {
+        Ok(Some(screen::Hidden::new(app, &task.origin)?))
+    }
 }
+
 fn collect(
     app: &AppHandle,
     task: &Task,
@@ -409,8 +433,7 @@ fn collect(
     max_height: u32,
 ) -> HostResult<()> {
     let (automatic, events, image) = {
-        let _hidden = screen::Hidden::new(app, &task.origin)?;
-        let _control = control::Hidden::new(app, task)?;
+        let _hidden = hide_for_scroll(app, task)?;
         let automatic = if matches!(mode, Mode::Auto) {
             Some(selected.automatic()?)
         } else {
@@ -423,7 +446,16 @@ fn collect(
         )
     };
     let mut stitch = stitch::Stitcher::new(image, max_height)?;
-    update(app, task, "capturing", 1, stitch.image.height(), None);
+    let initial_preview = encode_preview(&stitch.image);
+    update(
+        app,
+        task,
+        "capturing",
+        1,
+        stitch.image.height(),
+        initial_preview,
+        None,
+    );
     task.first.send_replace(Some(Ok(())));
     while !task.running.load(Ordering::Acquire) {
         active(app, task)?;
@@ -438,8 +470,7 @@ fn collect(
             std::thread::sleep(Duration::from_millis(10));
             continue;
         }
-        let _hidden = screen::Hidden::new(app, &task.origin)?;
-        let _control = control::Hidden::new(app, task)?;
+        let _hidden = hide_for_scroll(app, task)?;
         if let Some(target) = &automatic {
             target.scroll()?;
         }
@@ -454,15 +485,17 @@ fn collect(
         if task.stop.load(Ordering::Acquire) {
             break;
         }
-        match stitch.append(capture(app, task, &selected)?) {
+        match stitch.append_tolerant(selected.capture(|| active(app, task))?) {
             Ok(true) => {
                 unchanged = 0;
+                let preview = encode_preview(&stitch.image);
                 update(
                     app,
                     task,
                     "capturing",
                     stitch.frames,
                     stitch.image.height(),
+                    preview,
                     None,
                 );
             }
@@ -482,6 +515,14 @@ fn collect(
                 limit = Some(error.code);
                 break;
             }
+            Err(error) if error.code == "PROVIDER_ERROR" => {
+                // Skip transient unaligned frames (e.g. mid-smooth-scroll or fast wheel jump)
+                // instead of aborting the user's entire long screenshot.
+                unchanged += 1;
+                if automatic.is_some() && unchanged >= 6 {
+                    break;
+                }
+            }
             Err(error) => return Err(error),
         }
     }
@@ -493,6 +534,7 @@ fn collect(
         "stitching",
         stitch.frames,
         stitch.image.height(),
+        None,
         limit.clone(),
     );
     let bytes = images::encode(
@@ -548,6 +590,7 @@ fn collect(
         "completed",
         stitch.frames,
         stitch.image.height(),
+        None,
         limit,
     );
     Ok(())
@@ -665,18 +708,6 @@ pub(super) fn exported(app: &AppHandle, owner: &str, asset: &str) {
         }
     }
 }
-pub(super) fn controller_labels(tasks: &Tasks) -> Vec<String> {
-    tasks
-        .entries
-        .values()
-        .filter_map(|task| {
-            task.controller
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .clone()
-        })
-        .collect()
-}
 pub(crate) fn ensure_quiescent(app: &AppHandle, owner: Option<&str>) -> HostResult<()> {
     let state = app.state::<AppState>();
     let tasks: Vec<_> = state
@@ -689,20 +720,10 @@ pub(crate) fn ensure_quiescent(app: &AppHandle, owner: Option<&str>) -> HostResu
         .filter(|task| owner.is_none_or(|owner| task.owner == owner))
         .cloned()
         .collect();
-    if tasks.iter().any(|task| {
-        !*task.done.borrow()
-            || (!task.saved.load(Ordering::Acquire)
-                && !matches!(
-                    task.snapshot
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner())
-                        .state,
-                    "failed" | "cancelled"
-                ))
-    }) {
+    if tasks.iter().any(|task| !*task.done.borrow()) {
         return Err(HostError::new(
             "CONFLICT",
-            "请先停止并保存或取消长图任务，再管理插件或退出",
+            "请先停止正在进行的长图任务，再管理插件或退出",
         ));
     }
     Ok(())

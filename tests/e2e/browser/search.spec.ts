@@ -36,9 +36,9 @@ test("关闭内置命令后无匹配显示空态，Esc 清空查询，再次 Esc
   await searchInput(page).press("Escape");
   await expect(searchInput(page)).toHaveValue("");
   await expect(searchResults(page)).toContainText("暂无最近使用");
-  await expect.poll(() => calls(page, "window_hide")).toHaveLength(0);
+  await expect.poll(() => calls(page, "window_escape")).toHaveLength(0);
   await searchInput(page).press("Escape");
-  await expect.poll(() => calls(page, "window_hide")).toHaveLength(1);
+  await expect.poll(() => page.evaluate(() => window.__SOL_E2E__.state.visible)).toBe(false);
 });
 
 test.describe("列表模式", () => {

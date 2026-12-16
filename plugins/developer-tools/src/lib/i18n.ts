@@ -2,6 +2,18 @@ import { ref } from "vue";
 
 type Dictionary = Record<string, string>;
 
+const platformInfo =
+  typeof navigator !== "undefined" ? `${navigator.platform} ${navigator.userAgent}` : "";
+const isMac = /mac/i.test(platformInfo);
+const isWindows = /win/i.test(platformInfo);
+
+const revealZh = isMac ? "在访达中打开" : isWindows ? "在资源管理器中打开" : "在文件管理器中打开";
+const revealEn = isMac
+  ? "Reveal in Finder"
+  : isWindows
+    ? "Reveal in File Explorer"
+    : "Reveal in File Manager";
+
 const zh: Dictionary = {
   "app.title": "开发者工具",
   "app.subtitle": "创建、预览与打包 Sol 插件",
@@ -11,7 +23,7 @@ const zh: Dictionary = {
   "app.emptyTitle": "选择或新建一个插件工程",
   "app.emptyHint": "工程文件保存在你选择的目录，开发者工具只记录项目列表与预览设置。",
   "list.more": "更多",
-  "list.reveal": "资源管理器中打开",
+  "list.reveal": revealZh,
   "list.remove": "从列表移除",
   "list.empty": "还没有项目",
   "list.emptyHint": "新建工程，或打开已有插件目录。",
@@ -114,7 +126,7 @@ const en: Dictionary = {
   "app.emptyHint":
     "Project files stay in the folder you choose. Developer Tools only stores the list and preview settings.",
   "list.more": "More",
-  "list.reveal": "Reveal in explorer",
+  "list.reveal": revealEn,
   "list.remove": "Remove from list",
   "list.empty": "No projects yet",
   "list.emptyHint": "Create a project or open an existing plugin folder.",

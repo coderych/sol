@@ -23,6 +23,7 @@ import QuickActionTargetPicker from "@/components/settings/QuickActionTargetPick
 import SettingsGroup from "@/components/settings/SettingsGroup.vue";
 import { useI18n } from "@/composables/use-i18n";
 import { useHotkeyRecording } from "@/composables/use-hotkey-recording";
+import { formatAcceleratorDisplay } from "@/lib/hotkey-recorder";
 
 const props = defineProps<{ active: boolean; draft: SolSettings }>();
 const emit = defineEmits<{ commit: [] }>();
@@ -42,20 +43,36 @@ const recorder = useHotkeyRecording(
   },
 );
 const { recording, preview, error: recordingError } = recorder;
+const MAX_QUICK_ACTIONS = 12;
 const conflicts = computed(() =>
   quickActionConflicts(props.draft.hotkey, props.draft.quickActions),
 );
+const conflictMessage = computed(() => {
+  const issue = conflicts.value[0];
+  if (!issue) return null;
+  const match = /^quickActions\.(\d+)\.(.+)$/.exec(issue.field);
+  if (!match) return issue.message;
+  const index = Number(match[1]);
+  const action = props.draft.quickActions[index];
+  const label = action?.title?.trim() || action?.accelerator || `#${index + 1}`;
+  return t("shortcuts.quick.conflict", { field: `${label} (${issue.message})` });
+});
 
 function addAction(): void {
-  const used = new Set(
-    props.draft.quickActions.map((action) => canonicalAccelerator(action.accelerator)),
-  );
+  if (props.draft.quickActions.length >= MAX_QUICK_ACTIONS) return;
+  const used = new Set([
+    canonicalAccelerator(props.draft.hotkey),
+    ...props.draft.quickActions.map((action) => canonicalAccelerator(action.accelerator)),
+  ]);
+  const candidates = [
+    ...Array.from({ length: 9 }, (_, index) => `Ctrl+Alt+${index + 1}`),
+    ...Array.from({ length: 9 }, (_, index) => `Ctrl+Shift+${index + 1}`),
+  ];
   const key =
-    Array.from({ length: 9 }, (_, index) => `Ctrl+Alt+${index + 1}`).find(
-      (candidate) => !used.has(canonicalAccelerator(candidate)),
-    ) ?? `Ctrl+Alt+${Math.min(props.draft.quickActions.length + 1, 9)}`;
+    candidates.find((candidate) => !used.has(canonicalAccelerator(candidate))) ??
+    `Ctrl+Alt+${Math.min(props.draft.quickActions.length + 1, 9)}`;
   props.draft.quickActions.push({
-    id: `qa-${Date.now()}`,
+    id: `qa-${crypto.randomUUID()}`,
     accelerator: key,
     kind: "show",
     commandId: null,
@@ -70,7 +87,7 @@ function addAction(): void {
 function removeAction(id: string): void {
   props.draft.quickActions = props.draft.quickActions.filter((action) => action.id !== id);
   if (recordingId.value === id) {
-    stopRecording();
+    recorder.stop();
   }
   emit("commit");
 }
@@ -91,10 +108,6 @@ function applySelection(
   emit("commit");
 }
 
-function stopRecording(): void {
-  recorder.stop();
-}
-
 function startRecording(action: QuickAction): void {
   if (recording.value) return;
   recordingId.value = action.id;
@@ -110,8 +123,8 @@ function startRecording(action: QuickAction): void {
         class="sol-settings-block space-y-1 text-xs text-destructive"
       >
         <p v-if="recordingError" role="alert">{{ recordingError }}</p>
-        <p v-if="conflicts.length">
-          {{ t("shortcuts.quick.conflict", { field: conflicts[0]!.field }) }}
+        <p v-if="conflictMessage">
+          {{ conflictMessage }}
         </p>
       </div>
 
@@ -159,12 +172,12 @@ function startRecording(action: QuickAction): void {
                   "
                   :aria-label="t('shortcuts.recordAria')"
                   @click="startRecording(action)"
-                  @blur="stopRecording"
+                  @blur="recorder.stop()"
                 >
                   <span class="truncate">{{
                     recording && recordingId === action.id
                       ? preview || t("shortcuts.recording")
-                      : action.accelerator
+                      : formatAcceleratorDisplay(action.accelerator)
                   }}</span>
                 </button>
               </TableCell>
@@ -211,7 +224,12 @@ function startRecording(action: QuickAction): void {
       </div>
     </SettingsGroup>
     <div class="flex justify-start">
-      <Button variant="outline" size="sm" @click="addAction">
+      <Button
+        variant="outline"
+        size="sm"
+        :disabled="draft.quickActions.length >= MAX_QUICK_ACTIONS"
+        @click="addAction"
+      >
         <Plus class="size-3.5" />
         {{ t("shortcuts.addQuick") }}
       </Button>

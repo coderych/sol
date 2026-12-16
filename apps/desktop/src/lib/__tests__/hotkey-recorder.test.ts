@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
   acceleratorFromEvent,
+  formatAcceleratorDisplay,
   formatModifiers,
   previewHotkey,
   type HotkeyRecordEvent,
@@ -35,10 +36,14 @@ describe("hotkey-recorder", () => {
     expect(acceleratorFromEvent(key({ key: "Control", ctrlKey: true }))).toBeNull();
   });
 
-  it("macOS Command 和 Option 组合可录制为原生加速键", () => {
+  it("macOS Command 和 Option 组合可录制为原生加速键并支持符号展示，拒绝非 ASCII 单字符", () => {
     expect(acceleratorFromEvent(key({ key: "k", metaKey: true }))).toBe("Super+K");
     expect(acceleratorFromEvent(key({ key: " ", altKey: true }))).toBe("Alt+Space");
     expect(acceleratorFromEvent(key({ key: "˚", code: "KeyK", altKey: true }))).toBe("Alt+K");
-    expect(previewHotkey(key({ key: "¡", code: "Digit1", altKey: true }))).toBe("Alt+1");
+    expect(acceleratorFromEvent(key({ key: "中", ctrlKey: true }))).toBeNull();
+    expect(previewHotkey(key({ key: "¡", code: "Digit1", altKey: true }), "windows")).toBe("Alt+1");
+    expect(previewHotkey(key({ key: "k", metaKey: true, altKey: true }), "macos")).toBe("⌥+⌘+K");
+    expect(formatAcceleratorDisplay("Super+Alt+S", "macos")).toBe("⌘+⌥+S");
+    expect(formatAcceleratorDisplay("Super+Alt+S", "windows")).toBe("Super+Alt+S");
   });
 });

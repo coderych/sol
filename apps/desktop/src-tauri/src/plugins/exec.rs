@@ -2,7 +2,7 @@
 //!
 //! 授权模型与 `files.*` 共用：调用方必须携带项目授权签发的目录令牌，
 //! 命令的 cwd 只能落在该令牌对应的项目根内。宿主负责超时、输出截断
-//! 与危险命令门禁；确认交互由调用方完成。
+//! 与危险命令宿主级二次确认。
 
 use super::sessions;
 use crate::error::{HostError, HostResult};
@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use tauri::Manager;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-/// 命中这些模式时，必须由用户确认后带 `confirmed: true` 重试。
+/// 命中这些模式时，由宿主弹出统一模态确认框征得用户同意后才允许执行。
 /// 只做保守匹配：宁可多要一次确认，也不静默执行破坏性命令。
 fn danger(command: &str) -> Option<&'static str> {
     const PATTERNS: [(&str, &str); 16] = [
@@ -87,6 +87,63 @@ async fn read_capped<R: AsyncRead + Unpin>(reader: Option<R>) -> (String, bool) 
     (String::from_utf8_lossy(&buffer).to_string(), truncated)
 }
 
+struct ProcessTreeGuard {
+    pid: Option<u32>,
+    armed: bool,
+}
+
+impl Drop for ProcessTreeGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let Some(pid) = self.pid else {
+            return;
+        };
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let _ = std::process::Command::new("taskkill")
+                .args(["/F", "/T", "/PID", &pid.to_string()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(0x0800_0000)
+                .spawn();
+        }
+        #[cfg(unix)]
+        {
+            unsafe {
+                libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+            }
+        }
+    }
+}
+
+async fn terminate_tree(child: &mut tokio::process::Child) {
+    if let Some(pid) = child.id() {
+        #[cfg(windows)]
+        {
+            let mut kill_cmd = tokio::process::Command::new("taskkill");
+            kill_cmd
+                .args(["/F", "/T", "/PID", &pid.to_string()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(0x0800_0000);
+            let _ = tokio::time::timeout(Duration::from_secs(3), kill_cmd.status()).await;
+        }
+        #[cfg(unix)]
+        {
+            unsafe {
+                libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+            }
+        }
+    }
+    let _ = child.kill().await;
+    let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+}
+
 pub async fn execute(
     app: &tauri::AppHandle,
     session: &sessions::Session,
@@ -94,18 +151,11 @@ pub async fn execute(
 ) -> HostResult<Value> {
     let token = super::bridge::string(&request.params, "token")?;
     let command = super::bridge::string(&request.params, "command")?;
-    if command.trim().is_empty() {
-        return Err(HostError::new("INVALID_ARGUMENT", "命令不能为空"));
+    if command.trim().is_empty() || command.contains('\0') {
+        return Err(HostError::new("INVALID_ARGUMENT", "命令不能为空或包含 NUL"));
     }
     if command.len() > 8000 {
         return Err(HostError::new("INVALID_ARGUMENT", "命令超过 8000 字符"));
-    }
-    let confirmed = request.params["confirmed"].as_bool().unwrap_or(false);
-    if let (Some(reason), false) = (danger(command), confirmed) {
-        return Err(HostError::new(
-            "CONFIRM_REQUIRED",
-            format!("该命令可能{reason}，确认后请带 confirmed: true 重试"),
-        ));
     }
     let timeout_ms = request.params["timeoutMs"]
         .as_u64()
@@ -131,6 +181,35 @@ pub async fn execute(
     if !cwd.is_dir() {
         return Err(HostError::new("INVALID_ARGUMENT", "cwd 必须是项目内的目录"));
     }
+    if let Some(reason) = danger(command) {
+        let preview = if command.chars().count() > 4000 {
+            let truncated: String = command.chars().take(3997).collect();
+            format!("{truncated}...")
+        } else {
+            command.to_owned()
+        };
+        let owner = (!session.window.is_empty()).then_some(session.window.as_str());
+        let approved = super::confirm::show(
+            app,
+            &json!({
+                "title": "确认执行高风险命令",
+                "message": format!("插件 {} 请求在 {} 中执行可能{reason}的命令，是否允许？", session.plugin_id, cwd.display()),
+                "tone": "destructive",
+                "code": preview,
+                "confirmLabel": "允许执行",
+                "cancelLabel": "拒绝",
+            }),
+            owner,
+        )
+        .await?;
+        super::bridge::ensure_active(app, &session.id, request)?;
+        if !approved {
+            return Err(HostError::new(
+                "CONFIRM_REQUIRED",
+                format!("用户拒绝执行可能{reason}的命令"),
+            ));
+        }
+    }
 
     let started = Instant::now();
     let mut process = if cfg!(windows) {
@@ -142,6 +221,8 @@ pub async fn execute(
     } else {
         let mut process = tokio::process::Command::new("/bin/sh");
         process.args(["-lc", command]);
+        #[cfg(unix)]
+        process.process_group(0);
         process
     };
     let mut child = process
@@ -152,26 +233,62 @@ pub async fn execute(
         .kill_on_drop(true)
         .spawn()
         .map_err(io)?;
+    let mut tree_guard = ProcessTreeGuard {
+        pid: child.id(),
+        armed: true,
+    };
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
+    let mut stdout_task = tauri::async_runtime::spawn(read_capped(stdout));
+    let mut stderr_task = tauri::async_runtime::spawn(read_capped(stderr));
 
-    let task = tauri::async_runtime::spawn(async move {
-        let (stdout, stdout_truncated, stderr, stderr_truncated, status) = async {
-            let (stdout, stderr) = tokio::join!(read_capped(stdout), read_capped(stderr));
-            let status = child.wait().await.ok();
-            (stdout.0, stdout.1, stderr.0, stderr.1, status)
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
+    let mut cancel_poll = tokio::time::interval(Duration::from_millis(50));
+    cancel_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+    let status = loop {
+        tokio::select! {
+            res = child.wait() => {
+                tree_guard.armed = false;
+                break res.ok();
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+                terminate_tree(&mut child).await;
+                tree_guard.armed = false;
+                stdout_task.abort();
+                stderr_task.abort();
+                return Err(HostError::new(
+                    "TIMEOUT",
+                    format!("命令超过 {} 毫秒，已终止", timeout_ms),
+                ));
+            }
+            _ = cancel_poll.tick() => {
+                if super::bridge::ensure_active(app, &session.id, request).is_err() {
+                    terminate_tree(&mut child).await;
+                    tree_guard.armed = false;
+                    stdout_task.abort();
+                    stderr_task.abort();
+                    return Err(HostError::new("CANCELLED", "命令执行已取消"));
+                }
+            }
         }
-        .await;
-        (stdout, stdout_truncated, stderr, stderr_truncated, status)
-    });
-
-    let result = tokio::time::timeout(Duration::from_millis(timeout_ms), task).await;
-    let Ok(Ok((stdout, stdout_truncated, stderr, stderr_truncated, status))) = result else {
-        return Err(HostError::new(
-            "TIMEOUT",
-            format!("命令超过 {} 毫秒，已终止", timeout_ms),
-        ));
     };
+    let (stdout, stdout_truncated) =
+        match tokio::time::timeout(Duration::from_secs(2), &mut stdout_task).await {
+            Ok(Ok(pair)) => pair,
+            _ => {
+                stdout_task.abort();
+                (String::new(), true)
+            }
+        };
+    let (stderr, stderr_truncated) =
+        match tokio::time::timeout(Duration::from_secs(2), &mut stderr_task).await {
+            Ok(Ok(pair)) => pair,
+            _ => {
+                stderr_task.abort();
+                (String::new(), true)
+            }
+        };
     Ok(json!({
         "stdout": stdout,
         "stderr": stderr,

@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "confirm-dialog",
+  "description": "全局统一确认弹窗窗口权限",
+  "webviews": ["sol-confirm"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-settings-get",
+    "allow-confirm-dialog-ready",
+    "allow-confirm-dialog-show",
+    "allow-confirm-dialog-resolve"
+  ]
+}

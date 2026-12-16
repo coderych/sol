@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
-import { sol, SolError, type InvocationContext } from "@sol/sdk";
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { sol, SolError, type InvocationContext, type JsonObject } from "@sol/sdk";
 import {
   Button,
   ScrollArea,
@@ -53,6 +53,7 @@ import {
 
 const context = ref<InvocationContext | null>(null);
 const source = ref("");
+const sourceInput = ref<HTMLTextAreaElement | null>(null);
 const result = ref("");
 const providerId = ref<string | null>(null);
 const target = ref<TargetLanguage>(DEFAULT_TARGET);
@@ -66,6 +67,10 @@ const copied = ref(false);
 const stateLoaded = ref(false);
 const slotTouched = ref(false);
 const targetTouched = ref(false);
+const httpNeedsAuth = ref(false);
+const authorizing = ref(false);
+let settingsRevision = 0;
+let settingsValues: JsonObject = {};
 
 let requestToken = 0;
 let enterToken = 0;
@@ -118,39 +123,90 @@ const currentAvailable = computed(
     secretPresence[currentProvider.value.id],
 );
 
-function notify(message: string): void {
-  const current = context.value;
-  if (!current) return;
-  void sol.notification
-    .show(
-      { title: "翻译", body: message },
-      { invocationId: current.invocationId, signal: current.signal },
-    )
-    .catch(() => {});
+function notify(message: string, tone: "warning" | "error" = "error"): void {
+  void sol.ui.toast({ message, tone }).catch(() => {});
 }
 
 function isCancelled(cause: unknown): boolean {
   return cause instanceof SolError && cause.code === "CANCELLED";
 }
 
+let settingsApplySeq = 0;
+
+async function applySettingsSnapshot(values: JsonObject, revision: number): Promise<void> {
+  if (revision < settingsRevision) return;
+  const seq = ++settingsApplySeq;
+  settingsRevision = revision;
+  settingsValues = { ...values };
+  const prefs = readPreferences(values);
+  const [entries, authStatus] = await Promise.all([
+    Promise.all(
+      prefs.providers.map(
+        async (provider) =>
+          [provider.id, await sol.settings.hasSecret(secretFieldFor(provider.id))] as const,
+      ),
+    ),
+    sol.http.getAuthStatus().catch(() => null),
+  ]);
+  if (seq !== settingsApplySeq) return;
+  const presenceMap: SecretPresence = Object.fromEntries(entries);
+  if (!targetTouched.value) target.value = prefs.target;
+  defaultProvider.value = prefs.activeProvider;
+  providers.value = prefs.providers;
+  for (const key of Object.keys(secretPresence)) delete secretPresence[key];
+  Object.assign(secretPresence, presenceMap);
+  if (!slotTouched.value || !prefs.providers.some((p) => p.id === providerId.value)) {
+    providerId.value = initialProvider(prefs, presenceMap);
+  }
+  if (authStatus) {
+    httpNeedsAuth.value = authStatus.scopes.length > 0 && !authStatus.authorized;
+  }
+}
+
 async function loadState(): Promise<void> {
   try {
     const snapshot = await sol.settings.get();
-    const preferences = readPreferences(snapshot.values);
-    const presenceMap: SecretPresence = {};
-    for (const provider of preferences.providers) {
-      presenceMap[provider.id] = await sol.settings.hasSecret(secretFieldFor(provider.id));
-    }
-    if (!targetTouched.value) target.value = preferences.target;
-    defaultProvider.value = preferences.activeProvider;
-    providers.value = preferences.providers;
-    for (const key of Object.keys(secretPresence)) delete secretPresence[key];
-    Object.assign(secretPresence, presenceMap);
-    if (!slotTouched.value) {
-      providerId.value = initialProvider(preferences, presenceMap);
-    }
+    await applySettingsSnapshot(snapshot.values, snapshot.revision);
   } finally {
     stateLoaded.value = true;
+  }
+}
+
+async function authorizeHttp(): Promise<void> {
+  if (authorizing.value) return;
+  authorizing.value = true;
+  try {
+    const ctx = context.value;
+    const status = await sol.http.authorize(
+      ctx ? { invocationId: ctx.invocationId, signal: ctx.signal } : undefined,
+    );
+    httpNeedsAuth.value = status.scopes.length > 0 && !status.authorized;
+    if (status.authorized && source.value.trim()) {
+      void translate();
+    } else if (status.error) {
+      notify(status.error);
+    }
+  } catch (cause) {
+    if (!isCancelled(cause)) notify(readableError(cause));
+  } finally {
+    authorizing.value = false;
+  }
+}
+
+function onMarkdownClick(event: MouseEvent): void {
+  const targetEl = event.target instanceof HTMLElement ? event.target : null;
+  const anchor = targetEl?.closest("a[href]");
+  if (!anchor) return;
+  const href = anchor.getAttribute("href")?.trim() ?? "";
+  if (!href) return;
+  event.preventDefault();
+  if (/^(?:https?:|mailto:)/i.test(href)) {
+    const ctx = context.value;
+    void sol.system
+      .openUrl(href, ctx ? { invocationId: ctx.invocationId, signal: ctx.signal } : undefined)
+      .catch((cause) => {
+        notify(cause instanceof Error ? cause.message : "打开链接失败");
+      });
   }
 }
 
@@ -173,7 +229,16 @@ const unsubscribe = sol.lifecycle.onEnter((ctx) => {
   const inputText = ctx.input?.kind === "text" ? ctx.input.text.trim() : "";
   const prefill = inputText || stripTrigger(ctx.query);
   if (prefill) source.value = prefill;
+  void nextTick(() => sourceInput.value?.focus());
   void handleEnter(prefill, ++enterToken);
+});
+
+const unsubscribeShow = sol.lifecycle.onShow(() => {
+  void nextTick(() => sourceInput.value?.focus());
+});
+
+const unsubscribeSettings = sol.settings.onChange((snapshot) => {
+  void applySettingsSnapshot(snapshot.values, snapshot.revision).catch(() => {});
 });
 
 /** 把宿主会话的取消信号与本地流取消合并成一个 AbortSignal。 */
@@ -263,8 +328,14 @@ async function translate(): Promise<void> {
     if (token !== requestToken) return;
     const error = streamError ?? cause;
     if (error === cause && isCancelled(cause)) return;
+    if (error instanceof SolError && error.code === "PERMISSION_DENIED") {
+      httpNeedsAuth.value = true;
+    }
     const message = readableError(error);
-    notify(result.value ? `${message}（已保留部分结果）` : message);
+    notify(
+      result.value ? `${message}（已保留部分结果）` : message,
+      result.value ? "warning" : "error",
+    );
   } finally {
     accepting = false;
     if (token === requestToken) {
@@ -309,8 +380,18 @@ function selectProvider(value: unknown): void {
     return;
   }
   providerId.value = value;
+  defaultProvider.value = value;
   slotTouched.value = true;
   copied.value = false;
+  void sol.settings
+    .set({ ...settingsValues, activeProvider: value }, { expectedRevision: settingsRevision })
+    .then((snapshot) => {
+      settingsRevision = snapshot.revision;
+      settingsValues = { ...snapshot.values };
+    })
+    .catch((cause) => {
+      notify(cause instanceof Error ? cause.message : "保存默认供应商失败");
+    });
 }
 
 function selectTarget(value: unknown): void {
@@ -353,6 +434,8 @@ window.addEventListener("focus", refreshAvailability);
 
 onBeforeUnmount(() => {
   unsubscribe();
+  unsubscribeShow();
+  unsubscribeSettings();
   window.removeEventListener("focus", refreshAvailability);
   activeAbort?.abort();
   if (copiedTimer) clearTimeout(copiedTimer);
@@ -404,6 +487,7 @@ void sol.commands.ready();
           </Button>
         </header>
         <textarea
+          ref="sourceInput"
           v-model="source"
           class="min-h-0 w-full flex-1 resize-none bg-transparent px-4 pb-4 pt-3 text-base leading-relaxed outline-none placeholder:text-muted-foreground"
           :placeholder="
@@ -500,6 +584,24 @@ void sol.commands.ready();
             <PhCopy class="size-3" />{{ copied ? "已复制" : "复制" }}
           </Button>
         </header>
+        <div
+          v-if="httpNeedsAuth"
+          class="mx-3 mb-2 flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs"
+          role="alert"
+        >
+          <span class="min-w-0 text-amber-800 dark:text-amber-300">
+            需要授权网络访问才能调用翻译接口
+          </span>
+          <Button
+            size="xs"
+            variant="outline"
+            class="shrink-0"
+            :disabled="authorizing"
+            @click="authorizeHttp"
+          >
+            {{ authorizing ? "授权中…" : "授权网络访问" }}
+          </Button>
+        </div>
         <ScrollArea v-if="result || busy" class="min-h-0 flex-1">
           <div class="space-y-2 px-4 pb-4 pt-3">
             <div v-if="result" class="select-text break-words text-sm leading-relaxed">
@@ -507,6 +609,7 @@ void sol.commands.ready();
                 v-if="renderedResult"
                 class="sol-markdown"
                 :class="{ 'sol-markdown-streaming': streaming }"
+                @click="onMarkdownClick"
                 v-html="renderedResult"
               ></div>
               <p v-else class="whitespace-pre-wrap">

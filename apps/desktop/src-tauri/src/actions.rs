@@ -122,6 +122,14 @@ fn change_setting(app: &AppHandle, field: &str) -> HostResult<()> {
     Ok(())
 }
 
+pub fn quit(app: &AppHandle) -> HostResult<()> {
+    crate::plugins::scroll::ensure_quiescent(app, None)?;
+    crate::plugins::record::ensure_quiescent(app, None)?;
+    window::remember_main(app);
+    app.exit(0);
+    Ok(())
+}
+
 pub fn run(
     app: &AppHandle,
     id: &str,
@@ -140,7 +148,14 @@ pub fn run(
         "sol:rescan" => crate::apps::start_scan(app),
         "sol:rescan-files" => files::scan_requested_roots(app),
         "sol:clear-cache" => {
-            crate::maintenance::clear_cache()?;
+            let english = state
+                .settings
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .value
+                .language
+                .starts_with("en");
+            crate::maintenance::clear_cache(english)?;
         }
         "sol:toggle-display" => change_setting(app, "displayMode")?,
         "sol:toggle-top" => change_setting(app, "alwaysOnTop")?,
@@ -154,16 +169,20 @@ pub fn run(
                 HostError::with_detail("open_failed", "无法打开配置目录", error)
             })?;
         }
-        "sol:logs" => crate::platform::open_path(&crate::paths::log_dir())
-            .map_err(|error| HostError::with_detail("open_failed", "无法打开日志目录", error))?,
+        "sol:logs" => {
+            let path = crate::paths::log_dir();
+            crate::paths::ensure(&path).map_err(|error| {
+                HostError::with_detail("open_failed", "无法创建日志目录", error)
+            })?;
+            crate::platform::open_path(&path).map_err(|error| {
+                HostError::with_detail("open_failed", "无法打开日志目录", error)
+            })?;
+        }
         "sol:open-url" => files::open_url(text.to_owned())?,
         "sol:open-path" | "sol:open-file" | "sol:open-directory" | "sol:reveal-path"
         | "sol:copy-path" => run_path_action(&state, id, text, path_tokens)?,
         "sol:quit" => {
-            crate::plugins::scroll::ensure_quiescent(app, None)?;
-            crate::plugins::record::ensure_quiescent(app, None)?;
-            window::remember_main(app);
-            app.exit(0);
+            quit(app)?;
             return Ok(());
         }
         _ if crate::system_settings::find(id).is_some() => crate::system_settings::open(id)?,

@@ -40,15 +40,25 @@ export const process: ProcessAPI = {
   list: (query, options) => call("process.list", { query: query ?? {} }, options),
   terminate: (process, mode, options) =>
     call("process.terminate", { process, mode: mode ?? "graceful" }, options),
-  exec: (input, options) =>
-    call(
+  exec: (input, options) => {
+    const execTimeout =
+      input.timeoutMs !== undefined && Number.isFinite(input.timeoutMs)
+        ? input.timeoutMs
+        : undefined;
+    const bridgeTimeout =
+      options?.timeoutMs !== undefined && Number.isFinite(options.timeoutMs)
+        ? options.timeoutMs
+        : Math.max((execTimeout ?? 120_000) + 2_000, 30_000);
+    return call(
       "process.exec",
       {
         token: input.token,
         command: input.command,
         ...(input.cwd ? { cwd: input.cwd } : {}),
-        ...(input.timeoutMs ? { timeoutMs: input.timeoutMs } : {}),
+        ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+        ...(input.confirmed !== undefined ? { confirmed: input.confirmed } : {}),
       },
-      options,
-    ),
+      { ...options, timeoutMs: bridgeTimeout },
+    );
+  },
 };

@@ -27,8 +27,14 @@ impl Idle {
 }
 
 fn ordinary(session: &Session) -> bool {
-    matches!(session.presentation.as_str(), "embedded" | "detached")
-        && session.context.get("imagePin").is_none()
+    matches!(
+        session.presentation.as_str(),
+        "embedded" | "detached" | "overlay"
+    )
+}
+
+pub(super) fn counts_as_visible(session: &Session, window_visible: bool) -> bool {
+    session.minimized || (session.visible && window_visible)
 }
 
 /// 只有 script 会话需要等待 terminal 提交；UI 会话的空闲只受对话框阻塞影响。
@@ -80,7 +86,23 @@ pub fn start(app: &AppHandle) {
 
 async fn collect(app: &AppHandle) {
     let state = app.state::<AppState>();
-    let _mutation = state.plugins.mutation.lock().await;
+    let has_candidates = state
+        .plugins
+        .sessions
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entries
+        .values()
+        .any(|session| {
+            ordinary(session)
+                && !session.idle.disposing
+                && ((!session.precreated && session.shown)
+                    || (session.precreated && session.presentation == "overlay"))
+        });
+    if !has_candidates {
+        return;
+    }
+    let mutation = state.plugins.mutation.lock().await;
     let settings = state
         .settings
         .lock()
@@ -95,10 +117,17 @@ async fn collect(app: &AppHandle) {
         .entries
         .values()
         .filter(|session| {
-            ordinary(session) && !session.precreated && session.shown && !session.idle.disposing
+            ordinary(session)
+                && !session.idle.disposing
+                && ((!session.precreated && session.shown)
+                    || (session.precreated && session.presentation == "overlay"))
         })
         .cloned()
         .collect();
+    if entries.is_empty() {
+        drop(mutation);
+        return;
+    }
     let mut expired = Vec::new();
     for session in entries {
         let preference = settings
@@ -115,7 +144,7 @@ async fn collect(app: &AppHandle) {
         let window_visible = app.get_window(&session.window).is_none_or(|window| {
             window.is_visible().unwrap_or(true) || window.is_minimized().unwrap_or(false)
         });
-        let visible = session.visible && window_visible;
+        let visible = counts_as_visible(&session, window_visible);
         let dialog_open = state
             .plugins
             .sessions
@@ -136,6 +165,12 @@ async fn collect(app: &AppHandle) {
             }
             continue;
         }
+        let has_pending_calls = state
+            .plugins
+            .calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_active(&session.id);
         let changed = {
             let mut sessions = state
                 .plugins
@@ -157,13 +192,25 @@ async fn collect(app: &AppHandle) {
             }
             let changed = current.idle.visible != Some(visible);
             current.idle.visible = Some(visible);
-            let busy =
-                blocked || waiting_on_script(current.webview.is_some(), current.terminal.as_ref());
-            let expire = match policy {
-                IdlePolicy::Never => false,
-                IdlePolicy::Immediate => !visible && !busy,
-                IdlePolicy::Minutes(minutes) => {
+            let busy = blocked
+                || has_pending_calls
+                || waiting_on_script(current.webview.is_some(), current.terminal.as_ref());
+            let expire = if current.precreated {
+                // 启动预热的 overlay 若未手动开启 launch_at_startup，在达到空闲分钟数后自动回收释放内存。
+                if preference.launch_at_startup {
+                    false
+                } else if let IdlePolicy::Minutes(minutes) = policy {
                     current.idle.expired(Instant::now(), visible, busy, minutes)
+                } else {
+                    false
+                }
+            } else {
+                match policy {
+                    IdlePolicy::Never => false,
+                    IdlePolicy::Immediate => !visible && !busy,
+                    IdlePolicy::Minutes(minutes) => {
+                        current.idle.expired(Instant::now(), visible, busy, minutes)
+                    }
                 }
             };
             if expire {
@@ -176,6 +223,7 @@ async fn collect(app: &AppHandle) {
             sessions::event(app, &session, "visibility", &json!(visible));
         }
     }
+    drop(mutation);
     for session in &expired {
         sessions::event(app, session, "leave", &json!("closed"));
         sessions::event(app, session, "dispose", &Value::Null);

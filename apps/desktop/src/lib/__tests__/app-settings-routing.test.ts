@@ -205,5 +205,8 @@ it("window focus restores the search input for the active view", async () => {
   mocks.focusHandlers.at(-1)!(false);
   expect(mocks.searchFocus).not.toHaveBeenCalled();
   mocks.focusHandlers.at(-1)!(true);
-  expect(mocks.searchFocus).toHaveBeenCalled();
+  expect(mocks.searchFocus).toHaveBeenCalledTimes(1);
+  // 即使原生 onFocusChanged 因多 WebView 状态异常未触发，DOM window focus 仍补回输入焦点。
+  window.dispatchEvent(new Event("focus"));
+  expect(mocks.searchFocus).toHaveBeenCalledTimes(2);
 });

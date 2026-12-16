@@ -11,14 +11,12 @@ sol.commands.register("copyIp", async (context) => {
     throw new SolError("NOT_FOUND", "没有找到符合条件的本机 IP 地址");
   }
   await sol.clipboard.writeText(picked.address, call);
-  try {
-    await sol.notification.show(
-      { title: "已复制本机 IP", body: `${picked.address}（${picked.interfaceName}）` },
-      call,
-    );
-  } catch {
-    // 复制已完成；通知失败不回滚结果，也不让启动器停留。
-  }
+  await sol.ui
+    .toast({
+      message: `已复制本机 IP：${picked.address}（${picked.interfaceName}）`,
+      tone: "success",
+    })
+    .catch(() => {});
 });
 
 void sol.commands.ready();

@@ -1,8 +1,9 @@
 import {
-  SYSTEM_SETTINGS,
+  systemSettingsForPlatform,
   type CommandDescriptor,
   type CommandMatchRule,
   type Language,
+  type SystemSettingPlatform,
 } from "@sol/core";
 
 export type Translate = (key: string, params?: Record<string, string | number>) => string;
@@ -11,11 +12,24 @@ function keywordMatches(values: string[]): CommandMatchRule[] {
   return values.map((value) => ({ type: "keyword", value, mode: "fuzzy" }));
 }
 
+function normalizePlatform(platform?: string | null): SystemSettingPlatform | null {
+  const source = (
+    platform ?? (typeof navigator !== "undefined" ? navigator.userAgent : "")
+  ).toLowerCase();
+  if (source === "windows" || source === "win32" || source.includes("windows")) return "windows";
+  if (source === "macos" || source === "darwin" || source.includes("mac")) return "macos";
+  if (source === "linux" || source.includes("linux")) return "linux";
+  return null;
+}
+
 /** 宿主内置命令的稳定元数据；搜索与快捷中心共用同一份定义。 */
 export function hostCommandDescriptors(
   t: Translate,
   language: Language = "zh-CN",
+  platform?: string | null,
 ): CommandDescriptor[] {
+  const resolvedPlatform = normalizePlatform(platform);
+  const systemSettings = resolvedPlatform ? systemSettingsForPlatform(resolvedPlatform) : [];
   return [
     ...[
       ["sol:plugins", "plugins.title", "插件管理", "plugins"],
@@ -102,13 +116,22 @@ export function hostCommandDescriptors(
       matches: keywordMatches([t("more.quit"), "quit", "退出"]),
       accepts: [],
     },
-    ...(navigator.userAgent.includes("Windows")
-      ? SYSTEM_SETTINGS.map((entry) => ({
-          id: entry.id,
-          name: entry.name[language],
-          matches: keywordMatches([...Object.values(entry.name), ...entry.keywords]),
-          accepts: [],
-        }))
-      : []),
+    ...systemSettings.map((entry) => {
+      const localizedName =
+        (resolvedPlatform ? entry.platformName?.[resolvedPlatform]?.[language] : undefined) ??
+        entry.name[language];
+      const allNames = [
+        ...Object.values(entry.name),
+        ...(resolvedPlatform && entry.platformName?.[resolvedPlatform]
+          ? Object.values(entry.platformName[resolvedPlatform]!)
+          : []),
+      ];
+      return {
+        id: entry.id,
+        name: localizedName,
+        matches: keywordMatches([...new Set([...allNames, ...entry.keywords])]),
+        accepts: [],
+      };
+    }),
   ];
 }

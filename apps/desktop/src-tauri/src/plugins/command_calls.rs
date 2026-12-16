@@ -71,7 +71,7 @@ pub fn validate_scopes(manifest: &manifest::Manifest) -> HostResult<()> {
     Ok(())
 }
 
-fn target_scope(scopes: &Value, command: &str) -> HostResult<()> {
+pub(crate) fn target_scope(scopes: &Value, command: &str) -> HostResult<()> {
     if scopes["commands"]
         .as_array()
         .is_some_and(|scopes| scopes.iter().any(|scope| scope.as_str() == Some(command)))

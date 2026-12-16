@@ -24,10 +24,13 @@ let secondSyncTimer: ReturnType<typeof setTimeout> | undefined;
 const unlisteners: UnlistenFn[] = [];
 let disposed = false;
 let lastError = "";
+let lastErrorAt = 0;
 function reportError(cause: unknown): void {
   const message = cause instanceof Error ? cause.message : String(cause);
-  if (!message || message === lastError) return;
+  const now = Date.now();
+  if (!message || (message === lastError && now - lastErrorAt < 2000)) return;
   lastError = message;
+  lastErrorAt = now;
   void host.notifyError(message).catch(() => {});
 }
 const context = computed<HeaderContext>(() => ({
@@ -65,12 +68,12 @@ const context = computed<HeaderContext>(() => ({
 }));
 async function action(id: string): Promise<void> {
   try {
-    if (id === "window:minimize") await getCurrentWindow().minimize();
+    if (id === "window:minimize") await host.pluginControl(state.value.sessionId, "minimize");
     else if (id === "window:maximize") await getCurrentWindow().toggleMaximize();
     else if (id === "pin")
       await host.pluginControl(state.value.sessionId, "pin", !state.value.alwaysOnTop);
     else if (id === "window:close" && state.value.presentation === "detached")
-      // 分离窗口的关闭只收起窗口；会话与分离状态保留，只有“取消分离”才回到启动器。
+      // 分离窗口的关闭由宿主决定：启动器刚打开时返回并还原搜索，其余只收起窗口。
       await host.pluginControl(state.value.sessionId, "hide");
     else
       await host.pluginControl(
@@ -192,19 +195,19 @@ function scheduleSync(): void {
 }
 async function syncBounds(): Promise<void> {
   if (disposed || !content.value) return;
+  const parent = content.value.parentElement;
+  if (!parent) return;
   const bounds = content.value.getBoundingClientRect();
-  const frame = content.value.parentElement!.getBoundingClientRect();
+  const frame = parent.getBoundingClientRect();
   if (!bounds.width || !bounds.height) return;
-  const overlay = state.value.presentation === "overlay";
-  const topInset = overlay ? 2 : 0;
   /** 插件页面贴齐宿主边框内缘，不留可见间距；圆角由页面裁剪对齐内缘弧线。 */
   const inset = state.value.chrome === "host" ? 1 : 0;
   try {
     await host.pluginBounds(state.value.sessionId, {
       x: frame.x + inset,
-      y: bounds.y + topInset,
+      y: bounds.y,
       width: Math.max(1, frame.width - inset * 2),
-      height: Math.max(1, bounds.height - topInset),
+      height: Math.max(1, bounds.height),
     });
   } catch (cause) {
     if (!disposed) reportError(asHostError(cause).message);
@@ -221,7 +224,20 @@ async function settleContent(height: number, timeout = 600): Promise<void> {
     const sized =
       Math.abs(window.innerHeight - target) <= 4 && rect.width > 0 && rect.height >= expected * 0.9;
     if (sized || performance.now() - start >= timeout) break;
-    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    // 隐藏或后台 WebView 可能暂停 requestAnimationFrame；用定时器兜底，避免初始化悬停。
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      const timer = setTimeout(finish, 16);
+      requestAnimationFrame(() => {
+        clearTimeout(timer);
+        finish();
+      });
+    });
   }
   await syncBounds();
 }
@@ -244,6 +260,7 @@ onMounted(async () => {
       await listenHost<PluginSessionInfo>("plugin:header", (next) => {
         if (next.sessionId === state.value.sessionId) {
           state.value = next;
+          lastError = "";
           // 宿主回传的 subInput.value 是权威值，覆盖本地草稿。
           syncDraft();
           scheduleSync();
@@ -320,8 +337,11 @@ onBeforeUnmount(() => {
 
 <template>
   <section
-    class="relative flex h-full flex-col overflow-hidden bg-background"
-    :class="state.chrome === 'host' ? 'sol-surface rounded-xl' : 'rounded-none'"
+    class="relative flex h-full flex-col overflow-hidden"
+    :class="[
+      state.chrome === 'host' ? 'sol-surface rounded-xl' : 'rounded-none',
+      state.transparent ? 'bg-transparent' : 'bg-background',
+    ]"
     style="--header-height: 56px"
   >
     <AppHeader v-if="state.header !== 'none' && state.presentation !== 'overlay'" ref="header" />

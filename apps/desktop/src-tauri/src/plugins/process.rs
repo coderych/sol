@@ -482,7 +482,6 @@ mod windows {
     }
 }
 
-#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub async fn execute(
     app: &AppHandle,
     session: &Session,
@@ -523,15 +522,6 @@ pub async fn execute(
     }
 }
 
-#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-pub async fn execute(_: &AppHandle, _: &Session, _: &bridge::Request) -> HostResult<Value> {
-    Err(HostError::new(
-        "UNSUPPORTED_PLATFORM",
-        "此平台尚未提供进程查询与结束",
-    ))
-}
-
-#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub(crate) fn icon_path(value: &Value) -> HostResult<std::path::PathBuf> {
     let reference: Reference = serde_json::from_value(value.clone())
         .map_err(|_| HostError::new("INVALID_ARGUMENT", "ProcessRef 无效"))?;
@@ -544,13 +534,6 @@ pub(crate) fn icon_path(value: &Value) -> HostResult<std::path::PathBuf> {
 #[cfg(windows)]
 pub(crate) fn active_birth(pid: u32) -> HostResult<u64> {
     windows::active_birth(pid)
-}
-#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-pub(crate) fn icon_path(_: &Value) -> HostResult<std::path::PathBuf> {
-    Err(HostError::new(
-        "UNSUPPORTED_PLATFORM",
-        "此平台尚未提供进程图标来源",
-    ))
 }
 
 #[cfg(test)]

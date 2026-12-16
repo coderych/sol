@@ -1,4 +1,4 @@
-use super::{Descriptor, Dpi, Identity, Source, desktop, unavailable, window};
+use super::{Dpi, Identity, Source, desktop, unavailable};
 use crate::{
     error::{HostError, HostResult},
     plugins::screen::Rect,
@@ -26,71 +26,50 @@ fn point(rect: Rect) -> HostResult<POINT> {
     })
 }
 pub(crate) struct Target {
-    original: Descriptor,
     region: Rect,
 }
 impl Target {
     pub(in crate::plugins::screen) fn new(source: &Source, region: Rect) -> HostResult<Self> {
         source.verify()?;
         let _dpi = Dpi::new()?;
-        let handle = match source.identity {
-            Identity::Window { handle, .. } => handle,
-            Identity::Display { .. } => {
-                (unsafe { GetAncestor(WindowFromPoint(point(region)?), GA_ROOT) }) as usize
-            }
-        };
-        let original = window(handle)?;
-        region.contained(original.bounds)?;
-        Ok(Self { original, region })
+        desktop()?;
+        let _ = point(region)?;
+        Ok(Self { region })
     }
     pub fn scroll(&self) -> HostResult<()> {
         let _dpi = Dpi::new()?;
         desktop()?;
-        let Identity::Window { handle, .. } = self.original.identity else {
-            return Err(unavailable());
+        let pt = point(self.region)?;
+        // Ensure cursor is inside the scroll region, then inject a real hardware-level
+        // mouse wheel event via SendInput (works on Chromium/Electron/VS Code/native apps).
+        let mut cur = POINT::default();
+        let in_region = unsafe { GetCursorPos(&mut cur) } != 0
+            && cur.x >= self.region.x
+            && cur.y >= self.region.y
+            && i64::from(cur.x) < i64::from(self.region.x) + i64::from(self.region.width)
+            && i64::from(cur.y) < i64::from(self.region.y) + i64::from(self.region.height);
+        if !in_region {
+            unsafe { SetCursorPos(pt.x, pt.y) };
+        }
+        let input = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx: 0,
+                    dy: 0,
+                    mouseData: (-360i32) as u32,
+                    dwFlags: MOUSEEVENTF_WHEEL,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
         };
-        let current = window(handle)?;
-        if current.identity != self.original.identity
-            || current.bounds != self.original.bounds
-            || current.scale_factor != self.original.scale_factor
-        {
-            return Err(unavailable());
-        }
-        let point = point(self.region)?;
-        if !(i16::MIN as i32..=i16::MAX as i32).contains(&point.x)
-            || !(i16::MIN as i32..=i16::MAX as i32).contains(&point.y)
-        {
-            return Err(HostError::new(
-                "INVALID_ARGUMENT",
-                "目标坐标超过 Windows 滚动消息范围",
-            ));
-        }
-        let target = unsafe { WindowFromPoint(point) };
-        if unsafe { GetAncestor(target, GA_ROOT) } as usize != handle {
-            return Err(unavailable());
-        }
-        let coordinates = (point.x as u16 as u32) | ((point.y as u16 as u32) << 16);
-        let mut result = 0;
-        if unsafe {
-            SendMessageTimeoutW(
-                target,
-                WM_MOUSEWHEEL,
-                ((-120i16 as u16 as u32) << 16) as usize,
-                coordinates as isize,
-                SMTO_ABORTIFHUNG | SMTO_BLOCK,
-                500,
-                &mut result,
-            )
-        } == 0
-        {
+        let sent = unsafe { SendInput(1, &input, std::mem::size_of::<INPUT>() as i32) };
+        if sent == 0 {
             return Err(HostError::new(
                 "OS_PERMISSION_DENIED",
-                "目标未接受滚动消息，请改用手动模式",
+                "系统拒绝发送滚动事件，请改用手动滚动模式",
             ));
-        }
-        let current = window(handle)?;
-        if current.identity != self.original.identity || current.bounds != self.original.bounds {
-            return Err(unavailable());
         }
         Ok(())
     }

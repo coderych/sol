@@ -15,13 +15,16 @@ body {
   overflow: hidden;
   user-select: none;
   font-family:
-    "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+    system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", sans-serif;
   color: var(--foreground);
   -webkit-font-smoothing: antialiased;
 }
 
 input,
-textarea {
+textarea,
+code,
+pre,
+[data-selectable] {
   user-select: text;
 }
 
@@ -32,32 +35,6 @@ textarea {
 .sol-settings-header {
   border-bottom: 1px solid var(--border);
   padding-bottom: 12px;
-}
-
-.sol-settings-heading {
-  color: var(--foreground);
-  font-size: 16px;
-  font-weight: 600;
-  line-height: 24px;
-}
-
-.sol-settings-description {
-  margin-top: 4px;
-  color: var(--muted-foreground);
-  font-size: 12px;
-  line-height: 18px;
-}
-
-.sol-settings-fields {
-  margin-top: 8px;
-}
-
-.sol-settings-fields > div {
-  padding-block: 10px;
-}
-
-.sol-settings-fields > div + div {
-  border-top: 1px solid color-mix(in srgb, var(--border) 45%, transparent);
 }
 
 .sol-settings-group {
@@ -143,15 +120,6 @@ textarea {
 /* 键盘滚动到首/末项时保留结果区内边距，不贴边裁切。 */
 #sol-search-results [role="option"] {
   scroll-margin-block: 8px;
-}
-
-[data-animations="off"] *,
-[data-animations="off"] *::before,
-[data-animations="off"] *::after {
-  animation-duration: 0.01ms !important;
-  animation-iteration-count: 1 !important;
-  transition-duration: 0.01ms !important;
-  scroll-behavior: auto !important;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -22,10 +22,24 @@ fn io(error: windows::core::Error) -> HostError {
         HostError::new("IO_ERROR", "Windows 音源查询失败")
     }
 }
-struct Apartment;
+struct Apartment(bool);
+impl Apartment {
+    fn new() -> HostResult<Self> {
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        if hr.is_ok() {
+            Ok(Self(true))
+        } else if hr == windows::Win32::Foundation::RPC_E_CHANGED_MODE {
+            Ok(Self(false))
+        } else {
+            Err(io(windows::core::Error::from(hr)))
+        }
+    }
+}
 impl Drop for Apartment {
     fn drop(&mut self) {
-        unsafe { CoUninitialize() };
+        if self.0 {
+            unsafe { CoUninitialize() };
+        }
     }
 }
 struct Property(PROPVARIANT);
@@ -48,10 +62,7 @@ impl Drop for Text {
 }
 
 pub(super) fn devices() -> HostResult<Vec<Device>> {
-    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
-        .ok()
-        .map_err(io)?;
-    let _apartment = Apartment;
+    let _apartment = Apartment::new()?;
     let enumerator: IMMDeviceEnumerator =
         unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.map_err(io)?;
     let mut devices = Vec::new();

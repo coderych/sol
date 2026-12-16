@@ -6,6 +6,7 @@ const markdown = new MarkdownIt({
   breaks: true,
   typographer: false,
 });
+markdown.disable("image");
 
 markdown.renderer.rules.link_open = (tokens, index, options, _env, self) => {
   const token = tokens[index];

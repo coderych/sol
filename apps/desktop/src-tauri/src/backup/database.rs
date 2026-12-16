@@ -28,8 +28,9 @@ const TABLES: &[(&str, &str)] = &[
     ),
 ];
 
-fn io(_: impl std::fmt::Display) -> HostError {
-    HostError::new("IO_ERROR", "备份数据库快照失败，原数据保持不变")
+fn io(error: impl std::fmt::Display) -> HostError {
+    log::warn!("备份数据库 IO 错误：{error}");
+    HostError::with_detail("IO_ERROR", "备份数据库快照失败，原数据保持不变", error)
 }
 
 // 归档库是独立快照，不读取旁边的 WAL，也不在只读验证时创建 sidecar。
@@ -67,15 +68,7 @@ pub(super) fn check_exported(connection: &Connection) -> HostResult<()> {
     check(connection)?;
     crate::clipboard::history::validate(connection)?;
     crate::plugins::record::validate(connection)?;
-    let version: i64 = connection
-        .query_row("SELECT MAX(version) FROM schema_migrations", [], |row| {
-            row.get(0)
-        })
-        .map_err(io)?;
-    if !(8..=12).contains(&version) {
-        return Err(HostError::new("INVALID_ARGUMENT", "备份数据库迁移版本无效"));
-    }
-    let expected = crate::usage::backup_schema(version).map_err(io)?;
+    let expected = crate::usage::try_open(Path::new(":memory:")).map_err(io)?;
     let schema = |connection: &Connection| -> HostResult<Vec<(String, String, Option<String>)>> {
         let mut query = connection.prepare("SELECT type,name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name").map_err(io)?;
         query
@@ -103,22 +96,7 @@ pub(super) fn check_exported(connection: &Connection) -> HostResult<()> {
     if versions(connection)? != versions(&expected)? {
         return Err(HostError::new("INVALID_ARGUMENT", "备份数据库迁移版本无效"));
     }
-    let mut private_tables = vec!["plugin_grant", "config_write_journal"];
-    if version >= 12 {
-        private_tables.push("development_plugin");
-    } else if version == 11 {
-        private_tables.push("workspace_clipboard_removal");
-    } else if version >= 9 {
-        private_tables.extend([
-            "sync_state",
-            "sync_baseline",
-            "sync_outbox",
-            "sync_conflict",
-            "sync_asset_upload",
-            "sync_pending",
-        ]);
-    }
-    for table in private_tables {
+    for table in ["plugin_grant", "config_write_journal", "development_plugin"] {
         if connection
             .prepare(&format!("SELECT 1 FROM {table} LIMIT 1"))
             .map_err(io)?
@@ -132,87 +110,6 @@ pub(super) fn check_exported(connection: &Connection) -> HostResult<()> {
         }
     }
     Ok(())
-}
-
-// 待清理 ID 可能来自不可信归档：只接受符合插件 ID 规则的 ID，并转义 LIKE 通配符，
-// 避免 `sol`、`com.sol.%` 之类伪造 ID 误删宿主或其他插件的命令历史。
-fn escape_like(value: &str) -> String {
-    let mut escaped = String::with_capacity(value.len());
-    for character in value.chars() {
-        if matches!(character, '\\' | '%' | '_') {
-            escaped.push('\\');
-        }
-        escaped.push(character);
-    }
-    escaped
-}
-
-// 恢复与快照共用：删除旧插件的安装记录、授权、存储、录制与自有资产，
-// 并清理其命令历史与固定记录。仍被剪贴板引用的资产保留，返回可删除文件的资产相对路径。
-pub(super) fn purge(connection: &mut Connection, ids: &[String]) -> HostResult<Vec<String>> {
-    if ids
-        .iter()
-        .any(|id| !crate::settings::is_plugin_command(&format!("{id}:check")))
-    {
-        return Err(HostError::new(
-            "INVALID_ARGUMENT",
-            "备份包含无效插件 ID，未清理任何数据",
-        ));
-    }
-    connection
-        .pragma_update(None, "synchronous", "FULL")
-        .map_err(io)?;
-    let transaction = connection.transaction().map_err(io)?;
-    let mut assets = Vec::new();
-    for id in ids {
-        let pattern = format!("command:{}:%", escape_like(id));
-        let owned: Vec<String> = {
-            let mut statement = transaction
-                .prepare(
-                    "SELECT relative_path FROM asset WHERE owner_plugin_id=?1 AND NOT EXISTS(SELECT 1 FROM clipboard_asset c WHERE c.asset_id=asset.id)",
-                )
-                .map_err(io)?;
-            statement
-                .query_map([id], |row| row.get(0))
-                .map_err(io)?
-                .collect::<Result<_, _>>()
-                .map_err(io)?
-        };
-        transaction
-            .execute("DELETE FROM recording_task WHERE owner_plugin_id=?1", [id])
-            .map_err(io)?;
-        transaction
-            .execute(
-                "DELETE FROM asset WHERE owner_plugin_id=?1 AND NOT EXISTS(SELECT 1 FROM clipboard_asset c WHERE c.asset_id=asset.id)",
-                [id],
-            )
-            .map_err(io)?;
-        transaction
-            .execute("DELETE FROM plugin_storage WHERE plugin_id=?1", [id])
-            .map_err(io)?;
-        transaction
-            .execute("DELETE FROM plugin_grant WHERE plugin_id=?1", [id])
-            .map_err(io)?;
-        transaction
-            .execute(
-                "DELETE FROM usage_records WHERE key LIKE ?1 ESCAPE '\\'",
-                [&pattern],
-            )
-            .map_err(io)?;
-        transaction
-            .execute(
-                "DELETE FROM pinned_records WHERE key LIKE ?1 ESCAPE '\\'",
-                [&pattern],
-            )
-            .map_err(io)?;
-        transaction
-            .execute("DELETE FROM installed_plugin WHERE id=?1", [id])
-            .map_err(io)?;
-        assets.extend(owned);
-    }
-    transaction.commit().map_err(io)?;
-    check(connection)?;
-    Ok(assets)
 }
 
 // 先用 SQLite Online Backup 固定 WAL 快照，再只复制允许导出的逻辑表。
@@ -490,59 +387,12 @@ mod tests {
     }
 
     #[test]
-    fn recognizes_old_archives_without_importing_old_sync_state() {
-        for version in 8..=11 {
-            check_exported(&crate::usage::backup_schema(version).unwrap()).unwrap();
-        }
-        let archived = crate::usage::backup_schema(10).unwrap();
-        archived
-            .execute(
-                "INSERT INTO sync_state VALUES('account','must-not-restore')",
-                [],
-            )
+    fn rejects_other_schema_versions() {
+        let db = crate::usage::try_open(Path::new(":memory:")).unwrap();
+        db.execute("DELETE FROM schema_migrations", []).unwrap();
+        db.execute("INSERT INTO schema_migrations VALUES(10,0)", [])
             .unwrap();
-        assert!(check_exported(&archived).is_err());
-    }
-
-    fn keys(connection: &Connection, table: &str) -> Vec<String> {
-        let mut query = connection
-            .prepare(&format!("SELECT key FROM {table} ORDER BY key"))
-            .unwrap();
-        query
-            .query_map([], |row| row.get(0))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap()
-    }
-
-    // 伪造的跳过 ID 不得放大为 LIKE 通配符：`_` 只能匹配自身，
-    // 含 `%` 等不符合插件 ID 规则的值在清理前直接被拒绝。
-    #[test]
-    fn purge_escapes_like_wildcards_and_rejects_invalid_ids() {
-        let directory = Directory::new();
-        let source = test_store(&directory.0.join("live.db"));
-        let mut connection = source.connection.lock().unwrap();
-        connection
-            .execute_batch(
-                "INSERT INTO usage_records VALUES('command:com.sol.foo:bar_baz:run','command','自有','x',1,1);
-                 INSERT INTO usage_records VALUES('command:com.sol.foo:barXbaz:run','command','其他','x',1,2);
-                 INSERT INTO usage_records VALUES('command:sol:plugins','command','宿主','sol:plugins',1,3);
-                 INSERT INTO pinned_records VALUES('command:com.sol.foo:bar_baz:run','command','自有','x','{}',0);
-                 INSERT INTO pinned_records VALUES('command:com.sol.foo:barXbaz:run','command','其他','x','{}',1);
-                 INSERT INTO pinned_records VALUES('command:sol:plugins','command','宿主','sol:plugins','{}',2);",
-            )
-            .unwrap();
-        let error = purge(&mut connection, &["com.sol.%".to_string()]).unwrap_err();
-        assert_eq!(error.code, "INVALID_ARGUMENT");
-        let error = purge(&mut connection, &["sol".to_string()]).unwrap_err();
-        assert_eq!(error.code, "INVALID_ARGUMENT");
-        purge(&mut connection, &["com.sol.foo:bar_baz".to_string()]).unwrap();
-        let expected = vec![
-            "command:com.sol.foo:barXbaz:run".to_string(),
-            "command:sol:plugins".to_string(),
-        ];
-        assert_eq!(keys(&connection, "usage_records"), expected);
-        assert_eq!(keys(&connection, "pinned_records"), expected);
+        assert!(check_exported(&db).is_err());
     }
 
     #[test]

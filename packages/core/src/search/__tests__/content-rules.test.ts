@@ -137,7 +137,7 @@ describe("content rules", () => {
       expect(ids.includes(id)).toBe(expected.includes(id));
   });
 
-  it.each(["C:\\Users\\YCH\\a.txt", '"C:\\My Documents\\a.txt"', "C:\\", "/home/user/docs"])(
+  it.each(["C:\\Users\\Alice\\a.txt", '"C:\\My Documents\\a.txt"', "C:\\", "/home/user/docs"])(
     "输入绝对路径提供打开、定位和复制（%#）",
     (text) => {
       const ids = contentCandidates(
@@ -153,7 +153,7 @@ describe("content rules", () => {
   );
   it("网址、路径与文本逐项匹配", () => {
     const url = matchContentRules(DEFAULT_CONTENT_RULES, "https://example.com", null);
-    const path = matchContentRules(DEFAULT_CONTENT_RULES, "C:\\Users\\YCH\\a.txt", null);
+    const path = matchContentRules(DEFAULT_CONTENT_RULES, "C:\\Users\\Alice\\a.txt", null);
     const email = matchContentRules(DEFAULT_CONTENT_RULES, "a@b.com", null);
     expect(url.flatMap((match) => match.commandIds)).toContain("sol:open-url");
     expect(path.flatMap((match) => match.commandIds)).toContain("sol:open-path");
@@ -298,6 +298,28 @@ describe("content rules", () => {
 
   it("内置规则全部通过注册校验", () => {
     expect(validateContentRules(DEFAULT_CONTENT_RULES).ok).toBe(true);
+  });
+
+  it("window 匹配规则不会被误归类为文件规则", () => {
+    const command: CommandDescriptor = {
+      id: "plugin:window-tool",
+      name: "窗口工具",
+      matches: [{ type: "window", app: "Code", titleRegexp: ".*\\.ts$" }],
+    };
+    expect(commandContentRules([command])).toEqual([]);
+    const capsule = {
+      revision: 1,
+      items: [
+        {
+          kind: "files" as const,
+          id: "f",
+          paths: ["C:/a.ts"],
+          tokens: ["t"],
+          kinds: ["file" as const],
+        },
+      ],
+    };
+    expect(matchCommandContents([command], "", capsule)).toEqual([]);
   });
 
   it("注册时拒绝非法规则", () => {

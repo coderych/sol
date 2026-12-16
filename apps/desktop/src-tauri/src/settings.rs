@@ -1,8 +1,7 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -11,8 +10,6 @@ use tauri::{AppHandle, Emitter};
 use crate::error::{HostError, HostResult, SETTINGS_CONFLICT, SETTINGS_INVALID, SETTINGS_IO};
 
 pub const SETTINGS_VERSION: u64 = 1;
-
-pub const DEFAULT_HOTKEY: &str = "Shift+Space";
 
 pub const OFFICIAL_SOURCE_ID: &str = "sol-official-market";
 pub const OFFICIAL_SOURCE_URL: &str = "sol://official-market";
@@ -56,26 +53,28 @@ pub struct QuickAction {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CommandPreference {
     pub enabled: bool,
+    #[serde(default = "default_minimize_to")]
+    pub minimize_to: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PluginPreference {
-    /// 旧版「退出即结束」开关，仅用于读取旧配置，不再参与行为。
-    #[serde(default, skip_serializing)]
-    pub terminate_on_background: bool,
     pub auto_detach: bool,
     pub launch_at_startup: bool,
     pub session_idle_minutes: Value,
 }
 
+fn default_minimize_to() -> String {
+    "inherit".into()
+}
+
 impl Default for PluginPreference {
     fn default() -> Self {
         Self {
-            terminate_on_background: false,
             auto_detach: false,
             launch_at_startup: false,
             session_idle_minutes: json!("inherit"),
@@ -142,14 +141,21 @@ fn read_command_preferences(
     let parsed = value.cloned().and_then(|value| {
         serde_json::from_value::<BTreeMap<String, CommandPreference>>(value).ok()
     });
-    if let Some(parsed) =
-        parsed.filter(|prefs| prefs.len() <= 4096 && prefs.keys().all(|id| is_plugin_command(id)))
-    {
+    if let Some(parsed) = parsed.filter(|prefs| {
+        prefs.len() <= 4096
+            && prefs.keys().all(|id| is_plugin_command(id))
+            && prefs.values().all(|preference| {
+                matches!(
+                    preference.minimize_to.as_str(),
+                    "inherit" | "taskbar" | "tray"
+                )
+            })
+    }) {
         return parsed;
     }
     issues.push(issue(
         "commandPreferences",
-        "指令偏好须使用有效插件指令 ID 和 enabled 布尔值，最多 4096 项",
+        "指令偏好须使用有效插件指令 ID、enabled 布尔值和有效最小化位置，最多 4096 项",
     ));
     BTreeMap::new()
 }
@@ -180,20 +186,17 @@ pub fn valid_relative_path(path: &str) -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClipboardHistorySettings {
+    pub enabled: bool,
     pub max_items: u64,
     pub retention_days: u64,
     pub max_file_bytes: u64,
     pub max_total_file_bytes: u64,
+    pub excluded_apps: Vec<String>,
 }
 
 impl Default for ClipboardHistorySettings {
     fn default() -> Self {
-        Self {
-            max_items: 1000,
-            retention_days: 30,
-            max_file_bytes: 100 * 1024 * 1024,
-            max_total_file_bytes: 1024 * 1024 * 1024,
-        }
+        DEFAULT_SETTINGS.clipboard_history.clone()
     }
 }
 
@@ -201,7 +204,7 @@ fn read_clipboard_history(
     value: Option<&Value>,
     issues: &mut Vec<SettingsIssue>,
 ) -> ClipboardHistorySettings {
-    if let Some(settings) = value
+    if let Some(mut settings) = value
         .cloned()
         .and_then(|value| serde_json::from_value::<ClipboardHistorySettings>(value).ok())
         .filter(|settings| {
@@ -210,11 +213,26 @@ fn read_clipboard_history(
                 && (1..=128 * 1024 * 1024).contains(&settings.max_file_bytes)
                 && (1..=8 * 1024 * 1024 * 1024).contains(&settings.max_total_file_bytes)
                 && settings.max_file_bytes <= settings.max_total_file_bytes
+                && settings.excluded_apps.len() <= 64
+                && settings
+                    .excluded_apps
+                    .iter()
+                    .all(|name| !name.trim().is_empty() && name.trim().len() <= 128)
         })
     {
+        let mut seen = std::collections::BTreeSet::new();
+        settings.excluded_apps = settings
+            .excluded_apps
+            .into_iter()
+            .map(|name| name.trim().to_ascii_lowercase())
+            .filter(|name| seen.insert(name.clone()))
+            .collect();
         return settings;
     }
-    issues.push(issue("clipboardHistory", "历史数量须为 1–10000、期限 1–3650 天，单文件最多 128 MiB、总量最多 8 GiB，单文件不得超过总量"));
+    issues.push(issue(
+        "clipboardHistory",
+        "历史数量须为 1–10000、期限 1–3650 天，单文件最多 128 MiB、总量最多 8 GiB，单文件不得超过总量，排除应用最多 64 项",
+    ));
     ClipboardHistorySettings::default()
 }
 
@@ -310,8 +328,7 @@ pub struct Settings {
     pub space_to_open: bool,
     pub clear_search_idle: String,
     pub return_to_search: String,
-    pub return_to_search_after_execute: bool,
-    pub plugin_escape_behavior: String,
+    pub plugin_return_seconds: i64,
     pub plugin_session_idle_minutes: i64,
     pub plugin_preferences: BTreeMap<String, PluginPreference>,
     pub plugin_sources: Vec<PluginMarketSource>,
@@ -336,53 +353,16 @@ pub struct Settings {
     pub always_on_top: bool,
 }
 
+static DEFAULT_SETTINGS: std::sync::LazyLock<Settings> = std::sync::LazyLock::new(|| {
+    serde_json::from_str(include_str!(
+        "../../../../packages/core/src/schemas/default-settings.json"
+    ))
+    .expect("内置默认设置必须符合宿主配置结构")
+});
+
 impl Default for Settings {
     fn default() -> Self {
-        Self {
-            theme: "system".into(),
-            language: "zh-CN".into(),
-            hotkey: DEFAULT_HOTKEY.into(),
-            blur_policy: "always".into(),
-            blur_delay_ms: 200,
-            auto_paste_seconds: 3,
-            clear_query_after_launch: true,
-            space_to_open: false,
-            clear_search_idle: "3m".into(),
-            return_to_search: "3m".into(),
-            return_to_search_after_execute: true,
-            plugin_escape_behavior: "returnToSearch".into(),
-            plugin_session_idle_minutes: 10,
-            plugin_preferences: BTreeMap::new(),
-            plugin_sources: Vec::new(),
-            official_market_seeded: false,
-            clipboard_history: ClipboardHistorySettings::default(),
-            show_hotkey_hint: false,
-            show_result_path: true,
-            show_host_commands: true,
-            show_recent: true,
-            display_mode: "aggregate".into(),
-            log_level: "info".into(),
-            file_search_enabled: true,
-            file_search_directories: Vec::new(),
-            quick_actions: vec![QuickAction {
-                id: "open-settings".into(),
-                accelerator: "Ctrl+Shift+S".into(),
-                kind: "settings".into(),
-                command_id: None,
-                query: None,
-                target: None,
-                title: None,
-                enabled: true,
-            }],
-            command_preferences: BTreeMap::new(),
-            max_results: 20,
-            animations_enabled: true,
-            placeholder: String::new(),
-            window_position: "cursor".into(),
-            window_top: 120,
-            autostart: true,
-            always_on_top: false,
-        }
+        DEFAULT_SETTINGS.clone()
     }
 }
 
@@ -425,10 +405,12 @@ struct SettingsIssue {
 }
 
 fn now_millis() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or(0)
+    crate::util::now_millis()
+}
+
+fn parent_dir(path: &Path) -> HostResult<&Path> {
+    path.parent()
+        .ok_or_else(|| HostError::new(SETTINGS_IO, "设置文件路径无效"))
 }
 
 fn issue(field: &'static str, message: impl Into<String>) -> SettingsIssue {
@@ -551,17 +533,34 @@ fn read_string_list(
     unique
 }
 
-/// 统一修饰键别名，避免 "Ctrl+Space" 与 "Control+Space" 绕过冲突检查。
+fn canonical_modifier(part: &str) -> Option<&'static str> {
+    match part.trim().to_ascii_lowercase().as_str() {
+        "alt" => Some("alt"),
+        "ctrl" | "control" => Some("ctrl"),
+        "shift" => Some("shift"),
+        "super" | "meta" | "cmd" | "command" => Some("super"),
+        _ => None,
+    }
+}
+
+/// 统一修饰键别名并排序，避免 "Ctrl+Shift+Space" 与 "Shift+Control+Space" 绕过冲突检查。
 pub fn canonical_accelerator(value: &str) -> String {
-    value
-        .split('+')
-        .map(|part| match part.trim().to_ascii_lowercase().as_str() {
-            "control" => "ctrl".to_string(),
-            "meta" | "cmd" | "command" => "super".to_string(),
-            other => other.to_string(),
+    let parts: Vec<&str> = value.split('+').map(str::trim).collect();
+    if parts.len() < 2 {
+        return value.trim().to_ascii_lowercase();
+    }
+    let (mods_raw, key_raw) = parts.split_at(parts.len() - 1);
+    let mut mods: Vec<String> = mods_raw
+        .iter()
+        .map(|part| {
+            canonical_modifier(part)
+                .map(str::to_string)
+                .unwrap_or_else(|| part.to_ascii_lowercase())
         })
-        .collect::<Vec<_>>()
-        .join("+")
+        .collect();
+    mods.sort();
+    mods.push(key_raw[0].to_ascii_lowercase());
+    mods.join("+")
 }
 
 fn read_quick_actions(
@@ -680,23 +679,19 @@ fn read_quick_actions(
 }
 
 pub fn is_valid_hotkey(value: &str) -> bool {
-    let parts: Vec<&str> = value
-        .split('+')
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .collect();
-    if parts.len() < 2 {
+    let parts: Vec<&str> = value.split('+').map(str::trim).collect();
+    if parts.len() < 2 || parts.iter().any(|part| part.is_empty()) {
         return false;
     }
-    let split = parts.len() - 1;
-    let (modifiers, keys) = parts.split_at(split);
-    !keys[0].is_empty()
-        && modifiers.iter().all(|part| {
-            matches!(
-                part.to_ascii_lowercase().as_str(),
-                "alt" | "ctrl" | "control" | "shift" | "super" | "meta" | "cmd"
-            )
-        })
+    let (modifiers, keys) = parts.split_at(parts.len() - 1);
+    let key = keys[0];
+    if key.is_empty() || canonical_modifier(key).is_some() {
+        return false;
+    }
+    let mut seen = HashSet::new();
+    modifiers
+        .iter()
+        .all(|part| canonical_modifier(part).is_some_and(|canonical| seen.insert(canonical)))
 }
 
 /// 校验并归一化设置；加载与保存共用同一组规则。
@@ -727,17 +722,12 @@ fn normalize(value: &Value) -> (Settings, Vec<SettingsIssue>) {
             &mut issues,
         ),
         clipboard_history: read_clipboard_history(object.get("clipboardHistory"), &mut issues),
-        return_to_search_after_execute: read_bool(
-            object.get("returnToSearchAfterExecute"),
-            "returnToSearchAfterExecute",
-            true,
-            &mut issues,
-        ),
-        plugin_escape_behavior: read_enum(
-            object.get("pluginEscapeBehavior"),
-            &["returnToSearch", "hide"],
-            "pluginEscapeBehavior",
-            "returnToSearch",
+        plugin_return_seconds: read_integer(
+            object.get("pluginReturnSeconds"),
+            "pluginReturnSeconds",
+            -1,
+            86400,
+            defaults.plugin_return_seconds,
             &mut issues,
         ),
         command_preferences: read_command_preferences(
@@ -931,7 +921,7 @@ fn normalize(value: &Value) -> (Settings, Vec<SettingsIssue>) {
     (settings, issues)
 }
 
-/// 读取旧文件时先补齐新增字段，避免把“尚未存在”误报为非法值。
+/// 读取设置时补齐缺失字段为默认值，避免把尚未写入的字段误报为非法值。
 fn merge_defaults(value: &Value) -> Value {
     let mut merged = serde_json::to_value(Settings::default()).unwrap_or_else(|_| json!({}));
     if let (Some(target), Some(source)) = (merged.as_object_mut(), value.as_object()) {
@@ -949,10 +939,40 @@ fn config_path() -> HostResult<PathBuf> {
     Ok(dir.join("settings.json"))
 }
 
+const MAX_SETTINGS_BACKUPS: usize = 3;
+
+fn prune_backups(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut backups: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("settings.json.bak-"))
+        })
+        .collect();
+    if backups.len() <= MAX_SETTINGS_BACKUPS {
+        return;
+    }
+    backups.sort();
+    for stale in &backups[..backups.len() - MAX_SETTINGS_BACKUPS] {
+        let _ = fs::remove_file(stale);
+    }
+}
+
 fn backup(path: &Path) -> Option<PathBuf> {
     let name = format!("settings.json.bak-{}", now_millis());
     let target = path.with_file_name(name);
-    fs::copy(path, &target).ok().map(|_| target)
+    let copied = fs::copy(path, &target).ok().map(|_| target);
+    if copied.is_some()
+        && let Some(dir) = path.parent()
+    {
+        prune_backups(dir);
+    }
+    copied
 }
 
 fn read_value(path: &Path) -> HostResult<Option<(Value, u64, Option<SettingsDiagnostic>)>> {
@@ -963,56 +983,50 @@ fn read_value(path: &Path) -> HostResult<Option<(Value, u64, Option<SettingsDiag
             return Err(HostError::io(SETTINGS_IO, "无法读取设置文件", error));
         }
     };
-    let parsed: Value = match serde_json::from_str(
-        raw.as_str()
-            .strip_prefix('\u{feff}')
-            .unwrap_or(raw.as_str()),
-    ) {
-        Ok(parsed) => parsed,
+    let parsed = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}'))
+        .map_err(|error| error.to_string())
+        .and_then(|document| {
+            if document["schemaVersion"] != SETTINGS_VERSION || !document["values"].is_object() {
+                return Err("设置文件格式或版本无效".to_string());
+            }
+            let revision = document["revision"]
+                .as_u64()
+                .ok_or_else(|| "设置文件 revision 无效".to_string())?;
+            Ok((document["values"].clone(), revision))
+        });
+    match parsed {
+        Ok((values, revision)) => Ok(Some((values, revision, None))),
         Err(error) => {
             let backup_detail = backup(path)
                 .map(|path| format!("已备份到 {}", path.display()))
                 .unwrap_or_else(|| "无法创建备份".into());
-            return Ok(Some((
+            Ok(Some((
                 json!({}),
                 0,
                 Some(SettingsDiagnostic {
                     level: "error".into(),
                     code: "settings_corrupt".into(),
-                    message: format!(
-                        "设置 JSON 损坏，已使用默认值；{backup_detail}。原因：{error}"
-                    ),
+                    message: format!("设置文件无效，已使用默认值，{backup_detail}。原因：{error}"),
                 }),
-            )));
+            )))
         }
-    };
-
-    let (revision, value) = match parsed.get("values").or_else(|| parsed.get("value")) {
-        Some(value) => (
-            parsed.get("revision").and_then(Value::as_u64).unwrap_or(0),
-            value.clone(),
-        ),
-        None => (0, parsed),
-    };
-    Ok(Some((value, revision, None)))
+    }
 }
 
 pub fn load(_app: &AppHandle) -> HostResult<SettingsState> {
     let file = config_path()?;
-    let recovery = crate::config_write::recover(
-        file.parent().unwrap(),
-        crate::config_write::Item::Settings,
-        |value| checked_recovery_document(value).map(|_| ()),
-    );
+    let root = parent_dir(&file)?.to_path_buf();
+    let recovery =
+        crate::config_write::recover(&root, crate::config_write::Item::Settings, |value| {
+            checked_document(value).map(|_| ())
+        });
     let loaded = read_value(&file)?;
     let loaded = if recovery.is_err() {
-        let target_revision = crate::config_write::pending(
-            file.parent().unwrap(),
-            crate::config_write::Item::Settings,
-        )
-        .ok()
-        .flatten()
-        .and_then(|value| value["revision"].as_u64());
+        let target_revision =
+            crate::config_write::pending(&root, crate::config_write::Item::Settings)
+                .ok()
+                .flatten()
+                .and_then(|value| value["revision"].as_u64());
         // 替换后的文件尚未确认，不能在启动时把它发布为已保存；更旧文件仍可作为最后有效快照。
         loaded.filter(|(_, revision, _)| target_revision.is_some_and(|target| *revision < target))
     } else {
@@ -1065,7 +1079,7 @@ fn write_atomic(
 ) -> HostResult<()> {
     let envelope =
         json!({ "schemaVersion": SETTINGS_VERSION, "revision": revision, "values": value });
-    let root = file.parent().unwrap();
+    let root = parent_dir(file)?;
     crate::config_write::update_settings(root, |current| {
         if external.is_some_and(|expected| current.as_ref() != Some(expected))
             || (external.is_none()
@@ -1096,7 +1110,7 @@ fn write_atomic(
 
 pub(crate) fn clear_plugin_preferences(root: &Path, plugin_id: &str) -> HostResult<()> {
     crate::config_write::recover(root, crate::config_write::Item::Settings, |value| {
-        checked_recovery_document(value).map(|_| ())
+        checked_document(value).map(|_| ())
     })?;
     crate::config_write::update_settings(root, |document| {
         let Some(document) = document else {
@@ -1108,7 +1122,7 @@ pub(crate) fn clear_plugin_preferences(root: &Path, plugin_id: &str) -> HostResu
         {
             return Ok(None);
         }
-        let (mut settings, revision) = checked_recovery_document(&document)?;
+        let (mut settings, revision) = checked_document(&document)?;
         if settings.plugin_preferences.remove(plugin_id).is_none() {
             return Ok(None);
         }
@@ -1119,22 +1133,6 @@ pub(crate) fn clear_plugin_preferences(root: &Path, plugin_id: &str) -> HostResu
             json!({"schemaVersion": SETTINGS_VERSION, "revision": revision, "values": settings}),
         ))
     })
-}
-
-fn recovery_values(value: &Value) -> Value {
-    let mut values = merge_defaults(value);
-    if let Some(preferences) = values
-        .get_mut("pluginPreferences")
-        .and_then(Value::as_object_mut)
-    {
-        for preference in preferences.values_mut() {
-            if let Some(preference) = preference.as_object_mut() {
-                // 旧版开关已停用，读取时忽略且不再回写。
-                preference.remove("terminateOnBackground");
-            }
-        }
-    }
-    values
 }
 
 pub(crate) fn checked_document(value: &Value) -> HostResult<(Settings, u64)> {
@@ -1149,7 +1147,7 @@ pub(crate) fn checked_document(value: &Value) -> HostResult<(Settings, u64)> {
     let revision = value["revision"]
         .as_u64()
         .ok_or_else(|| HostError::new(SETTINGS_INVALID, "待恢复设置 revision 无效"))?;
-    let values = recovery_values(&value["values"]);
+    let values = value["values"].clone();
     let settings = validated(&values)?;
     if serde_json::to_value(&settings)
         .map_err(|_| HostError::new(SETTINGS_INVALID, "待恢复设置无效"))?
@@ -1161,10 +1159,6 @@ pub(crate) fn checked_document(value: &Value) -> HostResult<(Settings, u64)> {
         ));
     }
     Ok((settings, revision))
-}
-
-pub(crate) fn checked_recovery_document(value: &Value) -> HostResult<(Settings, u64)> {
-    checked_document(value)
 }
 
 // 手动编辑不创建备份或修改文件；无效文档由监听服务保留并报告。
@@ -1189,19 +1183,17 @@ pub(crate) fn read_external(file: &Path) -> HostResult<Option<Value>> {
 }
 
 pub(crate) fn recover(state: &mut SettingsState, expected: &Value) -> HostResult<()> {
-    let recovered = crate::config_write::recover(
-        state.file.parent().unwrap(),
-        crate::config_write::Item::Settings,
-        |value| {
-            checked_recovery_document(value)?;
+    let root = parent_dir(&state.file)?;
+    let recovered =
+        crate::config_write::recover(root, crate::config_write::Item::Settings, |value| {
+            checked_document(value)?;
             if value != expected {
                 return Err(HostError::new(SETTINGS_CONFLICT, "待恢复设置已改变"));
             }
             Ok(())
-        },
-    )?
-    .ok_or_else(|| HostError::new(SETTINGS_CONFLICT, "待恢复设置已改变"))?;
-    let (value, revision) = checked_recovery_document(&recovered)?;
+        })?
+        .ok_or_else(|| HostError::new(SETTINGS_CONFLICT, "待恢复设置已改变"))?;
+    let (value, revision) = checked_document(&recovered)?;
     state.value = value;
     state.revision = revision;
     state.diagnostics.clear();
@@ -1251,11 +1243,9 @@ fn persist_inner(
     expected_revision: u64,
     external: Option<&Value>,
 ) -> HostResult<()> {
-    crate::config_write::ensure_clear(
-        state.file.parent().unwrap(),
-        crate::config_write::Item::Settings,
-    )
-    .map_err(|error| HostError::new(SETTINGS_CONFLICT, error.message))?;
+    let root = parent_dir(&state.file)?;
+    crate::config_write::ensure_clear(root, crate::config_write::Item::Settings)
+        .map_err(|error| HostError::new(SETTINGS_CONFLICT, error.message))?;
     if state.revision != expected_revision {
         return Err(HostError::with_detail(
             SETTINGS_CONFLICT,
@@ -1284,7 +1274,10 @@ fn persist_inner(
                     "设置文件在应用期间再次改变",
                 ));
             }
-            state.revision.max(document["revision"].as_u64().unwrap())
+            let doc_revision = document["revision"]
+                .as_u64()
+                .ok_or_else(|| HostError::new(SETTINGS_INVALID, "设置文件 revision 无效"))?;
+            state.revision.max(doc_revision)
         }
         None => state.revision,
     };
@@ -1534,20 +1527,16 @@ mod tests {
     }
 
     #[test]
-    fn legacy_terminate_switch_is_accepted_but_not_serialized() {
-        let value = json!({"pluginPreferences":{"org.sol.test":{"terminateOnBackground":true,"autoDetach":false,"launchAtStartup":false,"sessionIdleMinutes":"inherit"}}});
-        let (settings, issues) = normalize(&merge_defaults(&value));
-        assert!(issues.is_empty());
-        let serialized = serde_json::to_value(&settings).unwrap();
-        assert_eq!(
-            serialized["pluginPreferences"]["org.sol.test"]["autoDetach"],
-            json!(false)
-        );
-        assert!(
-            serialized["pluginPreferences"]["org.sol.test"]
-                .get("terminateOnBackground")
-                .is_none()
-        );
+    fn rejects_obsolete_settings_envelopes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        for raw in [json!({"theme":"dark"}), json!({"value":{"theme":"dark"}})] {
+            std::fs::write(&path, raw.to_string()).unwrap();
+            let (values, revision, issue) = read_value(&path).unwrap().unwrap();
+            assert_eq!(values, json!({}));
+            assert_eq!(revision, 0);
+            assert_eq!(issue.unwrap().code, "settings_corrupt");
+        }
     }
 
     #[test]
@@ -1563,7 +1552,7 @@ mod tests {
         let mut value = defaults_value();
         value["quickActions"] = json!([{
             "id": "a",
-            "accelerator": DEFAULT_HOTKEY,
+            "accelerator": Settings::default().hotkey,
             "kind": "show",
             "commandId": null,
             "query": null,
@@ -1653,57 +1642,21 @@ mod tests {
     }
 
     #[test]
-    fn retired_font_size_is_ignored_and_not_persisted() {
-        let mut value = defaults_value();
-        value["fontSize"] = json!(40);
-        let (settings, issues) = normalize(&value);
-        assert!(issues.is_empty());
-        assert!(
-            serde_json::to_value(settings)
-                .unwrap()
-                .get("fontSize")
-                .is_none()
+    fn hotkey_validation_handles_command_duplicates_and_order() {
+        assert!(is_valid_hotkey("Command+Space"));
+        assert!(is_valid_hotkey("Ctrl+Shift+S"));
+        assert!(!is_valid_hotkey("Ctrl+"));
+        assert!(!is_valid_hotkey("Ctrl+Shift"));
+        assert!(!is_valid_hotkey("Ctrl+Control+A"));
+        assert!(!is_valid_hotkey("Ctrl++A"));
+        assert_eq!(
+            canonical_accelerator("Shift+Control+S"),
+            canonical_accelerator("Ctrl+Shift+S")
         );
-    }
-
-    #[test]
-    fn retired_native_effect_is_ignored_and_not_persisted() {
-        let mut value = defaults_value();
-        value["nativeEffect"] = json!("acrylic");
-        let (settings, issues) = normalize(&value);
-        assert!(issues.is_empty());
-        assert!(
-            serde_json::to_value(settings)
-                .unwrap()
-                .get("nativeEffect")
-                .is_none()
+        assert_eq!(
+            canonical_accelerator("Command+Space"),
+            canonical_accelerator("Meta+Space")
         );
-    }
-
-    #[test]
-    fn recovery_accepts_legacy_terminate_on_background_and_missing_defaults() {
-        let mut values = serde_json::to_value(Settings::default()).unwrap();
-        values
-            .as_object_mut()
-            .unwrap()
-            .remove("officialMarketSeeded");
-        values["pluginPreferences"] = json!({
-            "org.sol.test": {
-                "terminateOnBackground": true,
-                "autoDetach": false,
-                "launchAtStartup": false,
-                "sessionIdleMinutes": "inherit"
-            }
-        });
-        let document = json!({
-            "schemaVersion": SETTINGS_VERSION,
-            "revision": 7,
-            "values": values
-        });
-        let (settings, revision) = checked_document(&document).unwrap();
-        assert_eq!(revision, 7);
-        assert!(!settings.official_market_seeded);
-        assert!(!settings.plugin_preferences["org.sol.test"].auto_detach);
     }
 
     #[test]
@@ -1721,7 +1674,6 @@ mod tests {
         let custom_preferences = BTreeMap::from([(
             "org.sol.test".into(),
             PluginPreference {
-                terminate_on_background: false,
                 auto_detach: true,
                 launch_at_startup: true,
                 session_idle_minutes: json!(5),
@@ -1738,7 +1690,10 @@ mod tests {
         }];
         let custom_commands = BTreeMap::from([(
             "org.sol.test:run".into(),
-            CommandPreference { enabled: false },
+            CommandPreference {
+                enabled: false,
+                minimize_to: "inherit".into(),
+            },
         )]);
         let value = Settings {
             theme: "dark".into(),
@@ -1779,7 +1734,7 @@ mod tests {
         assert_eq!(reset_theme.hotkey, "Ctrl+Shift+Space");
 
         value = reset_value(&value, "hotkey");
-        assert_eq!(value.hotkey, DEFAULT_HOTKEY);
+        assert_eq!(value.hotkey, Settings::default().hotkey);
         assert_eq!(value.theme, "dark");
     }
 
@@ -1807,7 +1762,7 @@ mod tests {
     #[test]
     fn bom_prefixed_file_is_parsed() {
         let state = temp_state("bom");
-        let envelope = json!({ "revision": 7, "value": Settings::default() });
+        let envelope = json!({ "schemaVersion": SETTINGS_VERSION, "revision": 7, "values": Settings::default() });
         fs::write(&state.file, format!("\u{feff}{envelope}")).unwrap();
         let (value, revision, diagnostic) = read_value(&state.file).unwrap().unwrap();
         assert_eq!(revision, 7);

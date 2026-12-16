@@ -80,8 +80,16 @@ fn reload(app: &AppHandle, plugin_id: &str) -> bool {
         let current = installed
             .get_mut(plugin_id)
             .ok_or_else(|| HostError::new("NOT_FOUND", "插件已移除"))?;
+        let dynamic: Vec<_> = current
+            .commands
+            .iter()
+            .filter(|cmd| cmd.variant_id.as_deref() == Some("dynamic"))
+            .cloned()
+            .collect();
+        let mut next_commands = commands;
+        next_commands.extend(dynamic);
         current.document = next;
-        current.commands = commands;
+        current.commands = next_commands;
         drop(installed);
         crate::quick_actions::refresh_plugins(app);
         sessions::broadcast_plugin(app, plugin_id, "settings", &snapshot);
@@ -113,7 +121,7 @@ pub fn start(app: &AppHandle) {
     std::thread::spawn(move || {
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
             let root = crate::paths::root().canonicalize()?;
-            let directory = root.join("plugin-settings");
+            let directory = crate::paths::plugin_settings_dir(&root);
             std::fs::create_dir_all(&directory)?;
             let (sender, receiver) = mpsc::sync_channel(1);
             let events = sender.clone();
@@ -126,7 +134,7 @@ pub fn start(app: &AppHandle) {
                     let _ = events.try_send(());
                 }
             })?;
-            // 父目录事件可以恢复被删除、替换的 plugin-settings 目录。
+            // 父目录事件可以恢复被删除、替换的 data/settings 目录。
             watcher.watch(&root, RecursiveMode::NonRecursive)?;
             watcher.watch(&directory, RecursiveMode::NonRecursive)?;
             let _ = sender.try_send(());
@@ -171,7 +179,7 @@ mod tests {
     use notify::event::{AccessKind, CreateKind, ModifyKind};
     #[test]
     fn only_configuration_changes_and_directory_replacement_trigger_reload() {
-        let directory = Path::new("data/plugin-settings");
+        let directory = Path::new("data/settings");
         assert!(relevant(
             &Event::new(EventKind::Create(CreateKind::File))
                 .add_path(directory.join("plugin.json")),

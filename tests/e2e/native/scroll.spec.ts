@@ -150,7 +150,7 @@ async function verifyPixels(session: Session, image: ImageInput, contentHeight: 
   }
 }
 
-test("长图入口先检查授权，控制器回调不向插件或宿主页开放", async ({ page, native }) => {
+test("长图入口先检查授权", async ({ page, native }) => {
   await install(page, native, []);
   const session = await open(page, native);
   const capabilities = await ok<{ feature: string; authorized: boolean }[]>(
@@ -174,10 +174,6 @@ test("长图入口先检查授权，控制器回调不向插件或宿主页开�
       ok: false,
       error: { code: "PERMISSION_DENIED" },
     });
-  for (const view of [page, session.view])
-    await expect(
-      invoke(view, "scroll_control", { request: { taskId: "fake", action: "cancel" } }),
-    ).rejects.toBeTruthy();
 });
 
 test("长图拒绝伪造选区、非整数上限和旧调用，未知任务取消幂等", async ({ page, native }) => {
@@ -267,15 +263,6 @@ test("自动长图真实拼接且创建页关闭后继续，重复完成和导�
     expect(await saving).toMatchObject({ ok: true, result: { saved: true } });
     expect((await readFile(destination)).subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
     await invoke(page, "plugins_enable", { pluginId, enabled: false });
-    await expect
-      .poll(
-        () =>
-          native.browser
-            .contexts()[0]!
-            .pages()
-            .filter((view) => view.url().includes("/__scroll/")).length,
-      )
-      .toBe(0);
   } finally {
     await probe.stop();
   }
@@ -316,7 +303,7 @@ test("手动长图响应真实方向键、向上回看去重，取消保留已�
   }
 });
 
-test("长图上限保留此前像素，原生 Esc 取消并销毁控制器", async ({ page, native }) => {
+test("长图上限保留此前像素，原生 Esc 取消", async ({ page, native }) => {
   await install(page, native, ["screen:capture"]);
   const session = await open(page, native);
   const probe = await target(native);
@@ -345,15 +332,6 @@ test("长图上限保留此前像素，原生 Esc 取消并销毁控制器", asy
     );
     await probe.send("escape");
     await expect.poll(async () => (await state(session, cancelled.taskId)).state).toBe("cancelled");
-    await expect
-      .poll(
-        () =>
-          native.browser
-            .contexts()[0]!
-            .pages()
-            .filter((view) => view.url().includes("/__scroll/")).length,
-      )
-      .toBe(0);
   } finally {
     await probe.stop();
   }

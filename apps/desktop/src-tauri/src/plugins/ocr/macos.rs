@@ -35,21 +35,11 @@ pub(super) fn recognize(
 ) -> HostResult<Recognition> {
     autoreleasepool(|_| {
         active()?;
-        if AnyClass::get(c"VNRecognizeTextRequest").is_none() {
-            return Err(HostError::new(
-                "UNSUPPORTED_FEATURE",
-                "本地 OCR 需要 macOS 10.15 或更新版本",
-            ));
-        }
         let request = VNRecognizeTextRequest::new();
         request.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
-        // 兼容 macOS 10.15 的查询入口，按系统实际安装的模型选择，不自行下载。
-        #[allow(deprecated)]
-        let available = unsafe {
-            VNRecognizeTextRequest::supportedRecognitionLanguagesForTextRecognitionLevel_revision_error(
-                request.recognitionLevel(), request.revision(),
-            )
-        }.map_err(|_| provider())?;
+        let available = request
+            .supportedRecognitionLanguagesAndReturnError()
+            .map_err(|_| provider())?;
         let tags: Vec<_> = available.iter().map(|tag| tag.to_string()).collect();
         let selected = if let Some(language) = language {
             tags.iter()

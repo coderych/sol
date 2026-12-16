@@ -12,8 +12,7 @@ struct Journal {
 }
 
 fn path(root: &Path, plugin_id: &str) -> PathBuf {
-    root.join("plugin-settings")
-        .join(format!(".{plugin_id}.activation"))
+    crate::paths::plugin_settings_dir(root).join(format!(".{plugin_id}.activation"))
 }
 
 fn io(_: impl std::fmt::Display) -> HostError {
@@ -168,7 +167,7 @@ pub fn commit(
 }
 
 pub fn recover(root: &Path, records: &[InstalledRecord], _host_version: &str) -> Vec<HostError> {
-    let directory = root.join("plugin-settings");
+    let directory = crate::paths::plugin_settings_dir(root);
     let entries = match std::fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),

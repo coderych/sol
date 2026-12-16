@@ -32,7 +32,7 @@ fn prompts(feature: &str) -> &'static [Prompt] {
         "record:microphone" => &[Prompt::Microphone],
         "clipboard:paste" => &[Prompt::PostEvents],
         "screen:scroll-auto" => &[Prompt::PostEvents, Prompt::ListenEvents],
-        "screen:scroll-manual" => &[Prompt::ListenEvents],
+        "screen:scroll-manual" | "input:listen" => &[Prompt::ListenEvents],
         _ => &[],
     }
 }
@@ -94,6 +94,10 @@ fn guide(feature: &str) {
     if feature == "clipboard:paste" && crate::clipboard::native::paste_capability().is_err() {
         open_settings(
             "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+        );
+    } else if feature == "input:listen" && !objc2_core_graphics::CGPreflightListenEventAccess() {
+        open_settings(
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent",
         );
     }
 }

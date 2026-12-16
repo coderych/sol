@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-select-plugin-suggestion"
+description = "Enables the select_plugin_suggestion command without any pre-configured scope."
+commands.allow = ["select_plugin_suggestion"]
+
+[[permission]]
+identifier = "deny-select-plugin-suggestion"
+description = "Denies the select_plugin_suggestion command without any pre-configured scope."
+commands.deny = ["select_plugin_suggestion"]

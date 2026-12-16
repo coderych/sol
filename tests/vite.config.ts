@@ -7,6 +7,7 @@ export default defineConfig({
       "test:e2e:ui": { command: "playwright test --ui", cache: false },
       "test:e2e:native": {
         command: [
+          "vp -C fixtures/test-toolbox run --no-cache build",
           "vp -C ../plugins/sdk-demo run --no-cache build",
           "vp -C .. run market:package",
           "vp -C ../apps/desktop run --no-cache build-only",

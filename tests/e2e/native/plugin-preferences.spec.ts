@@ -10,10 +10,12 @@ import {
   type UsageRecord,
 } from "@sol/core";
 import {
+  ensureOfficialPlugins,
   expect,
   invoke,
   lockConfiguration,
   nativeSettings,
+  powershell,
   test,
   type NativeSession,
 } from "../support/native-host";
@@ -123,6 +125,73 @@ const complete = (session: Awaited<ReturnType<typeof open>>) =>
 const shell = (native: NativeSession, id: string) =>
   pages(native).find((page) => page.url().includes(`sessionId=${id}`))!;
 const usage = (page: Page) => invoke<UsageRecord[]>(page, "usage_list", { limit: 100 });
+
+for (const [id, code] of [
+  ["com.sol.screenshot", "capture"],
+  ["com.sol.screen-recorder", "record"],
+] as const) {
+  test(`${id} 从启动器和独立插件窗口接管首次 Esc`, async ({ page, native }) => {
+    await install(page, native);
+    await ensureOfficialPlugins(page, [id]);
+    await save(page, {
+      quickActions: [
+        {
+          id: "selection",
+          kind: "command",
+          commandId: `${id}:${code}`,
+          target: null,
+          query: "",
+          accelerator: "Alt+J",
+          enabled: true,
+          title: "选区",
+        },
+      ],
+    });
+    await invoke(page, "window_show");
+    const press = (keys: string) =>
+      powershell(`$shell = New-Object -ComObject WScript.Shell; $shell.SendKeys('${keys}')`);
+    const overlay = () =>
+      pages(native).find((view) => view.url().includes(`${id}/dist/index.html`));
+    const shortcut = fileURLToPath(
+      new URL("../../fixtures/selection-shortcut.ps1", import.meta.url),
+    );
+    for (const detached of [false, true]) {
+      const owner = detached ? (await open(page, native, "detached")).content : page;
+      await expect.poll(() => owner.evaluate(() => document.hasFocus())).toBe(true);
+      expect(powershell(`& '${shortcut}' ${native.pid}`)).toBe("False");
+      await expect.poll(() => !!overlay()).toBe(true);
+      const selection = overlay()!.locator(".cursor-crosshair").first();
+      await expect(selection).toBeVisible();
+      expect(await owner.evaluate(() => document.hasFocus())).toBe(true);
+      press("{ESC}");
+      await expect(selection).toBeHidden();
+      expect(await owner.evaluate(() => document.hasFocus())).toBe(true);
+      if (!detached) continue;
+      const region = fileURLToPath(
+        new URL("../../fixtures/plugin-window-region.ps1", import.meta.url),
+      );
+      const windows = () => JSON.parse(powershell(`& '${region}' ${native.pid}`)).length;
+      const baseline = windows();
+      press("%j");
+      await expect(selection).toBeVisible();
+      expect(windows()).toBe(baseline + 1);
+      if (code === "capture") {
+        // 首次 Esc 只退出标注工具，保留已选区域。
+        const view = overlay()!;
+        await view.keyboard.press("Space");
+        const rect = view.locator('[title^="矩形"]').first();
+        await rect.evaluate((button: HTMLElement) => button.click());
+        await expect(selection).toBeVisible();
+        press("{ESC}");
+        await expect(view.locator(".cursor-default").first()).toBeVisible();
+        expect(windows()).toBe(baseline + 1);
+      }
+      press("{ESC}");
+      await expect.poll(windows).toBe(baseline);
+      expect(await owner.evaluate(() => document.hasFocus())).toBe(true);
+    }
+  });
+}
 
 test("菜单重载创建新会话，保留查询与输入，清空草稿且不重复使用计数", async ({ page, native }) => {
   await install(page, native);
@@ -599,7 +668,7 @@ test("没有自定义设置页的插件在分离设置的插件管理中打开�
 
 test("后台销毁不等待活动调用，保留可见独立窗口与 overlay", async ({ page, native }) => {
   await install(page, native);
-  await save(page, { returnToSearchAfterExecute: false }, { sessionIdleMinutes: "immediate" });
+  await save(page, {}, { sessionIdleMinutes: "immediate" });
   const embedded = await open(page, native);
   await invoke(page, "window_hide");
   await expect.poll(() => embedded.content.isClosed()).toBe(true);
@@ -677,18 +746,38 @@ test("启动预创建优先最近启用 UI，禁止提前业务，首次打开�
   expect(await open(fallbackHost, native)).toMatchObject({ reused: true });
 });
 
+test("内嵌插件 Esc 在停留超时前返回，超时后隐藏", async ({ page, native }) => {
+  await install(page, native);
+  await save(page, { pluginReturnSeconds: 30 });
+  const first = await open(page, native);
+  await first.content.keyboard.press("Escape");
+  await expect(page.getByRole("combobox", { name: "搜索应用", exact: true })).toBeVisible();
+  await save(page, { pluginReturnSeconds: -1 });
+  await open(page, native);
+  await page.getByRole("button", { name: "返回上一页", exact: true }).click();
+  await expect(page.getByRole("combobox", { name: "搜索应用", exact: true })).toBeVisible();
+  await save(page, { pluginReturnSeconds: 0 });
+  await open(page, native);
+  await page.getByRole("button", { name: "返回上一页", exact: true }).click();
+  await expect.poll(() => invoke(page, "plugin:window|is_visible", { label: "main" })).toBe(false);
+  await invoke(page, "window_show");
+  await save(page, { pluginReturnSeconds: 1 });
+  const second = await open(page, native);
+  await page.waitForTimeout(1100);
+  await second.content.keyboard.press("Escape");
+  await expect.poll(() => invoke(page, "plugin:window|is_visible", { label: "main" })).toBe(false);
+});
+
 test("完成策略和 Esc 保留失败、独立页、插件弹层与 IME", async ({ page, native }) => {
   await install(page, native);
-  const done = await open(page, native);
-  expect(await complete(done)).toMatchObject({ ok: true });
-  await expect.poll(() => done.content.isClosed()).toBe(true);
-  await save(page, { returnToSearchAfterExecute: false });
   const retained = await open(page, native);
   expect(await complete(retained)).toMatchObject({ ok: true });
   await page.waitForTimeout(300);
   expect(retained.content.isClosed()).toBe(false);
+  await expect
+    .poll(() => retained.content.evaluate(() => document.visibilityState))
+    .toBe("visible");
   await invoke(page, "plugin_control", { sessionId: retained.sessionId, action: "close" });
-  await save(page, { returnToSearchAfterExecute: true });
   const failed = await open(page, native, "other");
   const failedReply = await bridge(
     failed.content,
@@ -716,8 +805,10 @@ test("完成策略和 Esc 保留失败、独立页、插件弹层与 IME", async
   // embedded 的 Esc 隐藏内容页并返回搜索，会话保留给空闲回收。
   expect(failed.content.isClosed()).toBe(false);
   await expect(page.getByRole("combobox", { name: "搜索应用", exact: true })).toBeVisible();
-  await save(page, { pluginEscapeBehavior: "hide", returnToSearch: "never" });
-  const hidden = await open(page, native);
+  await save(page, { pluginReturnSeconds: 0, returnToSearch: "never" });
+  // 复用未完成的会话。
+  const hidden = await open(page, native, "other");
+  await expect.poll(() => hidden.content.evaluate(() => document.visibilityState)).toBe("visible");
   await hidden.content.keyboard.press("Escape");
   await expect.poll(() => invoke(page, "plugin:window|is_visible", { label: "main" })).toBe(false);
   expect(hidden.content.isClosed()).toBe(false);
@@ -773,7 +864,7 @@ test("每插件 0 关闭回收，真实分钟自定义覆盖全局并沿用已�
   await install(page, native);
   await save(
     page,
-    { returnToSearchAfterExecute: false, returnToSearch: "never", pluginSessionIdleMinutes: 1 },
+    { returnToSearch: "never", pluginSessionIdleMinutes: 1 },
     { sessionIdleMinutes: 0 },
   );
   const idle = await open(page, native);
@@ -822,7 +913,7 @@ test("保留卸载保存偏好，清除确认失败保留日志，重启恢复�
     expect((await nativeSettings(page)).value.pluginPreferences[pluginId]).toEqual(preserved);
     expect(
       JSON.parse(
-        await readFile(join(native.root, "plugin-settings", `.${pluginId}.uninstall`), "utf8"),
+        await readFile(join(native.root, "data/settings", `.${pluginId}.uninstall`), "utf8"),
       ),
     ).toMatchObject({ removeData: true });
     expect(
@@ -839,7 +930,7 @@ test("保留卸载保存偏好，清除确认失败保留日志，重启恢复�
     value: { placeholder: "保留其他设置", pluginPreferences: {} },
   });
   await expect(
-    readFile(join(native.root, "plugin-settings", `.${pluginId}.uninstall`)),
+    readFile(join(native.root, "data/settings", `.${pluginId}.uninstall`)),
   ).rejects.toMatchObject({ code: "ENOENT" });
   const stale = { ...before.value, theme: "dark" };
   await expect(

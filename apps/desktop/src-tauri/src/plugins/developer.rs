@@ -410,6 +410,47 @@ fn project_info(app: &AppHandle, root: &Path) -> HostResult<Value> {
     }))
 }
 
+fn ensure_authorized_dir(
+    app: &AppHandle,
+    session: &sessions::Session,
+    path: &Path,
+    write: bool,
+) -> HostResult<()> {
+    let state = app.state::<crate::state::AppState>();
+    let in_session = state
+        .plugins
+        .files
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .allows_dir(&session.plugin_id, &session.id, path, write);
+    if in_session {
+        return Ok(());
+    }
+    if super::files::remembered_allows_dir(&session.plugin_id, path, write) {
+        return Ok(());
+    }
+    let in_dev = state
+        .plugins
+        .installed
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .any(|plugin| {
+            plugin
+                .development
+                .as_ref()
+                .and_then(|dev| super::files::checked(&dev.root).ok())
+                .is_some_and(|dev_root| path.starts_with(&dev_root))
+        });
+    if in_dev {
+        return Ok(());
+    }
+    Err(HostError::new(
+        "PERMISSION_DENIED",
+        "工程目录未获用户选择授权，请先通过目录选择器授权该目录",
+    ))
+}
+
 fn create_project(
     app: &AppHandle,
     session: &sessions::Session,
@@ -418,6 +459,7 @@ fn create_project(
     let project: Project = serde_json::from_value(request.params["project"].clone())
         .map_err(|_| HostError::new("INVALID_ARGUMENT", "工程参数无效"))?;
     let parent = checked_parent(&project.parent)?;
+    ensure_authorized_dir(app, session, &parent, true)?;
     if !valid_project_id(&project.id) {
         return Err(HostError::new(
             "INVALID_ARGUMENT",
@@ -426,6 +468,7 @@ fn create_project(
     }
     let files = project_files(&project)?;
     let root = create(&parent, &project.id, &files)?;
+    super::files::remember_dir(&session.plugin_id, &root, true);
     if let Some(token) = project.icon_token.as_deref() {
         let result = (|| -> HostResult<()> {
             let (extension, bytes) = icon_bytes(app, session, token)?;
@@ -512,6 +555,7 @@ fn update_project(
     request: &super::bridge::Request,
 ) -> HostResult<Value> {
     let root = checked_root(super::bridge::string(&request.params, "root")?)?;
+    ensure_authorized_dir(app, session, &root, true)?;
     let patch: Patch = serde_json::from_value(request.params["patch"].clone())
         .map_err(|_| HostError::new("INVALID_ARGUMENT", "修改参数无效"))?;
     let file = root.join("sol.plugin.json");
@@ -603,7 +647,6 @@ fn update_project(
         }
     }
     if let Some(version) = patch.version.as_deref() {
-        verify_version(version)?;
         manifest["version"] = json!(version);
     }
     if let Some(token) = patch.icon_token.as_deref() {
@@ -724,6 +767,7 @@ async fn register(
 ) -> HostResult<Value> {
     use tauri_plugin_dialog::DialogExt;
     let root = checked_root(super::bridge::string(&request.params, "root")?)?;
+    ensure_authorized_dir(app, session, &root, false)?;
     let origin = match &request.params["origin"] {
         Value::Null => None,
         Value::String(value) => local_origin(Some(value))?,
@@ -766,15 +810,26 @@ async fn register(
             Some(origin) => format!("{origin}（HMR 实时预览）"),
             None => "本地构建产物".into(),
         };
+        let high_risk_notice = if package
+            .manifest
+            .permissions
+            .iter()
+            .any(|permission| permission == "process:exec")
+        {
+            "\n\n⚠️ 高危能力提醒：包含 process:exec（可在授权目录内执行系统命令）"
+        } else {
+            ""
+        };
         let message = format!(
-            "{} ({})\n版本：{}\n工程：{}\n来源：{}\n\n授予能力：{}\n范围：{}\n\n仅在信任此工程时确认。",
+            "{} ({})\n版本：{}\n工程：{}\n来源：{}\n\n授予能力：{}\n范围：{}{}\n\n仅在信任此工程时确认。",
             name,
             package.manifest.id,
             package.manifest.version,
             crate::platform::plain_path(&root).display(),
             source,
             package.manifest.permissions.join("、"),
-            scopes
+            scopes,
+            high_risk_notice
         );
         let (sender, receiver) = tokio::sync::oneshot::channel();
         app.dialog()
@@ -866,7 +921,8 @@ async fn activate(
         .canonicalize()
         .map_err(io)?
         .join(&registration.snapshot);
-    sessions::remove_plugin(app, &package.manifest.id).await?;
+    // 开发预览激活/重载与停止预览保持一致：强制清理该开发插件的会话与未保存的录制/长图任务，避免旧开发任务阻塞预览。
+    sessions::force_remove_plugin(app, &package.manifest.id).await?;
     super::bridge::ensure_active(app, &session.id, request)?;
     super::activation::commit(
         &crate::paths::root(),
@@ -978,7 +1034,7 @@ async fn stop(app: &AppHandle, request: &super::bridge::Request) -> HostResult<V
     if plugin.development.is_none() {
         return Err(HostError::new("INVALID_CONTEXT", "只可停止开发预览插件"));
     }
-    distribution::uninstall_plugin(app, id, false).await?;
+    distribution::uninstall_plugin_with(app, id, false, true).await?;
     Ok(Value::Null)
 }
 
@@ -1016,6 +1072,7 @@ fn package(
     request: &super::bridge::Request,
 ) -> HostResult<Value> {
     let root = checked_root(super::bridge::string(&request.params, "root")?)?;
+    ensure_authorized_dir(app, session, &root, false)?;
     let token = super::bridge::string(&request.params, "destinationToken")?;
     let destination = {
         let state = app.state::<crate::state::AppState>();
@@ -1024,7 +1081,7 @@ fn package(
             .files
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        grants.resolve(&session.plugin_id, &session.id, token, "", false)?
+        grants.resolve(&session.plugin_id, &session.id, token, "", true)?
     };
     if !destination.is_dir() {
         return Err(HostError::new("INVALID_ARGUMENT", "输出位置必须是目录"));
@@ -1068,8 +1125,13 @@ fn package(
     result
 }
 
-fn validate(request: &super::bridge::Request) -> HostResult<Value> {
+fn validate(
+    app: &AppHandle,
+    session: &sessions::Session,
+    request: &super::bridge::Request,
+) -> HostResult<Value> {
     let root = checked_root(super::bridge::string(&request.params, "root")?)?;
+    ensure_authorized_dir(app, session, &root, false)?;
     let result = manifest::load(&root).and_then(|_| distribution::build_entries(&root));
     match &result {
         Ok(_) => log::info!("构建校验通过：{}", root.display()),
@@ -1087,8 +1149,13 @@ fn validate(request: &super::bridge::Request) -> HostResult<Value> {
     }
 }
 
-fn reveal(request: &super::bridge::Request) -> HostResult<Value> {
+fn reveal(
+    app: &AppHandle,
+    session: &sessions::Session,
+    request: &super::bridge::Request,
+) -> HostResult<Value> {
     let root = checked_root(super::bridge::string(&request.params, "root")?)?;
+    ensure_authorized_dir(app, session, &root, false)?;
     crate::platform::reveal_path(&root)
         .map_err(|_| HostError::new("IO_ERROR", "无法打开工程目录"))?;
     Ok(Value::Null)
@@ -1103,6 +1170,7 @@ pub async fn execute(
         "developer.createProject" => create_project(app, session, request),
         "developer.projectInfo" => {
             let root = checked_root(super::bridge::string(&request.params, "root")?)?;
+            ensure_authorized_dir(app, session, &root, false)?;
             project_info(app, &root)
         }
         "developer.updateProject" => update_project(app, session, request),
@@ -1110,9 +1178,9 @@ pub async fn execute(
         "developer.reload" => reload(app, session, request).await,
         "developer.open" => open_preview(app, session, request).await,
         "developer.stop" => stop(app, request).await,
-        "developer.validate" => validate(request),
+        "developer.validate" => validate(app, session, request),
         "developer.package" => package(app, session, request),
-        "developer.reveal" => reveal(request),
+        "developer.reveal" => reveal(app, session, request),
         _ => Err(HostError::new("INVALID_ARGUMENT", "未知的开发工具方法")),
     }
 }

@@ -1,12 +1,11 @@
 use std::collections::{HashMap, HashSet};
-use std::fmt::Write as _;
 #[cfg(any(not(any(windows, target_os = "linux")), test))]
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -53,7 +52,6 @@ pub struct AppEntry {
 #[serde(rename_all = "camelCase")]
 pub struct AppIndexSnapshot {
     pub count: usize,
-    pub apps: Vec<AppEntry>,
     pub indexing: bool,
     pub revision: u64,
     pub scanned_at: Option<u64>,
@@ -111,7 +109,6 @@ impl AppIndex {
 
     pub fn snapshot(&self) -> AppIndexSnapshot {
         AppIndexSnapshot {
-            apps: Vec::new(),
             count: self.apps.len(),
             indexing: self.indexing,
             revision: self.revision,
@@ -122,18 +119,7 @@ impl AppIndex {
 }
 
 fn now_millis() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-fn hex_encode(bytes: impl AsRef<[u8]>) -> String {
-    let mut output = String::new();
-    for byte in bytes.as_ref() {
-        let _ = write!(output, "{byte:02x}");
-    }
-    output
+    crate::util::now_millis()
 }
 
 pub(crate) fn stable_id(target: &str, args: &str) -> String {
@@ -143,7 +129,11 @@ pub(crate) fn stable_id(target: &str, args: &str) -> String {
     hasher.update(target.as_bytes());
     hasher.update([0u8]);
     hasher.update(args.as_bytes());
-    hex_encode(hasher.finalize())
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 const FALLBACK_REFRESH_INTERVAL: Duration = Duration::from_secs(5 * 60);
@@ -369,8 +359,29 @@ fn load_icon_index(dir: &Path) -> HashMap<String, String> {
 fn save_icon_index(dir: &Path, map: &HashMap<String, String>) -> HostResult<()> {
     let bytes = serde_json::to_vec(map)
         .map_err(|error| HostError::io("icon_failed", "无法序列化图标索引", error))?;
-    std::fs::write(icon_index_path(dir), bytes)
-        .map_err(|error| HostError::io("icon_failed", "无法写入图标索引", error))
+    let temp = dir.join(format!(
+        ".index-{}.tmp",
+        ICON_TEMP.fetch_add(1, Ordering::Relaxed)
+    ));
+    let result = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut file = std::fs::File::create(&temp)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&temp, icon_index_path(dir))?;
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let _ = std::fs::remove_file(&temp);
+        return Err(HostError::io("icon_failed", "无法写入图标索引", error));
+    }
+    Ok(())
+}
+
+pub(crate) fn clear_icon_index() {
+    if let Some(lock) = ICON_INDEX.get() {
+        *lock.lock().unwrap_or_else(|error| error.into_inner()) = None;
+    }
 }
 
 fn ensure_icon_index<'a>(slot: &'a mut Option<IconIndex>, dir: &Path) -> &'a mut IconIndex {
@@ -395,7 +406,7 @@ fn render_icon_png(target: &Path, size: u32, _dark: bool) -> HostResult<Vec<u8>>
     {
         crate::platform::icon_png(target, size, _dark)
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
     {
         let icon = file_icon_provider::get_file_icon(target, size.clamp(16, 1024) as u16)
             .map_err(|error| HostError::with_detail("icon_failed", "无法提取系统图标", error))?;
@@ -411,7 +422,7 @@ fn render_icon_png(target: &Path, size: u32, _dark: bool) -> HostResult<Vec<u8>>
 
 /// 内容寻址：相同图标字节只保留一个文件，不同来源复用同一缓存。
 fn store_icon_bytes(dir: &Path, bytes: &[u8]) -> HostResult<(String, PathBuf)> {
-    let hash = hex_encode(Sha256::digest(bytes));
+    let hash = crate::util::sha256_hex(bytes);
     let path = dir.join(format!("{hash}.png"));
     if !path.is_file() {
         let temp = dir.join(format!(
@@ -450,7 +461,7 @@ pub(crate) fn cached_icon(
     dark: bool,
 ) -> HostResult<Option<String>> {
     let dir = icons_dir()?;
-    let source = format!("{key}\u{0}{size}\u{0}render-v3");
+    let source = format!("{key}\u{0}{size}");
     {
         let mut guard = ICON_INDEX
             .get_or_init(|| Mutex::new(None))
@@ -480,36 +491,6 @@ pub(crate) fn cached_icon(
     Ok(Some(path.to_string_lossy().into_owned()))
 }
 
-/// 把历史图标文件改为内容哈希命名并删除重复项。
-fn dedupe_icon_files(dir: &Path) -> usize {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return 0;
-    };
-    let mut removed = 0usize;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|value| value.to_str()) != Some("png") {
-            continue;
-        }
-        let Ok(bytes) = std::fs::read(&path) else {
-            continue;
-        };
-        let hash = hex_encode(Sha256::digest(&bytes));
-        let target = dir.join(format!("{hash}.png"));
-        if path == target {
-            continue;
-        }
-        if target.is_file() {
-            if std::fs::remove_file(&path).is_ok() {
-                removed += 1;
-            }
-        } else if std::fs::rename(&path, &target).is_err() {
-            log::warn!("无法整理图标缓存：{}", path.display());
-        }
-    }
-    removed
-}
-
 /// 删除索引未引用的图标文件；索引丢失时等同清空缓存，图标会按需重建。
 fn prune_unreferenced_icons(dir: &Path) -> usize {
     let referenced: HashSet<String> = load_icon_index(dir).into_values().collect();
@@ -532,18 +513,19 @@ fn prune_unreferenced_icons(dir: &Path) -> usize {
     removed
 }
 
-/// 启动时后台整理图标缓存：合并重复内容并清理索引未引用的历史文件。
+/// 启动时后台整理图标缓存：清理索引未引用的图标文件。
 pub fn compact_icon_cache(dir: &Path) {
     if !dir.is_dir() {
         return;
     }
-    let _guard = ICON_INDEX
+    let mut guard = ICON_INDEX
         .get_or_init(|| Mutex::new(None))
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    let removed = dedupe_icon_files(dir) + prune_unreferenced_icons(dir);
+    let removed = prune_unreferenced_icons(dir);
     if removed > 0 {
-        log::info!("图标缓存整理：移除 {removed} 个重复或未引用文件");
+        *guard = None;
+        log::info!("图标缓存整理：移除 {removed} 个未引用文件");
     }
 }
 
@@ -562,14 +544,16 @@ pub async fn apps_icon(
             return Ok(None);
         };
         let target = Path::new(&icon_target);
-        if !store && !target.exists() {
+        let is_theme_name =
+            cfg!(target_os = "linux") && !target.is_absolute() && !icon_target.contains('/');
+        if !store && !is_theme_name && !target.exists() {
             return Ok(None);
         }
         let dark = dark.unwrap_or(false);
         let key = if store {
-            format!("app-store-v2:{}:{dark}", entry.id)
+            format!("app-store:{}:{dark}", entry.id)
         } else {
-            format!("app-v2:{}:{icon_target}", entry.id)
+            format!("app:{}:{icon_target}", entry.id)
         };
         cached_icon(&key, target, size, dark)
     })
@@ -611,7 +595,7 @@ pub fn paths_inspect(state: State<'_, AppState>, paths: Vec<String>) -> Vec<Path
 }
 
 #[tauri::command]
-pub fn file_icon(
+pub async fn file_icon(
     state: State<'_, AppState>,
     token: String,
     size: u32,
@@ -620,15 +604,22 @@ pub fn file_icon(
         .grants
         .resolve(&token)
         .ok_or_else(|| HostError::new(APP_NOT_FOUND, "路径句柄无效或已释放"))?;
-    if !target.is_file() && !target.is_dir() {
-        return Err(HostError::new(APP_NOT_FOUND, "文件或目录不存在或不可读"));
-    }
-    cached_icon(&format!("file:{}", target.display()), &target, size, false)
+    tauri::async_runtime::spawn_blocking(move || {
+        if !target.is_file() && !target.is_dir() {
+            return Err(HostError::new(APP_NOT_FOUND, "文件或目录不存在或不可读"));
+        }
+        cached_icon(&format!("file:{}", target.display()), &target, size, false)
+    })
+    .await
+    .map_err(|_| HostError::new("icon_failed", "后台提取图标失败"))?
 }
+
+const MAX_PREVIEW_INPUT_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_PREVIEW_DIMENSION: u32 = 16_384;
 
 /// 为授权路径中的图片生成受控预览图，文件胶囊也能显示实际内容。
 #[tauri::command]
-pub fn image_preview(
+pub async fn image_preview(
     state: State<'_, AppState>,
     token: String,
     size: u32,
@@ -637,33 +628,75 @@ pub fn image_preview(
         .grants
         .resolve(&token)
         .ok_or_else(|| HostError::new(APP_NOT_FOUND, "路径句柄无效或已释放"))?;
-    if !target.is_file() {
-        return Err(HostError::new(APP_NOT_FOUND, "文件不存在或不可读"));
-    }
-    let dir = crate::paths::cache_dir().join("previews");
-    crate::paths::ensure(&dir)
-        .map_err(|error| HostError::io("image_preview_failed", "无法创建预览目录", error))?;
-    let mut hasher = Sha256::new();
-    hasher.update(token.as_bytes());
-    hasher.update(size.to_le_bytes());
-    let path = dir.join(format!("{}.png", hex_encode(hasher.finalize())));
-    if !path.is_file() {
-        let reader = image::ImageReader::open(&target)
-            .map_err(|error| HostError::with_detail("image_preview_failed", "无法读取图片", error))?
-            .with_guessed_format()
-            .map_err(|error| {
-                HostError::with_detail("image_preview_failed", "无法识别图片格式", error)
+    tauri::async_runtime::spawn_blocking(move || {
+        let meta = std::fs::metadata(&target)
+            .map_err(|_| HostError::new(APP_NOT_FOUND, "文件不存在或不可读"))?;
+        if !meta.is_file() {
+            return Err(HostError::new(APP_NOT_FOUND, "文件不存在或不可读"));
+        }
+        if meta.len() == 0 || meta.len() > MAX_PREVIEW_INPUT_BYTES {
+            return Err(HostError::new(
+                "image_preview_failed",
+                "图片体积超出预览上限（32 MiB）",
+            ));
+        }
+        let dir = crate::paths::cache_dir().join("previews");
+        crate::paths::ensure(&dir)
+            .map_err(|error| HostError::io("image_preview_failed", "无法创建预览目录", error))?;
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let key_str = format!("{}|{}|{}|{size}", target.display(), meta.len(), modified);
+        let key_hash = crate::util::sha256_hex(key_str.as_bytes());
+        let path = dir.join(format!("{key_hash}.png"));
+        if !path.is_file() {
+            let mut reader = image::ImageReader::open(&target)
+                .map_err(|error| {
+                    HostError::with_detail("image_preview_failed", "无法读取图片", error)
+                })?
+                .with_guessed_format()
+                .map_err(|error| {
+                    HostError::with_detail("image_preview_failed", "无法识别图片格式", error)
+                })?;
+            let mut limits = image::Limits::default();
+            limits.max_image_width = Some(MAX_PREVIEW_DIMENSION);
+            limits.max_image_height = Some(MAX_PREVIEW_DIMENSION);
+            reader.limits(limits);
+            let decoded = reader.decode().map_err(|error| {
+                HostError::with_detail("image_preview_failed", "无法解码图片", error)
             })?;
-        let decoded = reader.decode().map_err(|error| {
-            HostError::with_detail("image_preview_failed", "无法解码图片", error)
-        })?;
-        let limit = size.clamp(32, 256);
-        decoded
-            .thumbnail(limit, limit)
-            .save(&path)
-            .map_err(|error| HostError::io("image_preview_failed", "无法写入图片预览", error))?;
-    }
-    Ok(Some(path.to_string_lossy().into_owned()))
+            let limit = size.clamp(32, 256);
+            let temp = dir.join(format!(
+                ".preview-{key_hash}-{}.tmp.png",
+                ICON_TEMP.fetch_add(1, Ordering::Relaxed)
+            ));
+            let thumb = decoded.thumbnail(limit, limit);
+            if let Err(error) = thumb.save_with_format(&temp, image::ImageFormat::Png) {
+                let _ = std::fs::remove_file(&temp);
+                return Err(HostError::io(
+                    "image_preview_failed",
+                    "无法写入图片预览",
+                    error,
+                ));
+            }
+            if let Err(error) = std::fs::rename(&temp, &path) {
+                let _ = std::fs::remove_file(&temp);
+                if !path.is_file() {
+                    return Err(HostError::io(
+                        "image_preview_failed",
+                        "无法提交图片预览",
+                        error,
+                    ));
+                }
+            }
+        }
+        Ok(Some(path.to_string_lossy().into_owned()))
+    })
+    .await
+    .map_err(|_| HostError::new("image_preview_failed", "后台生成图片预览失败"))?
 }
 
 #[tauri::command]
@@ -1026,27 +1059,13 @@ mod tests {
     }
 
     #[test]
-    fn compaction_removes_duplicate_icon_files() {
-        let temp = test_support::TestDir::new();
-        let dir = temp.0.join("icons");
-        std::fs::create_dir(&dir).unwrap();
-        let red = icon_png([255, 0, 0, 255]);
-        let green = icon_png([0, 255, 0, 255]);
-        std::fs::write(dir.join("legacy-a.png"), &red).unwrap();
-        std::fs::write(dir.join("legacy-b.png"), &red).unwrap();
-        std::fs::write(dir.join("legacy-c.png"), &green).unwrap();
-        assert_eq!(dedupe_icon_files(&dir), 1);
-        assert_eq!(png_count(&dir), 2);
-    }
-
-    #[test]
     fn compaction_prunes_icons_not_referenced_by_the_index() {
         let temp = test_support::TestDir::new();
         let dir = temp.0.join("icons");
         std::fs::create_dir(&dir).unwrap();
         let red = icon_png([255, 0, 0, 255]);
         let green = icon_png([0, 255, 0, 255]);
-        let red_hash = hex_encode(Sha256::digest(&red));
+        let red_hash = crate::util::sha256_hex(&red);
         std::fs::write(dir.join(format!("{red_hash}.png")), &red).unwrap();
         std::fs::write(dir.join("orphan.png"), &green).unwrap();
         let mut index = HashMap::new();

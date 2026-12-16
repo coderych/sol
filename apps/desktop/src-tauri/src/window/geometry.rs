@@ -132,7 +132,11 @@ pub fn load(path: &std::path::Path) -> Option<RememberedWindow> {
 
 pub fn save(path: &std::path::Path, state: &RememberedWindow) -> std::io::Result<()> {
     use std::io::Write;
-    let temp = path.with_extension("json.tmp");
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("window-state.json");
+    let temp = path.with_file_name(format!(".{file_name}.{}.tmp", uuid::Uuid::new_v4()));
     let bytes = serde_json::to_vec(state)?;
     let result = (|| {
         let mut file = std::fs::File::create(&temp)?;

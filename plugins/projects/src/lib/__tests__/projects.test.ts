@@ -1,13 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
   editorHelpText,
-  fileUri,
   filterWorkspaces,
-  groupWorkspaces,
   parseEditorHelp,
   readWorkspacePreferences,
-  relativeTime,
-  scopeLabel,
   shortPath,
   sourceLabel,
   stripWorkspaceTrigger,
@@ -91,39 +87,11 @@ describe("filterWorkspaces", () => {
   });
 });
 
-describe("groupWorkspaces", () => {
-  it("按来源分组并保持顺序", () => {
-    const groups = groupWorkspaces([
-      workspace("vscode", "a", "a"),
-      workspace("idea", "b", "b"),
-      workspace("vscode", "c", "c"),
-    ]);
-    expect(groups.map((group) => group.label)).toEqual(["VS Code", "IntelliJ IDEA"]);
-    expect(groups[0]?.items.map((item) => item.name)).toEqual(["a", "c"]);
-  });
-});
-
-describe("path and time", () => {
+describe("path", () => {
   it("中间省略长路径", () => {
     const path = "C:\\Users\\me\\Workspace\\very\\long\\folder\\project-name";
     expect(shortPath(path, 30)).toContain("project-name");
     expect(shortPath("C:\\a", 30)).toBe("C:\\a");
-  });
-
-  it("转换 file URI", () => {
-    expect(fileUri("C:\\Users\\me\\Workspace\\sol")).toBe("file:///C:/Users/me/Workspace/sol");
-    expect(fileUri("/Users/me/我的 项目")).toBe(
-      "file:///Users/me/%E6%88%91%E7%9A%84%20%E9%A1%B9%E7%9B%AE",
-    );
-  });
-
-  it("格式化相对时间", () => {
-    const now = 10 * 24 * 60 * 60 * 1000;
-    expect(relativeTime(now - 30_000, now)).toBe("刚刚");
-    expect(relativeTime(now - 5 * 60_000, now)).toBe("5 分钟前");
-    expect(relativeTime(now - 3 * 60 * 60_000, now)).toBe("3 小时前");
-    expect(relativeTime(now - 2 * 24 * 60 * 60_000, now)).toBe("2 天前");
-    expect(relativeTime(undefined, now)).toBe("");
   });
 });
 
@@ -135,11 +103,6 @@ describe("query parsing", () => {
     expect(stripWorkspaceTrigger("ij demo")).toBe("demo");
     expect(stripWorkspaceTrigger("intellij demo")).toBe("demo");
     expect(stripWorkspaceTrigger("vsc")).toBe("");
-  });
-
-  it("给出范围标题", () => {
-    expect(scopeLabel("vscode")).toBe("VS Code");
-    expect(scopeLabel("idea")).toBe("IntelliJ IDEA");
   });
 });
 

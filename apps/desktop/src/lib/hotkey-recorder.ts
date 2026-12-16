@@ -9,6 +9,31 @@ export interface HotkeyRecordEvent {
 
 const MODIFIER_KEYS = new Set(["Control", "Shift", "Alt", "Meta", "OS"]);
 
+function isMacPlatform(platform?: string): boolean {
+  const source = (
+    platform ?? (typeof navigator !== "undefined" ? navigator.userAgent : "")
+  ).toLowerCase();
+  return source === "macos" || source === "darwin" || source.includes("mac");
+}
+
+/** 将内部加速键格式化为适合当前平台展示的文案（macOS 使用 ⌘ / ⌥）。 */
+export function formatAcceleratorDisplay(accelerator: string, platform?: string): string {
+  if (!isMacPlatform(platform)) return accelerator;
+  return accelerator
+    .split("+")
+    .map((part) => {
+      const lower = part.trim().toLowerCase();
+      if (lower === "super" || lower === "meta" || lower === "cmd" || lower === "command") {
+        return "⌘";
+      }
+      if (lower === "alt" || lower === "option") {
+        return "⌥";
+      }
+      return part.trim();
+    })
+    .join("+");
+}
+
 export function formatModifiers(event: HotkeyRecordEvent): string {
   const parts: string[] = [];
   if (event.ctrlKey) {
@@ -44,7 +69,7 @@ function normalizeKey(key: string, code?: string): string | null {
     return key;
   }
   if (key.length === 1) {
-    return key.toUpperCase();
+    return /^[\x21-\x7e]$/.test(key) ? key.toUpperCase() : null;
   }
   if (/^F\d{1,2}$/i.test(key)) {
     return key.toUpperCase();
@@ -68,16 +93,17 @@ function normalizeKey(key: string, code?: string): string | null {
 }
 
 /** 录制过程中的实时显示；只有修饰键时返回修饰键串。 */
-export function previewHotkey(event: HotkeyRecordEvent): string {
+export function previewHotkey(event: HotkeyRecordEvent, platform?: string): string {
   const modifiers = formatModifiers(event);
   if (MODIFIER_KEYS.has(event.key)) {
-    return modifiers;
+    return formatAcceleratorDisplay(modifiers, platform);
   }
   const key = normalizeKey(event.key, event.code);
   if (!key) {
-    return modifiers;
+    return formatAcceleratorDisplay(modifiers, platform);
   }
-  return modifiers ? `${modifiers}+${key}` : key;
+  const combined = modifiers ? `${modifiers}+${key}` : key;
+  return formatAcceleratorDisplay(combined, platform);
 }
 
 /** 完整组合键；未包含修饰键或不可识别时返回 null。 */

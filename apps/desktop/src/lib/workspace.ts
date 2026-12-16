@@ -17,9 +17,7 @@ export interface WorkspaceIssue extends Omit<WorkspaceDecision, "choice"> {
   hasPackage: boolean;
 }
 
-export type WorkspaceLogin =
-  | { method: "email"; email: string; password: string; register: boolean }
-  | { method: "github"; attempt: string };
+export type WorkspaceLogin = { method: "github"; attempt: string };
 
 export interface WorkspaceStatus {
   configured: boolean;

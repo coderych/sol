@@ -119,7 +119,7 @@ function buildRenderer(highlight?: CodeHighlighter): MarkdownInstance {
     markdown.options.highlight = (code, language) => {
       const languageName = language.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
       const body = highlight(code.replace(/\n$/, ""), languageName);
-      return `<pre class="sol-code" data-lang="${languageName}"><code class="sol-code-body">${body}</code></pre>`;
+      return `<pre class="sol-code" data-lang="${escapeHtml(languageName)}"><code class="sol-code-body">${body}</code></pre>`;
     };
   }
   return markdown;
@@ -171,122 +171,6 @@ export function extractOutline(source: string): OutlineItem[] {
     if (text) items.push({ level: heading[1]!.length, text, line: index });
   }
   return items;
-}
-
-export type MarkdownBlockKind =
-  | "heading"
-  | "paragraph"
-  | "list"
-  | "quote"
-  | "code"
-  | "table"
-  | "hr"
-  | "html";
-
-/** 文档被切成可独立渲染的顶层块，供 Typora 式「点击即编辑」使用。 */
-export interface MarkdownBlock {
-  /** 起始行号（0 基），用于把编辑结果写回原文。 */
-  start: number;
-  /** 结束行号（不含）。 */
-  end: number;
-  /** 块的原始 Markdown 源码，保留缩进。 */
-  source: string;
-  /** 渲染后的 HTML。 */
-  html: string;
-  /** 块类型，用于编辑态选择等宽字体与间距。 */
-  kind: MarkdownBlockKind;
-  /** 标题层级 1–6，仅 heading 有值。 */
-  level?: number;
-}
-
-const blockParser = new MarkdownIt({
-  html: false,
-  linkify: true,
-  breaks: false,
-  typographer: false,
-});
-
-function blockKind(token: Token): MarkdownBlockKind {
-  switch (token.type) {
-    case "heading_open":
-      return "heading";
-    case "bullet_list_open":
-    case "ordered_list_open":
-      return "list";
-    case "blockquote_open":
-      return "quote";
-    case "fence":
-    case "code_block":
-      return "code";
-    case "table_open":
-      return "table";
-    case "hr":
-      return "hr";
-    case "html_block":
-      return "html";
-    default:
-      return "paragraph";
-  }
-}
-
-function startsBlock(token: Token): boolean {
-  if (token.nesting === 1) return true;
-  return (
-    token.type === "fence" ||
-    token.type === "code_block" ||
-    token.type === "hr" ||
-    token.type === "html_block"
-  );
-}
-
-/**
- * 按 markdown-it 的顶层 token 切块。
- * 只取 level 0 的块级 token：列表、引用里的段落不会单独成块，点开编辑的仍是整个列表。
- */
-export function splitBlocks(source: string, highlight?: CodeHighlighter): MarkdownBlock[] {
-  if (!source.trim()) return [];
-  const lines = source.split("\n");
-  const blocks: MarkdownBlock[] = [];
-  for (const token of blockParser.parse(source, {})) {
-    if (token.level !== 0 || !token.map || !startsBlock(token)) continue;
-    const [start, mappedEnd] = token.map;
-    // 列表等块的 map 会带上后面的空行；裁掉尾随空行，避免改写时吞掉与下个块之间的分隔。
-    let end = mappedEnd;
-    while (end > start && !(lines[end - 1] ?? "").trim()) end -= 1;
-    // 保留行尾空格：`# ` 这类空标题需要空格才能被识别，块范围本身已裁掉尾随空行。
-    const text = lines.slice(start, end).join("\n");
-    if (!text.trim()) continue;
-    const level = token.type === "heading_open" ? Number(token.tag.slice(1)) || 1 : undefined;
-    blocks.push({
-      start,
-      end,
-      source: text,
-      html: renderMarkdown(text, highlight),
-      kind: blockKind(token),
-      level,
-    });
-  }
-  return blocks;
-}
-
-/** 用一组行替换块占用的行范围，其余行保持不变。 */
-export function replaceBlockLines(
-  source: string,
-  block: Pick<MarkdownBlock, "start" | "end">,
-  replacement: string[],
-): string {
-  const lines = source.split("\n");
-  lines.splice(block.start, block.end - block.start, ...replacement);
-  return lines.join("\n");
-}
-
-/** 用编辑后的文本替换某个块的原始行，空文本表示删除该块。 */
-export function replaceBlockSource(
-  source: string,
-  block: Pick<MarkdownBlock, "start" | "end">,
-  text: string,
-): string {
-  return replaceBlockLines(source, block, text.length ? text.split("\n") : []);
 }
 
 /** 与 sol.plugin.json 中 text.regexp 保持一致的 Markdown 文本识别正则（安全无回溯）。 */

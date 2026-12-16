@@ -34,16 +34,7 @@ async function select(exporting: boolean): Promise<void> {
     if (!path || disposed) return;
     if (exporting) {
       const result = await host.backupsExport(path);
-      showToast(
-        result.skippedPlugins.length > 0
-          ? t("general.backupSavedSkipped", {
-              path: result.path,
-              count: result.skippedPlugins.length,
-            })
-          : t("general.backupSaved", { path: result.path }),
-        "success",
-        8000,
-      );
+      showToast(t("general.backupSaved", { path: result.path }), "success", 8000);
     } else {
       await discard();
       const result = await host.backupsPrepare(path);
@@ -83,9 +74,10 @@ async function cancel(): Promise<void> {
 }
 onMounted(async () => {
   try {
-    status.value = await host.backupsStatus();
+    const next = await host.backupsStatus();
+    if (!disposed) status.value = next;
   } catch (cause) {
-    error.value = asHostError(cause).message;
+    if (!disposed) error.value = asHostError(cause).message;
   }
 });
 onBeforeUnmount(() => {
@@ -127,18 +119,6 @@ onBeforeUnmount(() => {
         <p class="text-xs text-muted-foreground">
           {{ new Date(preview.createdAt).toLocaleString() }}
         </p>
-        <p
-          v-if="preview.skippedPlugins.length > 0"
-          data-testid="backup-preview-skipped"
-          class="text-xs text-amber-600"
-        >
-          {{
-            t("general.backupPreviewSkipped", {
-              count: preview.skippedPlugins.length,
-              plugins: preview.skippedPlugins.join(", "),
-            })
-          }}
-        </p>
         <p class="text-xs text-muted-foreground">{{ t("general.backupRestoreHint") }}</p>
         <div class="flex gap-2">
           <Button size="sm" :disabled="busy" @click="schedule">{{
@@ -151,19 +131,6 @@ onBeforeUnmount(() => {
       </div>
       <p v-if="status?.message" role="status" class="text-xs text-muted-foreground">
         {{ status.message }}
-      </p>
-      <p
-        v-if="status?.outcome === 'restored' && (status.skippedPlugins?.length ?? 0) > 0"
-        data-testid="backup-restored-skipped"
-        role="status"
-        class="text-xs text-amber-600"
-      >
-        {{
-          t("general.backupSkipped", {
-            count: status.skippedPlugins.length,
-            plugins: status.skippedPlugins.join(", "),
-          })
-        }}
       </p>
       <p v-if="status?.snapshotPath" class="break-all text-xs text-muted-foreground">
         {{ t("general.backupSnapshot", { path: status.snapshotPath }) }}

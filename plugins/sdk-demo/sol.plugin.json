@@ -6,14 +6,20 @@
     "sol": "^0.1.0"
   },
   "description": "t:description",
-  "icon": "public/icon.svg",
+  "icon": "public/icon.png",
   "changelog": "t:changelog",
   "languages": {
     "zh-CN": {
       "name": "SDK 能力演示",
       "description": "逐项演示 Sol SDK，展示权限、返回值、事件与资源释放",
       "changelog": "- 交互演示 Sol SDK 的窗口、设置、剪贴板和网络接口，可查看调用结果与事件。\n- 提供脚本指令、指令互调和多种窗口布局示例，展示权限使用与资源释放。",
-      "command.demo": "SDK 能力演示",
+      "command.demo": "SDK 场景实验室",
+      "command.filesLab": "SDK：文件、工作区与命令执行",
+      "command.mediaLab": "SDK：截图、取色、OCR 与录屏",
+      "command.automationLab": "SDK：搜索建议、动态指令与定时",
+      "command.clipboardLab": "SDK：剪贴板与历史管理",
+      "command.netSysLab": "SDK：网络、设置、系统与进程",
+      "command.devLab": "SDK：插件工程开发工具链",
       "command.echo": "SDK 脚本演示",
       "command.child": "SDK 子调用演示",
       "command.windowHost": "窗口：宿主 Header + 宿主按钮",
@@ -110,7 +116,13 @@
       "name": "SDK Capability Demo",
       "description": "Demonstrates the Sol SDK step by step: permissions, return values, events, and resource release",
       "changelog": "- Try the Sol SDK APIs for windows, settings, clipboard, and networking, and inspect their results and events.\n- Explore script commands, calls between commands, and window layouts, with examples of permission handling and resource cleanup.",
-      "command.demo": "SDK Capability Demo",
+      "command.demo": "SDK Scenario Lab",
+      "command.filesLab": "SDK: Files, Workspace & Exec",
+      "command.mediaLab": "SDK: Screen, Color, OCR & Record",
+      "command.automationLab": "SDK: Search, Dynamic Commands & Schedule",
+      "command.clipboardLab": "SDK: Clipboard & History",
+      "command.netSysLab": "SDK: Network, Settings, System & Process",
+      "command.devLab": "SDK: Plugin Developer Toolchain",
       "command.echo": "SDK Script Demo",
       "command.child": "SDK Sub-call Demo",
       "command.windowHost": "Window: host header + host buttons",
@@ -653,7 +665,83 @@
       ]
     },
     {
+      "code": "files-lab",
+      "icon": "public/files-lab.png",
+      "name": "t:command.filesLab",
+      "type": "ui",
+      "entry": "dist/index.html",
+      "detachable": true,
+      "matches": [
+        { "type": "keyword", "value": "sdk-files", "mode": "prefix" },
+        { "type": "keyword", "value": "文件工坊", "mode": "fuzzy" },
+        { "type": "paths" }
+      ]
+    },
+    {
+      "code": "media-lab",
+      "icon": "public/media-lab.png",
+      "name": "t:command.mediaLab",
+      "type": "ui",
+      "entry": "dist/index.html",
+      "detachable": true,
+      "matches": [
+        { "type": "keyword", "value": "sdk-media", "mode": "prefix" },
+        { "type": "keyword", "value": "媒体工坊", "mode": "fuzzy" },
+        { "type": "image" }
+      ]
+    },
+    {
+      "code": "automation-lab",
+      "icon": "public/automation-lab.png",
+      "name": "t:command.automationLab",
+      "type": "ui",
+      "entry": "dist/index.html",
+      "detachable": true,
+      "suggest": true,
+      "matches": [
+        { "type": "keyword", "value": "sdk-auto", "mode": "prefix" },
+        { "type": "keyword", "value": "自动化", "mode": "fuzzy" }
+      ]
+    },
+    {
+      "code": "clipboard-lab",
+      "icon": "public/clipboard-lab.png",
+      "name": "t:command.clipboardLab",
+      "type": "ui",
+      "entry": "dist/index.html",
+      "detachable": true,
+      "matches": [
+        { "type": "keyword", "value": "sdk-clip", "mode": "prefix" },
+        { "type": "keyword", "value": "剪贴板工坊", "mode": "fuzzy" }
+      ]
+    },
+    {
+      "code": "net-sys-lab",
+      "icon": "public/net-sys-lab.png",
+      "name": "t:command.netSysLab",
+      "type": "ui",
+      "entry": "dist/index.html",
+      "detachable": true,
+      "matches": [
+        { "type": "keyword", "value": "sdk-net", "mode": "prefix" },
+        { "type": "keyword", "value": "系统工坊", "mode": "fuzzy" }
+      ]
+    },
+    {
+      "code": "dev-lab",
+      "icon": "public/dev-lab.png",
+      "name": "t:command.devLab",
+      "type": "ui",
+      "entry": "dist/index.html",
+      "detachable": true,
+      "matches": [
+        { "type": "keyword", "value": "sdk-dev", "mode": "prefix" },
+        { "type": "keyword", "value": "开发工坊", "mode": "fuzzy" }
+      ]
+    },
+    {
       "code": "echo",
+      "icon": "public/echo.png",
       "name": "t:command.echo",
       "type": "script",
       "runtime": "dist/actions.js",
@@ -686,6 +774,7 @@
     },
     {
       "code": "child",
+      "icon": "public/child.png",
       "name": "t:command.child",
       "type": "ui",
       "entry": "dist/index.html",
@@ -706,6 +795,7 @@
     },
     {
       "code": "window-host",
+      "icon": "public/window-host.png",
       "name": "t:command.windowHost",
       "type": "ui",
       "entry": "dist/index.html",
@@ -737,6 +827,7 @@
     },
     {
       "code": "window-system",
+      "icon": "public/window-system.png",
       "name": "t:command.windowSystem",
       "type": "ui",
       "entry": "dist/index.html",
@@ -768,6 +859,7 @@
     },
     {
       "code": "window-custom",
+      "icon": "public/window-custom.png",
       "name": "t:command.windowCustom",
       "type": "ui",
       "entry": "dist/index.html",
@@ -799,6 +891,7 @@
     },
     {
       "code": "window-float",
+      "icon": "public/window-float.png",
       "name": "t:command.windowFloat",
       "type": "ui",
       "entry": "dist/index.html",
@@ -807,9 +900,9 @@
         "width": 360,
         "height": 240,
         "header": "none",
-        "chrome": "system",
+        "chrome": "none",
         "alwaysOnTop": true,
-        "resizable": false,
+        "resizable": true,
         "title": "t:window.float"
       },
       "matches": [
@@ -845,6 +938,7 @@
     "network:interfaces",
     "http",
     "process:list",
+    "process:exec",
     "process:terminate",
     "system:lock",
     "system:sleep",
@@ -852,11 +946,26 @@
     "system:open-url",
     "ocr:recognize",
     "commands:call",
+    "commands:dynamic",
+    "search:suggest",
+    "schedule:manage",
+    "system:window",
+    "input:simulate",
+    "input:listen",
+    "screen:capture",
+    "screen:record",
     "workspace:read",
     "workspace:open"
   ],
   "scopes": {
     "commands": [
+      "com.sol.sdk-demo:demo",
+      "com.sol.sdk-demo:files-lab",
+      "com.sol.sdk-demo:media-lab",
+      "com.sol.sdk-demo:automation-lab",
+      "com.sol.sdk-demo:clipboard-lab",
+      "com.sol.sdk-demo:net-sys-lab",
+      "com.sol.sdk-demo:dev-lab",
       "com.sol.sdk-demo:echo",
       "com.sol.sdk-demo:child",
       "com.sol.sdk-demo:window-host",

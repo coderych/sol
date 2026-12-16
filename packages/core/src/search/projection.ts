@@ -16,7 +16,8 @@ export function appResultKey(target: string, args = ""): string {
 }
 
 export function fileResultKey(path: string, isDirectory = false): string {
-  return `${isDirectory ? "dir" : "file"}:${path.toLowerCase()}`;
+  const isWindowsPath = /^[a-zA-Z]:[\\/]/.test(path) || path.startsWith("\\\\");
+  return `${isDirectory ? "dir" : "file"}:${isWindowsPath ? path.toLowerCase() : path}`;
 }
 
 export function commandResultKey(id: string): string {
@@ -124,10 +125,7 @@ function recentResult(
   const isApp = record.key.startsWith("app:");
   const isCommand = record.key.startsWith("command:");
   const app = isApp
-    ? (apps.find((entry) => appResultKey(entry.target, entry.args) === record.key) ??
-      (!record.key.includes("\u0000")
-        ? apps.find((entry) => entry.target.toLowerCase() === record.target.toLowerCase())
-        : undefined))
+    ? apps.find((entry) => appResultKey(entry.target, entry.args) === record.key)
     : undefined;
   const command = isCommand ? commands.find((entry) => entry.id === record.target) : undefined;
   return {

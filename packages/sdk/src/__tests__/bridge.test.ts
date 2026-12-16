@@ -243,10 +243,126 @@ describe("SDK 桥", () => {
     unsubscribeSecond();
     expect(events).toHaveLength(0);
   });
+  it("window.create 仅传递当前指令的新窗口参数", async () => {
+    await sol.window.create();
+    expect(invoke).toHaveBeenLastCalledWith(
+      expect.objectContaining({ method: "window.create", params: {} }),
+    );
+    const args = { file: "notes.md" };
+    await sol.window.create({ args }, { invocationId: "current" });
+    expect(invoke).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        method: "window.create",
+        params: { args },
+        invocationId: "current",
+      }),
+    );
+  });
   it("script 下 UI 专属方法明确失败", async () => {
     vi.stubGlobal("__SOL_TRANSPORT__", { kind: "script", invoke, subscribe: () => () => {} });
+    await expect(sol.window.create()).rejects.toMatchObject({ code: "INVALID_CONTEXT" });
     await expect(sol.window.detach()).rejects.toMatchObject({ code: "INVALID_CONTEXT" });
+    expect(() => sol.window.onStateChange(() => {})).toThrow("此 API 需要页面会话");
+    expect(() => sol.window.onContextMenu(() => {})).toThrow("此 API 需要页面会话");
+    expect(() => sol.input.onKeyActivity(() => {})).toThrow("此 API 需要页面会话");
+    expect(() => sol.input.onMouseActivity(() => {})).toThrow("此 API 需要页面会话");
     expect(invoke).not.toHaveBeenCalled();
+  });
+  it("process.exec 支持最长 600s 超时且 NaN 超时回退默认值", async () => {
+    vi.useFakeTimers();
+    invoke.mockImplementation((request: BridgeRequest) =>
+      request.method === "bridge.cancel"
+        ? { requestId: request.requestId, ok: true, result: null }
+        : new Promise(() => {}),
+    );
+    const pending = sol.process.exec({ token: "dir-1", command: "sleep 300", timeoutMs: 300_000 });
+    const rejected = expect(pending).rejects.toMatchObject({ code: "TIMEOUT" });
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(invoke.mock.calls.some(([request]) => request.method === "bridge.cancel")).toBe(false);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await rejected;
+
+    invoke.mockClear();
+    const nanPending = call("test", {}, { timeoutMs: Number.NaN });
+    const nanRejected = expect(nanPending).rejects.toMatchObject({ code: "TIMEOUT" });
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(invoke.mock.calls.some(([request]) => request.method === "bridge.cancel")).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await nanRejected;
+  });
+  it("并发 script 调用各自维护独立 signal 互不中断，且保留普通 Error 信息", async () => {
+    const sent: unknown[] = [];
+    const scriptEvents: ((event: { type: string; payload: unknown }) => void)[] = [];
+    vi.stubGlobal("__SOL_TRANSPORT__", {
+      kind: "script",
+      invoke,
+      send: (msg: unknown) => sent.push(msg),
+      subscribe: (cb: (event: { type: string; payload: unknown }) => void) => {
+        scriptEvents.push(cb);
+        return () => {};
+      },
+    });
+    const signals: AbortSignal[] = [];
+    let releaseFirst!: () => void;
+    const unregSlow = sol.commands.register("slow", async (ctx) => {
+      signals.push(ctx.signal);
+      await new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+      return { data: ctx.signal.aborted };
+    });
+    const unregFail = sol.commands.register("fail", () => {
+      throw new Error("boom detail");
+    });
+    await sol.commands.ready();
+    for (const cb of scriptEvents) {
+      cb({
+        type: "invoke",
+        payload: {
+          handler: "slow",
+          context: {
+            invocationId: "inv-a",
+            sessionId: "s",
+            commandId: "c",
+            commandCode: "slow",
+            query: "",
+            trigger: "launcher",
+            locale: "zh-CN",
+          },
+        },
+      });
+      cb({
+        type: "invoke",
+        payload: {
+          handler: "fail",
+          context: {
+            invocationId: "inv-b",
+            sessionId: "s",
+            commandId: "c",
+            commandCode: "fail",
+            query: "",
+            trigger: "launcher",
+            locale: "zh-CN",
+          },
+        },
+      });
+    }
+    await Promise.resolve();
+    expect(signals[0]?.aborted).toBe(false);
+    releaseFirst();
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent).toContainEqual({
+      type: "error",
+      invocationId: "inv-b",
+      error: { code: "IO_ERROR", message: "boom detail" },
+    });
+    expect(sent).toContainEqual({
+      type: "complete",
+      invocationId: "inv-a",
+      result: { data: false },
+    });
+    unregSlow();
+    unregFail();
   });
   it("base64 工具保留所有字节", () => {
     const bytes = new Uint8Array([0, 1, 127, 128, 254, 255]);

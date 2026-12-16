@@ -104,7 +104,7 @@ async function snapshot(page: Page) {
   )!.settings;
 }
 function document(root: string) {
-  return readFile(join(root, "plugin-settings", `${pluginId}.json`), "utf8");
+  return readFile(join(root, "data/settings", `${pluginId}.json`), "utf8");
 }
 
 test("真实插件只可写声明凭据，未获读取授权时 UI 与 QuickJS 均拒绝", async ({ page, native }) => {
@@ -198,13 +198,9 @@ test("授权密钥重启与保留数据卸载后可用，清除数据卸载删�
     ok: true,
     result: secret,
   });
-  const legacy = join(native.root, "config", `${pluginId}.json`);
-  await mkdir(join(native.root, "config"), { recursive: true });
-  await writeFile(legacy, await document(native.root));
   await invoke(host, "plugins_uninstall", { pluginId, removeData: true });
   expect(await credentialCount(native.root)).toBe(0);
   await expect(document(native.root)).rejects.toMatchObject({ code: "ENOENT" });
-  await expect(readFile(legacy, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
   await install(host, path, ["secrets:read"]);
   expect(await hostSecret(host, "has")).toBe(false);
 });
@@ -264,7 +260,7 @@ test("配置文件占用时保留待提交凭据，重启恢复引用后只清�
   const before = JSON.parse(await document(native.root));
   const release = await lockConfiguration(
     native.root,
-    join(native.root, "plugin-settings", `${pluginId}.json`),
+    join(native.root, "data/settings", `${pluginId}.json`),
   );
   const replacement = "sol-journal-credential-恢复后可读";
   try {
@@ -377,7 +373,7 @@ test("手动配置经校验刷新动态指令，损坏内容保留且替换目�
   await install(page, path, []);
   await hostSecret(page, "set", secret);
   const view = await open(page, native);
-  const file = join(native.root, "plugin-settings", `${pluginId}.json`);
+  const file = join(native.root, "data/settings", `${pluginId}.json`);
   const initial = JSON.parse(await document(native.root));
   const external = {
     ...initial,
@@ -425,9 +421,9 @@ test("手动配置经校验刷新动态指令，损坏内容保留且替换目�
     .poll(async () => (await summary()).settingsError)
     .toContain("凭据引用只能由宿主管理");
   expect(await hostSecret(page, "has")).toBe(true);
-  await rename(join(native.root, "plugin-settings"), join(native.root, "previous-settings"));
+  await rename(join(native.root, "data/settings"), join(native.root, "previous-settings"));
   await expect.poll(async () => (await summary()).settingsError).toBe("插件配置无法读取");
-  await mkdir(join(native.root, "plugin-settings"));
+  await mkdir(join(native.root, "data/settings"));
   const repaired = { ...external, values: { prefix: "修复后", entries: [] } };
   await writeFile(file, JSON.stringify(repaired));
   await expect.poll(async () => (await snapshot(page)).values.prefix).toBe("修复后");

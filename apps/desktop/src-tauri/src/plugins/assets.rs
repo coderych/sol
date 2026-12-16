@@ -662,25 +662,6 @@ pub fn image_dimensions(bytes: &[u8], mime: &str) -> HostResult<(u32, u32)> {
     Ok((image.width(), image.height()))
 }
 
-/// 未指定导出格式时按真实字节修正扩展名，兼容旧记录中错误的 MIME 元数据。
-pub(crate) fn detected_export_name(name: &str, bytes: &[u8]) -> String {
-    let Ok(format) = image::guess_format(bytes) else {
-        return name.to_owned();
-    };
-    let extension = match format {
-        image::ImageFormat::Png => "png",
-        image::ImageFormat::Jpeg => "jpg",
-        image::ImageFormat::Gif => "gif",
-        image::ImageFormat::WebP => "webp",
-        image::ImageFormat::Bmp => "bmp",
-        _ => return name.to_owned(),
-    };
-    std::path::Path::new(name)
-        .with_extension(extension)
-        .to_string_lossy()
-        .into_owned()
-}
-
 #[tauri::command]
 pub async fn plugin_binary(
     app: AppHandle,
@@ -851,11 +832,11 @@ pub fn write_file(path: &Path, bytes: &[u8], overwrite: bool) -> HostResult<()> 
     result
 }
 
-pub fn url_content(
+pub fn url_file(
     app: &AppHandle,
     session: &sessions::Session,
     token: &str,
-) -> HostResult<(Info, Vec<u8>)> {
+) -> HostResult<(Info, PathBuf)> {
     let id = app
         .state::<AppState>()
         .plugins
@@ -863,7 +844,16 @@ pub fn url_content(
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .resolve_url(&session.plugin_id, &session.id, token)?;
-    content(app, &id, ASSET_LIMIT)
+    let (info, _) = with_store(app, |store| store.asset(&id))?;
+    if info.byte_size > ASSET_LIMIT {
+        return Err(HostError::new("QUOTA_EXCEEDED", "资产超过读取限额"));
+    }
+    let path = super::files::checked(&directory().join(&id))?;
+    let meta = std::fs::metadata(&path).map_err(io)?;
+    if meta.len() != info.byte_size {
+        return Err(HostError::new("IO_ERROR", "资产大小校验失败"));
+    }
+    Ok((info, path))
 }
 
 pub async fn execute(
@@ -976,7 +966,7 @@ pub async fn execute(
             if !params["options"]["format"].is_null() && format.is_none() {
                 return Err(HostError::new("INVALID_ARGUMENT", "导出格式无效"));
             }
-            let detect_extension = format.is_none();
+            let is_video_export = metadata.mime_type.starts_with("video/");
             let job = super::images::job()?;
             let bytes = tauri::async_runtime::spawn_blocking(move || {
                 let _job = job;
@@ -984,24 +974,20 @@ pub async fn execute(
             })
             .await
             .map_err(|_| HostError::new("IO_ERROR", "图像转换失败"))??;
-            let name = if detect_extension {
-                detected_export_name(name, &bytes)
-            } else {
-                name.to_owned()
-            };
             bridge::ensure_active(app, &session.id, request)?;
             let owner = app
                 .get_window(&session.window)
                 .ok_or_else(|| HostError::new("INVALID_CONTEXT", "导出窗口已关闭"))?;
             let _guard = bridge::DialogGuard::new(app, &session.window);
             let (sender, receiver) = tokio::sync::oneshot::channel();
-            app.dialog()
-                .file()
-                .set_parent(&owner)
-                .set_file_name(&name)
-                .save_file(move |path| {
-                    let _ = sender.send(path);
-                });
+            let mut dialog = app.dialog().file().set_parent(&owner).set_file_name(name);
+            if is_video_export && let Ok(video_dir) = app.path().video_dir() {
+                let _ = std::fs::create_dir_all(&video_dir);
+                dialog = dialog.set_directory(video_dir);
+            }
+            dialog.save_file(move |path| {
+                let _ = sender.send(path);
+            });
             let path = receiver
                 .await
                 .map_err(|_| HostError::new("CANCELLED", "保存对话框已关闭"))?;
@@ -1016,35 +1002,5 @@ pub async fn execute(
             Ok(json!({"saved":true,"displayPath":path.to_string_lossy()}))
         }
         _ => Err(HostError::new("UNSUPPORTED_PLATFORM", "尚未提供该资产操作")),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::detected_export_name;
-
-    #[test]
-    fn export_names_follow_detected_image_format() {
-        let image = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
-            2,
-            2,
-            image::Rgba([1, 2, 3, 255]),
-        ));
-        let mut png = std::io::Cursor::new(Vec::new());
-        image.write_to(&mut png, image::ImageFormat::Png).unwrap();
-        assert_eq!(
-            detected_export_name("剪贴板图片.png", png.get_ref()),
-            "剪贴板图片.png"
-        );
-        let mut jpeg = std::io::Cursor::new(Vec::new());
-        image.write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
-        assert_eq!(
-            detected_export_name("剪贴板图片.png", jpeg.get_ref()),
-            "剪贴板图片.jpg"
-        );
-        assert_eq!(
-            detected_export_name("其他.bin", b"not an image"),
-            "其他.bin"
-        );
     }
 }

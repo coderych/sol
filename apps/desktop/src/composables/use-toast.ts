@@ -1,6 +1,6 @@
 import { ref } from "vue";
 
-export type ToastTone = "success" | "error" | "info";
+export type ToastTone = "success" | "warning" | "error" | "info";
 
 export interface ToastItem {
   id: number;

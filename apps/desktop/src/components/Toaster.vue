@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Component } from "vue";
-import { PhCheckCircle, PhInfo, PhWarningCircle, PhX } from "@phosphor-icons/vue";
+import { PhCheckCircle, PhInfo, PhWarning, PhWarningCircle, PhX } from "@phosphor-icons/vue";
 import { useI18n } from "@/composables/use-i18n";
 import { dismissToast, useToasts, type ToastTone } from "@/composables/use-toast";
 
@@ -8,6 +8,7 @@ const { t } = useI18n();
 const { items } = useToasts();
 const icons: Record<ToastTone, Component> = {
   success: PhCheckCircle,
+  warning: PhWarning,
   error: PhWarningCircle,
   info: PhInfo,
 };
@@ -63,6 +64,10 @@ const icons: Record<ToastTone, Component> = {
   font-size: 12px;
   line-height: 1.5;
   pointer-events: auto;
+}
+
+.toast.is-warning .toast-icon {
+  color: oklch(0.66 0.16 68);
 }
 
 .toast.is-error {

@@ -260,6 +260,7 @@ pub(in crate::plugins) struct Stream<'a> {
     source: &'a Source,
     native: Option<Native>,
     last_timestamp: Option<u64>,
+    last_verified: Option<Instant>,
 }
 impl Drop for Stream<'_> {
     fn drop(&mut self) {
@@ -385,6 +386,7 @@ impl<'a> Stream<'a> {
             source,
             native: Some(native),
             last_timestamp: None,
+            last_verified: None,
         })
     }
     pub fn next(
@@ -425,7 +427,13 @@ impl<'a> Stream<'a> {
                 "原生视频帧时间戳倒退或超前",
             ));
         }
-        self.source.verify_until(deadline, &active)?;
+        if self
+            .last_verified
+            .is_none_or(|t| t.elapsed() >= Duration::from_millis(500))
+        {
+            self.source.verify_until(deadline, &active)?;
+            self.last_verified = Some(Instant::now());
+        }
         active()?;
         self.last_timestamp = Some(timestamp);
         Ok(Some((image, timestamp)))

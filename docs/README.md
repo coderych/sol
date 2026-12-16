@@ -24,7 +24,7 @@ Sol 是桌面效率启动器，通过全局快捷键唤起，完成应用启动�
 
 - 工程骨架强制使用 `vp create`，UI 配置与基础组件通过 npx 执行 shadcn-vue `init/add`；JavaScript 依赖统一用 `vp add/install`。禁止手动创建、复制模板或脚本拼装替代。示例只用于修改生成结果，规则见 [06 开发规范](./06-开发规范.md#4-目录与模块)。
 - 业务逻辑默认归 Rust，前端只做展示与页面交互；公共契约、schema 与纯搜索在 core 内分模块，统一从 `@sol/core` 导入，搜索的归属见 [02](./02-技术架构设计.md#11-业务逻辑归属)；不单设 shared 包。SDK 在 api 下按能力分文件，桥与工具放 core/utils，不依赖前端框架。
-- 每条指令声明 `type: script | ui`，一个插件可同时包含两类指令：script 在独立 QuickJS 进程执行无 UI 指令，ui 在受控 WebView 中支持 embedded/detached/overlay；ui 可通过清单 `window` 配置 Header 显隐与宿主/系统/无按钮三种 Chrome。关键词与内容规则只产生候选，确认后执行，query/input 保留原文。插件外链已下线，`screen.*` 与录屏暂缓导出。
+- 每条指令声明 `type: script | ui`，一个插件可同时包含两类指令：script 在独立 QuickJS 进程执行无 UI 指令，ui 在受控 WebView 中支持 embedded/detached/overlay；ui 可通过清单 `window` 配置 Header 显隐与宿主/系统/无按钮三种 Chrome。关键词与内容规则只产生候选，确认后执行，query/input 保留原文。`@sol/sdk` 已导出 `screen.*`、`input.*`、`schedule.*`、`search.*`、`workspace.*` 等能力，官方截图与录屏插件已启用。
 - 每插件有独立 schema/default/config 和设置入口；普通配置存 JSON，凭据独立保存。声明式动态指令与命令偏好由宿主管理。
 - 系统能力归 Rust，SDK 统一检查身份、权限与资源范围；session、invocation、task 和 asset 生命周期分别管理。
 - 搜索结果、胶囊与 Header 显示系统真实图标、缩略图或插件资产；`chrome: "host"` 窗口采用完整 1px 边框与自定义圆角并关闭系统阴影，`chrome: "system"` 使用系统标题栏、按钮与圆角；内部控件使用 1px 边框与实色背景，无 blur/backdrop-filter、CSS 阴影、outline 或 ring，键盘焦点以边框颜色和底色区分。

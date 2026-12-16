@@ -9,7 +9,9 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Read,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     path::{Path, PathBuf},
+    sync::LazyLock,
     time::Duration,
 };
 use tauri::{AppHandle, Manager};
@@ -20,6 +22,130 @@ const INDEX_LIMIT: usize = 4 * 1024 * 1024;
 const PACKAGE_LIMIT: usize = 128 * 1024 * 1024;
 static REFRESH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static GIT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static MARKET_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            let url = attempt.url();
+            let downgraded = attempt
+                .previous()
+                .iter()
+                .any(|prev| prev.scheme() == "https")
+                && url.scheme() != "https";
+            if attempt.previous().len() >= 5
+                || downgraded
+                || validate_remote_url(url, allow_local_market_urls()).is_err()
+            {
+                attempt.error("市场重定向无效、不安全或超过五次")
+            } else {
+                attempt.follow()
+            }
+        }))
+        .build()
+        .expect("初始化市场 HTTP 客户端")
+});
+
+fn allow_local_market_urls() -> bool {
+    cfg!(debug_assertions) || cfg!(test)
+}
+
+fn is_forbidden_v4(ip: Ipv4Addr, allow_local: bool) -> bool {
+    let octets = ip.octets();
+    let is_cgnat = octets[0] == 100 && (octets[1] & 0xc0) == 64;
+    if ip.is_loopback() {
+        return !allow_local;
+    }
+    ip.is_private()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_broadcast()
+        || ip.is_multicast()
+        || ip.is_documentation()
+        || is_cgnat
+}
+
+fn is_forbidden_v6(ip: Ipv6Addr, allow_local: bool) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return is_forbidden_v4(v4, allow_local);
+    }
+    if ip.is_loopback() {
+        return !allow_local;
+    }
+    let seg0 = ip.segments()[0];
+    let is_ula = (seg0 & 0xfe00) == 0xfc00;
+    let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+    ip.is_unspecified() || ip.is_multicast() || is_ula || is_link_local
+}
+
+fn is_forbidden_ip(ip: IpAddr, allow_local: bool) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_forbidden_v4(v4, allow_local),
+        IpAddr::V6(v6) => is_forbidden_v6(v6, allow_local),
+    }
+}
+
+fn validate_remote_url(url: &reqwest::Url, allow_local: bool) -> HostResult<()> {
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(invalid("市场仅支持无凭据的 HTTP(S) 地址"));
+    }
+    match url.host() {
+        Some(url::Host::Domain(domain)) => {
+            let lower = domain.to_ascii_lowercase();
+            if lower == "metadata.google.internal" {
+                return Err(invalid("市场地址不允许指向内网元数据服务"));
+            }
+            if (lower == "localhost" || lower.ends_with(".localhost")) && !allow_local {
+                return Err(invalid("生产环境下市场地址不允许指向本机回环"));
+            }
+            Ok(())
+        }
+        Some(url::Host::Ipv4(ip)) => {
+            if is_forbidden_v4(ip, allow_local) {
+                return Err(invalid("市场地址不允许指向私网或链路本地地址"));
+            }
+            Ok(())
+        }
+        Some(url::Host::Ipv6(ip)) => {
+            if is_forbidden_v6(ip, allow_local) {
+                return Err(invalid("市场地址不允许指向私网或链路本地地址"));
+            }
+            Ok(())
+        }
+        None => Err(invalid("市场地址缺少主机名")),
+    }
+}
+
+fn sanitize_market_icon(raw: Option<String>) -> Option<String> {
+    use base64::Engine;
+    let icon = raw?.trim().to_owned();
+    if icon.is_empty() || icon.len() > 2 * 1024 * 1024 {
+        return None;
+    }
+    if let Some(rest) = icon.strip_prefix("data:") {
+        let (meta, payload) = rest.split_once(',')?;
+        let lower_meta = meta.to_ascii_lowercase();
+        let mime = lower_meta.strip_suffix(";base64")?;
+        if !matches!(
+            mime,
+            "image/png" | "image/jpeg" | "image/webp" | "image/gif" | "image/svg+xml"
+        ) {
+            return None;
+        }
+        if mime == "image/svg+xml" {
+            let decoded = base64::engine::general_purpose::STANDARD
+                .decode(payload.trim())
+                .ok()?;
+            super::manifest::validate_svg_bytes(&decoded).ok()?;
+        }
+        return Some(icon);
+    }
+    let parsed = reqwest::Url::parse(&icon).ok()?;
+    validate_remote_url(&parsed, allow_local_market_urls()).ok()?;
+    Some(icon)
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -34,10 +160,58 @@ struct Index {
 #[serde(deny_unknown_fields)]
 struct Directory {
     id: String,
+    version: Option<String>,
     path: String,
     /// 上架/更新时间（毫秒），由官方打包脚本写入；旧索引缺省时按未知处理。
     #[serde(default, rename = "publishedAt")]
     published_at: Option<u64>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarketHttpScope {
+    #[serde(default)]
+    pub origin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_setting: Option<String>,
+    #[serde(default)]
+    pub paths: Vec<String>,
+}
+
+#[derive(Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EntryScopes {
+    #[serde(default)]
+    pub http: Vec<MarketHttpScope>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EntryCommand {
+    pub code: String,
+    #[serde(default)]
+    pub name: LocalizedText,
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub matches: Option<Vec<Value>>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarketCommand {
+    pub id: String,
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matches: Option<Vec<Value>>,
+    #[serde(skip)]
+    name_text: LocalizedText,
 }
 
 #[derive(Clone, Deserialize)]
@@ -57,6 +231,12 @@ pub struct Entry {
     /// 可选的上架时间（毫秒）；远程/本地索引可提供，用于“可安装”列表排序。
     #[serde(default, rename = "publishedAt")]
     pub published_at: Option<u64>,
+    #[serde(default)]
+    pub commands: Vec<EntryCommand>,
+    #[serde(default)]
+    pub permissions: Vec<String>,
+    #[serde(default)]
+    pub scopes: Option<EntryScopes>,
 }
 
 #[derive(Clone, Serialize)]
@@ -70,6 +250,12 @@ pub struct Offer {
     pub changelog: Option<String>,
     /// 该版本上架/更新时间（毫秒）。
     pub published_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<MarketCommand>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub permissions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub http_scopes: Vec<MarketHttpScope>,
     #[serde(skip)]
     pub entry: Entry,
     #[serde(skip)]
@@ -282,23 +468,23 @@ async fn read(location: &Location, limit: usize) -> HostResult<Vec<u8>> {
                 .map_err(io)?
         }
         Location::Remote(url) => {
-            let client = reqwest::Client::builder()
-                .timeout(Duration::from_secs(30))
-                .redirect(reqwest::redirect::Policy::custom(|attempt| {
-                    let url = attempt.url();
-                    if attempt.previous().len() >= 5
-                        || !matches!(url.scheme(), "http" | "https")
-                        || !url.username().is_empty()
-                        || url.password().is_some()
-                    {
-                        attempt.error("市场重定向无效或超过五次")
-                    } else {
-                        attempt.follow()
+            let allow_local = allow_local_market_urls();
+            validate_remote_url(url, allow_local)?;
+            if let Some(url::Host::Domain(domain)) = url.host() {
+                let port = url.port_or_known_default().unwrap_or(80);
+                if let Ok(addrs) = tokio::net::lookup_host((domain, port)).await {
+                    for addr in addrs {
+                        if is_forbidden_ip(addr.ip(), allow_local) {
+                            return Err(invalid("市场域名解析到了私网或受限地址"));
+                        }
                     }
-                }))
-                .build()
+                }
+            }
+            let mut response = MARKET_CLIENT
+                .get(url.clone())
+                .send()
+                .await
                 .map_err(network)?;
-            let mut response = client.get(url.clone()).send().await.map_err(network)?;
             if !response.status().is_success() {
                 return Err(HostError::new(
                     "NETWORK_ERROR",
@@ -365,7 +551,7 @@ fn parse(
     let mut offers = Vec::new();
     let mut all_ids = BTreeSet::new();
     let mut compatible_ids = BTreeSet::new();
-    for entry in index_document.plugins {
+    for mut entry in index_document.plugins {
         if !crate::settings::is_plugin_command(&format!("{}:check", entry.id))
             || semver::Version::parse(&entry.version).is_err()
             || entry.sha256.len() != 64
@@ -375,6 +561,7 @@ fn parse(
         {
             return Err(invalid("市场插件 ID、版本、包地址、摘要或元数据无效"));
         }
+        entry.icon = sanitize_market_icon(entry.icon);
         entry_text(&entry.name, 128, false)?;
         entry_text(&entry.description, 2048, true)?;
         entry_text(&entry.changelog, 20_000, true)?;
@@ -417,6 +604,28 @@ fn parse(
         let changelog = changelog_text
             .as_ref()
             .map(|text| super::manifest::localize(text, locale, &languages));
+        let commands = entry
+            .commands
+            .iter()
+            .map(|cmd| MarketCommand {
+                id: format!("{}:{}", entry.id, cmd.code),
+                name: super::manifest::localize(&cmd.name, locale, &languages),
+                kind: cmd.kind.clone(),
+                icon_url: None,
+                matches: cmd.matches.clone(),
+                name_text: cmd.name.clone(),
+            })
+            .collect();
+        let permissions = entry.permissions.clone();
+        let http_scopes = if permissions.iter().any(|p| p == "http") {
+            entry
+                .scopes
+                .as_ref()
+                .map(|scopes| scopes.http.clone())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         offers.push(Offer {
             offer_id: super::id("offer"),
             source_id: source.id.clone(),
@@ -425,6 +634,9 @@ fn parse(
             sha256: entry.sha256.to_ascii_lowercase(),
             changelog,
             published_at: entry.published_at,
+            commands,
+            permissions,
+            http_scopes,
             entry,
             source: source.clone(),
             languages: Languages::new(),
@@ -471,6 +683,7 @@ fn zip_manifest(bytes: &[u8]) -> HostResult<Value> {
 
 struct ScannedPackage {
     path: PathBuf,
+    sha256: String,
     manifest: Value,
     engines: Engines,
     compatible: bool,
@@ -478,6 +691,9 @@ struct ScannedPackage {
     name: Option<LocalizedText>,
     description: Option<LocalizedText>,
     changelog: Option<LocalizedText>,
+    commands: Vec<MarketCommand>,
+    permissions: Vec<String>,
+    http_scopes: Vec<MarketHttpScope>,
 }
 
 fn directory_offers(
@@ -501,13 +717,20 @@ fn directory_offers(
     if !root.starts_with(&index_dir) || !root.is_dir() {
         return Err(invalid("目录索引路径无效"));
     }
+    let pinned = directory
+        .version
+        .as_ref()
+        .map(|version| format!("{version}.zip"));
     let mut names: Vec<String> = std::fs::read_dir(&root)
         .map_err(io)?
         .filter_map(Result::ok)
         .filter_map(|entry| entry.file_name().to_str().map(str::to_owned))
-        .filter(|name| name.ends_with(".zip"))
+        .filter(|name| name.ends_with(".zip") && pinned.as_ref().is_none_or(|file| name == file))
         .collect();
     names.sort();
+    if pinned.is_some() && names.is_empty() {
+        return Err(invalid("目录中缺少指定版本的插件包"));
+    }
     if names.len() > 4096 {
         return Err(HostError::new("QUOTA_EXCEEDED", "目录索引包含过多插件包"));
     }
@@ -522,6 +745,7 @@ fn directory_offers(
             ));
         }
         let bytes = std::fs::read(&path).map_err(io)?;
+        let sha256 = digest(&bytes);
         let manifest = zip_manifest(&bytes)?;
         let id = manifest
             .get("id")
@@ -534,7 +758,9 @@ fn directory_offers(
             .get("version")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        if semver::Version::parse(version).is_err() {
+        if directory.version.as_deref().is_some_and(|v| v != version)
+            || semver::Version::parse(version).is_err()
+        {
             return Err(invalid("目录内插件版本无效"));
         }
         let engines: Engines = serde_json::from_value(
@@ -578,8 +804,42 @@ fn directory_offers(
         {
             return Err(invalid("目录内插件元数据无效"));
         }
+        let raw_commands: Vec<EntryCommand> = manifest
+            .get("commands")
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .unwrap_or_default();
+        let mut commands = Vec::with_capacity(raw_commands.len());
+        for cmd in raw_commands {
+            let icon_url = if let Some(icon_path) = cmd.icon.as_deref().filter(|s| !s.is_empty()) {
+                zip_icon(&bytes, icon_path).ok().flatten()
+            } else {
+                None
+            };
+            commands.push(MarketCommand {
+                id: format!("{id}:{}", cmd.code),
+                name: super::manifest::localize(&cmd.name, locale, &languages),
+                kind: cmd.kind,
+                icon_url,
+                matches: cmd.matches,
+                name_text: cmd.name,
+            });
+        }
+        let permissions: Vec<String> = manifest
+            .get("permissions")
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .unwrap_or_default();
+        let http_scopes: Vec<MarketHttpScope> = if permissions.iter().any(|p| p == "http") {
+            manifest
+                .get("scopes")
+                .and_then(|scopes| scopes.get("http"))
+                .and_then(|value| serde_json::from_value(value.clone()).ok())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         scanned.push(ScannedPackage {
             path,
+            sha256,
             manifest,
             engines,
             compatible,
@@ -587,6 +847,9 @@ fn directory_offers(
             name,
             description,
             changelog,
+            commands,
+            permissions,
+            http_scopes,
         });
     }
     // 目录内没有任何兼容版本时才把该插件 ID 记为不兼容；有兼容版本即可安装。
@@ -629,12 +892,16 @@ fn directory_offers(
         }
         let ScannedPackage {
             path,
+            sha256,
             manifest,
             engines,
             languages,
             name,
             description,
             changelog: changelog_text,
+            commands,
+            permissions,
+            http_scopes,
             ..
         } = scan;
         let id = manifest
@@ -647,7 +914,6 @@ fn directory_offers(
             .unwrap_or_default()
             .to_string();
         let url = format!("{}/{}", directory.path, name_of(&path));
-        let sha256 = digest(&std::fs::read(&path).map_err(io)?);
         let entry_icon = if Some(index) == max_index {
             icon.clone()
         } else {
@@ -665,6 +931,9 @@ fn directory_offers(
             sha256: sha256.clone(),
             changelog,
             published_at: directory.published_at,
+            commands,
+            permissions,
+            http_scopes,
             entry: Entry {
                 id: id.into(),
                 version,
@@ -676,6 +945,9 @@ fn directory_offers(
                 changelog: changelog_text.clone(),
                 icon: entry_icon,
                 published_at: directory.published_at,
+                commands: Vec::new(),
+                permissions: Vec::new(),
+                scopes: None,
             },
             source: source.clone(),
             languages,
@@ -717,7 +989,12 @@ fn zip_icon(bytes: &[u8], icon: &str) -> HostResult<Option<String>> {
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
     let mime = match extension.as_str() {
-        "svg" => "image/svg+xml",
+        "svg" => {
+            if super::manifest::validate_svg_bytes(&icon_bytes).is_err() {
+                return Ok(None);
+            }
+            "image/svg+xml"
+        }
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
         "webp" => "image/webp",
@@ -808,10 +1085,18 @@ async fn index_location(source: &PluginMarketSource) -> HostResult<Location> {
             git(&root, &["init", "--quiet"]).await?;
         }
         git(&root, &["config", "remote.origin.url", &source.url]).await?;
-        let reference = source.reference.as_deref().unwrap_or("HEAD");
+        let reference = source.reference.as_deref().unwrap_or("HEAD").trim();
+        if reference.is_empty()
+            || reference.starts_with('-')
+            || reference
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace())
+        {
+            return Err(invalid("Git 分支或标签名称无效"));
+        }
         git(
             &root,
-            &["fetch", "--depth=1", "--no-tags", "origin", reference],
+            &["fetch", "--depth=1", "--no-tags", "origin", "--", reference],
         )
         .await?;
         git(&root, &["reset", "--hard", "FETCH_HEAD"]).await?;
@@ -900,6 +1185,9 @@ fn snapshot(state: &State, sources: &[PluginMarketSource], locale: &str) -> Snap
                     .map(|text| super::manifest::localize(text, locale, &offer.languages))
                     .map(|text| text.chars().take(20_000).collect::<String>())
                     .filter(|text| !text.trim().is_empty());
+                for cmd in &mut offer.commands {
+                    cmd.name = super::manifest::localize(&cmd.name_text, locale, &offer.languages);
+                }
             }
             let highest = &offers[0];
             let text = |value: &Option<LocalizedText>| {
@@ -1235,19 +1523,30 @@ mod tests {
             serde_json::from_slice(&std::fs::read(manifest_dir.join("tauri.conf.json")).unwrap())
                 .unwrap();
         let resources = config["bundle"]["resources"].as_object().unwrap();
-        let build = config["build"]["beforeBuildCommand"].as_str().unwrap();
+        assert!(
+            config["build"]["beforeBuildCommand"]
+                .as_str()
+                .unwrap()
+                .contains("run plugin:package")
+        );
         for directory in directories {
             let path = directory["path"].as_str().unwrap();
+            let manifest: Value = serde_json::from_slice(
+                &std::fs::read(
+                    workspace
+                        .join("plugins")
+                        .join(path.trim_end_matches("/releases"))
+                        .join("sol.plugin.json"),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(directory["version"], manifest["version"]);
             assert!(path.ends_with("/releases"), "{path}");
-            let name = path.trim_end_matches("/releases");
             let resource = format!("../../../plugins/{path}/");
             assert!(
                 resources.contains_key(&resource),
                 "缺少官方市场打包资源 {resource}"
-            );
-            assert!(
-                build.contains(&format!("plugins/{name} run build")),
-                "beforeBuildCommand 缺少 {name} 构建"
             );
         }
     }
@@ -1285,6 +1584,18 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
+        let pinned = serde_json::json!({
+            "directories":[{"id":"org.sol.test","path":"releases","version":"1.0.0"}]
+        });
+        let selected = parse(
+            &serde_json::to_vec(&pinned).unwrap(),
+            &source(),
+            &Location::File(index_file.clone()),
+            "zh-CN",
+        )
+        .unwrap();
+        assert_eq!(selected.offers.len(), 1);
+        assert_eq!(selected.offers[0].version, "1.0.0");
         let outcome = parse(
             &std::fs::read(&index_file).unwrap(),
             &source(),
@@ -1611,6 +1922,70 @@ mod tests {
             en.plugins[0].offers[0].changelog.as_deref(),
             Some("Updated")
         );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn directory_offers_expose_commands_permissions_and_http_scopes() {
+        let root = std::env::temp_dir().join(format!("sol-market-meta-{}", uuid::Uuid::new_v4()));
+        let releases = root.join("releases");
+        std::fs::create_dir_all(&releases).unwrap();
+        write_plugin_zip(
+            &releases.join("1.0.0.zip"),
+            &serde_json::json!({
+                "id":"org.sol.test","name":"t:name","version":"1.0.0",
+                "languages":{
+                    "zh-CN":{"name":"测试","cmd":"翻译"},
+                    "en-US":{"name":"Test","cmd":"Translate"}
+                },
+                "engines":{"sol":"^0.1.0"},"icon":"public/icon.svg",
+                "commands":[{
+                    "code":"run",
+                    "name":"t:cmd",
+                    "type":"ui",
+                    "matches":[{"type":"keyword","value":"fy","mode":"prefix"}]
+                }],
+                "permissions":["http","clipboard:write"],
+                "scopes":{
+                    "http":[{"originSetting":"baseUrl","paths":["/*"]}]
+                }
+            }),
+        );
+        let index_file = root.join("index.json");
+        std::fs::write(
+            &index_file,
+            serde_json::to_string(&serde_json::json!({
+                "directories":[{"id":"org.sol.test","path":"releases"}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let outcome = parse(
+            &std::fs::read(&index_file).unwrap(),
+            &source(),
+            &Location::File(index_file),
+            "zh-CN",
+        )
+        .unwrap();
+        let state = State {
+            offers: outcome.offers,
+            statuses: Vec::new(),
+        };
+        let zh = snapshot(&state, &[source()], "zh-CN");
+        let offer_zh = &zh.plugins[0].offers[0];
+        assert_eq!(offer_zh.commands.len(), 1);
+        assert_eq!(offer_zh.commands[0].id, "org.sol.test:run");
+        assert_eq!(offer_zh.commands[0].name, "翻译");
+        assert_eq!(offer_zh.commands[0].kind, "ui");
+        assert_eq!(offer_zh.permissions, vec!["http", "clipboard:write"]);
+        assert_eq!(offer_zh.http_scopes.len(), 1);
+        assert_eq!(
+            offer_zh.http_scopes[0].origin_setting.as_deref(),
+            Some("baseUrl")
+        );
+        assert_eq!(offer_zh.http_scopes[0].paths, vec!["/*"]);
+
+        let en = snapshot(&state, &[source()], "en-US");
+        assert_eq!(en.plugins[0].offers[0].commands[0].name, "Translate");
         std::fs::remove_dir_all(root).unwrap();
     }
 }

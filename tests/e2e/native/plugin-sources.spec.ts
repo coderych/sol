@@ -1,6 +1,5 @@
 import { join } from "node:path";
 import { readFile } from "node:fs/promises";
-import { DatabaseSync } from "node:sqlite";
 import { OFFICIAL_SOURCE_ID, SETTINGS_VERSION, type PluginMarketSource } from "@sol/core";
 import { test, expect, invoke, nativeSettings } from "../support/native-host";
 
@@ -68,34 +67,5 @@ test("市场来源保存完整身份与禁用状态，16 项上限拒绝整个�
   expect(JSON.parse(await readFile(join(native.root, "settings.json"), "utf8"))).toMatchObject({
     schemaVersion: SETTINGS_VERSION,
     values: { pluginSources: sources },
-  });
-});
-
-test("非当前版本的设置日志不再迁移，保留原设置与版本", async ({ page, native }) => {
-  const before = await nativeSettings(page);
-  const revision = before.revision + 1;
-  await native.terminate();
-  const db = new DatabaseSync(join(native.root, "sol.db"));
-  try {
-    db.prepare(
-      "INSERT INTO config_write_journal(item_key,config_json,sync_effect_json) VALUES('settings',?,'null')",
-    ).run(
-      JSON.stringify({
-        schemaVersion: 7,
-        revision,
-        values: { ...before.value, placeholder: "v7 恢复" },
-      }),
-    );
-  } finally {
-    db.close();
-  }
-  const host = await native.restart();
-  const restored = await nativeSettings(host);
-  expect(restored.revision).toBe(before.revision);
-  expect(restored.value.placeholder).toBe(before.value.placeholder);
-  expect(JSON.parse(await readFile(join(native.root, "settings.json"), "utf8"))).toMatchObject({
-    schemaVersion: SETTINGS_VERSION,
-    revision: before.revision,
-    values: { placeholder: before.value.placeholder },
   });
 });

@@ -9,7 +9,7 @@ if (app instanceof HTMLDivElement) {
       <header class="brand">
         <span class="logo">{ }</span>
         <div>
-          <h1 class="title">__PLUGIN_NAME__</h1>
+          <h1 class="title" data-title></h1>
           <p class="subtitle">Vanilla + Sol SDK</p>
         </div>
       </header>
@@ -21,9 +21,12 @@ if (app instanceof HTMLDivElement) {
         <button class="button" data-count>点击 0</button>
         <button class="button secondary" data-reset>重置</button>
       </div>
-      <p class="hint">修改 src/main.ts，开发服务器会热更新此页面。</p>
+      <p class="hint">修改 __MAIN_FILE__，开发服务器会热更新此页面。</p>
     </div>
   `;
+
+  const title = app.querySelector("[data-title]");
+  if (title instanceof HTMLElement) title.textContent = document.title;
 
   const query = app.querySelector("[data-query]");
   const counter = app.querySelector("[data-count]");

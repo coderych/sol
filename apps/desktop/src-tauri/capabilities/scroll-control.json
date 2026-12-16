@@ -1,9 +1,0 @@
-{
-  "$schema": "../gen/schemas/desktop-schema.json",
-  "identifier": "scroll-control",
-  "description": "宿主长图控制器只能就绪、停止、取消或返回自己的插件页面",
-  "webviews": ["scroll-control-scroll-task-*"],
-  "local": true,
-  "remote": { "urls": ["sol-plugin://localhost/*", "http://sol-plugin.localhost/*"] },
-  "permissions": ["allow-scroll-control"]
-}

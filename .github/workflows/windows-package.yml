@@ -1,0 +1,41 @@
+name: Windows package
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: voidzero-dev/setup-vp@v1.21.2
+        with:
+          node-version: "24"
+          run-install: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: vp install --frozen-lockfile
+      - run: vp -C packages/core pack
+      - run: vp -C packages/sdk pack
+      - name: Build NSIS + MSI installers
+        run: vp -C apps/desktop exec tauri build
+      - name: Collect installers
+        run: |
+          mkdir -p artifacts
+          cp apps/desktop/src-tauri/target/release/bundle/nsis/*.exe artifacts/
+          cp apps/desktop/src-tauri/target/release/bundle/msi/*.msi artifacts/
+          ls -lh artifacts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sol-windows
+          path: |
+            artifacts/*.exe
+            artifacts/*.msi
+          if-no-files-found: error
+          retention-days: 7

@@ -6,7 +6,7 @@
 
 @theme inline {
   --font-sans:
-    "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+    system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", sans-serif;
   --font-heading: var(--font-sans);
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
@@ -108,8 +108,8 @@
   --chart-5: #3d3d3d;
   --sidebar: #2b2c2e;
   --sidebar-foreground: #e6e6e6;
-  --sidebar-primary: #6b8afd;
-  --sidebar-primary-foreground: #1f1f1f;
+  --sidebar-primary: #e6e6e6;
+  --sidebar-primary-foreground: #303133;
   --sidebar-accent: #3e3f41;
   --sidebar-accent-foreground: #e6e6e6;
   --sidebar-border: rgb(255 255 255 / 12%);
@@ -144,8 +144,8 @@
   --motion-easing: ease-out;
   --result-selected-background: #dddddd;
   --hover-background: #f0f0f0;
-  --focus-border: oklch(0.55 0.14 255);
-  --focus-background: oklch(0.965 0.003 255 / 0.9);
+  --focus-border: var(--ring);
+  --focus-background: var(--accent);
   --chip: oklch(0.3 0.02 265 / 6%);
   --chip-edge: oklch(0.3 0.02 265 / 12%);
   --chip-hover: oklch(0.3 0.02 265 / 11%);
@@ -153,36 +153,34 @@
 }
 
 .dark {
-  --focus-border: oklch(0.78 0.1 255);
   --result-selected-background: #505153;
   --hover-background: #47484a;
-  --focus-background: oklch(0.27 0.004 255 / 0.9);
   --chip: oklch(1 0 0 / 7%);
   --chip-edge: oklch(1 0 0 / 12%);
   --chip-hover: oklch(1 0 0 / 12%);
   --chip-strong: oklch(1 0 0 / 10%);
 }
 
-*,
+*:not([data-elevated]),
 *::before,
 *::after {
   box-shadow: none !important;
 }
 
-:focus {
+:focus:not(:focus-visible) {
   outline: none;
 }
 
 :focus-visible {
-  outline: none;
-  box-shadow: none;
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
 }
 
 /* 宿主外边框使用真实 1px 边框，原生子 WebView 留在内容矩形内。 */
 .sol-surface {
   position: relative;
   background-color: var(--background);
-  border: var(--surface-border-width, 1px) solid var(--border);
+  border: 1px solid var(--border);
 }
 
 .sol-search-surface {
@@ -236,22 +234,23 @@ html[data-animations="off"] *::after {
   animation-iteration-count: 1 !important;
 }
 
-button:focus-visible,
 [role="combobox"]:focus-visible,
-[data-slot="select-trigger"]:focus-visible,
-[data-slot="switch"]:focus-visible {
+[data-slot="select-trigger"]:focus-visible {
+  outline: none;
   border-color: var(--focus-border);
-  background-color: var(--focus-background);
 }
 
 /* 输入框聚焦只提示边框，不改变底色；插件标题、搜索框依赖这一行为保持透明。 */
-input:focus-visible {
+input:focus-visible,
+textarea:focus-visible {
+  outline: none;
   border-color: var(--focus-border);
 }
 
 /* 启动器与 Header 的搜索输入是嵌入式表面，焦点不增加边框或底色。 */
 [data-sol-search-input]:focus-visible,
 .sol-header-search:focus-visible {
+  outline: none;
   border-color: transparent;
   background-color: transparent;
 }
@@ -290,6 +289,7 @@ input:focus-visible {
 }
 
 .sol-icon-button:focus-visible {
+  outline: none;
   border-color: var(--focus-border);
   background-color: var(--focus-background);
   color: var(--foreground);
@@ -320,7 +320,7 @@ input:focus-visible {
   display: none;
 }
 
-/* 代码高亮 token；highlight.ts 输出这些类名，供 CodeBlock 与插件结果区共用。 */
+/* 代码高亮 token；highlight.ts 输出这些类名，供代码视图与插件结果区共用。 */
 .c-comment {
   color: var(--muted-foreground);
   font-style: italic;

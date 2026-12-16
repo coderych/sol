@@ -8,7 +8,6 @@ import {
 import type {
   AppIndexSnapshot,
   AutoPasteSeconds,
-  ClearSearchIdle,
   FileIndexSnapshot,
   MaintenanceAction,
   ReturnToSearch,
@@ -37,6 +36,7 @@ import {
 import { useI18n } from "@/composables/use-i18n";
 import { asHostError, host, listenHost } from "@/lib/host";
 import { matchesGeneralGroup } from "@/lib/settings-search";
+import { AUTO_PASTE_OPTIONS, CLEAR_SEARCH_IDLE_OPTIONS } from "@/lib/settings-time";
 import BackupSettings from "./BackupSettings.vue";
 import ClipboardHistoryPreferences from "./ClipboardHistoryPreferences.vue";
 import SettingsGroup from "./SettingsGroup.vue";
@@ -60,21 +60,12 @@ const fileRootBusy = ref(false);
 const fileRootError = ref<string | null>(null);
 let unlisten: UnlistenFn | null = null;
 let filesUnlisten: UnlistenFn | null = null;
+let disposed = false;
 let indexRevision = -1;
 
 const delayDisabled = computed(() => props.draft.blurPolicy !== "delay");
 
-const AUTO_PASTE_OPTIONS: readonly AutoPasteSeconds[] = [0, 1, 3, 5, 10];
-const CLEAR_IDLE_OPTIONS: readonly ClearSearchIdle[] = [
-  "onShow",
-  "immediate",
-  "1m",
-  "2m",
-  "3m",
-  "5m",
-  "10m",
-  "never",
-];
+const CLEAR_IDLE_OPTIONS = CLEAR_SEARCH_IDLE_OPTIONS;
 const RETURN_OPTIONS: readonly ReturnToSearch[] = [
   "immediate",
   "30s",
@@ -179,21 +170,38 @@ function removeFileRoot(path: string): void {
   );
 }
 
-function updateNumber(
-  field: "blurDelayMs" | "pluginSessionIdleMinutes" | "windowTop",
-  value: string | number,
-): void {
-  const parsed =
-    typeof value === "number"
-      ? value
-      : field === "pluginSessionIdleMinutes" || field === "windowTop"
-        ? value.trim()
-          ? Number(value)
-          : Number.NaN
-        : Number.parseInt(value, 10);
-  if (Number.isFinite(parsed)) {
+const NUMBER_BOUNDS: Record<
+  "blurDelayMs" | "pluginSessionIdleMinutes" | "pluginReturnSeconds" | "windowTop",
+  [min: number, max: number]
+> = {
+  blurDelayMs: [100, 2000],
+  pluginSessionIdleMinutes: [0, 1440],
+  pluginReturnSeconds: [-1, 86400],
+  windowTop: [0, 2000],
+};
+
+function updateNumber(field: keyof typeof NUMBER_BOUNDS, value: string | number): void {
+  const text = typeof value === "number" ? String(value) : value.trim();
+  if (!text) return;
+  const parsed = Number(text);
+  const [min, max] = NUMBER_BOUNDS[field];
+  if (Number.isInteger(parsed) && parsed >= min && parsed <= max) {
     props.draft[field] = parsed;
   }
+}
+
+function commitNumberInput(field: keyof typeof NUMBER_BOUNDS | "maxResults", event: Event): void {
+  const input = event.target as HTMLInputElement | null;
+  if (!input) return;
+  const [min, max] = field === "maxResults" ? [1, 100] : NUMBER_BOUNDS[field];
+  const text = input.value.trim();
+  if (text) {
+    const parsed = Math.trunc(Number(text));
+    if (Number.isFinite(parsed)) {
+      props.draft[field] = Math.min(max, Math.max(min, parsed));
+    }
+  }
+  input.value = String(props.draft[field]);
 }
 
 function setAutoPaste(value: unknown): void {
@@ -211,14 +219,27 @@ function setMaxResults(value: unknown): void {
 }
 
 onMounted(async () => {
-  unlisten = await listenHost<AppIndexSnapshot>("apps:indexed", applyIndex);
-  filesUnlisten = await listenHost("files:indexed", () => void loadFiles());
+  const stopApps = await listenHost<AppIndexSnapshot>("apps:indexed", applyIndex);
+  if (disposed) {
+    stopApps();
+    return;
+  }
+  unlisten = stopApps;
+  const stopFiles = await listenHost("files:indexed", () => void loadFiles());
+  if (disposed) {
+    stopFiles();
+    return;
+  }
+  filesUnlisten = stopFiles;
   await Promise.all([loadIndex(), loadFiles()]);
 });
 
 onBeforeUnmount(() => {
+  disposed = true;
   unlisten?.();
+  unlisten = null;
   filesUnlisten?.();
+  filesUnlisten = null;
 });
 </script>
 
@@ -300,6 +321,8 @@ onBeforeUnmount(() => {
           :aria-label="t('general.maxResults')"
           :model-value="draft.maxResults"
           @update:model-value="setMaxResults"
+          @blur="commitNumberInput('maxResults', $event)"
+          @change="commitNumberInput('maxResults', $event)"
         />
       </SettingsRow>
     </SettingsGroup>
@@ -352,25 +375,24 @@ onBeforeUnmount(() => {
         </Select>
       </SettingsRow>
 
-      <SettingsRow :label="t('general.returnAfterExecute')">
-        <Switch
-          v-model="draft.returnToSearchAfterExecute"
-          :aria-label="t('general.returnAfterExecute')"
+      <SettingsRow
+        :label="t('general.pluginReturnSeconds')"
+        :hint="t('general.pluginReturnSecondsHint')"
+      >
+        <Input
+          type="number"
+          min="-1"
+          max="86400"
+          step="1"
+          class="h-8 w-24 text-right"
+          :aria-label="t('general.pluginReturnSeconds')"
+          :model-value="draft.pluginReturnSeconds"
+          @update:model-value="
+            (value: string | number) => updateNumber('pluginReturnSeconds', value)
+          "
+          @blur="commitNumberInput('pluginReturnSeconds', $event)"
+          @change="commitNumberInput('pluginReturnSeconds', $event)"
         />
-      </SettingsRow>
-
-      <SettingsRow :label="t('general.pluginEscape')">
-        <Select v-model="draft.pluginEscapeBehavior">
-          <SelectTrigger class="h-8 w-36" :aria-label="t('general.pluginEscape')">
-            <SelectValue>{{ t(`general.pluginEscape.${draft.pluginEscapeBehavior}`) }}</SelectValue>
-          </SelectTrigger>
-          <SelectContent position="popper" align="start">
-            <SelectItem value="returnToSearch">{{
-              t("general.pluginEscape.returnToSearch")
-            }}</SelectItem>
-            <SelectItem value="hide">{{ t("general.pluginEscape.hide") }}</SelectItem>
-          </SelectContent>
-        </Select>
       </SettingsRow>
 
       <SettingsRow :label="t('general.placeholder')">
@@ -397,6 +419,8 @@ onBeforeUnmount(() => {
           @update:model-value="
             (value: string | number) => updateNumber('pluginSessionIdleMinutes', value)
           "
+          @blur="commitNumberInput('pluginSessionIdleMinutes', $event)"
+          @change="commitNumberInput('pluginSessionIdleMinutes', $event)"
         />
       </SettingsRow>
     </SettingsGroup>
@@ -434,6 +458,8 @@ onBeforeUnmount(() => {
           :aria-label="t('general.blurDelay')"
           :model-value="draft.blurDelayMs"
           @update:model-value="(value: string | number) => updateNumber('blurDelayMs', value)"
+          @blur="commitNumberInput('blurDelayMs', $event)"
+          @change="commitNumberInput('blurDelayMs', $event)"
         />
       </SettingsRow>
 
@@ -461,6 +487,8 @@ onBeforeUnmount(() => {
           :aria-label="t('general.windowTop')"
           :model-value="draft.windowTop"
           @update:model-value="(value: string | number) => updateNumber('windowTop', value)"
+          @blur="commitNumberInput('windowTop', $event)"
+          @change="commitNumberInput('windowTop', $event)"
         />
       </SettingsRow>
 

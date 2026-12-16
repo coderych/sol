@@ -3,6 +3,7 @@ packages:
   - packages/*
   - plugins/*
   - tests
+  - tests/fixtures/test-toolbox
 
 catalogMode: prefer
 catalog:

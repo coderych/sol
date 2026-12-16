@@ -28,7 +28,7 @@ impl Item<'_> {
     fn path(self, root: &Path) -> PathBuf {
         match self {
             Self::Settings => root.join("settings.json"),
-            Self::Plugin(id) => root.join("plugin-settings").join(format!("{id}.json")),
+            Self::Plugin(id) => crate::paths::plugin_settings_dir(root).join(format!("{id}.json")),
         }
     }
 }
@@ -47,11 +47,7 @@ fn existing(root: &Path) -> HostResult<Option<Connection>> {
     connection
         .busy_timeout(std::time::Duration::from_secs(2))
         .map_err(io)?;
-    let present: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='config_write_journal')",
-        [], |row| row.get(0),
-    ).map_err(io)?;
-    Ok(present.then_some(connection))
+    Ok(Some(connection))
 }
 
 fn writer(root: &Path) -> HostResult<Connection> {

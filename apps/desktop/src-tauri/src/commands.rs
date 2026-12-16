@@ -74,11 +74,7 @@ pub async fn window_show_settings(app: AppHandle) -> HostResult<()> {
 
 #[tauri::command]
 pub fn app_quit(app: AppHandle) -> HostResult<()> {
-    crate::plugins::scroll::ensure_quiescent(&app, None)?;
-    crate::plugins::record::ensure_quiescent(&app, None)?;
-    window::remember_main(&app);
-    app.exit(0);
-    Ok(())
+    crate::actions::quit(&app)
 }
 
 #[tauri::command]

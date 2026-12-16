@@ -67,7 +67,10 @@ describe("searchApps", () => {
 
   it("超过查询预算时截断并标记", () => {
     let clock = 0;
-    const outcome = searchApps(apps, "c", {
+    const manyApps = Array.from({ length: 40 }, (_, index) =>
+      app(`chrome-${index}`, `Chrome ${index}`, `C:\\Apps\\chrome-${index}.exe`),
+    );
+    const outcome = searchApps(manyApps, "c", {
       budgetMs: 1,
       now: () => {
         clock += 1;

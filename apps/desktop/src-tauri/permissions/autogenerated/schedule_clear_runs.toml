@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-schedule-clear-runs"
+description = "Enables the schedule_clear_runs command without any pre-configured scope."
+commands.allow = ["schedule_clear_runs"]
+
+[[permission]]
+identifier = "deny-schedule-clear-runs"
+description = "Denies the schedule_clear_runs command without any pre-configured scope."
+commands.deny = ["schedule_clear_runs"]

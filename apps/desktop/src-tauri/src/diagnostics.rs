@@ -49,8 +49,24 @@ fn resident_memory() -> Option<u64> {
         if ok != 0 {
             return Some(counters.WorkingSetSize as u64);
         }
+        None
     }
-    None
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+        let pid = Pid::from_u32(std::process::id());
+        let mut system = System::new();
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[pid]),
+            true,
+            ProcessRefreshKind::nothing().with_memory(),
+        );
+        system.process(pid).map(|process| process.memory())
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        None
+    }
 }
 
 /// 性能数据来自真实执行计时；未执行或平台不支持的项返回 null。
@@ -178,7 +194,7 @@ pub fn diagnostics_export(
     state: State<'_, AppState>,
 ) -> HostResult<DiagnosticsExportResult> {
     let log_path = crate::paths::log_dir().join("sol.log");
-    let log = std::fs::read_to_string(&log_path).unwrap_or_else(|_| "（暂无日志）".into());
+    let log = read_log_tail(&log_path, 512 * 1024);
 
     let target_dir = dirs::download_dir()
         .or_else(|| Some(crate::paths::root()))
@@ -198,4 +214,28 @@ pub fn diagnostics_export(
     Ok(DiagnosticsExportResult {
         path: target.to_string_lossy().into_owned(),
     })
+}
+
+fn read_log_tail(path: &std::path::Path, max_bytes: u64) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return "（暂无日志）".into();
+    };
+    let Ok(len) = file.metadata().map(|m| m.len()) else {
+        return "（暂无日志）".into();
+    };
+    let truncated = len > max_bytes;
+    if truncated && file.seek(SeekFrom::Start(len - max_bytes)).is_err() {
+        return "（暂无日志）".into();
+    }
+    let mut buf = Vec::with_capacity(len.min(max_bytes) as usize);
+    if file.read_to_end(&mut buf).is_err() {
+        return "（暂无日志）".into();
+    }
+    let text = String::from_utf8_lossy(&buf);
+    if truncated {
+        format!("…（已截断，仅保留末尾 {} KiB）\n{text}", max_bytes / 1024)
+    } else {
+        text.into_owned()
+    }
 }

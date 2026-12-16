@@ -48,12 +48,18 @@ import type {
   PluginMarketOffer,
   PluginSummary,
 } from "@sol/core";
+import EntityIcon from "@/components/EntityIcon.vue";
 import PluginSettingsPanel from "@/components/PluginSettingsPanel.vue";
 import PluginHttpScopes from "@/components/PluginHttpScopes.vue";
 import PluginMarket from "@/components/PluginMarket.vue";
 import SettingsGroup from "@/components/settings/SettingsGroup.vue";
 import { asHostError, host, listenHost } from "@/lib/host";
-import { bulkEnableTargets } from "@/lib/plugins-manager";
+import {
+  approveStandardPermissions,
+  bulkEnableTargets,
+  isHighRiskPermission,
+  splitPermissions,
+} from "@/lib/plugins-manager";
 import { compareVersions, isNewerVersion } from "@/lib/plugin-version";
 import { uniqueCommandMatches } from "@/lib/command-tags";
 import { useI18n } from "@/composables/use-i18n";
@@ -79,6 +85,18 @@ type DetailTab = "description" | "changelog" | "commands" | "settings" | "permis
 const detailTab = ref<DetailTab>(props.settingsPluginId ? "settings" : "description");
 function setDetailTab(value: string | number): void {
   detailTab.value = String(value) as DetailTab;
+}
+function effectiveDetailTab(plugin: PluginSummary): DetailTab {
+  if (
+    detailTab.value === "settings" &&
+    (plugin.uninstallPending || plugin.incompatible || plugin.broken)
+  ) {
+    return "description";
+  }
+  if (detailTab.value === "commands" && plugin.uninstallPending) {
+    return "description";
+  }
+  return detailTab.value;
 }
 const uninstalling = ref<PluginSummary | null>(null);
 const removeData = ref(false);
@@ -107,6 +125,7 @@ watch(versionQuery, () => {
 let unlisten: (() => void) | undefined;
 let unlistenHidden: (() => void) | undefined;
 let unlistenRunning: (() => void) | undefined;
+let disposed = false;
 function reportError(cause: unknown): void {
   const message = cause instanceof Error ? cause.message : String(cause);
   if (message) void host.notifyError(message).catch(() => {});
@@ -118,8 +137,13 @@ function closeTransientDialogs(): void {
   uninstalling.value = null;
   if (draft.value) void discard();
 }
+let refreshSeq = 0;
 async function refresh(): Promise<void> {
-  plugins.value = await host.pluginsList();
+  const seq = ++refreshSeq;
+  const list = await host.pluginsList();
+  if (!disposed && seq === refreshSeq) {
+    plugins.value = list;
+  }
 }
 watch(
   () => props.active,
@@ -270,9 +294,14 @@ async function reinstall(plugin: PluginSummary, offers: PluginMarketOffer[]): Pr
   );
   if (latest) await prepareOffer(latest.offerId);
 }
+const draftPermissionGroups = computed(() => splitPermissions(draft.value?.permissions ?? []));
+const hasUnapprovedHighRisk = computed(() =>
+  draftPermissionGroups.value.highRisk.some((permission) => !approved.value.includes(permission)),
+);
 async function approveAll(): Promise<void> {
   if (!draft.value) return;
-  approved.value = [...draft.value.permissions];
+  approved.value = approveStandardPermissions(draft.value.permissions, approved.value);
+  if (hasUnapprovedHighRisk.value) return;
   await install();
 }
 async function refreshMarket(): Promise<void> {
@@ -363,30 +392,52 @@ async function changeCommand(command: PluginCommand): Promise<void> {
     const current = settingsStore.snapshot.value;
     if (!current) throw settingsStore.error.value ?? new Error(t("plugins.settingsChanged"));
     const value = structuredClone(toRaw(current.value));
-    value.commandPreferences[command.id] = { enabled: !enabled(command) };
+    value.commandPreferences[command.id] = {
+      ...value.commandPreferences[command.id],
+      enabled: !enabled(command),
+      minimizeTo: value.commandPreferences[command.id]?.minimizeTo ?? "inherit",
+    };
     await settingsStore.save(value, current.revision);
   });
 }
 onMounted(async () => {
   await settingsStore.ensureLoaded();
+  if (disposed) return;
   await perform(refresh);
-  unlisten = await listenHost("plugins:changed", () => {
-    void refresh();
+  if (disposed) return;
+  const stopChanged = await listenHost("plugins:changed", () => {
+    void refresh().catch(reportError);
   });
-  unlistenRunning = await listenHost<string[]>("plugins:sessions", (ids) => {
+  if (disposed) {
+    stopChanged();
+    return;
+  }
+  unlisten = stopChanged;
+  const stopRunning = await listenHost<string[]>("plugins:sessions", (ids) => {
     const running = new Set(ids ?? []);
     plugins.value = plugins.value.map((plugin) => ({
       ...plugin,
       running: running.has(plugin.id),
     }));
   });
-  unlistenHidden = await listenHost("window:hidden", closeTransientDialogs);
+  if (disposed) {
+    stopRunning();
+    return;
+  }
+  unlistenRunning = stopRunning;
+  const stopHidden = await listenHost("window:hidden", closeTransientDialogs);
+  if (disposed) {
+    stopHidden();
+    return;
+  }
+  unlistenHidden = stopHidden;
 });
 onBeforeUnmount(() => {
+  disposed = true;
   unlisten?.();
   unlistenHidden?.();
   unlistenRunning?.();
-  if (draft.value) void host.pluginsDiscard(draft.value.token);
+  if (draft.value) void host.pluginsDiscard(draft.value.token).catch(() => {});
 });
 </script>
 
@@ -449,11 +500,7 @@ onBeforeUnmount(() => {
           <div
             class="mx-auto grid w-full max-w-5xl shrink-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1 px-5 pt-5 @min-[760px]:px-6"
           >
-            <img
-              :src="plugin.iconUrl"
-              :alt="plugin.name"
-              class="size-9 shrink-0 rounded-lg object-cover"
-            />
+            <EntityIcon kind="asset" :src="plugin.iconUrl" :alt="plugin.name" :size="36" />
             <div class="flex min-w-0 items-center gap-3">
               <div class="flex min-w-0 flex-1 items-center gap-2">
                 <h2 class="truncate text-base font-semibold" :title="plugin.name">
@@ -553,7 +600,7 @@ onBeforeUnmount(() => {
           </div>
           <Tabs
             :key="plugin.id"
-            :model-value="detailTab"
+            :model-value="effectiveDetailTab(plugin)"
             class="mt-5 min-h-0 flex-1 gap-0"
             @update:model-value="setDetailTab"
           >
@@ -727,7 +774,7 @@ onBeforeUnmount(() => {
               </ScrollArea>
             </TabsContent>
             <TabsContent
-              v-if="!plugin.incompatible && !plugin.broken"
+              v-if="!plugin.uninstallPending && !plugin.incompatible && !plugin.broken"
               value="settings"
               force-mount
               class="min-h-0 flex-1 data-[state=inactive]:hidden"
@@ -735,7 +782,7 @@ onBeforeUnmount(() => {
               <ScrollArea class="h-full">
                 <div class="mx-auto max-w-5xl px-5 pt-5 pb-5 @min-[760px]:px-6">
                   <PluginSettingsPanel
-                    v-if="detailTab === 'settings'"
+                    v-if="effectiveDetailTab(plugin) === 'settings'"
                     :plugin="plugin"
                     :disabled="busy"
                     @saved="refresh().catch(reportError)"
@@ -756,8 +803,18 @@ onBeforeUnmount(() => {
                         <span
                           v-for="permission in plugin.permissions"
                           :key="permission"
-                          class="rounded-md border border-border bg-accent px-2 py-0.5 font-mono text-xs leading-4"
-                          >{{ permission }}</span
+                          class="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-xs leading-4"
+                          :class="
+                            isHighRiskPermission(permission)
+                              ? 'border-destructive/50 bg-destructive/10 text-destructive'
+                              : 'border-border bg-accent'
+                          "
+                          >{{ permission
+                          }}<span
+                            v-if="isHighRiskPermission(permission)"
+                            class="font-sans text-[10px] font-medium"
+                            >{{ t("plugins.permissions.highRiskBadge") }}</span
+                          ></span
                         >
                       </div>
                       <p v-else class="text-sm text-muted-foreground">
@@ -887,17 +944,7 @@ onBeforeUnmount(() => {
         <div v-if="draft" class="flex min-h-0 flex-1 flex-col gap-4">
           <div class="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
             <div class="flex items-start gap-3 rounded-xl bg-muted/50 p-3">
-              <img
-                v-if="draft.icon"
-                :src="draft.icon"
-                alt=""
-                class="size-9 shrink-0 rounded-lg object-cover"
-              />
-              <span
-                v-else
-                class="flex size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-background text-sm font-semibold"
-                >{{ draft.name.slice(0, 1) }}</span
-              >
+              <EntityIcon kind="asset" :src="draft.icon" :size="36" />
               <div class="min-w-0 flex-1 space-y-1">
                 <p class="truncate text-sm font-medium">
                   {{ draft.source?.name ?? t("plugins.market.local") }}
@@ -934,38 +981,78 @@ onBeforeUnmount(() => {
                 >
               </div>
             </div>
-            <div v-if="draft.permissions.length" class="space-y-2 border-t border-border pt-3">
-              <p class="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-                {{ t("plugins.detail.permissions") }}
-                <span class="rounded-full border border-border px-1.5 py-px text-xs">{{
-                  draft.permissions.length
-                }}</span>
-              </p>
-              <div class="flex flex-wrap gap-2">
-                <label
-                  v-for="permission in draft.permissions"
-                  :key="permission"
-                  class="inline-flex cursor-pointer items-center gap-2 rounded-md border px-2 py-1 text-xs leading-4"
-                  :class="
-                    approved.includes(permission)
-                      ? 'border-primary bg-accent text-foreground'
-                      : 'border-border text-muted-foreground'
-                  "
-                >
-                  <input
-                    v-model="approved"
-                    type="checkbox"
-                    :value="permission"
-                    class="size-3.5 shrink-0 accent-primary"
-                  />
-                  <span class="min-w-0 break-all font-mono">{{ permission }}</span>
-                </label>
+            <div v-if="draft.permissions.length" class="space-y-3 border-t border-border pt-3">
+              <div v-if="draftPermissionGroups.standard.length" class="space-y-2">
+                <p class="flex items-center gap-2 text-xs font-medium text-muted-foreground">
+                  {{ t("plugins.detail.permissions") }}
+                  <span class="rounded-full border border-border px-1.5 py-px text-xs">{{
+                    draftPermissionGroups.standard.length
+                  }}</span>
+                </p>
+                <div class="flex flex-wrap gap-2">
+                  <label
+                    v-for="permission in draftPermissionGroups.standard"
+                    :key="permission"
+                    class="inline-flex cursor-pointer items-center gap-2 rounded-md border px-2 py-1 text-xs leading-4"
+                    :class="
+                      approved.includes(permission)
+                        ? 'border-primary bg-accent text-foreground'
+                        : 'border-border text-muted-foreground'
+                    "
+                  >
+                    <input
+                      v-model="approved"
+                      type="checkbox"
+                      :value="permission"
+                      class="size-3.5 shrink-0 accent-primary"
+                    />
+                    <span class="min-w-0 break-all font-mono">{{ permission }}</span>
+                  </label>
+                </div>
+              </div>
+              <div
+                v-if="draftPermissionGroups.highRisk.length"
+                class="space-y-2 rounded-md border border-destructive/50 bg-destructive/5 p-2.5"
+              >
+                <p class="flex items-center gap-2 text-xs font-semibold text-destructive">
+                  {{ t("plugins.permissions.highRiskTitle") }}
+                  <span class="rounded-full border border-destructive/40 px-1.5 py-px text-xs">{{
+                    draftPermissionGroups.highRisk.length
+                  }}</span>
+                </p>
+                <p class="text-xs text-muted-foreground">
+                  {{ t("plugins.permissions.highRiskHint") }}
+                </p>
+                <div class="flex flex-wrap gap-2">
+                  <label
+                    v-for="permission in draftPermissionGroups.highRisk"
+                    :key="permission"
+                    class="inline-flex cursor-pointer items-center gap-2 rounded-md border px-2 py-1 text-xs leading-4"
+                    :class="
+                      approved.includes(permission)
+                        ? 'border-destructive bg-destructive/15 text-destructive'
+                        : 'border-destructive/40 bg-background text-foreground'
+                    "
+                  >
+                    <input
+                      v-model="approved"
+                      type="checkbox"
+                      :value="permission"
+                      class="size-3.5 shrink-0 accent-destructive"
+                    />
+                    <span class="min-w-0 break-all font-mono font-medium">{{ permission }}</span>
+                  </label>
+                </div>
               </div>
             </div>
           </div>
           <DialogFooter class="shrink-0 gap-2 border-t border-border bg-transparent px-4 py-2">
             <Button size="sm" :disabled="busy" @click="approveAll">{{
-              t("plugins.approveAll")
+              t(
+                hasUnapprovedHighRisk
+                  ? "plugins.permissions.approveStandardOnly"
+                  : "plugins.approveAll",
+              )
             }}</Button>
             <Button size="sm" variant="outline" :disabled="busy" @click="install">{{
               t("plugins.confirmInstall")

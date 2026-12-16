@@ -33,3 +33,43 @@ export function sortMarketPlugins<T extends { publishedAt?: number | null }>(
 ): T[] {
   return [...plugins].sort((left, right) => (right.publishedAt ?? 0) - (left.publishedAt ?? 0));
 }
+
+const HIGH_RISK_PERMISSIONS = new Set(["process:exec", "developer:manage"]);
+
+/** 判定是否属于必须在授权页明显区分并由用户手动勾选的高危权限。 */
+export function isHighRiskPermission(permission: string): boolean {
+  return HIGH_RISK_PERMISSIONS.has(permission);
+}
+
+/** 将权限列表拆分为普通权限与高危权限。 */
+export function splitPermissions(permissions: readonly string[]): {
+  standard: string[];
+  highRisk: string[];
+} {
+  const standard: string[] = [];
+  const highRisk: string[] = [];
+  for (const permission of permissions) {
+    if (isHighRiskPermission(permission)) {
+      highRisk.push(permission);
+    } else {
+      standard.push(permission);
+    }
+  }
+  return { standard, highRisk };
+}
+
+/**
+ * 一键授权时仅自动勾选普通权限，高危权限必须由用户手动勾选（保留用户已手动勾选的项）。
+ */
+export function approveStandardPermissions(
+  permissions: readonly string[],
+  currentApproved: readonly string[],
+): string[] {
+  const next = new Set(currentApproved);
+  for (const permission of permissions) {
+    if (!isHighRiskPermission(permission)) {
+      next.add(permission);
+    }
+  }
+  return permissions.filter((permission) => next.has(permission));
+}

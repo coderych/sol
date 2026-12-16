@@ -12,7 +12,7 @@ import PluginHttpScopes from "./PluginHttpScopes.vue";
 import SettingsGroup from "./settings/SettingsGroup.vue";
 import { useI18n } from "@/composables/use-i18n";
 import { asHostError, host } from "@/lib/host";
-import { hasVisibleFields } from "@/lib/plugin-settings-form";
+import { hasIncompleteRequiredFields, hasVisibleFields } from "@/lib/plugin-settings-form";
 
 const props = defineProps<{ plugin: PluginSummary; disabled: boolean }>();
 const emit = defineEmits<{ saved: [] }>();
@@ -29,6 +29,7 @@ const authBusy = ref(false);
 const authError = ref("");
 let timer: ReturnType<typeof setTimeout> | undefined;
 let pendingSnapshot: SettingsSnapshot<JsonObject> | undefined;
+let disposed = false;
 const dirty = computed(
   () => JSON.stringify(values.value) !== JSON.stringify(baseline.value.values),
 );
@@ -67,10 +68,18 @@ watch(() => props.plugin.settings, receiveSnapshot);
 watch(
   () => props.disabled,
   (disabled) => {
-    if (!disabled && dirty.value && !error.value) schedule();
+    if (
+      !disabled &&
+      dirty.value &&
+      !error.value &&
+      !hasIncompleteRequiredFields(props.plugin.settingsForm, values.value)
+    ) {
+      schedule();
+    }
   },
 );
 onBeforeUnmount(() => {
+  disposed = true;
   clearTimeout(timer);
   if (dirty.value && !error.value) void save();
 });
@@ -84,7 +93,27 @@ function update(value: JsonObject): void {
   values.value = value;
   if (!conflict.value) {
     error.value = "";
+    if (hasIncompleteRequiredFields(props.plugin.settingsForm, value)) {
+      clearTimeout(timer);
+      return;
+    }
     schedule();
+  }
+}
+
+function handleFocusOut(event: FocusEvent): void {
+  const target = event.target instanceof Element ? event.target : null;
+  const related = event.relatedTarget instanceof Element ? event.relatedTarget : null;
+  const sourceItem = target?.closest("[data-list-item]");
+  if (sourceItem && related?.closest("[data-list-item]") === sourceItem) return;
+  if (
+    !saving.value &&
+    !props.disabled &&
+    dirty.value &&
+    !conflict.value &&
+    hasIncompleteRequiredFields(props.plugin.settingsForm, values.value)
+  ) {
+    void save();
   }
 }
 
@@ -160,7 +189,14 @@ async function save(): Promise<void> {
     if (pendingSnapshot) receiveSnapshot(pendingSnapshot);
     pendingSnapshot = undefined;
     const editedDuringSave = JSON.stringify(values.value) !== JSON.stringify(submitted);
-    if (dirty.value && !conflict.value && !props.disabled && (!error.value || editedDuringSave)) {
+    if (
+      !disposed &&
+      dirty.value &&
+      !conflict.value &&
+      !props.disabled &&
+      (!error.value || editedDuringSave) &&
+      !hasIncompleteRequiredFields(props.plugin.settingsForm, values.value)
+    ) {
       // 失败结果只对应提交时的旧值；保存期间的新修改必须重新提交。
       error.value = "";
       schedule();
@@ -173,7 +209,12 @@ async function save(): Promise<void> {
   <div class="@container space-y-5" data-plugin-settings>
     <SettingsGroup :level="3" :title="t('plugins.settings')" :aria-label="t('plugins.settings')">
       <div class="sol-settings-block space-y-3">
-        <fieldset v-if="hasSettings" :disabled="disabled" class="min-w-0">
+        <fieldset
+          v-if="hasSettings"
+          :disabled="disabled"
+          class="min-w-0"
+          @focusout="handleFocusOut"
+        >
           <PluginSettingsForm
             :model-value="values"
             :form="plugin.settingsForm"
@@ -230,7 +271,11 @@ async function save(): Promise<void> {
       </p>
     </SettingsGroup>
     <SettingsGroup :level="3" v-if="hasBehavior" :title="t('plugins.behavior.title')">
-      <PluginHostPreferences :plugin-id="plugin.id" :availability="plugin.behaviorAvailability" />
+      <PluginHostPreferences
+        :plugin-id="plugin.id"
+        :availability="plugin.behaviorAvailability"
+        :commands="plugin.commands"
+      />
     </SettingsGroup>
   </div>
 </template>

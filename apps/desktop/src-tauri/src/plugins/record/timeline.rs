@@ -46,6 +46,21 @@ impl Timeline {
         }
         Ok(Some((self.end(), end - self.end())))
     }
+    pub fn until_next(&self, now: u64) -> HostResult<Option<std::time::Duration>> {
+        let elapsed = now
+            .checked_sub(self.origin)
+            .ok_or_else(|| HostError::new("PROVIDER_ERROR", "录制时钟倒退"))?;
+        let end = (self.frames + 1)
+            .checked_mul(10_000_000)
+            .ok_or_else(invalid)?
+            / u64::from(self.fps);
+        let current = self.base.saturating_add(elapsed);
+        if current >= end {
+            Ok(None)
+        } else {
+            Ok(Some(std::time::Duration::from_nanos((end - current) * 100)))
+        }
+    }
     pub fn video_written(&mut self) {
         self.frames += 1;
     }

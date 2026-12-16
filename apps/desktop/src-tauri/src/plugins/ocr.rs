@@ -165,14 +165,6 @@ fn recognize(
     {
         linux::recognize(image, language, active)
     }
-    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-    {
-        let _ = (image, language, active);
-        Err(HostError::new(
-            "UNSUPPORTED_PLATFORM",
-            "此平台尚未接入本地 OCR",
-        ))
-    }
 }
 
 /// 只识别宿主生成的样本，不读取桌面或插件内容。
@@ -351,7 +343,6 @@ mod tests {
             assert!(serde_json::from_value::<Region>(value).is_err());
         }
     }
-    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     #[test]
     fn native_ocr_probe_reads_real_local_model_pixels() {
         probe().unwrap();

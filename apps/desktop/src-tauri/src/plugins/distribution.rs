@@ -17,6 +17,7 @@ pub struct Prepared {
     pub configuration: config::Upgrade,
     pub offer: Option<super::market::Offer>,
     restored_enabled: Option<bool>,
+    restored_source: Option<String>,
 }
 
 const SIZE_LIMIT: u64 = 128 * 1024 * 1024;
@@ -252,6 +253,15 @@ pub(super) fn prepare(
     path: &Path,
     offer: Option<super::market::Offer>,
 ) -> HostResult<Value> {
+    prepare_with_source(app, path, offer, None)
+}
+
+fn prepare_with_source(
+    app: &AppHandle,
+    path: &Path,
+    offer: Option<super::market::Offer>,
+    restored_source: Option<String>,
+) -> HostResult<Value> {
     let token = super::id("install");
     let target = staging_root().join(&token);
     std::fs::create_dir_all(&target).map_err(io)?;
@@ -290,11 +300,11 @@ pub(super) fn prepare(
                 ));
             }
         }
-        ensure_update_source(
-            app,
-            &package.manifest.id,
-            offer.as_ref().map(|offer| offer.source_id.as_str()),
-        )?;
+        let effective_source = offer
+            .as_ref()
+            .map(|offer| offer.source_id.as_str())
+            .or(restored_source.as_deref());
+        ensure_update_source(app, &package.manifest.id, effective_source)?;
         let tree_digest = tree_digest(&target)?;
         let configuration = prepare_configuration(app, &package)?;
         Ok(Prepared {
@@ -309,6 +319,7 @@ pub(super) fn prepare(
             tree_digest,
             created_at: super::now(),
             restored_enabled: None,
+            restored_source,
             offer,
         })
     })();
@@ -391,29 +402,8 @@ pub(super) fn prepare(
 }
 
 fn icon_data_url(root: &Path, icon: &str) -> HostResult<Option<String>> {
-    use base64::Engine;
-    let path = manifest::resolve(root, icon)?;
-    let bytes = std::fs::read(&path).map_err(io)?;
-    if bytes.len() > 4 * 1024 * 1024 {
-        return Ok(None);
-    }
-    let extension = path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_default();
-    let mime = match extension.as_str() {
-        "svg" => "image/svg+xml",
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "webp" => "image/webp",
-        "gif" => "image/gif",
-        _ => return Ok(None),
-    };
-    Ok(Some(format!(
-        "data:{mime};base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(bytes)
-    )))
+    let _ = manifest::resolve(root, icon)?;
+    Ok(super::icon_data_url_with_limit(root, icon, 4 * 1024 * 1024))
 }
 
 /// 失败记录可能残留旧格式激活/配置写入日志；重装预览与提交都要先清理，
@@ -518,7 +508,9 @@ pub async fn plugins_install(
     permissions: Vec<String>,
 ) -> HostResult<()> {
     super::host_only(&webview)?;
-    install_prepared(app, token, permissions, || Ok(())).await
+    install_prepared(app.clone(), token, permissions, || Ok(())).await?;
+    crate::workspace::notify_local_change(&app);
+    Ok(())
 }
 
 /// 提交安装草稿；bridge 调用可在取得安装互斥锁后再次验证调用身份。
@@ -543,7 +535,8 @@ pub(super) async fn install_prepared(
         let source_id = prepared
             .offer
             .as_ref()
-            .map(|offer| offer.source_id.as_str());
+            .map(|offer| offer.source_id.as_str())
+            .or(prepared.restored_source.as_deref());
         if let Some(offer) = &prepared.offer {
             super::market::ensure_source(&app, &offer.source)?;
         }
@@ -702,9 +695,9 @@ pub async fn plugins_enable(
     enabled: bool,
 ) -> HostResult<()> {
     super::host_only(&webview)?;
-    set_enabled(&app, &plugin_id, enabled, None)
-        .await
-        .map(|_| ())
+    set_enabled(&app, &plugin_id, enabled, None).await?;
+    crate::workspace::notify_local_change(&app);
+    Ok(())
 }
 
 pub(crate) async fn set_enabled(
@@ -759,13 +752,24 @@ pub async fn plugins_uninstall(
     remove_data: bool,
 ) -> HostResult<()> {
     super::host_only(&webview)?;
-    uninstall_plugin(&app, &plugin_id, remove_data).await
+    uninstall_plugin(&app, &plugin_id, remove_data).await?;
+    crate::workspace::notify_local_change(&app);
+    Ok(())
 }
 
 pub(crate) async fn uninstall_plugin(
     app: &AppHandle,
     plugin_id: &str,
     remove_data: bool,
+) -> HostResult<()> {
+    uninstall_plugin_with(app, plugin_id, remove_data, false).await
+}
+
+pub(crate) async fn uninstall_plugin_with(
+    app: &AppHandle,
+    plugin_id: &str,
+    remove_data: bool,
+    force: bool,
 ) -> HostResult<()> {
     let plugin_id = plugin_id.to_owned();
     let state = app.state::<AppState>();
@@ -876,7 +880,11 @@ pub(crate) async fn uninstall_plugin(
             (super::uninstall::Target::from_record(&root, record)?, true)
         }
     };
-    super::sessions::remove_plugin(app, &plugin_id).await?;
+    if force {
+        super::sessions::force_remove_plugin(app, &plugin_id).await?;
+    } else {
+        super::sessions::remove_plugin(app, &plugin_id).await?;
+    }
     let settings_mutation = remove_data.then(|| {
         state
             .settings_mutation
@@ -910,6 +918,7 @@ pub(crate) async fn uninstall_plugin(
             // 仅在清除插件数据时一并清除授权记忆；保留数据时（如重装/更新）沿用已授权文件夹。
             super::files::forget(&plugin_id);
             super::record::remove_data(app, &plugin_id);
+            super::schedule::remove_plugin(app, &plugin_id);
         }
     }
     state
@@ -955,7 +964,8 @@ pub fn package(root: &Path, destination: &Path, _host_version: &str) -> HostResu
     let result = (|| {
         let mut archive = zip::ZipWriter::new(file);
         let options = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated);
+            .compression_method(zip::CompressionMethod::Deflated)
+            .last_modified_time(zip::DateTime::default());
         for (name, path, size) in files {
             archive.start_file(name, options).map_err(io)?;
             copy_file(&path, size, &mut archive)?;
@@ -1010,6 +1020,19 @@ pub(crate) fn archive_bytes(path: &Path) -> HostResult<Vec<u8>> {
     Ok(bytes)
 }
 
+fn existing_source_id(app: &AppHandle, plugin_id: &str) -> Option<String> {
+    app.state::<AppState>()
+        .usage
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .as_ref()?
+        .plugin_records()
+        .ok()?
+        .into_iter()
+        .find(|record| record.id == plugin_id)
+        .and_then(|record| record.source)
+}
+
 pub(crate) fn prepare_synced(
     app: &AppHandle,
     bytes: &[u8],
@@ -1017,10 +1040,12 @@ pub(crate) fn prepare_synced(
     version: &str,
     hash: &str,
     enabled: bool,
+    remote_source: Option<String>,
 ) -> HostResult<Value> {
     let mut file = tempfile::NamedTempFile::new().map_err(io)?;
     file.write_all(bytes).map_err(io)?;
-    let draft = prepare(app, file.path(), None)?;
+    let restored_source = existing_source_id(app, id).or(remote_source);
+    let draft = prepare_with_source(app, file.path(), None, restored_source)?;
     let token = draft["token"].as_str().ok_or_else(|| io("install draft"))?;
     if draft["id"] != id || draft["version"] != version || draft["digest"] != hash {
         discard(app, token);
@@ -1035,6 +1060,60 @@ pub(crate) fn prepare_synced(
         .ok_or_else(|| io("expired draft"))?
         .restored_enabled = Some(enabled);
     Ok(draft)
+}
+
+/// 同步拉取到云端插件安装包后自动校验并安装。
+pub(crate) async fn install_synced(
+    app: &AppHandle,
+    bytes: Vec<u8>,
+    id: String,
+    version: String,
+    hash: String,
+    enabled: bool,
+    remote_source: Option<String>,
+) -> HostResult<()> {
+    let app_clone = app.clone();
+    let (token, permissions) = tauri::async_runtime::spawn_blocking(move || {
+        let draft = prepare_synced(
+            &app_clone,
+            &bytes,
+            &id,
+            &version,
+            &hash,
+            enabled,
+            remote_source,
+        )?;
+        let token = draft["token"]
+            .as_str()
+            .ok_or_else(|| io("install draft"))?
+            .to_string();
+        // 同步来的插件不静默授予高危权限，高危权限需用户在插件管理页手动确认后授予。
+        const DANGEROUS_PERMISSIONS: &[&str] = &[
+            "process:exec",
+            "developer:manage",
+            "files:write",
+            "input:simulate",
+            "input:listen",
+            "secrets:read",
+            "http",
+        ];
+        let permissions: Vec<String> = draft["permissions"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|perm| !DANGEROUS_PERMISSIONS.contains(perm))
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok::<(String, Vec<String>), HostError>((token, permissions))
+    })
+    .await
+    .map_err(io)??;
+
+    install_prepared(app.clone(), token, permissions, || Ok(())).await
 }
 
 #[cfg(test)]

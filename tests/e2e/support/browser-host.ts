@@ -118,7 +118,10 @@ async function installHost(page: Page, settings: SolSettings): Promise<void> {
       let nextId = 0;
       const callbacks = new Map<number, (payload: unknown) => void>();
       const listeners = new Map<string, Set<number>>();
+      let inSearch = true;
       function emit(event: string, payload?: unknown): void {
+        if (event === "nav:search") inSearch = true;
+        if (event === "nav:settings" || event === "nav:settings-section") inSearch = false;
         for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ event, id, payload });
       }
       function save(value: SolSettings): HostSettingsSnapshot {
@@ -238,7 +241,7 @@ async function installHost(page: Page, settings: SolSettings): Promise<void> {
                   attachmentQuota: 1073741824,
                   packageBytes: 12582912,
                   clipboardItems: 24,
-                  imageLimit: 10485760,
+                  imageLimit: 1048576,
                   packageLimit: 134217728,
                 },
               };
@@ -292,7 +295,6 @@ async function installHost(page: Page, settings: SolSettings): Promise<void> {
             case "apps_list":
             case "apps_rescan":
               result = {
-                apps: [],
                 count: state.apps.length,
                 indexing: false,
                 revision: 1,
@@ -303,7 +305,6 @@ async function installHost(page: Page, settings: SolSettings): Promise<void> {
             case "files_state":
             case "files_rescan":
               result = {
-                files: [],
                 roots: [],
                 count: state.files.length,
                 indexing: false,
@@ -352,6 +353,13 @@ async function installHost(page: Page, settings: SolSettings): Promise<void> {
               emit("window:shown");
               break;
             case "window_escape":
+              if (inSearch) {
+                state.visible = false;
+                emit("window:hidden");
+              } else {
+                emit("nav:search");
+              }
+              break;
             case "window_search":
               emit("nav:search");
               break;
@@ -412,11 +420,13 @@ async function installHost(page: Page, settings: SolSettings): Promise<void> {
             case "notify_error":
             case "release_cached_asset":
             case "revoke_path_token":
+              break;
             case "window_set_size":
               document.documentElement.style.width = `${Number(args.width)}px`;
               break;
             case "window_set_blur_suppressed":
             case "window_control":
+            case "workspace_cancel_github":
             case "plugin:window|set_always_on_top":
             case "app_quit":
               break;

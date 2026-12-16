@@ -7,7 +7,7 @@
   },
   "description": "t:description",
   "changelog": "t:changelog",
-  "icon": "public/icon.svg",
+  "icon": "public/icon.png",
   "languages": {
     "zh-CN": {
       "name": "进程管理",
@@ -79,11 +79,5 @@
       ]
     }
   ],
-  "permissions": [
-    "process:list",
-    "process:terminate",
-    "clipboard:write",
-    "icons:read",
-    "notifications:show"
-  ]
+  "permissions": ["process:list", "process:terminate", "clipboard:write", "icons:read"]
 }

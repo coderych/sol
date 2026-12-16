@@ -19,7 +19,6 @@ const installedPlugin: PluginSummary = {
       pluginId: "com.sol.installed",
       name: "运行工具",
       type: "script",
-      role: null,
       variantId: null,
       iconUrl:
         "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7' fill='%23ea4335'/%3E%3C/svg%3E",
@@ -33,7 +32,6 @@ const installedPlugin: PluginSummary = {
       pluginId: "com.sol.installed",
       name: "查看输入",
       type: "ui",
-      role: null,
       variantId: null,
       iconUrl: "/app-icon.png",
       matches: [{ type: "keyword", value: "inspect" }, { type: "text" }, { type: "image" }],
@@ -43,7 +41,6 @@ const installedPlugin: PluginSummary = {
       pluginId: "com.sol.installed",
       name: "搜索文本",
       type: "script",
-      role: "text-search",
       variantId: null,
       matches: [{ type: "keyword", value: "search" }, { type: "text" }],
     },

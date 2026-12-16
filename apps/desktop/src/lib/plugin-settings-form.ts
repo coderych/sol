@@ -106,6 +106,35 @@ export function hasVisibleFields(form: SettingsForm | null | undefined): boolean
   );
 }
 
+function isPlainObject(value: JsonValue | undefined): value is JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function hasIncompleteRequiredFields(
+  form: SettingsForm | null | undefined,
+  values: JsonObject,
+): boolean {
+  for (const field of form?.fields ?? []) {
+    if (field.hidden) continue;
+    if (field.type === "input" && field.required) {
+      const current = values[field.key];
+      if (typeof current !== "string" || !current.trim()) return true;
+    } else if (field.type === "object") {
+      const raw = values[field.key];
+      const nested = isPlainObject(raw) ? raw : {};
+      if (hasIncompleteRequiredFields({ fields: field.fields ?? [] }, nested)) return true;
+    } else if (field.type === "list") {
+      const raw = values[field.key];
+      const items = Array.isArray(raw) ? raw : [];
+      const itemForm: SettingsForm = { fields: field.item?.fields ?? [] };
+      for (const item of items) {
+        if (isPlainObject(item) && hasIncompleteRequiredFields(itemForm, item)) return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function secretFields(fields: SettingsField[], prefix: string): string[] {
   const result: string[] = [];
   for (const field of fields) {

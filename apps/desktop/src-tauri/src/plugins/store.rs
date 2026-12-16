@@ -51,37 +51,6 @@ fn write_entry(
 }
 
 impl UsageStore {
-    pub(crate) fn apply_workspace_entry(
-        &self,
-        id: &str,
-        key: &str,
-        expected: Option<&Value>,
-        value: Option<&Value>,
-    ) -> HostResult<bool> {
-        let mut connection = self
-            .connection
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let current: Option<String> = connection
-            .query_row(
-                "SELECT value_json FROM plugin_storage WHERE plugin_id=?1 AND key=?2",
-                params![id, key],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(io)?;
-        let current: Option<Value> = current
-            .as_deref()
-            .map(serde_json::from_str)
-            .transpose()
-            .map_err(io)?;
-        if current.as_ref() != expected {
-            return Ok(false);
-        }
-        write_entry(&mut connection, id, key, value)?;
-        Ok(true)
-    }
-
     pub fn plugin_records(&self) -> HostResult<Vec<InstalledRecord>> {
         let connection = self
             .connection
@@ -223,19 +192,23 @@ impl UsageStore {
         connection
             .pragma_update(None, "synchronous", "FULL")
             .map_err(io)?;
-        let transaction = connection.transaction().map_err(io)?;
-        transaction
-            .execute("DELETE FROM installed_plugin WHERE id=?1", [id])
-            .map_err(io)?;
-        if remove_data {
+        let result = (|| -> HostResult<()> {
+            let transaction = connection.transaction().map_err(io)?;
             transaction
-                .execute("DELETE FROM recording_task WHERE owner_plugin_id=?1", [id])
+                .execute("DELETE FROM installed_plugin WHERE id=?1", [id])
                 .map_err(io)?;
-            transaction
-                .execute("DELETE FROM plugin_storage WHERE plugin_id=?1", [id])
-                .map_err(io)?;
-        }
-        transaction.commit().map_err(io)
+            if remove_data {
+                transaction
+                    .execute("DELETE FROM recording_task WHERE owner_plugin_id=?1", [id])
+                    .map_err(io)?;
+                transaction
+                    .execute("DELETE FROM plugin_storage WHERE plugin_id=?1", [id])
+                    .map_err(io)?;
+            }
+            transaction.commit().map_err(io)
+        })();
+        let _ = connection.pragma_update(None, "synchronous", "NORMAL");
+        result
     }
 
     /// 无清单卸载：旧插件无法提供配置与指令，直接清理其命令历史、存储、录制与自有资产。
@@ -248,43 +221,47 @@ impl UsageStore {
         connection
             .pragma_update(None, "synchronous", "FULL")
             .map_err(io)?;
-        let transaction = connection.transaction().map_err(io)?;
-        let pattern = format!("command:{id}:%");
-        let assets: Vec<String> = {
-            let mut statement = transaction
-                .prepare(
-                    "SELECT id FROM asset WHERE owner_plugin_id=?1 AND NOT EXISTS(SELECT 1 FROM clipboard_asset c WHERE c.asset_id=asset.id)",
+        let result = (|| -> HostResult<Vec<String>> {
+            let transaction = connection.transaction().map_err(io)?;
+            let pattern = format!("command:{id}:%");
+            let assets: Vec<String> = {
+                let mut statement = transaction
+                    .prepare(
+                        "SELECT id FROM asset WHERE owner_plugin_id=?1 AND NOT EXISTS(SELECT 1 FROM clipboard_asset c WHERE c.asset_id=asset.id)",
+                    )
+                    .map_err(io)?;
+                statement
+                    .query_map([id], |row| row.get(0))
+                    .map_err(io)?
+                    .collect::<Result<_, _>>()
+                    .map_err(io)?
+            };
+            transaction
+                .execute("DELETE FROM recording_task WHERE owner_plugin_id=?1", [id])
+                .map_err(io)?;
+            transaction
+                .execute(
+                    "DELETE FROM asset WHERE owner_plugin_id=?1 AND NOT EXISTS(SELECT 1 FROM clipboard_asset c WHERE c.asset_id=asset.id)",
+                    [id],
                 )
                 .map_err(io)?;
-            statement
-                .query_map([id], |row| row.get(0))
-                .map_err(io)?
-                .collect::<Result<_, _>>()
-                .map_err(io)?
-        };
-        transaction
-            .execute("DELETE FROM recording_task WHERE owner_plugin_id=?1", [id])
-            .map_err(io)?;
-        transaction
-            .execute(
-                "DELETE FROM asset WHERE owner_plugin_id=?1 AND NOT EXISTS(SELECT 1 FROM clipboard_asset c WHERE c.asset_id=asset.id)",
-                [id],
-            )
-            .map_err(io)?;
-        transaction
-            .execute("DELETE FROM plugin_storage WHERE plugin_id=?1", [id])
-            .map_err(io)?;
-        transaction
-            .execute("DELETE FROM usage_records WHERE key LIKE ?1", [&pattern])
-            .map_err(io)?;
-        transaction
-            .execute("DELETE FROM pinned_records WHERE key LIKE ?1", [&pattern])
-            .map_err(io)?;
-        transaction
-            .execute("DELETE FROM installed_plugin WHERE id=?1", [id])
-            .map_err(io)?;
-        transaction.commit().map_err(io)?;
-        Ok(assets)
+            transaction
+                .execute("DELETE FROM plugin_storage WHERE plugin_id=?1", [id])
+                .map_err(io)?;
+            transaction
+                .execute("DELETE FROM usage_records WHERE key LIKE ?1", [&pattern])
+                .map_err(io)?;
+            transaction
+                .execute("DELETE FROM pinned_records WHERE key LIKE ?1", [&pattern])
+                .map_err(io)?;
+            transaction
+                .execute("DELETE FROM installed_plugin WHERE id=?1", [id])
+                .map_err(io)?;
+            transaction.commit().map_err(io)?;
+            Ok(assets)
+        })();
+        let _ = connection.pragma_update(None, "synchronous", "NORMAL");
+        result
     }
 
     pub fn plugin_storage(
@@ -323,21 +300,25 @@ impl UsageStore {
                 Ok(Value::Null)
             }
             "storage.keys" => {
+                let mut pattern = String::with_capacity(key.len() + 1);
+                for ch in key.chars() {
+                    if matches!(ch, '\\' | '%' | '_') {
+                        pattern.push('\\');
+                    }
+                    pattern.push(ch);
+                }
+                pattern.push('%');
                 let mut statement = connection
                     .prepare(
-                        "SELECT key FROM plugin_storage WHERE plugin_id=?1 ORDER BY key LIMIT 1000",
+                        "SELECT key FROM plugin_storage WHERE plugin_id=?1 AND key LIKE ?2 ESCAPE '\\' ORDER BY key LIMIT 1000",
                     )
                     .map_err(io)?;
                 let keys = statement
-                    .query_map([id], |row| row.get::<_, String>(0))
+                    .query_map(params![id, pattern], |row| row.get::<_, String>(0))
                     .map_err(io)?
                     .collect::<Result<Vec<_>, _>>()
                     .map_err(io)?;
-                Ok(serde_json::json!(
-                    keys.into_iter()
-                        .filter(|value| value.starts_with(key))
-                        .collect::<Vec<_>>()
-                ))
+                Ok(serde_json::json!(keys))
             }
             _ => Err(HostError::new("INVALID_ARGUMENT", "KV 方法无效")),
         }

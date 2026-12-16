@@ -142,6 +142,46 @@ pub(super) fn remove(app: &AppHandle, owner: &str, id: &str) -> HostResult<()> {
         Ok(())
     })
 }
+pub(super) fn remove_owner(app: &AppHandle, owner: &str) {
+    let _ = assets::with_store(app, |store| {
+        store
+            .connection
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .execute(
+                "DELETE FROM recording_task WHERE owner_plugin_id=?1",
+                [owner],
+            )
+            .map_err(io)?;
+        Ok(())
+    });
+}
+pub(super) fn history_timestamps(
+    app: &AppHandle,
+    owner: &str,
+) -> std::collections::HashMap<String, i64> {
+    assets::with_store(app, |store| {
+        let connection = store
+            .connection
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut query = connection
+            .prepare("SELECT id,created_at FROM recording_task WHERE owner_plugin_id=?1")
+            .map_err(io)?;
+        let rows = query
+            .query_map([owner], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(io)?;
+        let mut map = std::collections::HashMap::new();
+        for row in rows {
+            let (id, created_at) = row.map_err(io)?;
+            map.insert(id, created_at);
+        }
+        Ok(map)
+    })
+    .unwrap_or_default()
+}
 pub(super) fn recover(app: &AppHandle) -> HostResult<Vec<(String, Snapshot, bool)>> {
     assets::with_store(app, |store| {
         let connection = store

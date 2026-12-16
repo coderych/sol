@@ -10,6 +10,7 @@ import {
   type Component,
 } from "vue";
 import {
+  PhClockCountdown as SchedulesIcon,
   PhInfo as AboutIcon,
   PhKeyboard as ShortcutsIcon,
   PhPuzzlePiece as PluginsIcon,
@@ -33,6 +34,7 @@ import ShortcutSettings from "@/components/settings/ShortcutSettings.vue";
 import WorkspaceSettings from "@/components/settings/WorkspaceSettings.vue";
 import WorkspaceLoginDialog from "@/components/settings/WorkspaceLoginDialog.vue";
 import AboutSettings from "@/components/settings/AboutSettings.vue";
+import ScheduleSettings from "@/components/settings/ScheduleSettings.vue";
 import PluginsManager from "@/components/PluginsManager.vue";
 import { useI18n } from "@/composables/use-i18n";
 import { useSettings } from "@/composables/use-settings";
@@ -42,7 +44,7 @@ import { asHostError, host, listenHost } from "@/lib/host";
 import { matchesSettingsSection } from "@/lib/settings-search";
 import { workspaceStateColor, workspaceStateKey, type WorkspaceStatus } from "@/lib/workspace";
 
-type SectionId = "general" | "shortcuts" | "plugins" | "sync" | "about";
+type SectionId = "general" | "shortcuts" | "plugins" | "schedules" | "sync" | "about";
 
 const props = defineProps<{
   active: boolean;
@@ -90,13 +92,15 @@ watch(
 );
 const pinned = ref(false);
 async function syncPinned(): Promise<void> {
-  if (!props.detached || !("__TAURI_INTERNALS__" in window)) {
+  if (!props.detached) {
     pinned.value = false;
     return;
   }
-  pinned.value = await getCurrentWindow()
-    .isAlwaysOnTop()
-    .catch(() => false);
+  try {
+    pinned.value = await getCurrentWindow().isAlwaysOnTop();
+  } catch {
+    pinned.value = false;
+  }
 }
 const headerContext = computed<HeaderContext>(() => ({
   name: t("nav.settingsTitle"),
@@ -139,6 +143,7 @@ function handleHeaderAction(id: string): void {
     handleWindowAction(id.slice(7) as "close" | "minimize" | "maximize");
 }
 const baseRevision = ref(0);
+let baseValue: SolSettings | null = null;
 const saving = ref(false);
 const migrating = ref(false);
 const scrolls: Record<string, number> = {};
@@ -167,10 +172,15 @@ const navItems = computed<Array<{ id: SectionId; label: string; icon: Component 
   { id: "general", label: t("nav.general"), icon: GeneralIcon },
   { id: "shortcuts", label: t("nav.shortcuts"), icon: ShortcutsIcon },
   { id: "plugins", label: t("plugins.title"), icon: PluginsIcon },
+  { id: "schedules", label: t("nav.schedules"), icon: SchedulesIcon },
   { id: "about", label: t("nav.about"), icon: AboutIcon },
 ]);
 const visibleNav = computed(() => {
-  return navItems.value.filter((item) => matchesSettingsSection(item.id, navSearch.value));
+  const items = navItems.value.filter((item) => matchesSettingsSection(item.id, navSearch.value));
+  if (navSearch.value.trim() && matchesSettingsSection("sync", navSearch.value)) {
+    items.push({ id: "sync", label: t("nav.sync"), icon: PhUserCircle });
+  }
+  return items;
 });
 
 function openAccount(event: MouseEvent): void {
@@ -201,10 +211,31 @@ function syncFrom(next: HostSettingsSnapshot): void {
   // 页面也可能在广播之后收到旧保存/重置响应，草稿不能回退。
   const confirmed =
     snapshot.value && snapshot.value.revision > next.revision ? snapshot.value : next;
-  Object.assign(draft, copySettings(confirmed.value));
+  const copied = copySettings(confirmed.value);
+  Object.assign(draft, copied);
+  baseValue = copySettings(confirmed.value);
   baseRevision.value = confirmed.revision;
   conflict.value = false;
   localEdited.value = false;
+}
+
+function tryMergeDisjoint(remote: SolSettings): boolean {
+  if (!baseValue) return false;
+  const keys = Object.keys(remote) as (keyof SolSettings)[];
+  const remoteChanged: (keyof SolSettings)[] = [];
+  for (const key of keys) {
+    const baseJson = JSON.stringify(baseValue[key]);
+    const localChanged = JSON.stringify(draft[key]) !== baseJson;
+    const isRemoteChanged = JSON.stringify(remote[key]) !== baseJson;
+    if (localChanged && isRemoteChanged) return false;
+    if (isRemoteChanged) remoteChanged.push(key);
+  }
+  const cloned = copySettings(remote);
+  for (const key of remoteChanged) {
+    (draft as Record<keyof SolSettings, unknown>)[key] = cloned[key];
+  }
+  baseValue = copySettings(remote);
+  return true;
 }
 
 watch(
@@ -224,13 +255,11 @@ watch(
       // 本窗口没有本地修改时，其他窗口的变更直接同步，不误报冲突。
       syncFrom(next);
     } else if (next.revision !== baseRevision.value) {
-      // 搜索页切换展示模式不会修改其他字段；此时合并而不是误报冲突。
-      const merged = { ...draft, displayMode: next.value.displayMode };
-      if (JSON.stringify(merged) === JSON.stringify(next.value)) {
-        draft.displayMode = next.value.displayMode;
+      // 托盘或搜索页改动不相交的字段（如展示模式、置顶、开机自启）时自动合并，避免误报冲突。
+      if (tryMergeDisjoint(next.value)) {
         baseRevision.value = next.revision;
         conflict.value = false;
-        localEdited.value = false;
+        localEdited.value = JSON.stringify(draft) !== JSON.stringify(next.value);
       } else {
         conflict.value = true;
       }
@@ -300,6 +329,7 @@ async function restoreTransfer(): Promise<void> {
     if (!transfer || sequence !== transferSequence) return;
     restoring = true;
     Object.assign(draft, copySettings(transfer.value));
+    baseValue = snapshot.value ? copySettings(snapshot.value.value) : copySettings(transfer.value);
     baseRevision.value = transfer.revision;
     localEdited.value = true;
     conflict.value = snapshot.value !== null && snapshot.value.revision !== transfer.revision;
@@ -321,13 +351,31 @@ async function restoreTransfer(): Promise<void> {
   }
 }
 
+async function waitForSaveIdle(timeoutMs = 5000): Promise<void> {
+  if (!saving.value || disposed) return;
+  await new Promise<void>((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      stop();
+      resolve();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    const stop = watch(saving, (isSaving) => {
+      if (!isSaving) finish();
+    });
+  });
+}
+
 async function migrate(target: "main" | "settings"): Promise<void> {
   if (migrating.value || !snapshot.value) return;
   migrating.value = true;
   clearTimeout(autoSaveTimer);
   saveError.value = null;
   try {
-    while (saving.value) await new Promise((resolve) => setTimeout(resolve, 10));
+    if (saving.value) {
+      await waitForSaveIdle();
+      if (disposed) return;
+    }
     await host.settingsTransfer(target, captureView());
   } catch (cause) {
     saveError.value = asHostError(cause).message;
@@ -369,6 +417,7 @@ async function handleSave(): Promise<void> {
   try {
     const next = await store.save(submitted, baseRevision.value);
     baseRevision.value = next.revision;
+    baseValue = copySettings(next.value);
     if (JSON.stringify(draft) === JSON.stringify(submitted)) {
       syncFrom(next);
     } else {
@@ -537,25 +586,30 @@ watch(
 );
 
 let disposed = false;
+function trackListener(unlisten: UnlistenFn): void {
+  if (disposed) {
+    unlisten();
+    return;
+  }
+  unlisteners.push(unlisten);
+}
 onMounted(async () => {
   try {
     const stop = await listenHost<WorkspaceStatus>("workspace:status", (next) => {
       workspace.value = next;
       workspaceError.value = "";
     });
-    if (disposed) {
-      stop();
-      return;
-    }
-    unlisteners.push(stop);
+    trackListener(stop);
+    if (disposed) return;
   } catch {
     // Browser previews may have no native event channel.
   }
   try {
     const initial = await host.workspaceStatus();
+    if (disposed) return;
     workspace.value ??= initial; // A status event may have arrived during the read.
   } catch (cause) {
-    if (!workspace.value) workspaceError.value = asHostError(cause).message;
+    if (!disposed && !workspace.value) workspaceError.value = asHostError(cause).message;
   }
 });
 watch(
@@ -578,19 +632,25 @@ watch(
 onMounted(async () => {
   document.addEventListener("keydown", onKeydown, true);
   await store.ensureLoaded();
+  if (disposed) return;
   if (snapshot.value) {
     syncFrom(snapshot.value);
   }
   await applyTransfer();
-  unlisteners.push(
+  if (disposed) return;
+  trackListener(
     await listenHost("settings:attach-request", () => {
       if (props.detached) void attachToMain();
     }),
+  );
+  if (disposed) return;
+  trackListener(
     await listenHost("nav:settings", () => {
       if (!props.detached) void applyTransfer();
     }),
   );
-  unlisteners.push(
+  if (disposed) return;
+  trackListener(
     await listenHost("window:shown", () => {
       if (props.detached) {
         void applyTransfer();
@@ -601,12 +661,15 @@ onMounted(async () => {
       }
     }),
   );
-  unlisteners.push(
+  if (disposed) return;
+  trackListener(
     await listenHost("window:hidden", () => {
       void host.hotkeySetRecording(false).catch(() => undefined);
     }),
   );
+  if (disposed) return;
   if (props.detached) await syncPinned();
+  if (disposed) return;
   await activate();
 });
 
@@ -664,7 +727,7 @@ onBeforeUnmount(() => {
             <button
               ref="accountButton"
               type="button"
-              class="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-xs leading-none hover:bg-sidebar-accent/70"
+              class="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-xs hover:bg-sidebar-accent/70"
               :class="{ 'text-muted-foreground hover:text-foreground': !workspace?.account }"
               :aria-haspopup="canSignIn ? 'dialog' : undefined"
               :aria-expanded="canSignIn ? loginOpen : undefined"
@@ -737,7 +800,7 @@ onBeforeUnmount(() => {
                   {{ t("settings.loadFailed", { message: loadError.message }) }}
                 </p>
 
-                <template v-else-if="visibleNav.length > 0 && snapshot">
+                <template v-else-if="(visibleNav.length > 0 || section === 'sync') && snapshot">
                   <GeneralSettings
                     v-if="section === 'general'"
                     :draft="draft"
@@ -752,6 +815,7 @@ onBeforeUnmount(() => {
                     @commit="saveNow"
                     @reset="handleReset('hotkey')"
                   />
+                  <ScheduleSettings v-else-if="section === 'schedules'" />
                   <AboutSettings v-else-if="section === 'about'" />
                   <KeepAlive>
                     <WorkspaceSettings

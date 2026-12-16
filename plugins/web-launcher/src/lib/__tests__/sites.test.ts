@@ -22,6 +22,8 @@ describe("normalizeSiteUrl", () => {
 
   it("允许本机调试地址", () => {
     expect(normalizeSiteUrl("localhost:5173")).toBe("https://localhost:5173");
+    expect(normalizeSiteUrl("http://localhost")).toBe("http://localhost");
+    expect(normalizeSiteUrl("https://localhost")).toBe("https://localhost");
     expect(normalizeSiteUrl("http://127.0.0.1:8080")).toBe("http://127.0.0.1:8080");
   });
 });

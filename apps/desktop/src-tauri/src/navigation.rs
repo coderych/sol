@@ -4,12 +4,12 @@
 //! 各自维护 `resume`/`origin` 造成时序不一致。
 //!
 //! - 页面内打开保留来路；快捷键切换工具只保留设置来路；重复页面不入栈。
-//! - ESC 退栈；栈空时隐藏窗口。
+//! - 内嵌插件的 ESC 和标题栏返回按停留时长决定退栈或隐藏。
 //! - 主快捷键/失焦隐藏为“暂存”，再次主快捷键恢复当前帧；ESC、插件快捷键和
 //!   显式关闭为“丢弃”，再次主快捷键回到搜索。
 
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -70,6 +70,7 @@ pub struct NavState {
     /// 直接唤起的插件若来自分离设置窗口，返回时聚焦该窗口而不是渲染内嵌设置。
     back_focus: Option<String>,
     generation: u64,
+    entered_at: Instant,
 }
 
 impl Default for NavState {
@@ -79,6 +80,7 @@ impl Default for NavState {
             hidden: None,
             back_focus: None,
             generation: 0,
+            entered_at: Instant::now(),
         }
     }
 }
@@ -88,6 +90,19 @@ impl NavState {
         self.frames.last().unwrap_or(&Frame::Search)
     }
 
+    pub(crate) fn active_plugin_id(&self) -> Option<&str> {
+        if self.hidden.is_some() {
+            return None;
+        }
+        self.top().plugin_id()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_frames_for_test(&mut self, frames: Vec<Frame>, hidden: Option<HideKind>) {
+        self.frames = frames;
+        self.hidden = hidden;
+    }
+
     fn reset_to_search(&mut self) {
         self.frames = vec![Frame::Search];
         self.back_focus = None;
@@ -95,6 +110,11 @@ impl NavState {
 
     fn bump(&mut self) {
         self.generation = self.generation.wrapping_add(1);
+        self.entered_at = Instant::now();
+    }
+
+    fn return_hides(&self, seconds: i64) -> bool {
+        seconds >= 0 && self.entered_at.elapsed().as_secs() >= seconds as u64
     }
 
     fn open_plugin(
@@ -224,8 +244,9 @@ fn main_visible<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
 }
 
 fn main_focused<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
-    app.get_window(MAIN)
-        .is_some_and(|window| window::is_focused(&window))
+    app.get_window(MAIN).is_some_and(|window| {
+        window::is_focused(&window) || crate::plugins::confirm::is_focused_for_owner(app, MAIN)
+    })
 }
 
 fn main_minimized<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
@@ -272,7 +293,6 @@ fn render_frame(app: &AppHandle, frame: &Frame) -> HostResult<()> {
         Frame::Plugin(id) => {
             let session = sessions::get(app, id)?;
             emit_plugin(app, &session)?;
-            window::focus_window(app, MAIN);
             sessions::present(app, &session)?;
             Ok(())
         }
@@ -315,9 +335,9 @@ fn schedule_auto_return<R: tauri::Runtime + 'static>(app: &AppHandle<R>, generat
         return;
     };
     let handle = app.clone();
-    std::thread::spawn(move || {
+    tauri::async_runtime::spawn(async move {
         if delay > 0 {
-            std::thread::sleep(Duration::from_millis(delay));
+            tokio::time::sleep(Duration::from_millis(delay)).await;
         }
         reset_hidden_to_search(&handle, generation);
     });
@@ -428,7 +448,7 @@ pub fn toggle_main(app: &AppHandle) {
     let should_hide = app.get_window(MAIN).is_some_and(|window| {
         window::window_should_hide(
             window.is_visible().unwrap_or(false),
-            window::is_focused(&window),
+            window::is_focused(&window) || crate::plugins::confirm::is_focused_for_owner(app, MAIN),
             window.is_minimized().unwrap_or(false),
         )
     });
@@ -579,6 +599,9 @@ pub fn show_embedded(app: &AppHandle, session: &Session, trigger: Option<&str>) 
     if session.window != MAIN {
         return sessions::present(app, session);
     }
+    if trigger != Some("launcher") {
+        sessions::clear_launcher_return(app, &session.id);
+    }
     let trigger = OpenTrigger::from_trigger(trigger);
     let active = main_visible(app)
         && !main_minimized(app)
@@ -596,9 +619,7 @@ pub fn show_embedded(app: &AppHandle, session: &Session, trigger: Option<&str>) 
     }
     emit_plugin(app, session)?;
     // 已显示的主窗口只切视图，不再触发一次 window:shown，避免搜索态按“重新唤起”清空查询。
-    if main_visible(app) && !main_minimized(app) {
-        window::focus_window(app, MAIN);
-    } else {
+    if !main_visible(app) || main_minimized(app) {
         window::show_main(app);
     }
     sessions::present(app, session)
@@ -652,42 +673,38 @@ pub fn hide_launcher_for_detached<R: tauri::Runtime>(app: &AppHandle<R>, trigger
     }
 }
 
-/// 嵌入插件 ESC：有来路退栈；直接唤起时隐藏；分离设置来路则回设置窗口。
-pub fn escape_embedded(app: &AppHandle, session: &Session) -> HostResult<()> {
-    if !is_active_embedded(app, &session.id) {
-        return Ok(());
-    }
-    let hide = app
-        .state::<AppState>()
-        .settings
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .value
-        .plugin_escape_behavior
-        == "hide";
-    if hide {
-        hide_main(app, HideKind::Dismissed);
-        return Ok(());
-    }
-    back_embedded(app, session)
-}
-
 pub(crate) fn is_active_embedded<R: tauri::Runtime>(app: &AppHandle<R>, session_id: &str) -> bool {
     let state = app.state::<AppState>();
     let nav = state.nav.lock().unwrap_or_else(|error| error.into_inner());
     nav.hidden.is_none() && nav.top().plugin_id() == Some(session_id)
 }
 
-/// 标题栏返回沿来路退栈，不受 ESC 隐藏偏好影响。
+/// Esc 和标题栏返回共用计时，显式关闭和任务完成仍独立处理。
 pub(crate) fn back_embedded(app: &AppHandle, session: &Session) -> HostResult<()> {
+    if !is_active_embedded(app, &session.id) {
+        return Ok(());
+    }
+    let recent_query = sessions::take_recent_launcher_return(app, session);
     let target = {
         let state = app.state::<AppState>();
+        let seconds = state
+            .settings
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .value
+            .plugin_return_seconds;
         let mut nav = state.nav.lock().unwrap_or_else(|error| error.into_inner());
         if nav.hidden.is_some() || nav.top().plugin_id() != Some(session.id.as_str()) {
             return Ok(());
         }
+        if nav.return_hides(seconds) {
+            drop(nav);
+            hide_main(app, HideKind::Dismissed);
+            return Ok(());
+        }
         nav.back()
     };
+    let returned_to_search = matches!(&target, BackTarget::Frame(Frame::Search) | BackTarget::Hide);
     hide_frame(app, &Frame::Plugin(session.id.clone()));
     match target {
         BackTarget::Frame(frame) => {
@@ -700,7 +717,10 @@ pub(crate) fn back_embedded(app: &AppHandle, session: &Session) -> HostResult<()
             hide_main(app, HideKind::Dismissed);
             let _ = window::open_settings(app);
         }
-        BackTarget::Hide => hide_main(app, HideKind::Dismissed),
+        BackTarget::Hide => render_frame(app, &Frame::Search)?,
+    }
+    if returned_to_search && let Some(query) = recent_query {
+        let _ = app.emit_to(MAIN, "quick:search", query);
     }
     Ok(())
 }
@@ -790,6 +810,11 @@ pub fn session_removed(app: &AppHandle, session_id: &str) {
 pub async fn window_escape(app: AppHandle, webview: tauri::Webview) -> HostResult<()> {
     match webview.window().label() {
         MAIN => {
+            // 非抢焦选区下，漏到主窗口的 Esc 仍应交给选区处理。
+            if let Some(overlay) = sessions::active_selection_overlay(&app) {
+                sessions::escape_selection(&app, &overlay);
+                return Ok(());
+            }
             let top = app
                 .state::<AppState>()
                 .nav
@@ -858,13 +883,30 @@ mod tests {
     }
 
     #[test]
-    fn direct_shortcut_plugin_escape_hides_the_window() {
+    fn direct_shortcut_has_no_parent_frame() {
         let frames = plugin_frames(&[Frame::Search], "clip", OpenTrigger::Shortcut, true);
         assert_eq!(frames, vec![plugin("clip")]);
         assert_eq!(back_target(&frames, None), BackTarget::Hide);
         let frames = plugin_frames(&[Frame::Search], "clip", OpenTrigger::Shortcut, false);
         assert_eq!(frames, vec![plugin("clip")]);
         assert_eq!(back_target(&frames, None), BackTarget::Hide);
+    }
+
+    #[test]
+    fn timed_return_resets_on_plugin_entry_and_restore() {
+        let mut nav = NavState::default();
+        nav.open_plugin("one", OpenTrigger::Launcher, true, false);
+        assert!(!nav.return_hides(30));
+        nav.entered_at -= Duration::from_secs(30);
+        assert!(nav.return_hides(30));
+        assert!(!nav.return_hides(-1));
+        nav.open_plugin("two", OpenTrigger::Launcher, true, false);
+        assert!(!nav.return_hides(30));
+        nav.hide(HideKind::Stashed);
+        nav.entered_at -= Duration::from_secs(60);
+        nav.restore();
+        assert!(!nav.return_hides(30));
+        assert!(nav.return_hides(0));
     }
 
     #[test]

@@ -23,8 +23,10 @@ export type PluginLauncherInput =
 export interface PluginCommand extends CommandDescriptor {
   pluginId: string;
   type: "script" | "ui";
-  role: "text-search" | null;
   variantId: string | null;
+  /** 当前指令是否具有可最小化的独立窗口形态。 */
+  minimizable?: boolean;
+  suggest?: boolean;
   matches?: CommandMatchRule[];
 }
 export interface PluginBehaviorAvailability {
@@ -47,6 +49,8 @@ export interface PluginSessionInfo {
   chrome?: ChromeMode;
   title?: string;
   alwaysOnTop?: boolean;
+  transparent?: boolean;
+  ignoreCursorEvents?: boolean;
   insets?: WindowInsets;
   width?: number;
   height?: number;
@@ -157,6 +161,14 @@ export interface PluginInstallDraft {
   source?: PluginMarketSource | null;
 }
 
+export interface PluginMarketCommand {
+  id: string;
+  name: string;
+  type: "script" | "ui";
+  iconUrl?: string | null;
+  matches?: CommandMatchRule[];
+}
+
 export interface PluginMarketOffer {
   offerId: string;
   sourceId: string;
@@ -166,6 +178,9 @@ export interface PluginMarketOffer {
   changelog?: string | null;
   /** 上架/更新时间（毫秒），市场未提供时为空。 */
   publishedAt?: number | null;
+  commands?: PluginMarketCommand[];
+  permissions?: string[];
+  httpScopes?: PluginHttpScope[];
 }
 export interface PluginMarketEntry {
   id: string;

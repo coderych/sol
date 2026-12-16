@@ -21,7 +21,7 @@ const hasImage = computed(() => Boolean(props.src));
 <template>
   <button
     type="button"
-    class="group relative shrink-0 overflow-hidden border border-border bg-muted/40 text-muted-foreground transition-[border-color,box-shadow] hover:border-ring/60 focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
+    class="group relative shrink-0 overflow-hidden border border-border bg-muted/40 text-muted-foreground transition-colors hover:border-focus-border/60 focus-visible:border-focus-border focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
     :class="
       size === 'lg'
         ? 'size-12 rounded-[14px]'

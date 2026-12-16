@@ -173,6 +173,40 @@ fn post(target: &Target, events: &[CFRetained<CGEvent>]) -> HostResult<()> {
     }
     Ok(())
 }
+pub(super) fn target_usable(target: &Target) -> bool {
+    let window = target
+        .window
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    verify(target, &window.0).is_ok()
+        && NSRunningApplication::runningApplicationWithProcessIdentifier(target.process)
+            .is_some_and(|app| !app.isTerminated())
+}
+
+pub(super) fn restore_focus(target: Target) {
+    let window = target
+        .window
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if verify(&target, &window.0).is_err() {
+        return;
+    }
+    if foreground_id() == Some(target.process) {
+        return;
+    }
+    let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(target.process)
+    else {
+        return;
+    };
+    if app.isTerminated() {
+        return;
+    }
+    #[allow(deprecated)]
+    let options = NSApplicationActivationOptions::ActivateIgnoringOtherApps;
+    let _ = app.activateWithOptions(options);
+    let _ = unsafe { window.0.perform_action(&CFString::from_str("AXRaise")) };
+}
+
 pub(super) fn paste(target: Option<Target>) -> HostResult<()> {
     permission()?;
     let target = target.ok_or_else(unavailable)?;

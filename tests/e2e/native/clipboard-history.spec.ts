@@ -181,6 +181,7 @@ test("外部占用期间宿主写入不阻塞界面，读写失败保留旧快�
   const { view, invocationId } = await install(page, native);
   await ok(view, invocationId, "clipboard.writeText", { text: "previous snapshot" });
   await ok(view, invocationId, "clipboard.read");
+  await ready(view, invocationId, "previous snapshot");
   const directory = join(native.root, "clipboard-lock");
   await mkdir(directory);
   const child = spawn(
@@ -259,7 +260,9 @@ test("外部占用期间宿主写入不阻塞界面，读写失败保留旧快�
         })),
       );
     }
-    expect((await history(view, invocationId)).items).toEqual([]);
+    expect((await history(view, invocationId)).items.map((item) => item.preview)).toContain(
+      "previous snapshot",
+    );
   } finally {
     await writeFile(join(directory, "clipboard-unlock"), "unlock");
     await exited;
@@ -271,10 +274,7 @@ test("外部占用期间宿主写入不阻塞界面，读写失败保留旧快�
   });
 });
 
-test("SDK 读取不新增历史，变更事件不携带内容；目标关闭后保留手动粘贴格式", async ({
-  page,
-  native,
-}) => {
+test("SDK 写入进入历史，读取不新增历史；回粘更新时间且无目标不报错", async ({ page, native }) => {
   const { view, invocationId } = await install(page, native);
   const features = ["clipboard:read", "clipboard:write", "clipboard:history"];
   expect(await ok(view, invocationId, "host.getCapabilities", { features })).toEqual(
@@ -303,10 +303,13 @@ test("SDK 读取不新增历史，变更事件不携带内容；目标关闭后�
   expect(await ok<ClipboardContent>(view, invocationId, "clipboard.read")).toMatchObject({
     primary: { kind: "text", text: "read without history" },
   });
-  expect((await history(view, invocationId)).items).toEqual([]);
+  const written = await ready(view, invocationId, "read without history");
   await set(native, { text: "manual paste", html: "<b>manual paste</b>" });
   const item = await ready(view, invocationId, "manual paste");
-  expect((await history(view, invocationId)).items.map((item) => item.id)).toEqual([item.id]);
+  expect((await history(view, invocationId)).items.map((entry) => entry.id)).toEqual([
+    item.id,
+    written.id,
+  ]);
   const events = await view.evaluate(
     () =>
       (globalThis as unknown as { __clipboardHistoryEvents: unknown[] }).__clipboardHistoryEvents,
@@ -324,21 +327,21 @@ test("SDK 读取不新增历史，变更事件不携带内容；目标关闭后�
     currentCall.invocationId,
     "clipboard.paste",
     {
-      itemId: item.id,
+      itemId: written.id,
     },
   );
-  // 目标已关闭：系统若恢复了其他可回贴窗口，粘贴可能成功；失败时必须是可手动粘贴的部分结果。
+  // 目标已关闭：仍完成剪贴板写入，不把缺少目标当作错误。
   if (!result.pasted) {
     expect(result).toMatchObject({
       clipboardRestored: true,
-      reason: expect.stringContaining("请手动粘贴"),
     });
+    expect(result.reason).toBeUndefined();
   }
-  // 无论自动粘贴是否成功，历史项内容都已写回剪贴板，可直接手动粘贴。
-  expect(await current()).toMatchObject({
-    text: "manual paste",
-    html: expect.stringContaining("<b>manual paste</b>"),
-  });
+  // 回粘会更新该条记录的复制时间，因此下一次查询时排到最前。
+  expect(
+    (await history(currentCall.view, currentCall.invocationId)).items.map((entry) => entry.id),
+  ).toEqual([written.id, item.id]);
+  expect((await current()).text).toBe("read without history");
 });
 
 test("分离窗口回贴成功后只收起窗口并保留会话", async ({ page, native }) => {
@@ -450,7 +453,7 @@ test("固定分离窗口回贴成功后保持可见置顶，目标失效失败�
   } finally {
     await stop();
   }
-  // 目标关闭后回贴失败：仍报告 pasted=false，固定窗口保持可见与置顶，不伪装成成功。
+  // 目标关闭后转为纯复制：仍报告 pasted=false，固定窗口保持可见与置顶。
   const failed = await ok<PasteResult>(view, invocationId, "clipboard.paste", { itemId: item.id });
   expect(failed, failed.reason).toMatchObject({ pasted: false, clipboardRestored: true });
   await page.waitForTimeout(300);
@@ -538,18 +541,20 @@ test("剪贴板默认美化 JSON，收藏不置顶且可单独筛选", async ({ 
   await set(native, { text: "new clipboard item" });
   const rows = view.getByRole("list", { name: "剪贴板历史" }).getByRole("listitem");
   await expect(rows.first()).toContainText("new clipboard item");
+  await expect(rows).toHaveCount(2);
   await expect(rows.nth(1)).toContainText(original);
   await expect(rows.nth(1).getByTitle("已收藏")).toBeVisible();
-  await view.getByRole("button", { name: "仅收藏" }).click();
+  await view.getByRole("button", { name: "仅看收藏" }).click();
   await expect(rows).toHaveCount(1);
   await expect(rows.first()).toContainText(original);
 
-  await view.getByRole("button", { name: "仅收藏" }).click();
+  await view.getByRole("button", { name: "仅看收藏" }).click();
   for (let index = 0; index < 6; index += 1) {
     const text = `scroll item ${index}`;
     await set(native, { text });
     await expect(rows.first()).toContainText(text);
   }
+  await expect(rows).toHaveCount(8);
   await view
     .getByLabel("剪贴板历史列表")
     .locator('[data-slot="scroll-area-viewport"]')
@@ -571,7 +576,118 @@ test("剪贴板默认美化 JSON，收藏不置顶且可单独筛选", async ({ 
   expect(await gap("top")).toBeGreaterThanOrEqual(7);
 });
 
-test("真实富文本采集、分页和收藏；自写不新增历史，重启保持内容", async ({ page, native }) => {
+test("切换标签复用已加载记录，历史变化后重新查询", async ({ page, native }) => {
+  const pkg = fileURLToPath(new URL("../../../plugins/clipboard/", import.meta.url));
+  const draft = await invoke<PluginInstallDraft>(page, "plugins_prepare", { path: pkg });
+  await invoke(page, "plugins_install", { token: draft.token, permissions: draft.permissions });
+  await set(native, { text: "tab cache record" });
+  await invoke(page, "plugins_run", { request: { commandId: "com.sol.clipboard:history" } });
+  const pages = () => native.browser.contexts()[0]!.pages();
+  await expect
+    .poll(() => pages().some((view) => view.url().includes("com.sol.clipboard/dist/index.html")))
+    .toBe(true);
+  const view = pages().find((candidate) =>
+    candidate.url().includes("com.sol.clipboard/dist/index.html"),
+  )!;
+  await expect(view.getByRole("list", { name: "剪贴板历史" })).toContainText("tab cache record");
+  await view.evaluate(() => {
+    const scope = globalThis as any;
+    scope.__historyQueries = [];
+    const transport = scope.__SOL_TRANSPORT__;
+    const original = transport.invoke;
+    transport.invoke = (request: { method: string; params: unknown }) => {
+      if (request.method === "clipboard.history.list") scope.__historyQueries.push(request.params);
+      return original(request);
+    };
+  });
+  const count = () => view.evaluate(() => (globalThis as any).__historyQueries.length as number);
+  await view.getByRole("button", { name: "文本", exact: true }).click();
+  await expect.poll(count).toBe(1);
+  await expect(view.getByRole("list", { name: "剪贴板历史" })).toContainText("tab cache record");
+  await view.getByRole("button", { name: "全部", exact: true }).click();
+  await view.getByRole("button", { name: "文本", exact: true }).click();
+  await expect(view.getByRole("list", { name: "剪贴板历史" })).toContainText("tab cache record");
+  expect(await count()).toBe(1);
+  await set(native, { text: "new tab cache record" });
+  await expect(view.getByRole("list", { name: "剪贴板历史" })).toContainText(
+    "new tab cache record",
+  );
+  expect(await count()).toBeGreaterThan(1);
+});
+
+test("第一页重复复制保留一条并即时刷新", async ({ page, native }) => {
+  const pkg = fileURLToPath(new URL("../../../plugins/clipboard/", import.meta.url));
+  const draft = await invoke<PluginInstallDraft>(page, "plugins_prepare", { path: pkg });
+  await invoke(page, "plugins_install", { token: draft.token, permissions: draft.permissions });
+  await set(native, { text: "repeat older" });
+  await set(native, { text: "repeat newer" });
+  await page.waitForTimeout(600);
+  await invoke(page, "plugins_run", {
+    request: { commandId: "com.sol.clipboard:history" },
+  });
+  let view: Page | undefined;
+  await expect
+    .poll(() => {
+      view = native.browser
+        .contexts()[0]!
+        .pages()
+        .find((candidate) => candidate.url().includes("com.sol.clipboard/dist/index.html"));
+      return !!view;
+    })
+    .toBe(true);
+  const rows = view!.getByRole("list", { name: "剪贴板历史" }).getByRole("listitem");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first()).toContainText("repeat newer");
+  await expect(rows.nth(1)).toContainText("repeat older");
+
+  await set(native, { text: "repeat older" });
+  await page.waitForTimeout(600);
+  await expect(rows.first()).toContainText("repeat older");
+  await expect(rows).toHaveCount(2);
+});
+
+test("后续页面重复复制保持视野，回到第一页后刷新", async ({ page, native }) => {
+  const pkg = fileURLToPath(new URL("../../../plugins/clipboard/", import.meta.url));
+  const draft = await invoke<PluginInstallDraft>(page, "plugins_prepare", { path: pkg });
+  await invoke(page, "plugins_install", { token: draft.token, permissions: draft.permissions });
+  for (let index = 0; index < 8; index += 1) {
+    await set(native, { text: `page item ${index}` });
+    await page.waitForTimeout(200);
+  }
+  await page.waitForTimeout(600);
+  await invoke(page, "plugins_run", {
+    request: { commandId: "com.sol.clipboard:history" },
+  });
+  let view: Page | undefined;
+  await expect
+    .poll(() => {
+      view = native.browser
+        .contexts()[0]!
+        .pages()
+        .find((candidate) => candidate.url().includes("com.sol.clipboard/dist/index.html"));
+      return !!view;
+    })
+    .toBe(true);
+  const rows = view!.getByRole("list", { name: "剪贴板历史" }).getByRole("listitem");
+  await expect.poll(() => rows.count()).toBeGreaterThanOrEqual(8);
+  const initialCount = await rows.count();
+  await expect(rows.first()).toContainText("page item 7");
+  const viewport = view!.getByLabel("剪贴板历史列表").locator('[data-slot="scroll-area-viewport"]');
+  await viewport.evaluate((node) => (node.style.maxHeight = "116px"));
+  await viewport.evaluate((node) => (node.scrollTop = node.scrollHeight));
+  await page.waitForTimeout(100);
+
+  await set(native, { text: "page item 0" });
+  await page.waitForTimeout(600);
+  await expect(rows.first()).toContainText("page item 7");
+  await expect(rows).toHaveCount(initialCount);
+
+  await viewport.evaluate((node) => (node.scrollTop = 0));
+  await expect(rows.first()).toContainText("page item 0");
+  await expect(rows).toHaveCount(initialCount);
+});
+
+test("真实富文本采集、分页和收藏；重复写回不新增历史，重启保持内容", async ({ page, native }) => {
   let { view, invocationId } = await install(page, native);
   await set(native, {
     text: "rich clipboard",
@@ -811,6 +927,21 @@ test("单图片文件按图片入库并可回贴图像，不保留临时文件�
     byteSize: expect.any(Number),
   });
   expect(item!.content.alternatives).toEqual([]);
+  await set(native, { text: "after image" });
+  await ready(view, invocationId, "after image");
+  await ok(view, invocationId, "clipboard.writeImage", {
+    assetId: item!.content.primary.kind === "image" ? item!.content.primary.assetId : "",
+  });
+  let written: ClipboardHistoryItem | undefined;
+  await expect
+    .poll(async () => {
+      written = (await history(view, invocationId, { kinds: ["image"] })).items.find(
+        (entry) => entry.id !== item!.id,
+      );
+      return written?.snapshotState;
+    })
+    .toBe("ready");
+  expect(written!.content.primary).toMatchObject({ kind: "image", width: 30, height: 30 });
   const stop = await target(native);
   try {
     const restored = await open(page, native);
@@ -854,6 +985,32 @@ test("同时提供图片与临时文件的复制（如微信）仍按图片入�
   } finally {
     await stop();
   }
+});
+
+test("超过 3 MB 的文件保留原路径并以文件回贴", async ({ page, native }) => {
+  const { view, invocationId } = await install(page, native);
+  const source = join(native.files, "large-reference.bin");
+  const size = 3 * 1024 * 1024 + 1;
+  await writeFile(source, Buffer.alloc(size));
+  await set(native, { files: [source] });
+  const item = await ready(view, invocationId, "large-reference.bin");
+  expect(item.content.primary).toMatchObject({
+    kind: "paths",
+    items: [{ name: "large-reference.bin", byteSize: size, availability: "available" }],
+  });
+  if (item.content.primary.kind !== "paths") throw new Error("expected paths");
+  expect(item.content.primary.items[0]?.snapshotAssetId).toBeUndefined();
+  const result = await ok<PasteResult>(view, invocationId, "clipboard.paste", { itemId: item.id });
+  expect(result.clipboardRestored).toBe(true);
+  expect(await ok<ClipboardContent>(view, invocationId, "clipboard.read")).toMatchObject({
+    primary: { kind: "paths", items: [{ displayPath: source }] },
+  });
+  await rm(source);
+  const missing = await ok<PasteResult>(view, invocationId, "clipboard.paste", { itemId: item.id });
+  expect(missing).toMatchObject({
+    clipboardRestored: false,
+    reason: expect.stringContaining("TARGET_UNAVAILABLE"),
+  });
 });
 
 test("单文件、总容量与目录失效拒绝整条回贴；历史和回贴授权独立", async ({ page, native }) => {
@@ -1088,6 +1245,64 @@ test("真实剪贴板插件的分离窗口可以直接回贴", async ({ page, na
   } finally {
     await stopAgain();
   }
+});
+
+test("剪贴板记录可拖入自定义分组，并可拖到垃圾桶删除", async ({ page, native }) => {
+  const pkg = fileURLToPath(new URL("../../../plugins/clipboard/", import.meta.url));
+  const draft = await invoke<PluginInstallDraft>(page, "plugins_prepare", { path: pkg });
+  await invoke(page, "plugins_install", {
+    token: draft.token,
+    permissions: draft.permissions,
+  });
+  await set(native, { text: "drag to delete" });
+  await invoke(page, "plugins_run", {
+    request: { commandId: "com.sol.clipboard:history" },
+  });
+  let view: Page | undefined;
+  await expect
+    .poll(() => {
+      view = native.browser
+        .contexts()[0]!
+        .pages()
+        .find((candidate) => candidate.url().includes("com.sol.clipboard/dist/index.html"));
+      return !!view;
+    })
+    .toBe(true);
+  const row = view!.getByRole("button", { name: "选择文本：drag to delete", exact: true });
+  await expect(row).toBeVisible();
+
+  await view!.getByRole("button", { name: "新建分组 Tab", exact: true }).click();
+  const name = view!.getByRole("textbox", { name: "新建分组名称", exact: true });
+  await name.fill("临时分组");
+  await name.press("Enter");
+  const tab = view!.getByRole("button", { name: "临时分组", exact: true });
+  await expect(tab).toBeVisible();
+
+  const source = (await row.boundingBox())!;
+  const tabBox = (await tab.boundingBox())!;
+  await view!.mouse.move(source.x + source.width / 2, source.y + source.height / 2);
+  await view!.mouse.down();
+  await view!.mouse.move(tabBox.x + tabBox.width / 2, tabBox.y + tabBox.height / 2, {
+    steps: 8,
+  });
+  await view!.mouse.up();
+  await tab.click();
+  await expect(row).toBeVisible();
+
+  const grouped = (await row.boundingBox())!;
+  await view!.mouse.move(grouped.x + grouped.width / 2, grouped.y + grouped.height / 2);
+  await view!.mouse.down();
+  await view!.mouse.move(grouped.x + grouped.width / 2 + 12, grouped.y + grouped.height / 2, {
+    steps: 2,
+  });
+  const trash = view!.locator("[data-clipboard-trash]");
+  await expect(trash).toBeVisible();
+  const trashBox = (await trash.boundingBox())!;
+  await view!.mouse.move(trashBox.x + trashBox.width / 2, trashBox.y + trashBox.height / 2, {
+    steps: 8,
+  });
+  await view!.mouse.up();
+  await expect(row).toHaveCount(0);
 });
 
 test("剪贴板快捷键直接唤起后 ESC 隐藏启动器", async ({ page, native }) => {

@@ -6,7 +6,7 @@ export interface StorageAPI {
   set(key: string, value: JsonValue, options?: CallOptions): Promise<void>;
   remove(key: string, options?: CallOptions): Promise<void>;
   keys(prefix?: string, options?: CallOptions): Promise<string[]>;
-  /** 插件私有文件区（~/.sol/plugin-data/<pluginId>/）中的文本文件。 */
+  /** 插件私有文件区（~/.sol/data/files/<pluginId>/）中的文本文件。 */
   fileRead(key: string, options?: CallOptions): Promise<string | null>;
   fileWrite(key: string, text: string, options?: CallOptions): Promise<void>;
   fileRemove(key: string, options?: CallOptions): Promise<void>;

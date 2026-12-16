@@ -5,8 +5,3 @@ declare module "*.vue" {
 }
 
 declare const __PLUGIN_VERSION__: string;
-
-declare module "*.svg?raw" {
-  const content: string;
-  export default content;
-}

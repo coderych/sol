@@ -4,8 +4,6 @@ import {
   extractOutline,
   looksLikeMarkdown,
   renderMarkdown,
-  replaceBlockSource,
-  splitBlocks,
 } from "../markdown.js";
 import manifest from "../../../sol.plugin.json";
 
@@ -63,6 +61,12 @@ describe("renderMarkdown", () => {
     expect(html).toContain('<span class="c-keyword">ts:const a = 1</span>');
   });
 
+  it("代码块语言标识会做 HTML 属性转义，防止注入", () => {
+    const html = renderMarkdown('```ts"onload="alert(1)\nconst a = 1\n```', (code) => code);
+    expect(html).toContain('data-lang="ts&quot;onload=&quot;alert(1)"');
+    expect(html).not.toContain('onload="alert(1)"');
+  });
+
   it("没有高亮回调时输出转义后的代码", () => {
     const html = renderMarkdown("```html\n<div>\n```");
     expect(html).toContain("&lt;div&gt;");
@@ -90,82 +94,16 @@ describe("extractOutline", () => {
   });
 });
 
-describe("splitBlocks", () => {
-  const document = [
-    "# 标题",
-    "",
-    "第一段",
-    "",
-    "- 一",
-    "- 二",
-    "",
-    "```ts",
-    "const a = 1",
-    "```",
-    "",
-    "| a | b |",
-    "| --- | --- |",
-    "| 1 | 2 |",
-  ].join("\n");
-
-  it("按顶层块切分并渲染，保留列表与代码块整体", () => {
-    const blocks = splitBlocks(document, (code) => code);
-    expect(blocks.map((block) => block.source)).toEqual([
-      "# 标题",
-      "第一段",
-      "- 一\n- 二",
-      "```ts\nconst a = 1\n```",
-      "| a | b |\n| --- | --- |\n| 1 | 2 |",
-    ]);
-    expect(blocks.map((block) => block.start)).toEqual([0, 2, 4, 7, 11]);
-    expect(blocks[0]?.html).toContain("<h1");
-    expect(blocks[3]?.html).toContain("sol-code");
-  });
-
-  it("块范围不含尾随空行，改写列表时保留下方空行", () => {
-    const source = "- 一\n- 二\n\n## 下一节";
-    const blocks = splitBlocks(source);
-    expect(blocks[0]?.source).toBe("- 一\n- 二");
-    expect(blocks[1]?.start).toBe(3);
-    const updated = replaceBlockSource(source, blocks[0]!, "- 一\n- 二\n- 三");
-    expect(updated).toBe("- 一\n- 二\n- 三\n\n## 下一节");
-  });
-
-  it("空文档不产生块", () => {
-    expect(splitBlocks("")).toEqual([]);
-    expect(splitBlocks("   \n\n")).toEqual([]);
-  });
-
-  it("替换某块后其余行保持不变", () => {
-    const blocks = splitBlocks(document);
-    const target = blocks[1]!;
-    const updated = replaceBlockSource(document, target, "改过的段落\n第二行");
-    const next = splitBlocks(updated);
-    expect(next[1]?.source).toBe("改过的段落\n第二行");
-    expect(next[0]?.source).toBe("# 标题");
-    expect(next[3]?.source).toContain("const a = 1");
-  });
-
-  it("清空块内容时整块被移除", () => {
-    const blocks = splitBlocks(document);
-    const updated = replaceBlockSource(document, blocks[1]!, "");
-    const next = splitBlocks(updated);
-    expect(next.map((block) => block.source)).not.toContain("第一段");
-    expect(next[1]?.source).toBe("- 一\n- 二");
-  });
-});
-
-describe("空块与待办项", () => {
-  it("空标题保留行尾空格，才能持续识别为标题", () => {
-    const blocks = splitBlocks("# ");
-    expect(blocks[0]).toMatchObject({ kind: "heading", level: 1, source: "# " });
-  });
-
-  it("空待办项也渲染复选框，回车后可直接输入", () => {
-    const blocks = splitBlocks("- [ ] ");
-    expect(blocks[0]?.kind).toBe("list");
-    expect(blocks[0]?.html).toContain("sol-task-box");
-  });
+it("编辑器只有一个入口，支持新窗口的笔记和工作区参数", () => {
+  expect(manifest.commands).toMatchObject([
+    {
+      code: "editor",
+      instance: "single",
+      presentation: "embedded",
+      argsSchema: { properties: { file: {}, folder: {}, note: {}, workspace: {} } },
+    },
+  ]);
+  expect(manifest.permissions).not.toContain("commands:call");
 });
 
 describe("Markdown 正则匹配", () => {
@@ -177,7 +115,7 @@ describe("Markdown 正则匹配", () => {
     );
     expect(textRule).toBeDefined();
     expect(textRule?.regexp).toBe(MARKDOWN_MATCH_PATTERN);
-    expect(textRule?.regexp.length).toBeLessThanOrEqual(200);
+    expect(textRule?.regexp?.length).toBeLessThanOrEqual(200);
     expect(textRule?.regexpFlags).toBe("m");
   });
 

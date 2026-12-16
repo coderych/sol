@@ -22,8 +22,12 @@ fn set_autostart(app: &AppHandle, enabled: bool) -> Result<(), String> {
 }
 
 pub fn reconcile_autostart(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let _mutation = state
+        .settings_mutation
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
     let (desired, revision) = {
-        let state = app.state::<AppState>();
         let settings = state
             .settings
             .lock()
@@ -56,7 +60,6 @@ pub fn reconcile_autostart(app: &AppHandle) {
     };
     if let Err(error) = result {
         log::warn!("开机自启同步失败：{error}");
-        let state = app.state::<AppState>();
         let mut current = state
             .settings
             .lock()
@@ -65,6 +68,17 @@ pub fn reconcile_autostart(app: &AppHandle) {
             value["autostart"] = serde_json::json!(actual);
             if let Err(persist_error) = settings::persist(&mut current, &value, revision) {
                 log::warn!("回写开机自启状态失败：{persist_error}");
+            } else {
+                *state
+                    .settings_source
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = Some(serde_json::json!({
+                    "schemaVersion": settings::SETTINGS_VERSION,
+                    "revision": current.revision,
+                    "values": current.value,
+                }));
+                drop(current);
+                settings::emit_changed(app, &current_snapshot(&state));
             }
         }
     }
@@ -95,7 +109,9 @@ pub fn apply(
         .unwrap_or_else(|error| error.into_inner());
     recover_pending(app, state)?;
     reload_external_inner(app, state)?;
-    apply_inner(app, state, value, expected_revision, Save::Ordinary)
+    let snapshot = apply_inner(app, state, value, expected_revision, Save::Ordinary)?;
+    crate::workspace::notify_local_change(app);
+    Ok(snapshot)
 }
 
 pub(crate) fn apply_workspace_field(
@@ -135,11 +151,15 @@ pub(crate) fn recover_pending(app: &AppHandle, state: &AppState) -> HostResult<(
             .settings
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        current.file.parent().unwrap().to_path_buf()
+        current
+            .file
+            .parent()
+            .ok_or_else(|| HostError::new(crate::error::SETTINGS_IO, "设置文件路径无效"))?
+            .to_path_buf()
     };
     if let Some(pending) = crate::config_write::pending(&root, crate::config_write::Item::Settings)?
     {
-        let (next, _) = settings::checked_recovery_document(&pending)?;
+        let (next, _) = settings::checked_document(&pending)?;
         let revision = state
             .settings
             .lock()
@@ -418,10 +438,11 @@ pub fn current_snapshot(state: &AppState) -> SettingsSnapshot {
 pub(crate) fn adopt_plugin_preferences(app: &AppHandle, state: &AppState) {
     let result = (|| -> HostResult<bool> {
         let mut current = state.settings.lock().unwrap_or_else(|e| e.into_inner());
-        crate::config_write::ensure_clear(
-            current.file.parent().unwrap(),
-            crate::config_write::Item::Settings,
-        )?;
+        let root = current
+            .file
+            .parent()
+            .ok_or_else(|| HostError::new(crate::error::SETTINGS_IO, "设置文件路径无效"))?;
+        crate::config_write::ensure_clear(root, crate::config_write::Item::Settings)?;
         let Some(document) = settings::read_external(&current.file)? else {
             return Ok(false);
         };

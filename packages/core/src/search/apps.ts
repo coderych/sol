@@ -11,6 +11,7 @@ export interface AppSearchOptions {
   requestId?: number;
   limit?: number;
   budgetMs?: number;
+  locale?: string;
   now?: () => number;
   isAborted?: () => boolean;
 }
@@ -21,15 +22,21 @@ export function matchApplication(app: AppEntry, rawQuery: string): AppSearchHit 
   return match ? { app, ...match } : null;
 }
 
-const titleCollator = new Intl.Collator("zh-CN");
+const collators = new Map<string, Intl.Collator>();
+function getCollator(locale = "zh-CN"): Intl.Collator {
+  let collator = collators.get(locale);
+  if (!collator) {
+    collator = new Intl.Collator(locale);
+    collators.set(locale, collator);
+  }
+  return collator;
+}
 
-function compareHits(left: AppSearchHit, right: AppSearchHit): number {
+function compareHits(left: AppSearchHit, right: AppSearchHit, collator: Intl.Collator): number {
   if (right.score !== left.score) {
     return right.score - left.score;
   }
-  return (
-    titleCollator.compare(left.app.name, right.app.name) || left.app.id.localeCompare(right.app.id)
-  );
+  return collator.compare(left.app.name, right.app.name) || left.app.id.localeCompare(right.app.id);
 }
 
 function dedupeKey(app: AppEntry): string {
@@ -49,13 +56,14 @@ export function searchApps(
   const limit = options.limit ?? 50;
   const budgetMs = options.budgetMs ?? Infinity;
   const now = options.now ?? Date.now;
+  const collator = getCollator(options.locale);
   const deadline = now() + budgetMs;
   const bestByTarget = new Map<string, AppSearchHit>();
   let truncated = false;
   const query = prepareQuery(rawQuery);
 
   for (let index = 0; index < apps.length; index += 1) {
-    if (options.isAborted?.() === true || now() > deadline) {
+    if ((index & 31) === 0 && (options.isAborted?.() === true || now() > deadline)) {
       truncated = true;
       break;
     }
@@ -70,11 +78,13 @@ export function searchApps(
     }
     const key = dedupeKey(hit.app);
     const existing = bestByTarget.get(key);
-    if (existing === undefined || compareHits(hit, existing) < 0) {
+    if (existing === undefined || compareHits(hit, existing, collator) < 0) {
       bestByTarget.set(key, hit);
     }
   }
 
-  const hits = [...bestByTarget.values()].sort(compareHits).slice(0, limit);
+  const hits = [...bestByTarget.values()]
+    .sort((left, right) => compareHits(left, right, collator))
+    .slice(0, limit);
   return { requestId, hits, truncated };
 }

@@ -25,6 +25,81 @@ pub struct Selection {
     pub access: Access,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveSelection {
+    #[serde(default)]
+    pub suggested_name: Option<String>,
+    #[serde(default)]
+    pub filters: Vec<SaveFilter>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SaveFilter {
+    pub name: String,
+    pub extensions: Vec<String>,
+}
+
+pub async fn select_save(
+    app: &AppHandle,
+    session: &super::sessions::Session,
+    request: &super::bridge::Request,
+) -> HostResult<Value> {
+    use tauri_plugin_dialog::DialogExt;
+    if session.webview.is_none() || session.presentation == "overlay" {
+        return Err(HostError::new(
+            "INVALID_CONTEXT",
+            "保存对话框需要普通页面会话",
+        ));
+    }
+    let options: SaveSelection = serde_json::from_value(request.params["options"].clone())
+        .map_err(|_| HostError::new("INVALID_ARGUMENT", "保存文件参数无效"))?;
+    let owner = app
+        .get_window(&session.window)
+        .ok_or_else(|| HostError::new("INVALID_CONTEXT", "选择器所属窗口不存在"))?;
+    let _guard = super::bridge::DialogGuard::new(app, &session.window);
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    let mut dialog = app.dialog().file().set_parent(&owner);
+    if let Some(name) = &options.suggested_name
+        && !name.trim().is_empty()
+    {
+        dialog = dialog.set_file_name(name.trim());
+    }
+    for filter in &options.filters {
+        let exts: Vec<&str> = filter.extensions.iter().map(String::as_str).collect();
+        if !exts.is_empty() {
+            dialog = dialog.add_filter(&filter.name, &exts);
+        }
+    }
+    dialog.save_file(move |path| {
+        let _ = sender.send(path);
+    });
+    let picked = receiver
+        .await
+        .map_err(|_| HostError::new("CANCELLED", "保存对话框已关闭"))?;
+    super::bridge::ensure_active(app, &session.id, request)?;
+    let Some(picked) = picked else {
+        return Ok(Value::Null);
+    };
+    let path = picked.into_path().map_err(io)?;
+    let state = app.state::<crate::state::AppState>();
+    let mut grants = state
+        .plugins
+        .files
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let token = grants.grant_save(&session.plugin_id, &session.id, &path)?;
+    remember(&session.plugin_id, &path, false, true);
+    Ok(json!({
+        "pathToken": token,
+        "displayPath": path.to_string_lossy(),
+        "kind": "file",
+        "name": path.file_name().unwrap_or_default().to_string_lossy(),
+        "availability": "available"
+    }))
+}
+
 pub async fn select(
     app: &AppHandle,
     session: &super::sessions::Session,
@@ -137,7 +212,7 @@ struct MemoryEntry {
     write: bool,
 }
 
-/// 记忆文件放在宿主私有区（grants/），插件的 storage API 只能写 plugin-data/<id>/，无法伪造。
+/// 记忆文件放在宿主私有区（grants/），插件的 storage API 只能写 data/files/<id>/，无法伪造。
 fn memory_file(plugin_id: &str) -> PathBuf {
     let safe: String = plugin_id
         .chars()
@@ -149,7 +224,9 @@ fn memory_file(plugin_id: &str) -> PathBuf {
             }
         })
         .collect();
-    crate::paths::root().join("grants").join(format!("{safe}.json"))
+    crate::paths::root()
+        .join("grants")
+        .join(format!("{safe}.json"))
 }
 
 fn read_memory(plugin_id: &str) -> Vec<MemoryEntry> {
@@ -160,15 +237,30 @@ fn read_memory(plugin_id: &str) -> Vec<MemoryEntry> {
     serde_json::from_slice(&data).unwrap_or_default()
 }
 
+pub fn remembered_allows_dir(plugin_id: &str, target: &Path, write: bool) -> bool {
+    let Ok(canonical) = checked(target) else {
+        return false;
+    };
+    read_memory(plugin_id).into_iter().any(|entry| {
+        entry.directory
+            && (!write || entry.write)
+            && checked(Path::new(&entry.path)).is_ok_and(|granted| canonical.starts_with(&granted))
+    })
+}
+
+pub fn remember_dir(plugin_id: &str, path: &Path, write: bool) {
+    remember(plugin_id, path, true, write);
+}
+
 fn write_memory(plugin_id: &str, entries: &[MemoryEntry]) {
     let file = memory_file(plugin_id);
     if let Some(parent) = file.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    if let Ok(data) = serde_json::to_vec(entries) {
-        if let Err(error) = std::fs::write(&file, data) {
-            log::warn!("保存插件授权记忆失败（{}）：{error}", file.display());
-        }
+    if let Ok(data) = serde_json::to_vec(entries)
+        && let Err(error) = std::fs::write(&file, data)
+    {
+        log::warn!("保存插件授权记忆失败（{}）：{error}", file.display());
     }
 }
 
@@ -285,6 +377,7 @@ struct Grant {
     root: PathBuf,
     directory: bool,
     access: Access,
+    allow_new: bool,
 }
 
 #[derive(Default)]
@@ -314,6 +407,35 @@ pub(crate) fn checked(path: &Path) -> HostResult<PathBuf> {
         return Err(HostError::new("PERMISSION_DENIED", "获准路径不允许链接"));
     }
     path.canonicalize().map_err(io)
+}
+
+fn checked_save_target(path: &Path) -> HostResult<PathBuf> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if is_link(&metadata) {
+                return Err(HostError::new("PERMISSION_DENIED", "获准路径不允许链接"));
+            }
+            if !metadata.is_file() {
+                return Err(HostError::new("TARGET_CHANGED", "选择的文件类型已改变"));
+            }
+            path.canonicalize().map_err(io)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let file_name = path
+                .file_name()
+                .filter(|name| !name.is_empty() && *name != "." && *name != "..")
+                .ok_or_else(|| HostError::new("INVALID_ARGUMENT", "保存文件名无效"))?;
+            let parent = path
+                .parent()
+                .ok_or_else(|| HostError::new("INVALID_ARGUMENT", "保存路径缺少父目录"))?;
+            let canonical_parent = checked(parent)?;
+            if !canonical_parent.is_dir() {
+                return Err(HostError::new("TARGET_CHANGED", "保存路径父目录无效"));
+            }
+            Ok(canonical_parent.join(file_name))
+        }
+        Err(error) => Err(io(error)),
+    }
 }
 
 impl Grants {
@@ -370,9 +492,58 @@ impl Grants {
                 root,
                 directory,
                 access,
+                allow_new: false,
             },
         );
         Ok(token)
+    }
+
+    pub fn grant_save(
+        &mut self,
+        plugin: &str,
+        session: &str,
+        selected: &Path,
+    ) -> HostResult<String> {
+        let root = checked_save_target(selected)?;
+        if self
+            .entries
+            .values()
+            .filter(|grant| grant.session == session)
+            .count()
+            >= 256
+        {
+            return Err(HostError::new(
+                "QUOTA_EXCEEDED",
+                "当前会话文件令牌超过 256 项",
+            ));
+        }
+        let token = super::id("file");
+        self.entries.insert(
+            token.clone(),
+            Grant {
+                plugin: plugin.into(),
+                session: session.into(),
+                selected: selected.into(),
+                root,
+                directory: false,
+                access: Access::ReadWrite,
+                allow_new: true,
+            },
+        );
+        Ok(token)
+    }
+
+    pub fn allows_dir(&self, plugin: &str, session: &str, target: &Path, write: bool) -> bool {
+        let Ok(canonical) = checked(target) else {
+            return false;
+        };
+        self.entries.values().any(|grant| {
+            grant.plugin == plugin
+                && grant.session == session
+                && grant.directory
+                && (!write || grant.access == Access::ReadWrite)
+                && canonical.starts_with(&grant.root)
+        })
     }
 
     fn get(&self, plugin: &str, session: &str, token: &str, write: bool) -> HostResult<&Grant> {
@@ -387,7 +558,15 @@ impl Grants {
                 "目录或文件仅获读取授权",
             ));
         }
-        if checked(&grant.selected)? != grant.root || grant.root.is_dir() != grant.directory {
+        if grant.allow_new {
+            if checked_save_target(&grant.selected)? != grant.root {
+                return Err(HostError::new(
+                    "TARGET_CHANGED",
+                    "获准根路径已改变，请重新选择",
+                ));
+            }
+        } else if checked(&grant.selected)? != grant.root || grant.root.is_dir() != grant.directory
+        {
             return Err(HostError::new(
                 "TARGET_CHANGED",
                 "获准根路径已改变，请重新选择",
@@ -570,4 +749,100 @@ pub fn remove(path: &Path) -> HostResult<()> {
         return Err(HostError::new("INVALID_ARGUMENT", "只能删除普通文件"));
     }
     std::fs::remove_file(path).map_err(io)
+}
+
+pub fn open_path(path: &Path) -> HostResult<()> {
+    crate::platform::open_path(path).map_err(io)
+}
+
+#[cfg(windows)]
+fn strip_verbatim_prefix(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_owned()
+    } else {
+        raw.into_owned()
+    }
+}
+
+pub fn trash(path: &Path) -> HostResult<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::Shell::{
+            FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
+            SHFILEOPSTRUCTW, SHFileOperationW,
+        };
+        let cleaned = strip_verbatim_prefix(path);
+        let mut wide: Vec<u16> = std::ffi::OsStr::new(&cleaned).encode_wide().collect();
+        wide.push(0);
+        wide.push(0);
+        let mut op = SHFILEOPSTRUCTW {
+            hwnd: std::ptr::null_mut(),
+            wFunc: FO_DELETE,
+            pFrom: wide.as_ptr(),
+            pTo: std::ptr::null(),
+            fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT) as u16,
+            fAnyOperationsAborted: 0,
+            hNameMappings: std::ptr::null_mut(),
+            lpszProgressTitle: std::ptr::null(),
+        };
+        let status = unsafe { SHFileOperationW(&mut op) };
+        if status != 0 || op.fAnyOperationsAborted != 0 {
+            return Err(HostError::new("IO_ERROR", "移入回收站失败"));
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let status = std::process::Command::new("osascript")
+            .args([
+                "-e",
+                "on run argv",
+                "-e",
+                "tell application \"Finder\" to delete POSIX file (item 1 of argv)",
+                "-e",
+                "end run",
+                "--",
+            ])
+            .arg(path)
+            .status()
+            .map_err(io)?;
+        if !status.success() {
+            return Err(HostError::new("IO_ERROR", "移入废纸篓失败"));
+        }
+        Ok(())
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let status = std::process::Command::new("gio")
+            .arg("trash")
+            .arg(path)
+            .status()
+            .map_err(io)?;
+        if !status.success() {
+            return Err(HostError::new("IO_ERROR", "移入回收站失败"));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::strip_verbatim_prefix;
+    use std::path::Path;
+
+    #[test]
+    fn strip_verbatim_prefix_handles_drive_and_unc_paths() {
+        let sample = strip_verbatim_prefix(&std::env::temp_dir().join("demo.txt"));
+        let verbatim = format!(r"\\?\{sample}");
+        assert_eq!(strip_verbatim_prefix(Path::new(&verbatim)), sample);
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\UNC\server\share\demo.txt")),
+            r"\\server\share\demo.txt"
+        );
+        assert_eq!(strip_verbatim_prefix(Path::new(&sample)), sample);
+    }
 }

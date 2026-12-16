@@ -1,3 +1,6 @@
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+compile_error!("Sol 仅支持 Windows、macOS 和 Linux");
+
 mod actions;
 mod apps;
 mod backup;
@@ -24,6 +27,7 @@ mod state;
 mod system_settings;
 mod tray;
 mod usage;
+mod util;
 mod window;
 mod workspace;
 
@@ -35,7 +39,6 @@ use tauri_plugin_global_shortcut::ShortcutState;
 
 use crate::state::AppState;
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let started = Instant::now();
     let log_plugin = tauri_plugin_log::Builder::default()
@@ -55,7 +58,8 @@ pub fn run() {
         .register_uri_scheme_protocol("sol-plugin", plugins::protocol::response)
         .plugin(log_plugin)
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_notification::init());
+    let builder = builder
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,
@@ -76,49 +80,63 @@ pub fn run() {
                 })
                 .build(),
         );
-    builder
-        .setup(move |app| {
-            #[cfg(target_os = "macos")]
-            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-            let handle = app.handle().clone();
-            backup::startup(&paths::root())?;
-            let settings = settings::load(&handle)?;
-            if let Err(error) = plugins::market::init_official_market(&handle) {
-                log::warn!("官方市场目录初始化失败：{}", error.code);
-            }
-            paths::allow_asset_scope(&handle);
-            {
-                let icons = paths::cache_dir().join("icons");
-                std::thread::spawn(move || apps::compact_icon_cache(&icons));
-            }
-            app.manage(AppState::new(settings, Default::default()));
-            {
-                let state = app.state::<AppState>();
-                state.attach_usage(usage::open());
-            }
-            plugins::load_all(&handle);
-            // 卸载恢复可能已清除偏好，启动预创建前读取最终确认的设置。
-            let mut settings = settings::load(&handle)?;
-            if let Err(error) = plugins::market::seed_official_source(&mut settings) {
-                log::warn!("官方市场源播种失败：{}", error.code);
-            }
-            *app.state::<AppState>()
-                .settings
+    let builder = builder.setup(move |app| {
+        #[cfg(target_os = "macos")]
+        app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+        let handle = app.handle().clone();
+        backup::startup(&paths::root())?;
+        let settings = settings::load(&handle)?;
+        settings_service::apply_log_level(&settings.value.log_level);
+        if let Err(error) = plugins::market::init_official_market(&handle) {
+            log::warn!("官方市场目录初始化失败：{}", error.code);
+        }
+        paths::allow_asset_scope(&handle);
+        {
+            let icons = paths::cache_dir().join("icons");
+            std::thread::spawn(move || apps::compact_icon_cache(&icons));
+        }
+        app.manage(AppState::new(settings, Default::default()));
+        {
+            let state = app.state::<AppState>();
+            state.attach_usage(usage::open());
+        }
+        plugins::load_all(&handle);
+        // 卸载恢复可能已清除偏好，启动预创建前读取最终确认的设置并同步设置源与快捷键状态。
+        let mut settings = settings::load(&handle)?;
+        if let Err(error) = plugins::market::seed_official_source(&mut settings) {
+            log::warn!("官方市场源播种失败：{}", error.code);
+        }
+        let settings_source = settings::read_external(&settings.file).ok().flatten();
+        let log_level = settings.value.log_level.clone();
+        let hotkey_accelerator = settings.value.hotkey.clone();
+        {
+            let state = app.state::<AppState>();
+            *state.settings.lock().unwrap_or_else(|e| e.into_inner()) = settings;
+            *state
+                .settings_source
                 .lock()
-                .unwrap_or_else(|e| e.into_inner()) = settings;
-            if let Err(error) = clipboard::history::recover(&handle) {
-                log::warn!("剪贴板历史恢复失败：{}", error.code);
-            }
-            if let Err(error) = plugins::assets::recover_startup(&handle) {
-                log::warn!("临时资产清理失败：{}", error.code);
-            }
-            if let Err(error) = plugins::record::recover_startup(&handle) {
-                log::warn!("录制任务恢复失败：{}", error.code);
-            }
-            if let Err(error) = plugins::secrets::recover(&paths::root()) {
-                log::warn!("孤立凭据清理失败：{}", error.code);
-            }
+                .unwrap_or_else(|e| e.into_inner()) = settings_source;
+            state
+                .hotkey
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .accelerator = hotkey_accelerator;
+        }
+        settings_service::apply_log_level(&log_level);
+        if let Err(error) = clipboard::history::recover(&handle) {
+            log::warn!("剪贴板历史恢复失败：{}", error.code);
+        }
+        if let Err(error) = plugins::assets::recover_startup(&handle) {
+            log::warn!("临时资产清理失败：{}", error.code);
+        }
+        if let Err(error) = plugins::record::recover_startup(&handle) {
+            log::warn!("录制任务恢复失败：{}", error.code);
+        }
+        if let Err(error) = plugins::secrets::recover(&paths::root()) {
+            log::warn!("孤立凭据清理失败：{}", error.code);
+        }
 
+        {
             let baseline = clipboard::capture_initial();
             let sequence = baseline.sequence;
             {
@@ -128,44 +146,43 @@ pub fn run() {
                     .lock()
                     .unwrap_or_else(|error| error.into_inner()) = baseline;
             }
-            #[cfg(target_os = "linux")]
             clipboard::start_monitor(handle.clone(), sequence);
+        }
 
-            window::setup(&handle)?;
-            let log_level = {
-                let state = app.state::<AppState>();
-                let settings = state
-                    .settings
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner());
-                settings.value.log_level.clone()
-            };
-            settings_service::apply_log_level(&log_level);
+        window::setup(&handle)?;
+        {
             hotkey::setup(&handle);
             quick_actions::setup(&handle);
-            tray::setup(&handle)?;
+            if let Err(error) = tray::setup(&handle) {
+                log::warn!("系统托盘初始化失败，已降级为无托盘运行：{error}");
+            }
             #[cfg(target_os = "macos")]
             crate::platform::warn_if_translocated(&handle);
-            plugins::notification::prepare(&handle);
+        }
+        plugins::notification::prepare(&handle);
+        {
             apps::start_monitor(&handle);
             files::start_monitor(&handle);
-            plugins::config_watch::start(&handle);
-            plugins::idle::start(&handle);
-            plugins::preferences::start(&handle);
-            #[cfg(not(target_os = "linux"))]
-            clipboard::start_monitor(handle.clone(), sequence);
+        }
+        plugins::config_watch::start(&handle);
+        plugins::idle::start(&handle);
+        plugins::preferences::start(&handle);
+        plugins::schedule::init(&handle, &app.state::<AppState>().plugins.schedules);
+        {
             settings_service::reconcile_autostart(&handle);
             settings_watch::start(&handle);
             workspace::start(&handle);
-            let cold_start = started.elapsed().as_millis() as u64;
-            app.state::<AppState>()
-                .metrics
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .cold_start_ms = Some(cold_start);
-            log::info!("冷启动完成：{cold_start} ms");
-            Ok(())
-        })
+        }
+        let cold_start = started.elapsed().as_millis() as u64;
+        app.state::<AppState>()
+            .metrics
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .cold_start_ms = Some(cold_start);
+        log::info!("冷启动完成：{cold_start} ms");
+        Ok(())
+    });
+    let builder = builder
         .on_window_event(window::handle_window_event)
         .invoke_handler(tauri::generate_handler![
             plugins::plugins_list,
@@ -183,15 +200,20 @@ pub fn run() {
             plugins::sessions::plugins_settings_open,
             plugins::plugins_pick,
             plugins::sessions::plugins_run,
+            plugins::dynamic_commands::search_plugin_suggestions,
+            plugins::dynamic_commands::select_plugin_suggestion,
             plugins::sessions::plugin_session,
             plugins::sessions::plugin_shell_ready,
             plugins::sessions::plugin_control,
             plugins::sessions::plugin_bounds,
             plugins::bridge::plugin_bridge,
+            plugins::toast::toast_overlay_ready,
+            plugins::toast::toast_overlay_resize,
+            plugins::toast::toast_overlay_hide,
+            plugins::confirm::confirm_dialog_ready,
+            plugins::confirm::confirm_dialog_show,
+            plugins::confirm::confirm_dialog_resolve,
             plugins::assets::plugin_binary,
-            plugins::image_pin::image_pin,
-            plugins::scroll::control::scroll_control,
-            plugins::record::control::record_control,
             plugins::distribution::plugins_prepare,
             plugins::market::plugins_market,
             plugins::market::plugins_market_prepare,
@@ -199,6 +221,11 @@ pub fn run() {
             plugins::distribution::plugins_install,
             plugins::distribution::plugins_enable,
             plugins::distribution::plugins_uninstall,
+            plugins::schedule::schedules_list,
+            plugins::schedule::schedule_set_enabled,
+            plugins::schedule::schedule_run_now,
+            plugins::schedule::schedule_remove_host,
+            plugins::schedule::schedule_clear_runs,
             search_index::search_candidates,
             apps::apps_list,
             apps::apps_rescan,
@@ -260,7 +287,8 @@ pub fn run() {
             workspace::workspace_update,
             workspace::workspace_run,
             workspace::workspace_prepare_plugin,
-        ])
+        ]);
+    builder
         .build(tauri::generate_context!())
         .expect("无法启动 Sol")
         .run(|app, event| {

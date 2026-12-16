@@ -17,8 +17,8 @@
   },
   "devDependencies": {
     "@tailwindcss/vite": "catalog:",
+    "@types/markdown-it": "catalog:",
     "@vitejs/plugin-vue": "^6.0.8",
-    "happy-dom": "catalog:",
     "typescript": "~6.0.0",
     "vite-plus": "catalog:",
     "vue-tsc": "^3.3.11"

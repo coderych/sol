@@ -5,7 +5,6 @@ export interface BackupPreview {
   files: number;
   plugins: number;
   assets: number;
-  skippedPlugins: string[];
 }
 
 export interface BackupStatus {
@@ -13,12 +12,10 @@ export interface BackupStatus {
   outcome: "pending" | "restored" | "rolledBack" | "failed" | null;
   message: string | null;
   snapshotPath: string | null;
-  skippedPlugins: string[];
 }
 
 export interface BackupExportResult {
   path: string;
   files: number;
   bytes: number;
-  skippedPlugins: string[];
 }

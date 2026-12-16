@@ -1,8 +1,9 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { cp, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { Page } from "@playwright/test";
@@ -20,14 +21,19 @@ const execute = promisify(execFile);
 const fixture = fileURLToPath(new URL("../../fixtures/test-toolbox/", import.meta.url));
 const packScript = fileURLToPath(new URL("../../fixtures/market-package.ps1", import.meta.url));
 const pluginId = "com.sol.test-toolbox";
-const OFFICIAL_PLUGIN_IDS = [
-  "com.sol.clipboard",
-  "com.sol.ip",
-  "com.sol.kill",
-  "com.sol.sdk-demo",
-  "com.sol.search",
-  "com.sol.translate",
-];
+const tauriConfPath = fileURLToPath(
+  new URL("../../../apps/desktop/src-tauri/tauri.conf.json", import.meta.url),
+);
+const tauriConf = JSON.parse(readFileSync(tauriConfPath, "utf8")) as {
+  bundle: { resources: Record<string, string> };
+};
+const OFFICIAL_PLUGIN_IDS = Object.entries(tauriConf.bundle.resources)
+  .filter(([, dest]) => /^official-market\/[^/]+\/releases\/$/.test(dest))
+  .map(([src]) => {
+    const manifestPath = resolve(dirname(tauriConfPath), src, "..", "sol.plugin.json");
+    return (JSON.parse(readFileSync(manifestPath, "utf8")) as { id: string }).id;
+  })
+  .sort();
 type IndexEntry = {
   id: string;
   version: string;
@@ -95,12 +101,6 @@ test("本地与 HTTP 市场聚合全部版本，来源失败隔离、禁用零�
   const first = await packageEntry(root, "1.9.0");
   const second = await packageEntry(root, "1.10.0");
   await index(root, [first]);
-  const legacy = join(native.root, "legacy-market");
-  await mkdir(legacy, { recursive: true });
-  await writeFile(
-    join(legacy, "index.json"),
-    JSON.stringify({ schemaVersion: 1, plugins: [first] }),
-  );
   const requests: string[] = [];
   const server = createServer(async (request, response) => {
     requests.push(request.url!);
@@ -127,7 +127,6 @@ test("本地与 HTTP 市场聚合全部版本，来源失败隔离、禁用零�
       { ...local("bad", base + "/bad"), kind: "index" },
       { ...local("loop", base + "/loop"), kind: "index" },
       { ...local("large", base + "/large"), kind: "index" },
-      { ...local("legacy", join(legacy, "index.json")), kind: "index" },
       { ...local("disabled", base + "/disabled"), enabled: false },
     ]);
     const snapshot = await market(page);
@@ -143,11 +142,6 @@ test("本地与 HTTP 市场聚合全部版本，来源失败隔离、禁用零�
     expect(snapshot.sources.find((source) => source.sourceId === "bad")?.error?.code).toBe(
       "INVALID_ARGUMENT",
     );
-    // 硬切后的索引不接受旧 schemaVersion；带旧字段的索引整体无效。
-    expect(snapshot.sources.find((source) => source.sourceId === "legacy")?.error).toMatchObject({
-      code: "INVALID_ARGUMENT",
-      message: "市场索引无效",
-    });
     expect(snapshot.sources.find((source) => source.sourceId === "loop")?.error?.code).toBe(
       "NETWORK_ERROR",
     );
@@ -329,11 +323,10 @@ test("更新保留旧版本目录，可切换回旧版本", async ({ page, nativ
   ]);
 });
 
-test("官方市场快照包含全部 6 个插件，无 schemaVersion 索引可刷新", async ({ page }) => {
+test("官方市场快照包含全部官方插件，市场索引可正常刷新", async ({ page }) => {
   const snapshot = await market(page);
-  expect(snapshot.plugins.map((plugin) => plugin.id).sort()).toEqual(
-    [...OFFICIAL_PLUGIN_IDS].sort(),
-  );
+  expect(OFFICIAL_PLUGIN_IDS.length).toBeGreaterThanOrEqual(16);
+  expect(snapshot.plugins.map((plugin) => plugin.id).sort()).toEqual(OFFICIAL_PLUGIN_IDS);
   expect(snapshot.sources.find((source) => source.sourceId === OFFICIAL_SOURCE_ID)).toMatchObject({
     error: null,
   });
@@ -657,44 +650,4 @@ test("不兼容插件可见但禁用，启用返回 INCOMPATIBLE_SDK，搜索不
     )
     .toBe(false);
   expect(await readdir(join(native.root, "plugins"))).not.toContain(id);
-});
-
-test("旧清单记录显示加载失败并可无清单卸载", async ({ page, native }) => {
-  const id = "com.sol.legacy-record";
-  const directory = await packageBuild(
-    join(native.root, "legacy-record"),
-    compatManifest(id, "0.1.0", "^0.1.0"),
-  );
-  const draft = await invoke<PluginInstallDraft>(page, "plugins_prepare", { path: directory });
-  await invoke(page, "plugins_install", { token: draft.token, permissions: [] });
-  await native.terminate();
-  const installed = join(native.root, "plugins", id, "0.1.0", "sol.plugin.json");
-  const manifest = JSON.parse(await readFile(installed, "utf8"));
-  manifest.schemaVersion = 1;
-  await writeFile(installed, JSON.stringify(manifest));
-  const host = await native.restart();
-  const row = (await invoke<PluginSummary[]>(host, "plugins_list")).find(
-    (plugin) => plugin.id === id,
-  )!;
-  expect(row).toMatchObject({
-    name: "兼容性验收插件",
-    version: "0.1.0",
-    enabled: false,
-    broken: { code: "INVALID_ARGUMENT", installedVersion: "0.1.0" },
-  });
-  await invoke(host, "commands_run", { commandId: "sol:plugins" });
-  const list = host.getByRole("complementary", { name: "插件列表", exact: true });
-  await list.getByRole("button", { name: "兼容性验收插件", exact: true }).click();
-  await expect(host.getByText("加载失败", { exact: true })).toBeVisible();
-  await host.getByRole("button", { name: "卸载", exact: true }).first().click();
-  await host.getByRole("button", { name: "卸载", exact: true }).last().click();
-  await expect
-    .poll(async () =>
-      (await invoke<PluginSummary[]>(host, "plugins_list")).some((plugin) => plugin.id === id),
-    )
-    .toBe(false);
-  expect(await readdir(join(native.root, "plugins"))).not.toContain(id);
-  expect(
-    await readFile(join(native.root, "plugin-settings", `${id}.json`), "utf8").catch(() => null),
-  ).toBeNull();
 });

@@ -1,5 +1,7 @@
 use super::manifest;
 use crate::state::AppState;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
 use tauri::{Manager, http};
 
 fn byte_range(header: &str, size: usize) -> Option<(usize, usize)> {
@@ -25,6 +27,7 @@ fn byte_range(header: &str, size: usize) -> Option<(usize, usize)> {
     (start < end && start < size).then_some((start, end))
 }
 
+#[cfg(test)]
 fn asset_response(
     request: &http::Request<Vec<u8>>,
     mime: &str,
@@ -35,6 +38,7 @@ fn asset_response(
         .header("Content-Type", mime)
         .header("X-Content-Type-Options", "nosniff")
         .header("Accept-Ranges", "bytes")
+        .header("Access-Control-Allow-Origin", "*")
         .header("Cache-Control", "no-store")
         .header("Content-Security-Policy", "default-src 'none'; sandbox");
     if !matches!(*request.method(), http::Method::GET | http::Method::HEAD) {
@@ -78,64 +82,82 @@ fn asset_response(
         .expect("有效资产响应")
 }
 
+fn asset_file_response(
+    request: &http::Request<Vec<u8>>,
+    mime: &str,
+    size: usize,
+    path: &Path,
+) -> http::Response<Vec<u8>> {
+    let mut response = http::Response::builder()
+        .header("Content-Type", mime)
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Accept-Ranges", "bytes")
+        .header("Access-Control-Allow-Origin", "*")
+        .header("Cache-Control", "no-store")
+        .header("Content-Security-Policy", "default-src 'none'; sandbox");
+    if !matches!(*request.method(), http::Method::GET | http::Method::HEAD) {
+        return response
+            .status(405)
+            .header("Allow", "GET, HEAD")
+            .body(Vec::new())
+            .expect("有效方法拒绝响应");
+    }
+    if request.method() == http::Method::HEAD {
+        return response
+            .status(200)
+            .header("Content-Length", size)
+            .body(Vec::new())
+            .expect("有效资产响应");
+    }
+    let mut status = 200;
+    let mut range = (0usize, size);
+    if !request.headers().contains_key("If-Range")
+        && let Some(header) = request.headers().get("Range")
+    {
+        let Some((start, end)) = header
+            .to_str()
+            .ok()
+            .and_then(|header| byte_range(header, size))
+        else {
+            return response
+                .status(416)
+                .header("Content-Range", format!("bytes */{size}"))
+                .header("Content-Length", 0)
+                .body(Vec::new())
+                .expect("有效范围拒绝响应");
+        };
+        status = 206;
+        range = (start, end);
+        response = response.header("Content-Range", format!("bytes {start}-{}/{size}", end - 1));
+    }
+    let length = range.1.saturating_sub(range.0);
+    let read_slice = || -> std::io::Result<Vec<u8>> {
+        let mut file = std::fs::File::open(path)?;
+        if range.0 > 0 {
+            file.seek(SeekFrom::Start(range.0 as u64))?;
+        }
+        let mut bytes = Vec::with_capacity(length.min(4 * 1024 * 1024));
+        file.take(length as u64).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    };
+    let Ok(bytes) = read_slice() else {
+        return http::Response::builder()
+            .status(500)
+            .header("Cache-Control", "no-store")
+            .body(Vec::new())
+            .expect("有效错误响应");
+    };
+    response
+        .status(status)
+        .header("Content-Length", bytes.len())
+        .body(bytes)
+        .expect("有效资产响应")
+}
+
 pub fn response(
     context: tauri::UriSchemeContext<'_, tauri::Wry>,
     request: http::Request<Vec<u8>>,
 ) -> http::Response<Vec<u8>> {
-    if let Some((owner, id)) = request
-        .uri()
-        .path()
-        .trim_start_matches('/')
-        .split_once("/__record/")
-    {
-        if let Some(id) = id.strip_suffix("/result") {
-            return match super::record::control::result(
-                context.app_handle(),
-                context.webview_label(),
-                owner,
-                id,
-            ) {
-                Some((info, bytes)) => asset_response(&request, &info.mime_type, bytes),
-                None => http::Response::builder()
-                    .status(403)
-                    .header("Cache-Control", "no-store")
-                    .body(Vec::new())
-                    .expect("有效录制拒绝响应"),
-            };
-        }
-        let bytes =
-            super::record::control::page(context.app_handle(), context.webview_label(), owner, id);
-        return http::Response::builder().status(if bytes.is_some(){200}else{403})
-            .header("Content-Type","text/html; charset=utf-8").header("Cache-Control","no-store")
-            .header("Content-Security-Policy","default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; connect-src ipc: http://ipc.localhost; frame-src 'none'; base-uri 'none'; form-action 'none'")
-            .body(bytes.unwrap_or_default()).expect("有效录制控制响应");
-    }
-    if let Some((plugin, id)) = request
-        .uri()
-        .path()
-        .trim_start_matches('/')
-        .split_once("/__scroll/")
-    {
-        let bytes =
-            super::scroll::control::page(context.app_handle(), context.webview_label(), plugin, id);
-        return http::Response::builder().status(if bytes.is_some(){200}else{403})
-            .header("Content-Type","text/html; charset=utf-8").header("Cache-Control","no-store")
-            .header("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; connect-src ipc: http://ipc.localhost; frame-src 'none'; base-uri 'none'; form-action 'none'")
-            .body(bytes.unwrap_or_default()).expect("有效长图控制响应");
-    }
-    if let Some((plugin, id)) = request
-        .uri()
-        .path()
-        .trim_start_matches('/')
-        .split_once("/__pin/")
-    {
-        let bytes =
-            super::image_pin::page(context.app_handle(), context.webview_label(), plugin, id);
-        return http::Response::builder().status(if bytes.is_some(){200}else{403})
-            .header("Content-Type","text/html; charset=utf-8").header("Cache-Control","no-store")
-            .header("Content-Security-Policy","default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost; frame-src 'none'; base-uri 'none'; form-action 'none'")
-            .body(bytes.unwrap_or_default()).expect("有效宿主图片响应");
-    }
     if let Some((plugin, token)) = request
         .uri()
         .path()
@@ -160,10 +182,12 @@ pub fn response(
             if !super::installed(app, plugin).ok()?.enabled {
                 return None;
             }
-            super::assets::url_content(app, &session, token).ok()
+            super::assets::url_file(app, &session, token).ok()
         };
         return match read() {
-            Some((info, bytes)) => asset_response(&request, &info.mime_type, bytes),
+            Some((info, path)) => {
+                asset_file_response(&request, &info.mime_type, info.byte_size as usize, &path)
+            }
             None => http::Response::builder()
                 .status(403)
                 .header("Cache-Control", "no-store")

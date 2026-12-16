@@ -1,4 +1,10 @@
-import type { CallOptions, FileEntry, PathItem, FileSelectOptions } from "@sol/core";
+import type {
+  CallOptions,
+  FileEntry,
+  FileSaveOptions,
+  FileSelectOptions,
+  PathItem,
+} from "@sol/core";
 import { call } from "../core/bridge.js";
 import { uiCall } from "../core/call.js";
 
@@ -9,24 +15,31 @@ export interface FileRestoreOptions {
 }
 
 export interface FilesAPI {
-  select(options: FileSelectOptions, call: CallOptions): Promise<PathItem[]>;
+  select(options: FileSelectOptions, call?: CallOptions): Promise<PathItem[]>;
+  /** 打开保存文件对话框并签发可写路径令牌；用户取消返回 null。 */
+  selectSave(options: FileSaveOptions, call?: CallOptions): Promise<PathItem | null>;
   /** 凭宿主授权记忆恢复此前选择过的路径；失败表示需要重新选择。 */
-  restore(options: FileRestoreOptions, call: CallOptions): Promise<PathItem>;
-  list(pathToken: string, relativePath: string, options: CallOptions): Promise<FileEntry[]>;
-  readText(pathToken: string, relativePath: string, options: CallOptions): Promise<string>;
+  restore(options: FileRestoreOptions, call?: CallOptions): Promise<PathItem>;
+  list(pathToken: string, relativePath: string, options?: CallOptions): Promise<FileEntry[]>;
+  readText(pathToken: string, relativePath: string, options?: CallOptions): Promise<string>;
   writeText(
     pathToken: string,
     relativePath: string,
     text: string,
     overwrite: boolean,
-    options: CallOptions,
+    options?: CallOptions,
   ): Promise<void>;
-  remove(pathToken: string, relativePath: string, options: CallOptions): Promise<void>;
-  reveal(pathToken: string, options: CallOptions): Promise<void>;
+  remove(pathToken: string, relativePath: string, options?: CallOptions): Promise<void>;
+  /** 使用系统默认应用打开已授权文件或目录。 */
+  open(pathToken: string, options?: CallOptions): Promise<void>;
+  /** 将已授权文件或目录移入系统回收站。 */
+  trash(pathToken: string, relativePath: string, options?: CallOptions): Promise<void>;
+  reveal(pathToken: string, options?: CallOptions): Promise<void>;
 }
 
 export const files: FilesAPI = {
   select: (options, callOptions) => uiCall("files.select", { options }, callOptions),
+  selectSave: (options, callOptions) => uiCall("files.selectSave", { options }, callOptions),
   restore: (options, callOptions) =>
     call(
       "files.restore",
@@ -41,5 +54,8 @@ export const files: FilesAPI = {
     call("files.writeText", { pathToken, relativePath, text, overwrite }, options),
   remove: (pathToken, relativePath, options) =>
     call("files.remove", { pathToken, relativePath }, options),
+  open: (pathToken, options) => call("files.open", { pathToken }, options),
+  trash: (pathToken, relativePath, options) =>
+    call("files.trash", { pathToken, relativePath }, options),
   reveal: (pathToken, options) => call("files.reveal", { pathToken }, options),
 };

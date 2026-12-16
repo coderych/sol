@@ -1,7 +1,11 @@
+import { compactQuery, normalizeQuery, type AppMatchKind } from "@sol/core";
+
 export interface HighlightPart {
   text: string;
   match: boolean;
 }
+
+const graphemeSegmenter = new Intl.Segmenter("und", { granularity: "grapheme" });
 
 /** 将规范化匹配位置映射回原始字素，不切断组合音标或代理对。 */
 export function highlightParts(
@@ -10,7 +14,7 @@ export function highlightParts(
   kind: AppMatchKind = "substring",
 ): HighlightPart[] {
   const slots: { char: string; start: number; end: number }[] = [];
-  const segments = [...new Intl.Segmenter("und", { granularity: "grapheme" }).segment(text)];
+  const segments = [...graphemeSegmenter.segment(text)];
   for (const segment of segments) {
     const normalized = /^\s+$/u.test(segment.segment) ? " " : normalizeQuery(segment.segment);
     for (const char of normalized) {
@@ -51,4 +55,3 @@ export function highlightParts(
   }
   return parts;
 }
-import { compactQuery, normalizeQuery, type AppMatchKind } from "@sol/core";

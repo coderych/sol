@@ -66,6 +66,7 @@ pub(super) enum Action {
     Resume,
     Audio(Tracks),
     Annotations(Value),
+    Selection(super::super::screen::Selected),
     Stop,
 }
 pub(super) struct Command {
@@ -111,18 +112,7 @@ pub(super) fn run(
     ready: impl FnOnce() -> HostResult<()>,
     progress: impl Fn(Status) -> HostResult<()>,
 ) -> HostResult<Status> {
-    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-    {
-        native::run(selected, path, options, commands, active, ready, progress)
-    }
-    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-    {
-        let _ = (selected, path, options, commands, active, ready, progress);
-        Err(HostError::new(
-            "UNSUPPORTED_PLATFORM",
-            "此平台尚未接入录制任务",
-        ))
-    }
+    native::run(selected, path, options, commands, active, ready, progress)
 }
 
 #[cfg(test)]

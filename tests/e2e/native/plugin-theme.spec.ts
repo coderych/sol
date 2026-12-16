@@ -186,7 +186,7 @@ for (const theme of ["light", "dark"] as const) {
 
 test("切换主题和动画同步所有 UI，保留分离、隐藏页面与设置页草稿", async ({ page, native }) => {
   await install(page, native);
-  await save(page, { theme: "light", animationsEnabled: true, returnToSearchAfterExecute: false });
+  await save(page, { theme: "light", animationsEnabled: true });
   const embedded = await open(page, native);
   const detached = await open(page, native, "detached");
   const overlay = await open(page, native, "overlay");

@@ -7,12 +7,18 @@ export function useWindowViewport(): void {
   let unlisten: (() => void) | undefined;
   let disposed = false;
   let generation = 0;
+  let rafId: number | null = null;
   const timers = new Set<ReturnType<typeof setTimeout>>();
   async function sync(): Promise<void> {
     const current = ++generation;
-    const size = await windowHandle.innerSize();
+    let size: { width: number; height: number };
+    try {
+      size = await windowHandle.innerSize();
+    } catch {
+      return;
+    }
     if (disposed || current !== generation) return;
-    const scale = window.devicePixelRatio;
+    const scale = window.devicePixelRatio || 1;
     const root = document.documentElement;
     root.style.width = `${Math.min(size.width / scale, window.innerWidth)}px`;
     root.style.height = `${Math.min(size.height / scale, window.innerHeight)}px`;
@@ -28,7 +34,11 @@ export function useWindowViewport(): void {
   }
   const onResize = () => {
     void sync();
-    void new Promise<void>((resolve) => requestAnimationFrame(() => resolve())).then(() => sync());
+    if (rafId !== null) cancelAnimationFrame(rafId);
+    rafId = requestAnimationFrame(() => {
+      rafId = null;
+      void sync();
+    });
     schedule(120);
     schedule(400);
   };
@@ -40,6 +50,10 @@ export function useWindowViewport(): void {
   });
   onBeforeUnmount(() => {
     disposed = true;
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
     for (const timer of timers) clearTimeout(timer);
     timers.clear();
     window.removeEventListener("resize", onResize);

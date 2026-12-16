@@ -19,18 +19,24 @@ fn error(value: windows::core::Error) -> HostError {
         _ => HostError::new("IO_ERROR", "Windows 音源采集失败"),
     }
 }
-struct Apartment;
+struct Apartment(bool);
 impl Apartment {
     fn new() -> HostResult<Self> {
-        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
-            .ok()
-            .map_err(error)?;
-        Ok(Self)
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        if hr.is_ok() {
+            Ok(Self(true))
+        } else if hr == windows::Win32::Foundation::RPC_E_CHANGED_MODE {
+            Ok(Self(false))
+        } else {
+            Err(error(windows::core::Error::from(hr)))
+        }
     }
 }
 impl Drop for Apartment {
     fn drop(&mut self) {
-        unsafe { CoUninitialize() };
+        if self.0 {
+            unsafe { CoUninitialize() };
+        }
     }
 }
 fn format() -> WAVEFORMATEX {

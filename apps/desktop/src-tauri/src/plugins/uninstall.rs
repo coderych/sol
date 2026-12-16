@@ -19,8 +19,6 @@ pub(super) struct Journal {
     directory: String,
     token: String,
     pub remove_data: bool,
-    /// 无清单卸载（损坏记录）不能重解析旧清单；旧日志缺省按需解析清单处理。
-    #[serde(default)]
     pub manifestless: bool,
     configuration_hash: Option<String>,
 }
@@ -105,8 +103,7 @@ fn io(_: impl std::fmt::Display) -> HostError {
 }
 
 pub fn path(root: &Path, id: &str) -> PathBuf {
-    root.join("plugin-settings")
-        .join(format!(".{id}.uninstall"))
+    crate::paths::plugin_settings_dir(root).join(format!(".{id}.uninstall"))
 }
 
 pub fn ensure_ready(root: &Path, id: &str) -> HostResult<()> {
@@ -178,7 +175,8 @@ fn checked(root: &Path, journal: &Journal) -> HostResult<()> {
     for target in [
         root.join("plugins"),
         root.join("plugins/.staging"),
-        root.join("plugin-settings"),
+        crate::paths::plugin_settings_dir(root),
+        crate::paths::plugin_data_dir(root).join(&journal.plugin_id),
         root.join("plugins").join(&journal.plugin_id),
         trash(root, journal),
         path(root, &journal.plugin_id),
@@ -356,6 +354,7 @@ fn finish(root: &Path, journal: &Journal) -> HostResult<()> {
         if file.try_exists().map_err(io)? {
             std::fs::remove_file(file).map_err(io)?;
         }
+        super::plugin_files::remove_plugin_dir(root, &journal.plugin_id)?;
     }
     if removed.try_exists().map_err(io)? {
         // 先完整检查目录树，身份标记最后移除；部分删除失败仍可继续清理。
@@ -433,8 +432,7 @@ pub(super) fn recover_one(
     host_version: &str,
 ) -> HostResult<()> {
     checked(root, journal)?;
-    if root
-        .join("plugin-settings")
+    if crate::paths::plugin_settings_dir(root)
         .join(format!(".{}.activation", journal.plugin_id))
         .try_exists()
         .map_err(io)?
@@ -455,7 +453,7 @@ pub fn recover(
     records: Option<&[InstalledRecord]>,
     host_version: &str,
 ) -> Vec<Pending> {
-    let Ok(entries) = std::fs::read_dir(root.join("plugin-settings")) else {
+    let Ok(entries) = std::fs::read_dir(crate::paths::plugin_settings_dir(root)) else {
         return Vec::new();
     };
     let mut pending = Vec::new();
@@ -569,20 +567,6 @@ mod tests {
         assert!(!trash(&fixture.0, &journal).exists());
         assert!(!path(&fixture.0, &journal.plugin_id).exists());
         assert!(recover(&fixture.0, Some(&[]), "0.1.0").is_empty());
-    }
-
-    #[test]
-    fn journal_without_manifestless_field_defaults_to_manifest_validation() {
-        let (fixture, plugin, record) = fixture();
-        let journal = interrupt(&fixture.0, &plugin, true);
-        let log = path(&fixture.0, &journal.plugin_id);
-        let mut legacy = serde_json::to_value(&journal).unwrap();
-        legacy.as_object_mut().unwrap().remove("manifestless");
-        std::fs::write(&log, legacy.to_string()).unwrap();
-        assert!(!read(&fixture.0, &journal.plugin_id).unwrap().manifestless);
-        assert!(recover(&fixture.0, Some(&[record]), "0.1.0").is_empty());
-        assert!(plugin.package.root.exists());
-        assert!(!log.exists());
     }
 
     #[test]

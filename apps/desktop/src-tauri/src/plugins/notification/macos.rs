@@ -60,9 +60,6 @@ fn install_delegate(center: &UNUserNotificationCenter) {
 /// 应用启动后安装通知委托并申请一次授权：此时启动器可见，系统授权框更容易出现；
 /// 已决定过授权状态时该调用会立即返回，不会重复打扰。
 pub(super) fn prepare(app: &AppHandle) {
-    if tauri::is_dev() {
-        return;
-    }
     let _ = app.run_on_main_thread(|| {
         let _ = crate::platform::catch_exception("系统通知初始化", || {
             autoreleasepool(|_| {
@@ -87,10 +84,6 @@ pub(super) fn prepare(app: &AppHandle) {
 // 旧的 NSUserNotificationCenter 在现代 macOS 上未授权时静默丢弃通知；
 // 改用 UserNotifications 框架先申请授权，授权通过后再投递。
 pub(super) fn show(app: &AppHandle, title: String, body: String) -> HostResult<()> {
-    if tauri::is_dev() {
-        log::info!("开发模式跳过 macOS 系统通知：{title}");
-        return Ok(());
-    }
     log::info!("发送 macOS 系统通知：{title}");
     app.run_on_main_thread(move || {
         // 首次调用会弹出授权框；任何原生异常都只记录并放弃本次通知，

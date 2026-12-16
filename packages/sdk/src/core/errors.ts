@@ -17,5 +17,8 @@ export function asSolError(error: unknown): SolError {
     const payload = error as { code: SolErrorCode; message: string; details?: JsonObject };
     return new SolError(payload.code, payload.message, payload.details);
   }
+  if (error instanceof Error && error.message) {
+    return new SolError("IO_ERROR", error.message);
+  }
   return new SolError("IO_ERROR", "宿主调用失败");
 }

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
+import { sol } from "@sol/sdk";
 import {
   Editor,
   defaultValueCtx,
@@ -38,8 +39,10 @@ import { keymap } from "@milkdown/kit/prose/keymap";
 import { Fragment, type Node as ProseNode } from "@milkdown/kit/prose/model";
 import { Plugin, PluginKey, TextSelection } from "@milkdown/kit/prose/state";
 import {
+  TableMap,
   addColumnAfter,
   addRowAfter,
+  columnResizing,
   deleteColumn,
   deleteRow,
   deleteTable,
@@ -850,6 +853,255 @@ function runTableAction(action: TableAction): void {
 
 /* ---------- 编辑器构建与生命周期 ---------- */
 
+const MIN_TABLE_COL_WIDTH = 64;
+const TABLE_WIDTH_STORAGE_PREFIX = "md:table-widths:";
+const tableWidthCache = new Map<string, number[][] | null>();
+
+function isValidTableWidths(value: unknown): value is number[][] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (row) =>
+        Array.isArray(row) &&
+        row.every((cell) => typeof cell === "number" && Number.isFinite(cell)),
+    )
+  );
+}
+
+async function loadSavedTableWidths(docKey: string): Promise<number[][] | null> {
+  if (tableWidthCache.has(docKey)) return tableWidthCache.get(docKey) ?? null;
+  try {
+    const raw = await sol.storage.get(`${TABLE_WIDTH_STORAGE_PREFIX}${docKey}`);
+    const parsed = isValidTableWidths(raw) ? raw : null;
+    tableWidthCache.set(docKey, parsed);
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function saveTableWidths(docKey: string, doc: ProseNode): void {
+  const all: number[][] = [];
+  doc.descendants((node) => {
+    if (node.type.name !== "table") return true;
+    const firstRow = node.firstChild;
+    if (!firstRow) {
+      all.push([]);
+      return false;
+    }
+    const rowWidths: number[] = [];
+    firstRow.forEach((cell) => {
+      const w = Array.isArray(cell.attrs.colwidth) ? cell.attrs.colwidth[0] : undefined;
+      rowWidths.push(typeof w === "number" && Number.isFinite(w) ? Math.round(w) : 0);
+    });
+    all.push(rowWidths);
+    return false;
+  });
+  const key = `${TABLE_WIDTH_STORAGE_PREFIX}${docKey}`;
+  const hasWidths = all.some((row) => row.some((w) => w > 0));
+  tableWidthCache.set(docKey, hasWidths ? all : null);
+  void (hasWidths ? sol.storage.set(key, all) : sol.storage.remove(key)).catch(() => {
+    // Ignore storage persistence errors
+  });
+}
+
+function readTableColWidths(tableNode: ProseNode): (number | null)[] {
+  const widths: (number | null)[] = [];
+  const firstRow = tableNode.firstChild;
+  if (!firstRow) return widths;
+  firstRow.forEach((cell) => {
+    const span = typeof cell.attrs.colspan === "number" ? cell.attrs.colspan : 1;
+    const cw = Array.isArray(cell.attrs.colwidth) ? cell.attrs.colwidth : null;
+    for (let i = 0; i < span; i++) {
+      const v = cw?.[i];
+      widths.push(typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.round(v) : null);
+    }
+  });
+  return widths;
+}
+
+function balanceColumnWidths(
+  oldWidths: (number | null)[],
+  newWidths: (number | null)[],
+  maxTotalWidth: number,
+): number[] | null {
+  const cols = newWidths.length;
+  if (cols === 0) return null;
+  let changedIdx = -1;
+  for (let i = 0; i < cols; i++) {
+    if (oldWidths[i] !== newWidths[i]) {
+      changedIdx = i;
+      break;
+    }
+  }
+  if (changedIdx < 0) return null;
+
+  const fallback = Math.max(MIN_TABLE_COL_WIDTH, Math.floor(maxTotalWidth / cols));
+  const resolved = newWidths.map((w, idx) =>
+    Math.max(MIN_TABLE_COL_WIDTH, w ?? oldWidths[idx] ?? fallback),
+  );
+
+  const maxForOne = Math.max(MIN_TABLE_COL_WIDTH, maxTotalWidth - (cols - 1) * MIN_TABLE_COL_WIDTH);
+  resolved[changedIdx] = Math.min(maxForOne, resolved[changedIdx]!);
+
+  let total = resolved.reduce((sum, w) => sum + w, 0);
+  if (total > maxTotalWidth) {
+    let excess = total - maxTotalWidth;
+    const order: number[] = [];
+    for (let i = changedIdx + 1; i < cols; i++) order.push(i);
+    for (let i = changedIdx - 1; i >= 0; i--) order.push(i);
+    for (const idx of order) {
+      if (excess <= 0) break;
+      const room = resolved[idx]! - MIN_TABLE_COL_WIDTH;
+      if (room > 0) {
+        const take = Math.min(room, excess);
+        resolved[idx] = resolved[idx]! - take;
+        excess -= take;
+      }
+    }
+    total = resolved.reduce((sum, w) => sum + w, 0);
+    if (total > maxTotalWidth) {
+      resolved[changedIdx] = Math.max(
+        MIN_TABLE_COL_WIDTH,
+        resolved[changedIdx]! - (total - maxTotalWidth),
+      );
+    }
+  }
+  return resolved;
+}
+
+function applyWidthsToTable(
+  tr: ReturnType<EditorView["state"]["tr"]["setNodeMarkup"]>,
+  tableNode: ProseNode,
+  tablePos: number,
+  widths: number[],
+): boolean {
+  const map = TableMap.get(tableNode);
+  let modified = false;
+  const visited = new Set<number>();
+  for (let row = 0; row < map.height; row++) {
+    for (let col = 0; col < map.width; col++) {
+      const relPos = map.map[row * map.width + col]!;
+      if (visited.has(relPos)) continue;
+      visited.add(relPos);
+      const cellPos = tablePos + 1 + relPos;
+      const cell = tr.doc.nodeAt(cellPos);
+      if (!cell) continue;
+      const span = typeof cell.attrs.colspan === "number" ? cell.attrs.colspan : 1;
+      const nextColWidth = widths.slice(col, col + span);
+      const prevColWidth = Array.isArray(cell.attrs.colwidth) ? cell.attrs.colwidth : null;
+      const same =
+        prevColWidth !== null &&
+        prevColWidth.length === nextColWidth.length &&
+        prevColWidth.every((v, idx) => v === nextColWidth[idx]);
+      if (!same) {
+        tr.setNodeMarkup(cellPos, undefined, { ...cell.attrs, colwidth: nextColWidth });
+        modified = true;
+      }
+    }
+  }
+  return modified;
+}
+
+async function restoreTableWidths(
+  instance: Editor,
+  docKey: string,
+  buildId: number,
+): Promise<void> {
+  const saved = await loadSavedTableWidths(docKey);
+  if (!saved || saved.length === 0) return;
+  if (buildId !== creating || editor.value !== instance) return;
+  instance.action((ctx) => {
+    const view = ctx.get(editorViewCtx);
+    const tr = view.state.tr;
+    let tableIndex = 0;
+    let changed = false;
+    view.state.doc.descendants((node, pos) => {
+      if (node.type.name !== "table") return true;
+      const widths = saved[tableIndex++];
+      const map = TableMap.get(node);
+      if (widths && widths.length === map.width && widths.every((w) => w >= MIN_TABLE_COL_WIDTH)) {
+        if (applyWidthsToTable(tr, node, pos, widths)) {
+          changed = true;
+        }
+      }
+      return false;
+    });
+    if (changed) {
+      tr.setMeta("addToHistory", false);
+      tr.setMeta("solTableRestore", true);
+      view.dispatch(tr);
+    }
+  });
+}
+
+const tableResizePlugin = $prose(() =>
+  columnResizing({ handleWidth: 5, cellMinWidth: MIN_TABLE_COL_WIDTH }),
+);
+
+const tableColumnGuardKey = new PluginKey("solTableColumnGuard");
+const tableColumnGuardPlugin = $prose(
+  () =>
+    new Plugin({
+      key: tableColumnGuardKey,
+      appendTransaction(transactions, oldState, newState) {
+        if (!transactions.some((tr) => tr.docChanged)) return null;
+        if (
+          transactions.some((tr) => tr.getMeta("solTableGuard") || tr.getMeta("solTableRestore"))
+        ) {
+          return null;
+        }
+        const hostEl = container.value?.querySelector<HTMLElement>(".editor");
+        const style = hostEl ? getComputedStyle(hostEl) : null;
+        const padX = style
+          ? (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0)
+          : 0;
+        const maxTotalWidth = Math.max(
+          MIN_TABLE_COL_WIDTH * 2,
+          Math.floor((hostEl?.clientWidth ?? 760) - padX - 2),
+        );
+
+        const oldTables: ProseNode[] = [];
+        oldState.doc.descendants((node) => {
+          if (node.type.name === "table") {
+            oldTables.push(node);
+            return false;
+          }
+          return true;
+        });
+
+        const tr = newState.tr;
+        let modified = false;
+        let tableIdx = 0;
+        let anyColWidthChanged = false;
+
+        newState.doc.descendants((node, pos) => {
+          if (node.type.name !== "table") return true;
+          const oldNode = oldTables[tableIdx++];
+          if (!oldNode) return false;
+          const oldW = readTableColWidths(oldNode);
+          const newW = readTableColWidths(node);
+          if (oldW.length === newW.length && oldW.some((v, idx) => v !== newW[idx])) {
+            anyColWidthChanged = true;
+            const balanced = balanceColumnWidths(oldW, newW, maxTotalWidth);
+            if (balanced && applyWidthsToTable(tr, node, pos, balanced)) {
+              modified = true;
+            }
+          }
+          return false;
+        });
+
+        if (anyColWidthChanged) {
+          saveTableWidths(props.docKey, modified ? tr.doc : newState.doc);
+        }
+        if (!modified) return null;
+        tr.setMeta("solTableGuard", true);
+        tr.setMeta("addToHistory", false);
+        return tr;
+      },
+    }),
+);
+
 async function build(markdown: string): Promise<void> {
   const root = container.value;
   if (!root) return;
@@ -870,6 +1122,8 @@ async function build(markdown: string): Promise<void> {
         });
       })
       .use(commonmark)
+      .use(tableResizePlugin)
+      .use(tableColumnGuardPlugin)
       .use(gfm)
       .use(clipboard)
       .use(taskListItemView)
@@ -890,6 +1144,7 @@ async function build(markdown: string): Promise<void> {
       return;
     }
     editor.value = instance;
+    void restoreTableWidths(instance, props.docKey, id);
     if (pendingSearch.query) {
       const count = setSearch(
         pendingSearch.query,
@@ -952,12 +1207,6 @@ function flush(): void {
   } catch {
     // 编辑器尚未就绪时忽略。
   }
-}
-
-/** 外部内容变化后重建编辑器（切回预览编辑模式时调用）。 */
-async function reload(): Promise<void> {
-  await nextTick();
-  await build(props.markdown);
 }
 
 type BlockKindTarget =
@@ -1085,7 +1334,7 @@ function setSearch(
   return count;
 }
 
-defineExpose({ focus, flush, reload, transform, setSearch });
+defineExpose({ focus, flush, transform, setSearch });
 </script>
 
 <template>

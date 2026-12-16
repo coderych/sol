@@ -22,8 +22,8 @@ const credentialHelper = fileURLToPath(
 const pluginId = "com.sol.test-credentials";
 const field = "service.token";
 const secret = "uninstall-fixture-key-仅测试";
-const configFile = (root: string) => join(root, "plugin-settings", `${pluginId}.json`);
-const journalFile = (root: string) => join(root, "plugin-settings", `.${pluginId}.uninstall`);
+const configFile = (root: string) => join(root, "data/settings", `${pluginId}.json`);
+const journalFile = (root: string) => join(root, "data/settings", `.${pluginId}.uninstall`);
 const summary = async (page: Page) =>
   (await invoke<PluginSummary[]>(page, "plugins_list")).find((plugin) => plugin.id === pluginId);
 const uninstall = (page: Page, removeData = true) =>
@@ -167,7 +167,7 @@ test("损坏卸载日志阻止清理和安装，修复后重启完成原清除�
   await writeFile(journalFile(native.root), JSON.stringify(document));
   const bytes = await readFile(configFile(native.root));
   const previous = JSON.parse(bytes.toString());
-  const activationFile = join(native.root, "plugin-settings", `.${pluginId}.activation`);
+  const activationFile = join(native.root, "data/settings", `.${pluginId}.activation`);
   const activation = JSON.stringify({
     directory: "0.2.0",
     upgrade: {

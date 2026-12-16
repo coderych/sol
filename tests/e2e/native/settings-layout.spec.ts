@@ -76,6 +76,16 @@ async function expectSettingsToFit(page: Page): Promise<void> {
   }
 }
 
+test("内嵌插件返回只需配置停留秒数", async ({ page }) => {
+  await invoke(page, "commands_run", { commandId: "sol:settings" });
+  const seconds = page.getByRole("spinbutton", { name: "内嵌插件停留时长（秒）" });
+  await expect(seconds).toBeVisible({ timeout: 2500 });
+  await expect(seconds).toHaveValue("30");
+  await expect(page.getByRole("combobox", { name: "内嵌插件 Esc 行为" })).toHaveCount(0);
+  await seconds.fill("45");
+  await expect.poll(async () => (await nativeSettings(page)).value.pluginReturnSeconds).toBe(45);
+});
+
 test("快捷键设置在真实窗口打开、缩小和分离后完整显示", async ({ page, native }) => {
   const snapshot = await nativeSettings(page);
   await invoke(page, "settings_save", {

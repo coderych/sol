@@ -39,6 +39,9 @@ impl PendingCalls {
             Err(HostError::new("CANCELLED", "请求已取消或结束"))
         }
     }
+    pub fn is_active(&self, session: &str) -> bool {
+        self.0.get(session).is_some_and(|calls| !calls.is_empty())
+    }
     fn finish(&mut self, session: &str, request: &str) {
         if let Some(calls) = self.0.get_mut(session) {
             calls.remove(request);
@@ -152,6 +155,27 @@ pub fn authorize(session: &Session, permissions: &[String], request: &Request) -
         return Err(HostError::new("INVALID_CONTEXT", "会话尚未就绪"));
     }
     let method = request.method.as_str();
+    if method == "window.create" {
+        if !matches!(session.presentation.as_str(), "embedded" | "detached")
+            || session.command_id.is_none()
+            || session.terminal.is_some()
+        {
+            return Err(HostError::new(
+                "INVALID_CONTEXT",
+                "只有活动的 UI 指令可以新建窗口",
+            ));
+        }
+        if !request
+            .params
+            .as_object()
+            .is_some_and(|p| p.keys().all(|key| key == "args"))
+        {
+            return Err(HostError::new(
+                "INVALID_ARGUMENT",
+                "window.create 只接受 args",
+            ));
+        }
+    }
     if request
         .invocation_id
         .as_deref()
@@ -179,10 +203,26 @@ pub fn authorize(session: &Session, permissions: &[String], request: &Request) -
                 | "ocr.recognize"
                 | "screen.createSelection"
                 | "screen.capture"
+                | "screen.pickColor"
                 | "screen.scroll.start"
                 | "screen.record.start"
                 | "commands.complete"
                 | "commands.fail"
+                | "commands.dispatch"
+                | "commands.upsertDynamic"
+                | "commands.removeDynamic"
+                | "commands.openShortcutSettings"
+                | "schedule.request"
+                | "schedule.remove"
+                | "system.beep"
+                | "system.getActiveWindow"
+                | "system.getCurrentFolderPath"
+                | "system.getCurrentBrowserUrl"
+                | "input.typeText"
+                | "input.pressKey"
+                | "input.moveMouse"
+                | "input.clickMouse"
+                | "input.startDrag"
         )
         || method.starts_with("clipboard.write")
         || method == "clipboard.paste"
@@ -212,6 +252,9 @@ pub fn authorize(session: &Session, permissions: &[String], request: &Request) -
                     | "commands.complete"
                     | "commands.fail"
                     | "screen.createSelection"
+                    | "screen.pickColor"
+                    | "files.selectSave"
+                    | "input.startDrag"
             ))
     {
         return Err(HostError::new("INVALID_CONTEXT", "此 API 需要页面会话"));
@@ -263,10 +306,12 @@ pub fn plugin_error(value: &Value) -> HostError {
                     | "TIMEOUT"
                     | "UNSUPPORTED_PLATFORM"
                     | "UNSUPPORTED_FORMAT"
+                    | "UNSUPPORTED_FEATURE"
                     | "NETWORK_ERROR"
                     | "PROVIDER_ERROR"
                     | "QUOTA_EXCEEDED"
                     | "IO_ERROR"
+                    | "OS_ERROR"
                     | "TARGET_CHANGED"
                     | "EDITOR_NOT_FOUND"
                     | "TARGET_UNAVAILABLE"
@@ -350,10 +395,26 @@ pub fn completion_result(params: &Value) -> HostResult<Value> {
 pub(crate) struct DialogGuard {
     app: AppHandle,
     window: String,
+    suppress_blur: bool,
     restore_focus: bool,
 }
 impl DialogGuard {
     pub(crate) fn new(app: &AppHandle, window: &str) -> Self {
+        Self::with_options(app, window, true, true)
+    }
+
+    /// 宿主自绘弹窗（如 `sol-confirm`）本身在 `app.windows()` 中，
+    /// 不需要通过 `active_dialogs` 抑制失焦隐藏，焦点恢复也由弹窗关闭流程同步处理。
+    pub(crate) fn for_hosted_window(app: &AppHandle, window: &str) -> Self {
+        Self::with_options(app, window, false, false)
+    }
+
+    fn with_options(
+        app: &AppHandle,
+        window: &str,
+        suppress_blur: bool,
+        restore_focus: bool,
+    ) -> Self {
         let state = app.state::<AppState>();
         let mut sessions = state
             .plugins
@@ -368,13 +429,16 @@ impl DialogGuard {
         {
             session.idle.reset();
         }
-        app.state::<AppState>()
-            .active_dialogs
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if suppress_blur {
+            app.state::<AppState>()
+                .active_dialogs
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         Self {
             app: app.clone(),
             window: window.into(),
-            restore_focus: true,
+            suppress_blur,
+            restore_focus,
         }
     }
 }
@@ -401,15 +465,17 @@ impl Drop for DialogGuard {
                 session.idle.reset();
             }
         }
-        self.app
-            .state::<AppState>()
-            .active_dialogs
-            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        if self.suppress_blur {
+            self.app
+                .state::<AppState>()
+                .active_dialogs
+                .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        }
         if self.restore_focus
             && let Some(window) = self.app.get_window(&self.window)
             && window.is_visible().unwrap_or(false)
         {
-            let _ = window.set_focus();
+            crate::window::focus_window(&self.app, &self.window);
         }
     }
 }
@@ -449,8 +515,11 @@ fn permission(method: &str) -> Option<&'static str> {
     if method.starts_with("clipboard.write") {
         return Some("clipboard:write");
     }
-    if method.starts_with("developer.") || method == "process.exec" {
+    if method.starts_with("developer.") {
         return Some("developer:manage");
+    }
+    if method == "process.exec" {
+        return Some("process:exec");
     }
     if method.starts_with("screen.record.") {
         return Some("screen:record");
@@ -467,19 +536,35 @@ fn permission(method: &str) -> Option<&'static str> {
         "http.getStatus" | "http.authorize" => Some("http"),
         "settings.getSecret" => Some("secrets:read"),
         "notification.show" => Some("notifications:show"),
-        "files.list" | "files.readText" | "files.reveal" => Some("files:read"),
-        "files.writeText" => Some("files:write"),
+        "files.list" | "files.readText" | "files.reveal" | "files.open" | "files.select"
+        | "files.restore" | "system.getPath" => Some("files:read"),
+        "files.writeText" | "files.remove" | "files.trash" | "files.selectSave" => {
+            Some("files:write")
+        }
         "icons.resolve" => Some("icons:read"),
-        "window.pinImage" => Some("screen:capture"),
         "assets.export" => Some("assets:export"),
         "network.interfaces" | "network.getLocalIp" => Some("network:interfaces"),
         "process.list" => Some("process:list"),
         "process.terminate" => Some("process:terminate"),
         "system.openUrl" => Some("system:open-url"),
+        "system.getActiveWindow"
+        | "system.getCurrentFolderPath"
+        | "system.getCurrentBrowserUrl" => Some("system:window"),
         "workspace.recent" => Some("workspace:read"),
         "workspace.open" => Some("workspace:open"),
         "ocr.recognize" => Some("ocr:recognize"),
-        "commands.open" | "commands.call" => Some("commands:call"),
+        "commands.open" | "commands.call" | "commands.dispatch" => Some("commands:call"),
+        "commands.upsertDynamic" | "commands.listDynamic" | "commands.removeDynamic" => {
+            Some("commands:dynamic")
+        }
+        "search.respond" | "search.selectResult" => Some("search:suggest"),
+        "schedule.request" | "schedule.list" | "schedule.remove" => Some("schedule:manage"),
+        "input.typeText" | "input.pressKey" | "input.moveMouse" | "input.clickMouse"
+        | "input.startDrag" => Some("input:simulate"),
+        "input.startKeyListener"
+        | "input.stopKeyListener"
+        | "input.startMouseListener"
+        | "input.stopMouseListener" => Some("input:listen"),
         _ => None,
     }
 }
@@ -494,14 +579,64 @@ fn require_page_session(webview: Option<&str>) -> HostResult<()> {
     Ok(())
 }
 
+pub(super) fn capability_supported(feature: &str, ocr_ok: bool) -> bool {
+    let common = matches!(
+        feature,
+        "http"
+            | "files:read"
+            | "files:write"
+            | "developer:manage"
+            | "process:exec"
+            | "assets:export"
+            | "commands:call"
+            | "commands:dynamic"
+            | "search:suggest"
+            | "schedule:manage"
+            | "workspace:read"
+            | "workspace:open"
+            | "notifications:show"
+            | "icons:read"
+            | "system:open-url"
+    );
+    let x11_or_non_linux = {
+        #[cfg(target_os = "linux")]
+        {
+            !super::screen::uses_portal()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            true
+        }
+    };
+    common
+        || matches!(
+            feature,
+            "secrets:read"
+                | "network:interfaces"
+                | "process:list"
+                | "process:terminate"
+                | "system:lock"
+                | "system:sleep"
+                | "system:empty-recycle-bin"
+                | "record:trim"
+        )
+        || (x11_or_non_linux
+            && matches!(feature, "system:window" | "input:simulate" | "input:listen"))
+        || (cfg!(windows) && feature == "clipboard:paste")
+        || (cfg!(any(windows, target_os = "macos")) && feature == "system:browser-url")
+        || (feature == "ocr:recognize" && ocr_ok)
+}
+
 pub(super) fn capability_permission(feature: &str) -> &str {
     match feature {
+        "system:browser-url" => "system:window",
         "screen:scroll-auto" | "screen:scroll-manual" => "screen:capture",
         "record:mp4"
         | "record:gif"
         | "record:system-audio"
         | "record:microphone"
-        | "record:pause" => "screen:record",
+        | "record:pause"
+        | "record:trim" => "screen:record",
         _ => feature,
     }
 }
@@ -587,7 +722,6 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
                 .ok_or_else(|| HostError::new("INVALID_CONTEXT", "授权窗口不存在"))?;
             super::http::authorize(app, &session.plugin_id, &window).await
         }
-        "window.pinImage" => super::image_pin::create(app, &session, &request).await,
         "ocr.recognize" => super::ocr::execute(app, &session, &request).await,
         "screen.record.devices" => super::audio::execute(app, &session, &request).await,
         "screen.record.start"
@@ -595,16 +729,53 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
         | "screen.record.get"
         | "screen.record.setAudio"
         | "screen.record.setAnnotations"
+        | "screen.record.setSelection"
         | "screen.record.pause"
         | "screen.record.resume"
         | "screen.record.stop"
-        | "screen.record.cancel" => super::record::execute(app, &session, &request).await,
+        | "screen.record.cancel"
+        | "screen.record.trim"
+        | "screen.record.history"
+        | "screen.record.deleteHistory" => super::record::execute(app, &session, &request).await,
         "screen.scroll.start"
         | "screen.scroll.get"
         | "screen.scroll.finish"
         | "screen.scroll.cancel" => super::scroll::execute(app, &session, &request).await,
         "screen.sources" | "screen.createSelection" | "screen.capture" => {
             super::screen::execute(app, &session, &request).await
+        }
+        "screen.getDisplays"
+        | "screen.getPrimaryDisplay"
+        | "screen.getCursorPoint"
+        | "screen.getDisplayNearestPoint"
+        | "screen.getDisplayMatching"
+        | "screen.screenToDipPoint"
+        | "screen.dipToScreenPoint"
+        | "screen.screenToDipRect"
+        | "screen.dipToScreenRect" => super::display::execute(app, &session, &request).await,
+        "input.typeText" | "input.pressKey" | "input.moveMouse" | "input.clickMouse"
+        | "input.startDrag" => super::input_sim::execute(app, &session, &request).await,
+        "input.startKeyListener"
+        | "input.stopKeyListener"
+        | "input.startMouseListener"
+        | "input.stopMouseListener" => super::input_listen::execute(app, &session, &request).await,
+        "schedule.request" | "schedule.list" | "schedule.remove" => {
+            super::schedule::execute(app, &session, &request).await
+        }
+        "commands.upsertDynamic"
+        | "commands.listDynamic"
+        | "commands.removeDynamic"
+        | "commands.dispatch"
+        | "commands.getShortcut"
+        | "commands.openShortcutSettings"
+        | "search.respond"
+        | "search.selectResult" => super::dynamic_commands::execute(app, &session, &request).await,
+        "system.getPath"
+        | "system.beep"
+        | "system.getActiveWindow"
+        | "system.getCurrentFolderPath"
+        | "system.getCurrentBrowserUrl" => {
+            super::context_info::execute(app, &session, &request).await
         }
         "network.interfaces" | "network.getLocalIp" => {
             super::network::execute(app, &session, &request).await
@@ -614,14 +785,19 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
             super::assets::execute(app, &session, &request).await
         }
         "files.select" => super::files::select(app, &session, &request).await,
+        "files.selectSave" => super::files::select_save(app, &session, &request).await,
         "files.restore" => super::files::restore(app, &session, &request),
         "process.exec" => super::exec::execute(app, &session, &request).await,
         method if method.starts_with("developer.") => {
             super::developer::execute(app, &session, &request).await
         }
-        "files.list" | "files.readText" | "files.writeText" | "files.remove" | "files.reveal" => {
+        "files.list" | "files.readText" | "files.writeText" | "files.remove" | "files.reveal"
+        | "files.open" | "files.trash" => {
             let token = string(params, "pathToken")?;
-            let write = matches!(request.method.as_str(), "files.writeText" | "files.remove");
+            let write = matches!(
+                request.method.as_str(),
+                "files.writeText" | "files.remove" | "files.trash"
+            );
             let path = {
                 let state = app.state::<AppState>();
                 let grants = state
@@ -629,7 +805,7 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
                     .files
                     .lock()
                     .unwrap_or_else(|error| error.into_inner());
-                if request.method == "files.reveal" {
+                if matches!(request.method.as_str(), "files.reveal" | "files.open") {
                     grants.selected(&session.plugin_id, &session.id, token)?
                 } else {
                     grants.resolve(
@@ -643,6 +819,12 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
             };
             if request.method == "files.remove" {
                 super::files::remove(&path)?;
+                Ok(Value::Null)
+            } else if request.method == "files.trash" {
+                super::files::trash(&path)?;
+                Ok(Value::Null)
+            } else if request.method == "files.open" {
+                super::files::open_path(&path)?;
                 Ok(Value::Null)
             } else if write {
                 let overwrite = params["overwrite"].as_bool().ok_or_else(|| {
@@ -672,9 +854,7 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
                     .entries
                     .get_mut(session_id)
                     .ok_or_else(|| HostError::new("INVALID_CONTEXT", "会话已销毁"))?;
-                if current.ready {
-                    return Ok(Value::Null);
-                }
+                // WebView 重载会重建页面状态，但宿主会话仍然就绪；每次页面报到都重新发送当前上下文。
                 current.ready = true;
                 current.clone()
             };
@@ -693,19 +873,32 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
             Ok(Value::Null)
         }
         "host.reportError" => {
-            // 插件页面把未捕获异常转给宿主，白屏时能从日志里看到真实原因。
-            let message = string(&request.params, "message").unwrap_or_default();
-            let stack = request.params["stack"].as_str().unwrap_or_default();
-            log::warn!(
-                "插件页面错误（{}）：{}{}",
-                session.plugin_id,
-                message,
-                if stack.is_empty() {
-                    String::new()
-                } else {
-                    format!(" | {stack}")
+            // 插件页面把未捕获异常转给宿主，复用 logging 配额与脱敏边界避免刷写日志或泄露密钥。
+            let raw_message = string(&request.params, "message").unwrap_or_default();
+            let raw_stack = request.params["stack"].as_str().unwrap_or_default();
+            let mut combined = raw_message.to_string();
+            if !raw_stack.is_empty() {
+                combined.push_str(" | ");
+                combined.push_str(raw_stack);
+            }
+            if combined.len() > 2048 {
+                let mut end = 2048;
+                while !combined.is_char_boundary(end) {
+                    end -= 1;
                 }
-            );
+                combined.truncate(end);
+            }
+            let forwarded = Request {
+                request_id: request.request_id.clone(),
+                invocation_id: request.invocation_id.clone(),
+                method: "log.write".into(),
+                params: json!({
+                    "level": "warn",
+                    "message": format!("插件页面错误：{combined}"),
+                }),
+                timeout_ms: None,
+            };
+            let _ = super::logging::write(app, &session, &forwarded);
             Ok(Value::Null)
         }
         "host.getInfo" => {
@@ -769,11 +962,10 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
                     Some("clipboard:read" | "clipboard:write" | "clipboard:history")
                 )
             }) {
-                Some(
-                    tauri::async_runtime::spawn_blocking(crate::clipboard::context::probe)
-                        .await
-                        .map_err(|_| HostError::new("IO_ERROR", "剪贴板能力查询失败"))?,
-                )
+                let probe = tauri::async_runtime::spawn_blocking(crate::clipboard::context::probe)
+                    .await
+                    .map_err(|_| HostError::new("IO_ERROR", "剪贴板能力查询失败"))?;
+                Some(probe)
             } else {
                 None
             };
@@ -796,8 +988,7 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
             };
             ensure_active(app, session_id, &request)?;
             let statuses = json!(features.iter().filter_map(Value::as_str).map(|feature| {
-                let supported=matches!(feature,"http"|"files:read"|"files:write"|"developer:manage"|"assets:export"|"commands:call"|"notifications:show"|"icons:read"|"system:open-url") || (cfg!(windows) && matches!(feature,"clipboard:paste"|"secrets:read"|"network:interfaces"|"process:list"|"process:terminate"|"system:lock"|"system:sleep"|"system:empty-recycle-bin"));
-                let supported = supported || (matches!(std::env::consts::OS, "macos" | "linux") && matches!(feature, "network:interfaces" | "secrets:read" | "process:list" | "process:terminate" | "system:lock" | "system:sleep" | "system:empty-recycle-bin" | "system:open-url")) || (feature == "ocr:recognize" && ocr.as_ref().is_some_and(Result::is_ok));
+                let supported = capability_supported(feature, ocr.as_ref().is_some_and(Result::is_ok));
                 let media_result = if feature == "clipboard:paste" { paste.as_ref() } else if matches!(feature, "clipboard:read" | "clipboard:write" | "clipboard:history") { clipboard.as_ref() } else { media.get(feature) };
                 let os_denied = media_result.is_some_and(|result| result.as_ref().is_err_and(|error| error.code == "OS_PERMISSION_DENIED"));
                 let supported = supported || os_denied || media_result.is_some_and(Result::is_ok);
@@ -876,62 +1067,15 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
         }
         "icons.resolve" => super::icons::execute(app, &session, &request).await,
         "ui.toast" => {
-            let options = &params["options"];
-            if session.window == "main" {
-                // 主窗口内的插件直接用宿主页内 Toaster。
-                app.emit_to("main", "plugin:toast", options)
-                    .map_err(|_| HostError::new("IO_ERROR", "提示无法显示"))?;
-                return Ok(Value::Null);
-            }
-            // 插件窗口运行的是插件自身页面，没有宿主 Toaster；页内 toast 会
-            // 静默丢失。这里转系统通知，并复用 notification.show 的频控。
-            let message = options["message"].as_str().unwrap_or_default().trim();
-            if message.is_empty() {
-                return Ok(Value::Null);
-            }
-            let body = match options["tone"].as_str() {
-                Some("error") => format!("【错误】{message}"),
-                Some("success") => format!("【成功】{message}"),
-                _ => message.to_owned(),
-            };
-            let title = if session.title.trim().is_empty() {
-                session.plugin_id.clone()
-            } else {
-                session.title.clone()
-            };
-            let state = app.state::<AppState>();
-            state
-                .plugins
-                .notifications
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .reserve(&session.plugin_id, std::time::Instant::now())?;
-            super::notification::show_system(app, &title, &body)?;
+            let owner = (!session.window.is_empty()).then_some(session.window.as_str());
+            super::toast::push(app, &params["options"], owner)?;
             Ok(Value::Null)
         }
         "ui.confirm" => {
-            use tauri_plugin_dialog::DialogExt;
-            let title = string(&params["options"], "title")?;
-            let message = string(&params["options"], "message")?;
-            let owner = app
-                .get_window(&session.window)
-                .ok_or_else(|| HostError::new("INVALID_CONTEXT", "确认框所属窗口不存在"))?;
-            let _guard = DialogGuard::new(app, &session.window);
-            let (sender, receiver) = tokio::sync::oneshot::channel();
-            app.dialog()
-                .message(message)
-                .title(title)
-                .parent(&owner)
-                .buttons(tauri_plugin_dialog::MessageDialogButtons::OkCancel)
-                .show(move |answer| {
-                    let _ = sender.send(answer);
-                });
-            let answer = receiver.await;
+            let owner = (!session.window.is_empty()).then_some(session.window.as_str());
+            let answer = super::confirm::show(app, &params["options"], owner).await?;
             ensure_active(app, session_id, &request)?;
-            Ok(json!(answer.map_err(|_| HostError::new(
-                "CANCELLED",
-                "确认框已关闭"
-            ))?))
+            Ok(json!(answer))
         }
         "ui.setWindowSize" => {
             if matches!(session.presentation.as_str(), "script" | "settings") {
@@ -1000,15 +1144,20 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
             if matches!(session.presentation.as_str(), "script" | "overlay") {
                 return Err(HostError::new("INVALID_CONTEXT", "当前会话没有普通 Header"));
             }
-            let mut updated = session.clone();
-            updated.sub_input = params["options"].clone();
-            app.state::<AppState>()
-                .plugins
-                .sessions
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .entries
-                .insert(session.id.clone(), updated.clone());
+            let updated = {
+                let state = app.state::<AppState>();
+                let mut sessions = state
+                    .plugins
+                    .sessions
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                let current = sessions
+                    .entries
+                    .get_mut(&session.id)
+                    .ok_or_else(|| HostError::new("INVALID_CONTEXT", "会话已关闭"))?;
+                current.sub_input = params["options"].clone();
+                current.clone()
+            };
             if params["options"]["focus"].as_bool() == Some(true)
                 && let Some(view) = updated
                     .webview
@@ -1066,22 +1215,24 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
             Ok(Value::Null)
         }
         "window.getState" => sessions::state_snapshot(app, &session),
-        "window.minimize"
-        | "window.maximize"
+        "window.minimize" => {
+            sessions::minimize_window(app, &session)?;
+            Ok(Value::Null)
+        }
+        "window.maximize"
         | "window.unmaximize"
         | "window.setFullscreen"
         | "window.setResizable" => {
-            if session.presentation != "detached" {
+            if !matches!(session.presentation.as_str(), "detached" | "overlay") {
                 return Err(HostError::new(
                     "INVALID_CONTEXT",
-                    "仅独立窗口支持最小化、最大化和全屏控制",
+                    "仅独立窗口支持最大化和全屏控制",
                 ));
             }
             let window = app
                 .get_window(&session.window)
                 .ok_or_else(|| HostError::new("INVALID_CONTEXT", "窗口不存在"))?;
             match request.method.as_str() {
-                "window.minimize" => window.minimize(),
                 "window.maximize" => window.maximize(),
                 "window.unmaximize" => window.unmaximize(),
                 "window.setFullscreen" => window.set_fullscreen(
@@ -1097,10 +1248,13 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
                 _ => unreachable!(),
             }
             .map_err(|_| HostError::new("IO_ERROR", "窗口状态更新失败"))?;
+            if session.presentation == "overlay" {
+                sessions::sync_overlay_window_after_tao(app, session_id);
+            }
             Ok(Value::Null)
         }
         "window.setBounds" => {
-            if session.presentation != "detached" {
+            if !matches!(session.presentation.as_str(), "detached" | "overlay") {
                 return Err(HostError::new("INVALID_CONTEXT", "仅独立窗口可以调整边界"));
             }
             let bounds = &params["bounds"];
@@ -1116,9 +1270,18 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
             let height = bounds["height"]
                 .as_f64()
                 .ok_or_else(|| HostError::new("INVALID_ARGUMENT", "bounds.height 必须是数字"))?;
+            let borderless_floating =
+                matches!(session.presentation.as_str(), "detached" | "overlay")
+                    && session.chrome == "none"
+                    && session.header == "none";
+            let (min_w, min_h) = if borderless_floating {
+                (48., 48.)
+            } else {
+                (160., 120.)
+            };
             if [x, y, width, height].iter().any(|value| !value.is_finite())
-                || width < 160.
-                || height < 120.
+                || width < min_w
+                || height < min_h
                 || width > 4096.
                 || height > 4096.
             {
@@ -1127,10 +1290,218 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
             let window = app
                 .get_window(&session.window)
                 .ok_or_else(|| HostError::new("INVALID_CONTEXT", "窗口不存在"))?;
-            window
-                .set_position(LogicalPosition::new(x, y))
-                .and_then(|()| window.set_size(LogicalSize::new(width, height)))
-                .map_err(|_| HostError::new("IO_ERROR", "窗口边界更新失败"))?;
+            let scale = window.scale_factor().unwrap_or(1.).max(1.);
+            let pos_matches = window.outer_position().is_ok_and(|pos| {
+                ((f64::from(pos.x) / scale) - x).abs() <= 1.0
+                    && ((f64::from(pos.y) / scale) - y).abs() <= 1.0
+            });
+            let size_matches = window.inner_size().is_ok_and(|size| {
+                ((f64::from(size.width) / scale) - width).abs() <= 1.0
+                    && ((f64::from(size.height) / scale) - height).abs() <= 1.0
+            });
+            if !(pos_matches && size_matches) {
+                window
+                    .set_position(LogicalPosition::new(x, y))
+                    .and_then(|()| window.set_size(LogicalSize::new(width, height)))
+                    .map_err(|_| HostError::new("IO_ERROR", "窗口边界更新失败"))?;
+                if session.presentation == "overlay"
+                    && let Some(view_label) = session.webview.as_deref()
+                    && let Some(view) = app.get_webview(view_label)
+                {
+                    let _ = view.set_bounds(tauri::Rect {
+                        position: LogicalPosition::new(0., 0.).into(),
+                        size: LogicalSize::new(width, height).into(),
+                    });
+                }
+            }
+            if session.presentation == "overlay" && session.skip_taskbar {
+                sessions::raise_overlay_above_taskbar(app, &window);
+            }
+            Ok(Value::Null)
+        }
+        "window.setTransparent" => {
+            if !matches!(session.presentation.as_str(), "detached" | "overlay")
+                || session.chrome != "none"
+                || session.header != "none"
+            {
+                return Err(HostError::new(
+                    "INVALID_CONTEXT",
+                    "透明窗口仅支持无边框独立窗口（header=none, chrome=none）",
+                ));
+            }
+            let value = params["value"]
+                .as_bool()
+                .ok_or_else(|| HostError::new("INVALID_ARGUMENT", "value 必须为布尔值"))?;
+            let updated = {
+                let state = app.state::<AppState>();
+                let mut sessions = state
+                    .plugins
+                    .sessions
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                let entry = sessions
+                    .entries
+                    .get_mut(session_id)
+                    .ok_or_else(|| HostError::new("INVALID_CONTEXT", "会话不存在"))?;
+                entry.window_options.transparent = Some(value);
+                entry.clone()
+            };
+            let _ = app.emit_to(
+                &session.window,
+                "plugin:header",
+                sessions::info(app, &updated)?,
+            );
+            Ok(Value::Null)
+        }
+        "window.setIgnoreCursorEvents" => {
+            if !matches!(session.presentation.as_str(), "detached" | "overlay") {
+                return Err(HostError::new("INVALID_CONTEXT", "仅独立窗口支持鼠标穿透"));
+            }
+            let value = params["value"]
+                .as_bool()
+                .ok_or_else(|| HostError::new("INVALID_ARGUMENT", "value 必须为布尔值"))?;
+            let interactive_rects: Vec<(f64, f64, f64, f64)> = params["interactiveRects"]
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| {
+                            let x = item["x"].as_f64()?;
+                            let y = item["y"].as_f64()?;
+                            let w = item["width"].as_f64()?;
+                            let h = item["height"].as_f64()?;
+                            if w > 0.0 && h > 0.0 {
+                                Some((x, y, w, h))
+                            } else {
+                                None
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let window = app
+                .get_window(&session.window)
+                .ok_or_else(|| HostError::new("INVALID_CONTEXT", "窗口不存在"))?;
+            if session.presentation == "overlay" {
+                sessions::set_overlay_ignore_cursor_events(
+                    app,
+                    &window,
+                    value,
+                    session.skip_taskbar,
+                )?;
+            } else {
+                window
+                    .set_ignore_cursor_events(value)
+                    .map_err(|_| HostError::new("IO_ERROR", "鼠标穿透设置失败"))?;
+            }
+            let (updated, watch_gen) = {
+                let state = app.state::<AppState>();
+                let mut sessions = state
+                    .plugins
+                    .sessions
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                let next_gen = sessions
+                    .cursor_watch_gen
+                    .get(session_id)
+                    .copied()
+                    .unwrap_or(0)
+                    .wrapping_add(1);
+                sessions
+                    .cursor_watch_gen
+                    .insert(session_id.to_string(), next_gen);
+                let entry = sessions
+                    .entries
+                    .get_mut(session_id)
+                    .ok_or_else(|| HostError::new("INVALID_CONTEXT", "会话不存在"))?;
+                entry.window_options.ignore_cursor_events = Some(value);
+                (entry.clone(), next_gen)
+            };
+            if session.presentation == "overlay" {
+                super::overlay_keys::sync(app);
+            }
+            #[cfg(target_os = "windows")]
+            if value && !interactive_rects.is_empty() {
+                let app_handle = app.clone();
+                let sid = session_id.to_string();
+                let win_label = session.window.clone();
+                tauri::async_runtime::spawn(async move {
+                    use windows_sys::Win32::Foundation::POINT;
+                    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+                        GetAsyncKeyState, VK_LBUTTON,
+                    };
+                    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+                    let mut current_ignored = true;
+                    loop {
+                        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                        let overlay_info = {
+                            let state = app_handle.state::<AppState>();
+                            let sessions = state
+                                .plugins
+                                .sessions
+                                .lock()
+                                .unwrap_or_else(|error| error.into_inner());
+                            if sessions.cursor_watch_gen.get(&sid).copied() != Some(watch_gen) {
+                                None
+                            } else {
+                                sessions.entries.get(&sid).map(|entry| {
+                                    (entry.presentation == "overlay", entry.skip_taskbar)
+                                })
+                            }
+                        };
+                        let Some((is_overlay, skip_taskbar)) = overlay_info else {
+                            break;
+                        };
+                        let Some(win) = app_handle.get_window(&win_label) else {
+                            break;
+                        };
+                        let Ok(pos) = win.outer_position() else {
+                            continue;
+                        };
+                        let scale = win.scale_factor().unwrap_or(1.0).max(0.1);
+                        let mut pt = POINT { x: 0, y: 0 };
+                        if unsafe { GetCursorPos(&mut pt) } == 0 {
+                            continue;
+                        }
+                        let dx = f64::from(pt.x - pos.x) / scale;
+                        let dy = f64::from(pt.y - pos.y) / scale;
+                        let inside = interactive_rects.iter().any(|&(rx, ry, rw, rh)| {
+                            dx >= rx - 2.0
+                                && dx <= rx + rw + 2.0
+                                && dy >= ry - 2.0
+                                && dy <= ry + rh + 2.0
+                        });
+                        let lbutton_down = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON)) } < 0;
+                        let should_ignore = if inside {
+                            false
+                        } else if !current_ignored && lbutton_down {
+                            // Keep interactive while dragging the HUD
+                            false
+                        } else {
+                            true
+                        };
+                        if should_ignore != current_ignored {
+                            current_ignored = should_ignore;
+                            if is_overlay {
+                                let _ = sessions::set_overlay_ignore_cursor_events(
+                                    &app_handle,
+                                    &win,
+                                    should_ignore,
+                                    skip_taskbar,
+                                );
+                            } else {
+                                let _ = win.set_ignore_cursor_events(should_ignore);
+                            }
+                        }
+                    }
+                });
+            }
+            let _ = app.emit_to(
+                &session.window,
+                "plugin:header",
+                sessions::info(app, &updated)?,
+            );
             Ok(Value::Null)
         }
         "window.startDragging" => {
@@ -1147,7 +1518,7 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
             Ok(Value::Null)
         }
         "window.startResize" => {
-            if session.presentation != "detached" || session.chrome != "host" {
+            if !matches!(session.presentation.as_str(), "detached" | "overlay") {
                 return Err(HostError::new(
                     "INVALID_CONTEXT",
                     "当前窗口不支持自定义边缘缩放",
@@ -1260,6 +1631,10 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
             );
             Ok(Value::Null)
         }
+        "window.create" => {
+            Box::pin(sessions::create_window(app, &session, &request)).await?;
+            Ok(Value::Null)
+        }
         "window.detach" => {
             sessions::detach(app, &session)?;
             Ok(Value::Null)
@@ -1284,38 +1659,74 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
             let state = app.state::<AppState>();
             let _mutation = state.plugins.mutation.lock().await;
             let session = sessions::get(app, &session.id)?;
-            if session.presentation == "overlay" {
-                return Err(HostError::new("INVALID_CONTEXT", "覆盖层只允许关闭自身"));
-            }
-            let owner = app
-                .get_window(&session.window)
-                .ok_or_else(|| HostError::new("INVALID_CONTEXT", "窗口不存在"))?;
             if request.method == "window.hide" {
-                super::screen::window_hidden(app, &session.window);
-                if session.window == "main" {
-                    crate::navigation::hide_main(app, crate::navigation::HideKind::Dismissed);
-                    return Ok(Value::Null);
-                }
-                owner
-                    .hide()
-                    .map_err(|_| HostError::new("IO_ERROR", "窗口操作失败"))?;
+                sessions::hide_window(app, &session)?;
             } else {
                 sessions::show(app, &session)?;
-                return Ok(Value::Null);
+            }
+            Ok(Value::Null)
+        }
+        "window.setSkipTaskbar" => {
+            if !matches!(session.presentation.as_str(), "detached" | "overlay") {
+                return Err(HostError::new(
+                    "INVALID_CONTEXT",
+                    "仅独立窗口可以设置任务栏显示",
+                ));
+            }
+            let value = params["value"]
+                .as_bool()
+                .ok_or_else(|| HostError::new("INVALID_ARGUMENT", "value 必须为布尔值"))?;
+            let window = app
+                .get_window(&session.window)
+                .ok_or_else(|| HostError::new("INVALID_CONTEXT", "窗口不存在"))?;
+            if let Some(entry) = app
+                .state::<AppState>()
+                .plugins
+                .sessions
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .entries
+                .get_mut(session_id)
+            {
+                entry.skip_taskbar = value;
+            }
+            if session.presentation == "overlay" {
+                sessions::sync_overlay_tool_window(&window, value);
+                super::overlay_keys::sync(app);
+            }
+            window
+                .set_skip_taskbar(value)
+                .map_err(|_| HostError::new("IO_ERROR", "窗口任务栏设置失败"))?;
+            if window.is_minimized().unwrap_or(false)
+                && let Ok(updated) = sessions::get(app, session_id)
+            {
+                sessions::sync_minimize_window(app, &updated, true)?;
             }
             Ok(Value::Null)
         }
         "window.setAlwaysOnTop" => {
-            if session.presentation != "detached" {
+            if !matches!(session.presentation.as_str(), "detached" | "overlay") {
                 return Err(HostError::new("INVALID_CONTEXT", "仅独立窗口可以设置置顶"));
             }
             let value = params["value"]
                 .as_bool()
                 .ok_or_else(|| HostError::new("INVALID_ARGUMENT", "value 必须为布尔值"))?;
-            app.get_window(&session.window)
-                .ok_or_else(|| HostError::new("INVALID_CONTEXT", "窗口不存在"))?
+            let window = app
+                .get_window(&session.window)
+                .ok_or_else(|| HostError::new("INVALID_CONTEXT", "窗口不存在"))?;
+            if window.is_always_on_top().ok() == Some(value) {
+                if session.presentation == "overlay" && value {
+                    sessions::raise_overlay_above_taskbar(app, &window);
+                }
+                return Ok(Value::Null);
+            }
+            window
                 .set_always_on_top(value)
                 .map_err(|_| HostError::new("IO_ERROR", "窗口置顶失败"))?;
+            if session.presentation == "overlay" {
+                sessions::sync_overlay_window_after_tao(app, session_id);
+            }
+            super::confirm::sync_owner_layer(app, &session.window, value);
             app.emit_to(
                 &session.window,
                 "plugin:header",
@@ -1363,11 +1774,7 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
             }
             let first = commit_terminal(current, &request)?;
             let show_error = first && request.method == "commands.fail" && current.parent.is_none();
-            let completed = current.clone();
             drop(sessions);
-            if first && request.method == "commands.complete" {
-                sessions::return_after_complete(app, &completed);
-            }
             if show_error {
                 let error = plugin_error(&params["error"]);
                 let _ = app.emit_to(
@@ -1388,10 +1795,7 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
             Ok(Value::Null)
         }
         "log.write" => super::logging::write(app, &session, &request),
-        _ => Err(HostError::new(
-            "UNSUPPORTED_PLATFORM",
-            "此版本尚未实现该能力",
-        )),
+        _ => Err(HostError::new("NOT_FOUND", "未知的插件桥接方法")),
     }
 }
 
@@ -1500,5 +1904,46 @@ mod tests {
         assert!(info.get("apiVersion").is_none());
         assert_eq!(info["locale"], json!("en-US"));
         assert_eq!(info["hostVersion"], json!("9.9.9"));
+    }
+
+    #[test]
+    fn capability_supported_includes_newly_added_permissions() {
+        for feature in [
+            "workspace:read",
+            "workspace:open",
+            "commands:dynamic",
+            "search:suggest",
+            "schedule:manage",
+            "process:exec",
+        ] {
+            assert!(
+                capability_supported(feature, false),
+                "{feature} should be supported"
+            );
+        }
+        assert_eq!(capability_permission("record:trim"), "screen:record");
+        assert!(capability_supported("record:trim", false));
+        let expected_window_input = {
+            #[cfg(target_os = "linux")]
+            {
+                !super::super::screen::uses_portal()
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                true
+            }
+        };
+        assert_eq!(
+            capability_supported("system:window", false),
+            expected_window_input
+        );
+        assert_eq!(
+            capability_supported("input:simulate", false),
+            expected_window_input
+        );
+        assert_eq!(
+            capability_supported("input:listen", false),
+            expected_window_input
+        );
     }
 }

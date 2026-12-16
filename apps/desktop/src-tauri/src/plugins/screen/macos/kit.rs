@@ -37,9 +37,26 @@ pub fn load() -> HostResult<()> {
 }
 
 pub fn frame_key(name: &CStr) -> HostResult<Retained<NSString>> {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
     load()?;
-    let symbol = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
-    let pointer = std::ptr::NonNull::new(symbol.cast::<*mut NSString>())
+    static CACHE: LazyLock<Mutex<HashMap<Vec<u8>, usize>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+    let addr = {
+        let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&addr) = cache.get(name.to_bytes()) {
+            addr
+        } else {
+            let symbol = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
+            if symbol.is_null() {
+                return Err(HostError::new("PROVIDER_ERROR", "原生帧元数据不可用"));
+            }
+            let addr = symbol as usize;
+            cache.insert(name.to_bytes().to_vec(), addr);
+            addr
+        }
+    };
+    let pointer = std::ptr::NonNull::new(addr as *mut *mut NSString)
         .ok_or_else(|| HostError::new("PROVIDER_ERROR", "原生帧元数据不可用"))?;
     unsafe { Retained::retain(*pointer.as_ptr()) }
         .ok_or_else(|| HostError::new("PROVIDER_ERROR", "原生帧元数据不可用"))

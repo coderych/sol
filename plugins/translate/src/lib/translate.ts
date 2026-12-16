@@ -463,10 +463,12 @@ function readProvider(raw: JsonValue | undefined): ProviderConfig | null {
   if (!isJsonObject(raw)) return null;
   const id = text(raw["id"]);
   if (!id) return null;
+  const rawFormat = raw["format"];
+  if (rawFormat !== undefined && !isProviderFormat(rawFormat)) return null;
   return {
     id,
     name: text(raw["name"]),
-    format: isProviderFormat(raw["format"]) ? raw["format"] : "openai",
+    format: rawFormat ?? "openai",
     baseUrl: text(raw["baseUrl"]),
     model: text(raw["model"]),
   };

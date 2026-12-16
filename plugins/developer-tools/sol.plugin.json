@@ -7,7 +7,7 @@
   },
   "description": "t:description",
   "changelog": "t:changelog",
-  "icon": "public/icon.svg",
+  "icon": "public/icon.png",
   "languages": {
     "zh-CN": {
       "name": "开发者工具",
@@ -58,12 +58,5 @@
       ]
     }
   ],
-  "permissions": [
-    "developer:manage",
-    "files:read",
-    "clipboard:write",
-    "system:open-url",
-    "files:write",
-    "icons:read"
-  ]
+  "permissions": ["developer:manage", "files:read", "clipboard:write"]
 }

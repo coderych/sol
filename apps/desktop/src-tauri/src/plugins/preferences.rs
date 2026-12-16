@@ -26,8 +26,8 @@ pub fn change(app: &AppHandle, plugin_id: &str, action: &str) -> HostResult<()> 
         }
         _ if action.starts_with("idle-") => {
             let minutes = &action[5..];
-            preference.session_idle_minutes = if minutes == "inherit" {
-                json!("inherit")
+            preference.session_idle_minutes = if matches!(minutes, "inherit" | "immediate") {
+                json!(minutes)
             } else {
                 let minutes = minutes
                     .parse::<u32>()
@@ -165,22 +165,49 @@ pub fn start(app: &AppHandle) {
                 return;
             }
         };
-        let mut targets: Vec<_> = state
-            .plugins
-            .installed
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .values()
-            .filter(|plugin| {
-                plugin.enabled
-                    && settings
-                        .plugin_preferences
-                        .get(&plugin.package.manifest.id)
-                        .is_some_and(|preference| preference.launch_at_startup)
-            })
-            .filter_map(|plugin| startup_command(&plugin.commands, &settings, &recent))
-            .collect();
+        let mut targets: Vec<_> = {
+            let installed = state
+                .plugins
+                .installed
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let mut list: Vec<String> = installed
+                .values()
+                .filter(|plugin| {
+                    plugin.enabled
+                        && settings
+                            .plugin_preferences
+                            .get(&plugin.package.manifest.id)
+                            .is_some_and(|preference| preference.launch_at_startup)
+                })
+                .filter_map(|plugin| startup_command(&plugin.commands, &settings, &recent))
+                .collect();
+            // 预热已启用的全屏覆盖层插件（如截图、录屏），确保首次唤起即 0 延时进入选区；
+            // 若用户将该插件设为“关闭/隐藏立即回收”，则不进行启动预热。
+            for plugin in installed.values().filter(|plugin| plugin.enabled) {
+                let immediate_idle = settings
+                    .plugin_preferences
+                    .get(&plugin.package.manifest.id)
+                    .is_some_and(|pref| pref.session_idle_minutes.as_str() == Some("immediate"));
+                if immediate_idle {
+                    continue;
+                }
+                for command in &plugin.commands {
+                    if command.kind == "ui"
+                        && command.command.presentation.as_deref() == Some("overlay")
+                        && settings
+                            .command_preferences
+                            .get(&command.id)
+                            .is_none_or(|preference| preference.enabled)
+                    {
+                        list.push(command.id.clone());
+                    }
+                }
+            }
+            list
+        };
         targets.sort();
+        targets.dedup();
         for command_id in targets {
             if let Err(error) = sessions::start(
                 &app,
@@ -206,7 +233,7 @@ mod tests {
     use serde_json::json;
 
     fn command(code: &str, kind: &str, presentation: &str, instance: &str) -> CommandInfo {
-        CommandInfo { id: format!("org.sol.test:{code}"), plugin_id: "org.sol.test".into(), name: code.into(), kind: kind.into(), matches: None, icon_url: String::new(), role: None, variant_id: None, development: false, command: serde_json::from_value(json!({"code":code,"name":code,"type":kind,"presentation":presentation,"instance":instance})).unwrap() }
+        CommandInfo { id: format!("org.sol.test:{code}"), plugin_id: "org.sol.test".into(), name: code.into(), kind: kind.into(), matches: None, icon_url: String::new(), variant_id: None, development: false, minimizable: kind == "ui" && presentation == "detached", command: serde_json::from_value(json!({"code":code,"name":code,"type":kind,"presentation":presentation,"instance":instance})).unwrap() }
     }
 
     #[test]
@@ -220,7 +247,10 @@ mod tests {
         assert!(availability(&[ui.clone()], &settings, &[ui.id.clone()]).launch_at_startup);
         settings.command_preferences.insert(
             ui.id.clone(),
-            crate::settings::CommandPreference { enabled: false },
+            crate::settings::CommandPreference {
+                enabled: false,
+                minimize_to: "inherit".into(),
+            },
         );
         assert!(!availability(&[ui.clone()], &settings, &[ui.id.clone()]).launch_at_startup);
         ui.command.presentation = Some("detached".into());
@@ -254,7 +284,10 @@ mod tests {
         );
         settings.command_preferences.insert(
             commands[3].id.clone(),
-            crate::settings::CommandPreference { enabled: false },
+            crate::settings::CommandPreference {
+                enabled: false,
+                minimize_to: "inherit".into(),
+            },
         );
         assert_eq!(
             startup_command(&commands, &settings, &[commands[3].id.clone()]),
@@ -262,7 +295,10 @@ mod tests {
         );
         settings.command_preferences.insert(
             commands[2].id.clone(),
-            crate::settings::CommandPreference { enabled: false },
+            crate::settings::CommandPreference {
+                enabled: false,
+                minimize_to: "inherit".into(),
+            },
         );
         assert!(startup_command(&commands, &settings, &[]).is_none());
         assert_eq!(

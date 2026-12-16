@@ -5,9 +5,9 @@
     "moduleResolution": "Bundler",
     "strict": true,
     "types": ["vite-plus/client"],
-    "lib": ["ES2022", "DOM"],
+    "lib": ["ES2022"],
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src/**/*.ts", "src/**/*.vue"]
+  "include": ["src/**/*.ts"]
 }

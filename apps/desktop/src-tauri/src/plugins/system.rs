@@ -30,62 +30,51 @@ pub async fn execute(
     let options: Options = serde_json::from_value(request.params.clone())
         .map_err(|_| HostError::new("INVALID_ARGUMENT", "系统动作参数无效"))?;
     permission(&options.action)?;
-    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-    {
-        let _ = (app, session);
-        Err(HostError::new(
-            "UNSUPPORTED_PLATFORM",
-            "当前平台尚未接入固定系统动作",
-        ))
-    }
-    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-    {
-        use tauri_plugin_dialog::DialogExt;
-        if options.action == "empty-recycle-bin" {
-            let plugin = super::installed(app, &session.plugin_id)?;
-            let owner = app
-                .get_window(&session.window)
-                .ok_or_else(|| HostError::new("INVALID_CONTEXT", "确认框所属窗口已关闭"))?;
-            let _guard = bridge::DialogGuard::new(app, &session.window);
-            let (sender, receiver) = tokio::sync::oneshot::channel();
-            app.dialog()
-                .message(format!(
-                    "插件 {} 请求永久删除所有回收站中的项目。此操作无法撤销，是否清空？",
-                    super::manifest::localize(
-                        &plugin.package.manifest.name,
-                        &super::active_locale(app),
-                        &plugin.package.manifest.languages,
-                    )
-                ))
-                .title("清空回收站")
-                .parent(&owner)
-                .buttons(tauri_plugin_dialog::MessageDialogButtons::OkCancel)
-                .show(move |answer| {
-                    let _ = sender.send(answer);
-                });
-            let answer = receiver.await.unwrap_or(false);
-            bridge::ensure_active(app, &session.id, request)?;
-            if !answer {
-                return Err(HostError::new("CANCELLED", "已取消清空回收站"));
-            }
+    use tauri_plugin_dialog::DialogExt;
+    if options.action == "empty-recycle-bin" {
+        let plugin = super::installed(app, &session.plugin_id)?;
+        let owner = app
+            .get_window(&session.window)
+            .ok_or_else(|| HostError::new("INVALID_CONTEXT", "确认框所属窗口已关闭"))?;
+        let _guard = bridge::DialogGuard::new(app, &session.window);
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        app.dialog()
+            .message(format!(
+                "插件 {} 请求永久删除所有回收站中的项目。此操作无法撤销，是否清空？",
+                super::manifest::localize(
+                    &plugin.package.manifest.name,
+                    &super::active_locale(app),
+                    &plugin.package.manifest.languages,
+                )
+            ))
+            .title("清空回收站")
+            .parent(&owner)
+            .buttons(tauri_plugin_dialog::MessageDialogButtons::OkCancel)
+            .show(move |answer| {
+                let _ = sender.send(answer);
+            });
+        let answer = receiver.await.unwrap_or(false);
+        bridge::ensure_active(app, &session.id, request)?;
+        if !answer {
+            return Err(HostError::new("CANCELLED", "已取消清空回收站"));
         }
-        let app = app.clone();
-        let session = session.id.clone();
-        let request = request.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            let state = app.state::<AppState>();
-            let _mutation = state
-                .plugins
-                .mutation
-                .try_lock()
-                .map_err(|_| HostError::new("CONFLICT", "正在更改插件，请稍后执行系统动作"))?;
-            bridge::ensure_active(&app, &session, &request)?;
-            native(&options.action)?;
-            Ok(Value::Null)
-        })
-        .await
-        .map_err(|_| HostError::new("IO_ERROR", "系统动作任务异常结束"))?
     }
+    let app = app.clone();
+    let session = session.id.clone();
+    let request = request.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let _mutation = state
+            .plugins
+            .mutation
+            .try_lock()
+            .map_err(|_| HostError::new("CONFLICT", "正在更改插件，请稍后执行系统动作"))?;
+        bridge::ensure_active(&app, &session, &request)?;
+        native(&options.action)?;
+        Ok(Value::Null)
+    })
+    .await
+    .map_err(|_| HostError::new("IO_ERROR", "系统动作任务异常结束"))?
 }
 
 #[cfg(windows)]

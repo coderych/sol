@@ -235,14 +235,12 @@ pub fn write(
     writer::write(contents)
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(target_os = "linux")]
 pub fn write(
     _: &AppHandle,
     _: &str,
     contents: Vec<clipboard_rs::ClipboardContent>,
 ) -> HostResult<()> {
-    #[cfg(not(target_os = "linux"))]
-    use clipboard_rs::Clipboard;
     super::context::get()
         .map_err(super::history::io)?
         .set(contents)
@@ -270,9 +268,6 @@ mod paste;
 mod paste;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use paste::Target;
-#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-#[derive(Clone, Debug)]
-pub struct Target;
 
 #[cfg(windows)]
 fn process_created_at(pid: u32) -> Option<u64> {
@@ -392,8 +387,6 @@ pub fn remember_target<R: tauri::Runtime>(app: &AppHandle<R>) {
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = target;
     }
-    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-    let _ = app;
 }
 
 /// 当前前台窗口的即时目标，不写入跟踪状态。
@@ -407,10 +400,6 @@ pub fn foreground_target() -> Option<Target> {
     {
         paste::remember().ok().flatten()
     }
-    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-    {
-        None
-    }
 }
 
 /// 目标是否仍可回贴：窗口可用，或同进程仍有可恢复的窗口。
@@ -421,10 +410,9 @@ pub fn target_usable(target: &Target) -> bool {
         target_ready(window, target.process, target.thread, target.created_at)
             || find_process_window(target).is_some()
     }
-    #[cfg(not(windows))]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        let _ = target;
-        true
+        paste::target_usable(target)
     }
 }
 
@@ -502,9 +490,6 @@ pub fn track_foreground<R: tauri::Runtime>(app: &AppHandle<R>) {
     }
     remember_target(app);
 }
-
-#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-pub fn track_foreground<R: tauri::Runtime>(_: &AppHandle<R>) {}
 
 #[cfg(windows)]
 fn target_ready(
@@ -642,6 +627,39 @@ fn activate_foreground(
         }
     }
     wait_until(remaining, std::time::Duration::from_millis(10), foreground)
+}
+
+/// 隐藏临时覆盖层（如截图/录屏）后，将系统焦点恢复到唤起前的前台外部窗口。
+pub fn restore_focus(target: Option<Target>) {
+    #[cfg(windows)]
+    {
+        use std::time::Duration;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic};
+        let Some(target) = target else {
+            return;
+        };
+        let mut window = target.window as windows_sys::Win32::Foundation::HWND;
+        let mut thread = target.thread;
+        unsafe {
+            if !target_ready(window, target.process, thread, target.created_at) {
+                let Some((found, found_thread)) = find_process_window(&target) else {
+                    return;
+                };
+                window = found;
+                thread = found_thread;
+            }
+            if IsIconic(window) != 0 || GetForegroundWindow() == window {
+                return;
+            }
+        }
+        let _ = activate_foreground(window, thread, Duration::from_millis(120));
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        if let Some(target) = target {
+            paste::restore_focus(target);
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -783,20 +801,6 @@ pub(crate) fn paste_capability() -> HostResult<()> {
     {
         paste::probe()
     }
-    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-    {
-        Err(HostError::new(
-            "UNSUPPORTED_PLATFORM",
-            "此平台尚不支持系统粘贴",
-        ))
-    }
-}
-#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-pub fn paste(_: Option<Target>) -> HostResult<()> {
-    Err(HostError::new(
-        "UNSUPPORTED_PLATFORM",
-        "此平台尚不支持系统粘贴",
-    ))
 }
 
 #[cfg(windows)]

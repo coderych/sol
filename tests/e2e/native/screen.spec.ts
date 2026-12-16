@@ -5,7 +5,14 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Page } from "@playwright/test";
 import type { CaptureSelection, CaptureSource, ImageInput } from "@sol/core";
-import { expect, invoke, test, type NativeSession } from "../support/native-host";
+import {
+  expect,
+  invoke,
+  nativeSettings,
+  powershell,
+  test,
+  type NativeSession,
+} from "../support/native-host";
 
 const fixture = fileURLToPath(new URL("../../fixtures/test-toolbox/", import.meta.url));
 const helper = fileURLToPath(new URL("../../fixtures/screen-target.ps1", import.meta.url));
@@ -128,6 +135,143 @@ async function pixelSamples(view: Page, invocationId: string, image: ImageInput)
     await ok(view, invocationId, "assets.releaseUrl", { token: resource.token });
   }
 }
+
+test.describe("连续截图", () => {
+  test("等待切页后从启动器和快捷键继续截图，按顺序复制全部 PNG", async ({ page, native }) => {
+    const source = fileURLToPath(new URL("../../../plugins/screenshot/", import.meta.url));
+    const path = join(native.root, "screenshot-package");
+    await mkdir(path);
+    for (const name of ["sol.plugin.json", "dist", "public"])
+      await cp(join(source, name), join(path, name), { recursive: true });
+    const manifest = JSON.parse(await readFile(join(path, "sol.plugin.json"), "utf8"));
+    const prepared = await invoke<{ token: string }>(page, "plugins_prepare", { path });
+    await invoke(page, "plugins_install", {
+      token: prepared.token,
+      permissions: manifest.permissions,
+    });
+    const commandId = "com.sol.screenshot:capture";
+    const snapshot = await nativeSettings(page);
+    await invoke(page, "settings_save", {
+      request: {
+        expectedRevision: snapshot.revision,
+        value: {
+          ...snapshot.value,
+          quickActions: [
+            {
+              id: "capture",
+              kind: "command",
+              commandId,
+              target: null,
+              query: "",
+              accelerator: "Ctrl+Alt+Shift+F9",
+              enabled: true,
+              title: "截图",
+            },
+          ],
+        },
+      },
+    });
+    const probe = await target(native);
+    try {
+      await invoke(page, "plugins_run", { request: { commandId } });
+      const overlay = () =>
+        native.browser
+          .contexts()[0]!
+          .pages()
+          .find((p) => p.url().includes("com.sol.screenshot/dist/index.html"));
+      await expect.poll(() => !!overlay()).toBe(true);
+      const view = overlay()!;
+      // 系统剪贴板会被同时运行的其他实例采集，截图用例只检查交给宿主的 PNG。
+      await view.evaluate(() => {
+        const bridge = (globalThis as any).__SOL_TRANSPORT__;
+        const invoke = bridge.invoke;
+        bridge.subscribe(({ type }: { type: string }) => {
+          if (type === "leave") document.body.dataset.leaveHeight = String(innerHeight);
+        });
+        bridge.invoke = async (request: any) => {
+          if (request.method !== "clipboard.writePaths") return invoke(request);
+          const names = [];
+          for (const item of request.params.items) {
+            const reply = await bridge.invokeBinary(
+              {
+                ...request,
+                requestId: crypto.randomUUID(),
+                method: "assets.read",
+                params: { assetId: item.snapshotAssetId },
+              },
+              new Uint8Array(),
+            );
+            const bitmap = await createImageBitmap(new Blob([reply.result]));
+            bitmap.close();
+            names.push(item.name);
+          }
+          document.body.dataset.copied = names.join(",");
+          return { requestId: request.requestId, ok: true, result: null };
+        };
+      });
+      const select = async () => {
+        await expect(view.getByText("拖拽框选")).toBeVisible();
+        await view.mouse.move(100, 100);
+        await view.mouse.down();
+        await view.mouse.move(220, 190, { steps: 5 });
+        await view.mouse.up();
+      };
+      await select();
+      const toggle = view.getByRole("button", { name: "连续截图", exact: true });
+      const confirm = view.getByTitle(/\(Enter/);
+      await expect(toggle).toHaveAttribute("aria-pressed", "false", { timeout: 2500 });
+      await toggle.click();
+      await expect(toggle).toHaveAttribute("aria-pressed", "true");
+      await view.keyboard.press("Escape");
+      await expect(view.getByText("已截 0 张")).toBeVisible();
+      await view.getByText("截下一张").click();
+      await select();
+      await expect(toggle).toHaveAttribute("aria-pressed", "true");
+      await confirm.click();
+      await expect(view.getByText("已截 1 张")).toBeVisible();
+      await expect(view.getByText("拖拽框选")).toBeHidden();
+      await probe.move();
+      await invoke(page, "window_show");
+      await invoke(page, "plugins_run", { request: { commandId } });
+      await expect(view.getByText("拖拽框选")).toBeVisible();
+      await expect(view.getByText("已截 1 张")).toBeVisible({ timeout: 2000 });
+      expect(Number(await view.locator("body").getAttribute("data-leave-height"))).toBeLessThan(60);
+      await select();
+      await expect(toggle).toHaveAttribute("aria-pressed", "true");
+      await confirm.click();
+      await expect(view.getByText("已截 2 张")).toBeVisible({ timeout: 2500 });
+      powershell("$shell = New-Object -ComObject WScript.Shell; $shell.SendKeys('^%+{F9}')");
+      await select();
+      expect(Number(await view.locator("body").getAttribute("data-leave-height"))).toBeLessThan(60);
+      await expect(toggle).toHaveAttribute("aria-pressed", "true");
+      await view.getByTitle("取消 (Esc)").click();
+      await expect(view.getByText("已截 2 张")).toBeVisible();
+      await view.getByText("截下一张").click();
+      await select();
+      await confirm.click();
+      await expect(view.getByText("已截 3 张")).toBeVisible();
+      await view.getByRole("button", { name: "结束并复制" }).click();
+      await expect(view.locator("body")).toHaveAttribute(
+        "data-copied",
+        "Sol-001.png,Sol-002.png,Sol-003.png",
+      );
+      await expect(view.getByRole("button", { name: "结束并复制" })).toBeHidden();
+      await invoke(page, "plugins_run", { request: { commandId } });
+      await select();
+      await expect(toggle).toHaveAttribute("aria-pressed", "false");
+      await toggle.click();
+      await confirm.click();
+      await view.getByText("截下一张").click();
+      await select();
+      await toggle.click();
+      await expect(toggle).toHaveAttribute("aria-pressed", "false");
+      await confirm.click();
+      await expect(view.locator("body")).toHaveAttribute("data-copied", "Sol-001.png,Sol-002.png");
+    } finally {
+      await probe.stop();
+    }
+  });
+});
 
 test("屏幕 API 在读取系统来源之前拒绝未授权调用", async ({ page, native }) => {
   await install(page, native, []);

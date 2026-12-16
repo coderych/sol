@@ -7,7 +7,7 @@
   },
   "description": "t:description",
   "changelog": "t:changelog",
-  "icon": "public/icon.svg",
+  "icon": "public/icon.png",
   "languages": {
     "zh-CN": {
       "name": "翻译",
@@ -216,7 +216,7 @@
       }
     }
   ],
-  "permissions": ["http", "clipboard:write", "notifications:show"],
+  "permissions": ["http", "clipboard:write", "system:open-url"],
   "scopes": {
     "http": [
       {

@@ -37,6 +37,7 @@ const mocks = vi.hoisted(() => {
     unlisten: vi.fn(),
     isMaximized: vi.fn(),
     onResized: vi.fn(),
+    windowMinimize: vi.fn(),
   };
 });
 
@@ -49,7 +50,7 @@ vi.mock("@tauri-apps/api/window", () => ({
     },
     isMaximized: mocks.isMaximized,
     onResized: mocks.onResized,
-    minimize: vi.fn(),
+    minimize: mocks.windowMinimize,
     toggleMaximize: vi.fn(),
   }),
 }));
@@ -237,6 +238,7 @@ beforeEach(() => {
   mocks.listeners.clear();
   mocks.isMaximized.mockResolvedValue(false);
   mocks.onResized.mockResolvedValue(mocks.unlisten);
+  mocks.windowMinimize.mockResolvedValue(undefined);
   mocks.pluginShellReady.mockResolvedValue(undefined);
   mocks.pluginControl.mockResolvedValue(undefined);
   mocks.pluginBounds.mockResolvedValue(undefined);
@@ -507,6 +509,13 @@ describe("PluginPanel 窗口级按键", () => {
     await vi.waitFor(() => expect(mocks.pluginControl).toHaveBeenCalledWith("s1", "hide"));
     expect(mocks.pluginControl).not.toHaveBeenCalledWith("s1", "attach");
     expect(mocks.pluginControl).not.toHaveBeenCalledWith("s1", "close");
+  });
+
+  it("分离窗口的最小化统一交给宿主处理", async () => {
+    const root = await mountPanel();
+    root.querySelector<HTMLButtonElement>('[aria-label="window.minimize"]')!.click();
+    await vi.waitFor(() => expect(mocks.pluginControl).toHaveBeenCalledWith("s1", "minimize"));
+    expect(mocks.windowMinimize).not.toHaveBeenCalled();
   });
 
   it("插件设置页的关闭按钮仍结束该页面会话", async () => {

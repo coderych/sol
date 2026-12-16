@@ -6,14 +6,22 @@ use std::process::Command;
 use crate::apps::{AppEntry, stable_id};
 use crate::error::{APP_NOT_FOUND, HostError, HostResult};
 
+fn known_folder_path(id: &windows::core::GUID) -> Option<PathBuf> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+    unsafe {
+        let raw = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
+        let path = raw.to_string().ok().map(PathBuf::from);
+        CoTaskMemFree(Some(raw.0.cast()));
+        path
+    }
+}
+
 pub fn application_dirs() -> Vec<PathBuf> {
-    // 某些启动方式（自动化、计划任务）不提供 APPDATA/ProgramData；使用 Known Folder 回退。
-    let roaming = std::env::var_os("APPDATA")
-        .map(PathBuf::from)
-        .or_else(dirs::data_dir);
-    let program_data = std::env::var_os("ProgramData")
-        .map(PathBuf::from)
-        .or_else(|| Some(PathBuf::from(r"C:\ProgramData")));
+    use windows::Win32::UI::Shell::{FOLDERID_ProgramData, FOLDERID_RoamingAppData};
+    let roaming = known_folder_path(&FOLDERID_RoamingAppData)
+        .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from));
+    let program_data = known_folder_path(&FOLDERID_ProgramData);
     let mut dirs = Vec::new();
     for base in [roaming, program_data].into_iter().flatten() {
         let candidate = base
@@ -63,6 +71,12 @@ fn is_utility_shortcut(name: &str) -> bool {
     .any(|keyword| lowered.contains(keyword))
 }
 
+fn open_shortcut(path: &Path) -> Option<(lnk::ShellLink, String)> {
+    let shortcut = lnk::ShellLink::open(path, lnk::encoding::WINDOWS_1252).ok()?;
+    let target = shortcut.link_target()?;
+    is_launchable_target(&target).then_some((shortcut, target))
+}
+
 fn scan_start_menu(roots: Vec<PathBuf>) -> Vec<AppEntry> {
     let mut by_id: BTreeMap<String, AppEntry> = BTreeMap::new();
     log::info!("开始菜单索引目录：{roots:?}");
@@ -88,19 +102,10 @@ fn scan_start_menu(roots: Vec<PathBuf>) -> Vec<AppEntry> {
                 continue;
             }
 
-            let shortcut = match lnk::ShellLink::open(path, lnk::encoding::WINDOWS_1252) {
-                Ok(shortcut) => shortcut,
-                Err(error) => {
-                    log::debug!("跳过无法解析的快捷方式 {}: {error}", path.display());
-                    continue;
-                }
-            };
-            let Some(target) = shortcut.link_target() else {
+            let Some((shortcut, target)) = open_shortcut(path) else {
+                log::debug!("跳过无法解析或不可启动的快捷方式 {}", path.display());
                 continue;
             };
-            if !is_launchable_target(&target) {
-                continue;
-            }
             let Some(name) = path
                 .file_stem()
                 .and_then(|stem| stem.to_str())
@@ -413,11 +418,9 @@ pub fn icon_png(target: &str, size: u32, dark: bool) -> HostResult<Vec<u8>> {
         IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY,
     };
     // Shell 的解析名不接受文件 I/O 使用的扩展长度前缀；验证后的路径仅转换表示。
-    let target = if let Some(path) = target.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{path}")
-    } else {
-        target.strip_prefix(r"\\?\").unwrap_or(target).to_string()
-    };
+    let target = super::plain_path(Path::new(target))
+        .to_string_lossy()
+        .into_owned();
     let target: Vec<u16> = target.encode_utf16().chain(Some(0)).collect();
     let (width, height, mut pixels) = with_com(|| unsafe {
         let factory: IShellItemImageFactory =

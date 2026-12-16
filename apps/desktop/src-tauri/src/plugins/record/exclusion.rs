@@ -67,6 +67,12 @@ fn relevant(window: HWND) -> bool {
     let mut class = [0u16; 32];
     let length = unsafe { GetClassNameW(window, class.as_mut_ptr(), class.len() as i32) };
     let class = String::from_utf16_lossy(&class[..length.max(0) as usize]);
+    // 透明分层 WebView2 窗口在 Windows 上启用 WDA_EXCLUDEFROMCAPTURE 会导致整窗变黑。
+    let ex_style = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) };
+    const LAYERED_OR_NOREDIRECTION: isize = 0x0008_0000 | 0x0020_0000;
+    if (ex_style & LAYERED_OR_NOREDIRECTION) != 0 {
+        return false;
+    }
     // Tao 的消息目标不显示内容；隐藏的原生代理/弹层还没有 DWM 内容。
     // 普通应用的隐藏预创建窗口仍需在显示前保护。
     class != "Tao Thread Event Target"
@@ -78,7 +84,7 @@ fn relevant(window: HWND) -> bool {
 }
 impl State {
     fn protect(&mut self, window: HWND) -> HostResult<bool> {
-        if unsafe { IsWindow(window) } == 0 {
+        if unsafe { IsWindow(window) } == 0 || !relevant(window) {
             return Ok(false);
         }
         if !own(window) {
@@ -102,7 +108,7 @@ impl State {
             return Err(window_error(window, "SetPropW"));
         }
         if unsafe { SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE) } == 0 {
-            if !relevant(window) {
+            if !relevant(window) || unsafe { IsWindowVisible(window) } == 0 {
                 unsafe { RemovePropW(window, PROPERTY.as_ptr()) };
                 return Ok(false);
             }

@@ -97,6 +97,9 @@ pub fn launch_command(entry: &AppEntry) -> HostResult<Command> {
     // Launch Services 负责激活现有实例；路径作为独立参数传递，不经过 shell。
     let mut command = Command::new("/usr/bin/open");
     command.arg("-a").arg(&entry.target);
+    if !entry.args.trim().is_empty() {
+        command.arg("--args").args(entry.args.split_whitespace());
+    }
     Ok(command)
 }
 
@@ -132,6 +135,7 @@ pub fn catch_exception<R>(label: &str, action: impl FnOnce() -> R) -> Option<R> 
 /// 通知与辅助功能授权因此无法保存；发现时提示用户按正常方式安装。
 #[cfg(target_os = "macos")]
 pub fn warn_if_translocated(app: &tauri::AppHandle) {
+    use tauri::Manager;
     let Some(path) = std::env::current_exe()
         .ok()
         .map(|path| path.to_string_lossy().into_owned())
@@ -140,15 +144,38 @@ pub fn warn_if_translocated(app: &tauri::AppHandle) {
         return;
     };
     log::warn!("Sol 正从 macOS 临时隔离副本运行：{path}");
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
-    app.dialog()
-        .message(
+    let english = app
+        .try_state::<crate::state::AppState>()
+        .is_some_and(|state| {
+            state
+                .settings
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .value
+                .language
+                .starts_with("en")
+        });
+    let (title, message) = if english {
+        (
+            "Move Sol to Applications",
+            "Sol is currently running from a temporary macOS App Translocation copy, so macOS cannot persist Notification or Accessibility permissions.\n\n\
+             Move Sol.app to the Applications folder, run in Terminal:\n\
+             xattr -cr /Applications/Sol.app\n\
+             and reopen Sol.",
+        )
+    } else {
+        (
+            "请把 Sol 安装到「应用程序」",
             "Sol 目前从 macOS 的临时隔离副本中运行，系统无法保存通知和辅助功能授权。\n\n\
              请把 Sol.app 移到「应用程序」文件夹，然后在终端执行：\n\
              xattr -cr /Applications/Sol.app\n\
              再重新打开 Sol。",
         )
-        .title("请把 Sol 安装到「应用程序」")
+    };
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+    app.dialog()
+        .message(message)
+        .title(title)
         .buttons(MessageDialogButtons::Ok)
         .show(|_| {});
 }

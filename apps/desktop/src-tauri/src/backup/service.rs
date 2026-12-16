@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Mutex, atomic::Ordering},
 };
 use tauri::{AppHandle, Manager};
 
@@ -32,19 +32,16 @@ pub struct Preview {
     files: usize,
     plugins: usize,
     assets: usize,
-    skipped_plugins: Vec<String>,
 }
 
-/// 校验结果：新格式插件按原规则校验；旧格式清单/配置只记入 `skipped`，
-/// 由恢复流程删除对应行与文件，不影响宿主设置与数据库恢复。
 pub(super) struct Validation {
     pub plugins: usize,
     pub assets: usize,
-    pub skipped: Vec<String>,
 }
 
-fn io(_: impl std::fmt::Display) -> HostError {
-    HostError::new("IO_ERROR", "备份读取或保存失败，原数据保持不变")
+fn io(error: impl std::fmt::Display) -> HostError {
+    log::warn!("备份 IO 错误：{error}");
+    HostError::with_detail("IO_ERROR", "备份读取或保存失败，原数据保持不变", error)
 }
 fn invalid() -> HostError {
     HostError::new("INVALID_ARGUMENT", "备份配置、安装记录或资产引用无效")
@@ -84,39 +81,27 @@ fn fingerprint(file: &Path) -> HostResult<(u64, String)> {
     let mut input = std::fs::File::open(crate::plugins::files::checked(file)?).map_err(io)?;
     archive::copy(&mut input, &mut std::io::sink(), 1024 * 1024)
 }
-fn stored_manifest(mut value: Value) -> HostResult<manifest::Manifest> {
-    // 安装表保存 Rust 结构，Option::None 序列化为 null；公开清单省略这些字段。
-    for name in ["description", "minHostVersion", "settingsEntry", "scopes"] {
-        if value.get(name).is_some_and(Value::is_null) {
-            value.as_object_mut().ok_or_else(invalid)?.remove(name);
-        }
-    }
-    for collection in ["commands", "commandTemplates"] {
-        if let Some(commands) = value.get_mut(collection).and_then(Value::as_array_mut) {
-            for command in commands {
-                for name in [
-                    "icon",
-                    "runtime",
-                    "handler",
-                    "entry",
-                    "presentation",
-                    "instance",
-                    "detachable",
-                    "afterSuccess",
-                    "role",
-                    "matches",
-                    "argsSchema",
-                    "resultSchema",
-                    "itemsSetting",
-                    "iconFrom",
-                ] {
-                    if command.get(name).is_some_and(Value::is_null) {
-                        command.as_object_mut().ok_or_else(invalid)?.remove(name);
-                    }
-                }
+
+fn strip_null_fields(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            map.retain(|_, v| !v.is_null());
+            for v in map.values_mut() {
+                strip_null_fields(v);
             }
         }
+        Value::Array(items) => {
+            for item in items {
+                strip_null_fields(item);
+            }
+        }
+        _ => {}
     }
+}
+
+fn stored_manifest(mut value: Value) -> HostResult<manifest::Manifest> {
+    // 安装表保存 Rust 结构，Option::None 序列化为 null；公开清单省略这些字段。
+    strip_null_fields(&mut value);
     manifest::validate_schema(
         &serde_json::from_str(manifest::SCHEMA).expect("内置清单 schema"),
         &value,
@@ -124,7 +109,7 @@ fn stored_manifest(mut value: Value) -> HostResult<manifest::Manifest> {
     let mut manifest: manifest::Manifest = serde_json::from_value(value).map_err(|_| invalid())?;
     manifest.compile_settings().map_err(|_| invalid())?;
     // 与 manifest::load 一致：engines 必须是合法的 Node.js 范围；
-    // 语法无效视为旧/损坏清单跳过，语义不兼容仍保留为禁用行。
+    // 语义不兼容的新格式清单保留为禁用行。
     node_semver::Range::parse(&manifest.engines.sol).map_err(|_| invalid())?;
     config::validate_secrets(&manifest.settings_schema)?;
     config::validate_lists_schema(&manifest.settings_schema)?;
@@ -132,21 +117,38 @@ fn stored_manifest(mut value: Value) -> HostResult<manifest::Manifest> {
     Ok(manifest)
 }
 
-// 跳过 ID 会进入恢复清理（含 LIKE 前缀匹配），必须符合插件 ID 规则；
-// 无效 ID 视为损坏备份整体拒绝，不能继续插入清理列表。
-fn skipped_id(id: &str) -> HostResult<String> {
-    if !crate::settings::is_plugin_command(&format!("{id}:check")) {
-        return Err(invalid());
+fn collect_staged_files(root: &Path) -> HostResult<Vec<archive::File>> {
+    let mut files = Vec::new();
+    for entry in walkdir::WalkDir::new(root).min_depth(1).sort_by_file_name() {
+        let entry = entry.map_err(io)?;
+        if entry.file_type().is_dir() {
+            continue;
+        }
+        if !entry.file_type().is_file() {
+            return Err(invalid());
+        }
+        let path = entry
+            .path()
+            .strip_prefix(root)
+            .map_err(io)?
+            .to_str()
+            .ok_or_else(invalid)?
+            .replace(std::path::MAIN_SEPARATOR, "/");
+        let mut input =
+            std::fs::File::open(crate::plugins::files::checked(entry.path())?).map_err(io)?;
+        let (size, sha256) =
+            archive::copy(&mut input, &mut std::io::sink(), 8 * 1024 * 1024 * 1024)?;
+        files.push(archive::File { path, size, sha256 });
     }
-    Ok(id.to_string())
+    Ok(files)
 }
+
 pub(super) fn validate(root: &Path, files: &[archive::File]) -> HostResult<Validation> {
     let settings = json(&root.join("settings.json"))?;
-    crate::settings::checked_recovery_document(&settings)?;
+    crate::settings::checked_document(&settings)?;
     let connection = database::read(&root.join("sol.db"))?;
     database::check_exported(&connection)?;
     let mut manifests = HashMap::new();
-    let mut skipped = std::collections::BTreeSet::new();
     let mut query = connection
         .prepare("SELECT id,version,manifest_json FROM installed_plugin")
         .map_err(io)?;
@@ -161,17 +163,9 @@ pub(super) fn validate(root: &Path, files: &[archive::File]) -> HostResult<Valid
         .map_err(io)?;
     for row in rows {
         let (id, version, raw) = row.map_err(io)?;
-        // 旧格式（缺 engines 或带已删除版本字段）或无法解析的清单只跳过该插件。
-        let manifest = match serde_json::from_str(&raw)
+        let manifest = serde_json::from_str(&raw)
             .map_err(|_| invalid())
-            .and_then(stored_manifest)
-        {
-            Ok(manifest) => manifest,
-            Err(_) => {
-                skipped.insert(skipped_id(&id)?);
-                continue;
-            }
-        };
+            .and_then(stored_manifest)?;
         if manifest.id != id
             || manifest.version != version
             || semver::Version::parse(&version).is_err()
@@ -182,35 +176,16 @@ pub(super) fn validate(root: &Path, files: &[archive::File]) -> HostResult<Valid
             // 新格式但 engines 不匹配的插件保留记录，恢复后作为禁用的不兼容行展示。
             Ok(()) => {}
             Err(error) if error.code == "INCOMPATIBLE_SDK" => {}
-            // 其他错误（如 engines 语法无效）按无效清单跳过，不再静默保留。
-            Err(_) => {
-                skipped.insert(skipped_id(&id)?);
-                continue;
-            }
+            Err(_) => return Err(invalid()),
         }
         manifests.insert(id, manifest);
     }
     for file in files
         .iter()
-        .filter(|file| file.path.starts_with("plugin-settings/"))
+        .filter(|file| file.path.starts_with("data/settings/"))
     {
-        let document = match config::read(&root.join(&file.path)) {
-            Ok(document) => document,
-            // 只有格式不兼容（旧 5 字段或无法解析）才跳过该插件配置；
-            // IO 与配额错误和快照一致，必须让整个备份失败。
-            Err(error) if skippable_config_error(&error) => {
-                if let Some(id) = file
-                    .path
-                    .strip_prefix("plugin-settings/")
-                    .and_then(|path| path.strip_suffix(".json"))
-                {
-                    skipped.insert(skipped_id(id)?);
-                }
-                continue;
-            }
-            Err(error) => return Err(error),
-        };
-        if file.path != format!("plugin-settings/{}.json", document.plugin_id)
+        let document = config::read(&root.join(&file.path))?;
+        if file.path != format!("data/settings/{}.json", document.plugin_id)
             || !document.values.is_object()
             || !document.secret_refs.is_empty()
         {
@@ -226,7 +201,7 @@ pub(super) fn validate(root: &Path, files: &[archive::File]) -> HostResult<Valid
     if manifests.keys().any(|id| {
         !files
             .iter()
-            .any(|file| file.path == format!("plugin-settings/{id}.json"))
+            .any(|file| file.path == format!("data/settings/{id}.json"))
     }) {
         return Err(invalid());
     }
@@ -270,17 +245,10 @@ pub(super) fn validate(root: &Path, files: &[archive::File]) -> HostResult<Valid
     Ok(Validation {
         plugins: manifests.len(),
         assets: asset_count,
-        skipped: skipped.into_iter().collect(),
     })
 }
 
-// 只有格式不兼容才允许跳过插件配置；IO_ERROR/QUOTA_EXCEEDED 等瞬时或容量问题
-// 仍需让备份整体失败，避免静默把插件从备份中移除。
-fn skippable_config_error(error: &HostError) -> bool {
-    matches!(error.code.as_str(), "INVALID_ARGUMENT" | "CONFLICT")
-}
-
-fn snapshot(app: &AppHandle, root: &Path) -> HostResult<Vec<String>> {
+fn snapshot(app: &AppHandle, root: &Path) -> HostResult<()> {
     let state = app.state::<AppState>();
     let _settings_mutation = state
         .settings_mutation
@@ -308,8 +276,7 @@ fn snapshot(app: &AppHandle, root: &Path) -> HostResult<Vec<String>> {
     }
     crate::config_write::write_atomic(&root.join("settings.json"), &value)?;
     drop(settings);
-    let directory = crate::paths::root().join("plugin-settings");
-    let mut skipped = Vec::new();
+    let directory = crate::paths::plugin_settings_dir(&crate::paths::root());
     if directory.exists() {
         for entry in std::fs::read_dir(directory).map_err(io)? {
             let file = entry.map_err(io)?.path();
@@ -334,21 +301,7 @@ fn snapshot(app: &AppHandle, root: &Path) -> HostResult<Vec<String>> {
                 return Err(invalid());
             }
             let raw = fingerprint(&file)?;
-            // 旧 5 字段或不兼容的配置只跳过该插件文件，宿主设置与数据库快照继续；
-            // 瞬时 IO/配额失败必须中止备份，避免静默丢失插件数据。
-            let mut document = match config::read(&file) {
-                Ok(document) => document,
-                Err(error) if skippable_config_error(&error) => {
-                    log::warn!(
-                        "备份跳过旧版或无效插件配置：{id}（{}：{}）",
-                        error.code,
-                        error.message
-                    );
-                    skipped.push(id);
-                    continue;
-                }
-                Err(error) => return Err(error),
-            };
+            let mut document = config::read(&file)?;
             if document.plugin_id != id {
                 return Err(invalid());
             }
@@ -366,29 +319,23 @@ fn snapshot(app: &AppHandle, root: &Path) -> HostResult<Vec<String>> {
         .assets
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    let store = state
-        .usage
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let store = store
-        .as_ref()
-        .filter(|store| !store.in_memory)
-        .ok_or_else(|| io("database"))?;
-    database::export(
-        &store
-            .connection
+    {
+        let usage = state
+            .usage
             .lock()
-            .unwrap_or_else(|error| error.into_inner()),
-        &root.join("snapshot.db"),
-        &root.join("sol.db"),
-    )?;
-    // 旧插件不进入新备份：删除其数据库行，避免恢复时再产生需跳过的残留。
-    if !skipped.is_empty() {
-        let mut connection = crate::usage::try_open(&root.join("sol.db")).map_err(io)?;
-        database::purge(&mut connection, &skipped)?;
-        connection
-            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE;")
-            .map_err(io)?;
+            .unwrap_or_else(|error| error.into_inner());
+        let store = usage
+            .as_ref()
+            .filter(|store| !store.in_memory)
+            .ok_or_else(|| io("database"))?;
+        database::export(
+            &store
+                .connection
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()),
+            &root.join("snapshot.db"),
+            &root.join("sol.db"),
+        )?;
     }
     let connection = database::read(&root.join("sol.db"))?;
     let mut query = connection
@@ -413,7 +360,8 @@ fn snapshot(app: &AppHandle, root: &Path) -> HostResult<Vec<String>> {
             return Err(invalid());
         }
         let target = root.join("assets").join(&path);
-        std::fs::create_dir_all(target.parent().unwrap()).map_err(io)?;
+        let parent = target.parent().ok_or_else(invalid)?;
+        std::fs::create_dir_all(parent).map_err(io)?;
         let mut input = std::fs::File::open(crate::plugins::files::checked(
             &crate::paths::root().join("assets").join(&path),
         )?)
@@ -433,7 +381,39 @@ fn snapshot(app: &AppHandle, root: &Path) -> HostResult<Vec<String>> {
             ));
         }
     }
-    Ok(skipped)
+    Ok(())
+}
+
+fn commit_export(temporary_file: &Path, destination: &Path) -> HostResult<()> {
+    match std::fs::hard_link(temporary_file, destination) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            Err(HostError::new("CONFLICT", "备份目标已存在，请选择新文件名"))
+        }
+        Err(_) => {
+            if destination.try_exists().map_err(io)? {
+                return Err(HostError::new("CONFLICT", "备份目标已存在，请选择新文件名"));
+            }
+            if std::fs::rename(temporary_file, destination).is_ok() {
+                return Ok(());
+            }
+            let mut input = std::fs::File::open(temporary_file).map_err(io)?;
+            let mut output = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(destination)
+                .map_err(|error| {
+                    if error.kind() == std::io::ErrorKind::AlreadyExists {
+                        HostError::new("CONFLICT", "备份目标已存在，请选择新文件名")
+                    } else {
+                        io(error)
+                    }
+                })?;
+            std::io::copy(&mut input, &mut output).map_err(io)?;
+            output.sync_all().map_err(io)?;
+            Ok(())
+        }
+    }
 }
 
 #[tauri::command]
@@ -449,22 +429,35 @@ pub async fn backups_export(
     tauri::async_runtime::spawn_blocking(move || {
         let root = temporary()?;
         let destination = PathBuf::from(path);
-        let temporary_file = destination.parent().ok_or_else(invalid)?.join(crate::plugins::id(".backup"));
+        let temporary_file = destination
+            .parent()
+            .ok_or_else(invalid)?
+            .join(crate::plugins::id(".backup"));
         let result = (|| {
-            if !destination.is_absolute() { return Err(invalid()); }
-            let mut skipped = snapshot(&app, &root)?;
-            let manifest = archive::pack(&root, &temporary_file, &app.package_info().version.to_string())?;
-            let validation = validate(&root, &manifest.files)?;
-            skipped.extend(validation.skipped);
-            skipped.sort();
-            skipped.dedup();
-            std::fs::hard_link(&temporary_file, &destination).map_err(|error| if error.kind() == std::io::ErrorKind::AlreadyExists { HostError::new("CONFLICT", "备份目标已存在，请选择新文件名") } else { io(error) })?;
-            Ok(json!({"path":destination,"files":manifest.files.len(),"bytes":destination.metadata().map_err(io)?.len(),"skippedPlugins":skipped}))
+            if !destination.is_absolute() {
+                return Err(invalid());
+            }
+            snapshot(&app, &root)?;
+            let staged = collect_staged_files(&root)?;
+            validate(&root, &staged)?;
+            let manifest = archive::pack(
+                &root,
+                &temporary_file,
+                &app.package_info().version.to_string(),
+            )?;
+            commit_export(&temporary_file, &destination)?;
+            Ok(json!({
+                "path": destination,
+                "files": manifest.files.len(),
+                "bytes": destination.metadata().map_err(io)?.len(),
+            }))
         })();
         let _ = std::fs::remove_file(temporary_file);
         cleanup(&root);
         result
-    }).await.map_err(io)?
+    })
+    .await
+    .map_err(io)?
 }
 
 #[tauri::command]
@@ -487,7 +480,6 @@ pub async fn backups_prepare(
                 files: manifest.files.len(),
                 plugins: validation.plugins,
                 assets: validation.assets,
-                skipped_plugins: validation.skipped,
             };
             app.state::<AppState>()
                 .backup
@@ -515,6 +507,7 @@ pub async fn backups_prepare(
     .await
     .map_err(io)?
 }
+
 fn discard(app: &AppHandle, token: &str) {
     if let Some(prepared) = app
         .state::<AppState>()
@@ -527,6 +520,7 @@ fn discard(app: &AppHandle, token: &str) {
         cleanup(&prepared.root);
     }
 }
+
 #[tauri::command]
 pub fn backups_discard(app: AppHandle, webview: tauri::Webview, token: String) -> HostResult<()> {
     crate::plugins::host_only(&webview)?;
@@ -586,6 +580,31 @@ pub async fn backups_status(
     .map_err(io)?
 }
 
+struct DialogGuard {
+    app: AppHandle,
+    previous_blur: bool,
+    parent_label: Option<String>,
+    was_on_top: bool,
+}
+
+impl Drop for DialogGuard {
+    fn drop(&mut self) {
+        if let Some(label) = self.parent_label.as_deref()
+            && let Some(window) = self.app.get_webview_window(label)
+        {
+            if self.was_on_top {
+                let _ = window.set_always_on_top(true);
+            }
+            crate::window::focus_window(&self.app, label);
+        }
+        let state = self.app.state::<AppState>();
+        state.active_dialogs.fetch_sub(1, Ordering::SeqCst);
+        state
+            .blur_suppressed
+            .store(self.previous_blur, Ordering::SeqCst);
+    }
+}
+
 #[tauri::command]
 pub async fn backups_pick(
     app: AppHandle,
@@ -594,36 +613,72 @@ pub async fn backups_pick(
 ) -> HostResult<Option<String>> {
     use tauri_plugin_dialog::DialogExt;
     crate::plugins::host_only(&webview)?;
-    let dialog = app
-        .dialog()
-        .file()
-        .set_title(if export {
-            "导出 Sol 备份"
-        } else {
-            "选择 Sol 备份"
-        })
-        .add_filter("Sol 备份", &["zip"]);
-    let (sender, receiver) = tokio::sync::oneshot::channel();
-    if export {
-        dialog
-            .set_file_name(format!("sol-backup-{}.zip", crate::plugins::now()))
-            .save_file(move |path| {
-                let _ = sender.send(path);
-            });
-    } else {
-        dialog.pick_file(move |path| {
-            let _ = sender.send(path);
+    let state = app.state::<AppState>();
+    state.active_dialogs.fetch_add(1, Ordering::SeqCst);
+    let previous_blur = state.blur_suppressed.swap(true, Ordering::SeqCst);
+    let parent_label = app
+        .webview_windows()
+        .iter()
+        .find(|(_, window)| crate::window::is_focused(&window.as_ref().window()))
+        .map(|(label, _)| label.clone())
+        .or_else(|| {
+            app.get_webview_window(crate::window::MAIN_LABEL)
+                .map(|_| crate::window::MAIN_LABEL.to_string())
         });
-    }
-    receiver
-        .await
-        .map_err(io)?
-        .map(|path| {
-            path.into_path()
-                .map(|path| path.to_string_lossy().into_owned())
-                .map_err(io)
-        })
-        .transpose()
+    let was_on_top = {
+        let parent = parent_label
+            .as_ref()
+            .and_then(|label| app.get_webview_window(label));
+        let was_on_top = parent
+            .as_ref()
+            .and_then(|window| window.is_always_on_top().ok())
+            .unwrap_or(false);
+        if was_on_top && let Some(window) = &parent {
+            let _ = window.set_always_on_top(false);
+        }
+        was_on_top
+    };
+    let _guard = DialogGuard {
+        app: app.clone(),
+        previous_blur,
+        parent_label: parent_label.clone(),
+        was_on_top,
+    };
+
+    let handle = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let mut dialog = handle
+            .dialog()
+            .file()
+            .set_title(if export {
+                "导出 Sol 备份"
+            } else {
+                "选择 Sol 备份"
+            })
+            .add_filter("Sol 备份", &["zip"]);
+        if let Some(label) = parent_label.as_ref()
+            && let Some(window) = handle.get_webview_window(label)
+        {
+            dialog = dialog.set_parent(&window);
+        }
+        let picked = if export {
+            dialog
+                .set_file_name(format!("sol-backup-{}.zip", crate::plugins::now()))
+                .blocking_save_file()
+        } else {
+            dialog.blocking_pick_file()
+        };
+        picked
+            .map(|path| {
+                path.into_path()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .map_err(io)
+            })
+            .transpose()
+    })
+    .await
+    .map_err(io)??;
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -654,22 +709,11 @@ mod tests {
         drop(crate::usage::try_open(&root.join("sol.db")).unwrap());
         root
     }
+
     #[test]
-    fn validate_skips_old_manifest_and_keeps_new_incompatible_plugin() {
+    fn validate_keeps_new_incompatible_plugin_and_rejects_invalid_manifest() {
         let directory = Directory::new();
         let root = fixture(&directory);
-        let old = json!({
-            "schemaVersion": 1,
-            "apiVersion": 1,
-            "settingsVersion": 1,
-            "minHostVersion": "0.1.0",
-            "id": "com.sol.legacy",
-            "name": "旧插件",
-            "version": "0.2.0",
-            "icon": "public/icon.png",
-            "permissions": [],
-            "commands": []
-        });
         let mut raw: Value = serde_json::from_str(include_str!(
             "../../../../../tests/fixtures/test-toolbox/sol.plugin.json"
         ))
@@ -680,12 +724,6 @@ mod tests {
         future.compile_settings().unwrap();
         let stored = future.stored();
         let database = crate::usage::try_open(&root.join("sol.db")).unwrap();
-        database
-            .execute(
-                "INSERT INTO installed_plugin VALUES('com.sol.legacy','0.2.0',1,1,NULL,?1)",
-                [serde_json::to_string(&old).unwrap()],
-            )
-            .unwrap();
         database
             .execute(
                 "INSERT INTO installed_plugin VALUES('com.sol.future','0.1.0',1,1,NULL,?1)",
@@ -699,34 +737,16 @@ mod tests {
         )
         .unwrap();
         let files = vec![archive::File {
-            path: "plugin-settings/com.sol.future.json".into(),
+            path: "data/settings/com.sol.future.json".into(),
             size: 0,
             sha256: "0".repeat(64),
         }];
         let validation = validate(&root, &files).unwrap();
         assert_eq!(validation.plugins, 1);
-        assert_eq!(validation.skipped, vec!["com.sol.legacy".to_string()]);
     }
+
     #[test]
-    fn validate_skips_old_config_files_without_failing_the_backup() {
-        let directory = Directory::new();
-        let root = fixture(&directory);
-        crate::config_write::write_atomic(
-            &config::path(&root, "com.sol.legacy"),
-            &json!({"schemaVersion":1,"pluginId":"com.sol.legacy","revision":3,"values":{},"secretRefs":{}}),
-        )
-        .unwrap();
-        let files = vec![archive::File {
-            path: "plugin-settings/com.sol.legacy.json".into(),
-            size: 0,
-            sha256: "0".repeat(64),
-        }];
-        let validation = validate(&root, &files).unwrap();
-        assert_eq!(validation.plugins, 0);
-        assert_eq!(validation.skipped, vec!["com.sol.legacy".to_string()]);
-    }
-    #[test]
-    fn validate_skips_manifest_with_invalid_engines_syntax() {
+    fn validate_rejects_manifest_with_invalid_engines_syntax() {
         let directory = Directory::new();
         let root = fixture(&directory);
         let mut raw: Value = serde_json::from_str(include_str!(
@@ -745,59 +765,20 @@ mod tests {
             )
             .unwrap();
         drop(database);
-        let validation = validate(&root, &[]).unwrap();
-        assert_eq!(validation.plugins, 0);
-        assert_eq!(validation.skipped, vec!["com.sol.badengines".to_string()]);
-    }
-    #[test]
-    fn validate_rejects_skipped_ids_that_break_the_plugin_id_rule() {
-        let directory = Directory::new();
-        let root = fixture(&directory);
-        let old = json!({
-            "schemaVersion": 1,
-            "apiVersion": 1,
-            "settingsVersion": 1,
-            "minHostVersion": "0.1.0",
-            "id": "com.sol.%",
-            "name": "旧插件",
-            "version": "0.2.0",
-            "icon": "public/icon.png",
-            "permissions": [],
-            "commands": []
-        });
-        let database = crate::usage::try_open(&root.join("sol.db")).unwrap();
-        database
-            .execute(
-                "INSERT INTO installed_plugin VALUES('com.sol.%','0.2.0',1,1,NULL,?1)",
-                [serde_json::to_string(&old).unwrap()],
-            )
-            .unwrap();
-        drop(database);
         let error = validate(&root, &[]).err().unwrap();
         assert_eq!(error.code, "INVALID_ARGUMENT");
     }
+
     #[test]
-    fn validate_propagates_unreadable_plugin_config_instead_of_skipping() {
+    fn validate_propagates_unreadable_plugin_config() {
         let directory = Directory::new();
         let root = fixture(&directory);
         let files = vec![archive::File {
-            path: "plugin-settings/com.sol.missing.json".into(),
+            path: "data/settings/com.sol.missing.json".into(),
             size: 0,
             sha256: "0".repeat(64),
         }];
-        // 读不到配置属于瞬时错误，不能像旧格式那样静默跳过插件。
         let error = validate(&root, &files).err().unwrap();
         assert_eq!(error.code, "IO_ERROR");
-    }
-    #[test]
-    fn only_format_conflicts_skip_plugin_configs_during_snapshot() {
-        for code in ["INVALID_ARGUMENT", "CONFLICT"] {
-            let error = HostError::new(code, "format");
-            assert!(skippable_config_error(&error), "{code} 应跳过");
-        }
-        for code in ["IO_ERROR", "QUOTA_EXCEEDED"] {
-            let error = HostError::new(code, "transient");
-            assert!(!skippable_config_error(&error), "{code} 应中止备份");
-        }
     }
 }

@@ -58,7 +58,7 @@ const info = computed<PluginProjectInfo | null>(() => props.record.info);
 const previewing = computed(() => Boolean(info.value?.development));
 const iconUrl = computed(() => info.value?.iconUrl || props.record.iconUrl || "");
 
-const tab = ref("info");
+const tab = ref("guide");
 const name = ref("");
 const id = ref("");
 const description = ref("");
@@ -212,8 +212,8 @@ async function copy(command: string): Promise<void> {
     <Tabs v-model="tab" class="mt-2 flex min-h-0 flex-1 flex-col gap-0">
       <div class="shrink-0 px-6">
         <TabsList>
-          <TabsTrigger value="info">{{ t("detail.info") }}</TabsTrigger>
           <TabsTrigger value="guide">{{ t("detail.guide") }}</TabsTrigger>
+          <TabsTrigger value="info">{{ t("detail.info") }}</TabsTrigger>
         </TabsList>
       </div>
 

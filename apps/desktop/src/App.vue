@@ -16,7 +16,6 @@ import PluginPanel from "@/components/PluginPanel.vue";
 import SearchPanel from "@/components/SearchPanel.vue";
 import Toaster from "@/components/Toaster.vue";
 import WindowResizeHandles from "@/components/WindowResizeHandles.vue";
-import { showToast, type ToastTone } from "@/composables/use-toast";
 import { useSettings } from "@/composables/use-settings";
 import { useWindowViewport } from "@/composables/use-window-viewport";
 import { host, listenHost } from "@/lib/host";
@@ -24,17 +23,29 @@ import { host, listenHost } from "@/lib/host";
 const SettingsPanel = defineAsyncComponent(() =>
   import("@/components/SettingsPanel.vue").then((module) => module.default),
 );
-useWindowViewport();
+const ToastOverlayView = defineAsyncComponent(() =>
+  import("@/components/ToastOverlayView.vue").then((module) => module.default),
+);
+const ConfirmWindowView = defineAsyncComponent(() =>
+  import("@/components/ConfirmWindowView.vue").then((module) => module.default),
+);
 const params = new URLSearchParams(window.location.hash.replace(/^#/, ""));
 const detached = params.get("detached") === "1";
-const pluginWindow = params.get("view") === "plugin";
+const rawView = params.get("view");
+const toastOverlayWindow = rawView === "toast";
+const confirmDialogWindow = rawView === "confirm";
+const utilityWindow = toastOverlayWindow || confirmDialogWindow;
+const pluginWindow = rawView === "plugin";
 const overlayWindow = params.get("overlay") === "1";
+if (!utilityWindow) {
+  useWindowViewport();
+}
 /** 只有真正的分离窗口提供拖动缩放；主窗口由宿主按内容控制尺寸。 */
 const resizeHandles = detached && !overlayWindow;
 const pluginSession = ref<PluginSessionInfo | null>(
   pluginWindow
     ? {
-        sessionId: params.get("sessionId")!,
+        sessionId: params.get("sessionId") ?? "",
         pluginId: "",
         name: "",
         iconUrl: "",
@@ -55,7 +66,9 @@ const view = ref<"search" | "settings" | "plugin">(
 const settingsMounted = ref(false);
 const pluginSettingsId = ref<string | null>(null);
 const pluginManagerKey = ref(0);
-const sectionRequest = ref<{ section: "general" | "shortcuts" | "plugins" | "sync" | "about" }>();
+const sectionRequest = ref<{
+  section: "general" | "shortcuts" | "plugins" | "schedules" | "sync" | "about";
+}>();
 const { snapshot, ensureLoaded } = useSettings();
 const settings = computed(() => snapshot.value?.value ?? DEFAULT_SETTINGS);
 const searchPanel = ref<InstanceType<typeof SearchPanel> | null>(null);
@@ -63,18 +76,37 @@ const pluginPanel = ref<{ focusHeaderIfAvailable(): void } | null>(null);
 const settingsPanel = ref<{ focusSearch(): void } | null>(null);
 
 /**
- * 原生窗口获得焦点后按当前视图补一次输入焦点。
- * show()/set_focus 与 DOM 聚焦是两条异步链路，窗口刚显示时 set_focus 可能还未生效，
- * 只在此时聚焦一次会偶尔丢失焦点；原生焦点事件是最终到达的信号。
+ * 原生窗口或当前 WebView 获得焦点后按当前视图补一次输入焦点。
+ * show()/set_focus 与 DOM 聚焦是两条异步链路，且 Windows 多 WebView 分离后
+ * Tauri 的 onFocusChanged 可能漏发；同时监听 DOM window focus 作为可靠兜底。
  */
-function focusActiveInput(): void {
-  if (view.value === "search") searchPanel.value?.focusInput();
-  else if (view.value === "plugin") pluginPanel.value?.focusHeaderIfAvailable();
-  else settingsPanel.value?.focusSearch();
+function focusActiveInput(fromDomFocus = false): void {
+  if (view.value === "search") {
+    searchPanel.value?.focusInput();
+  } else if (view.value === "plugin") {
+    pluginPanel.value?.focusHeaderIfAvailable();
+  } else if (
+    !fromDomFocus ||
+    (!document.querySelector('[data-slot="dialog-content"],[data-slot="alert-dialog-content"]') &&
+      (!document.activeElement ||
+        document.activeElement === document.body ||
+        document.activeElement === document.documentElement))
+  ) {
+    settingsPanel.value?.focusSearch();
+  }
 }
 
 const unlisteners: UnlistenFn[] = [];
 let focusTimer: ReturnType<typeof setTimeout> | undefined;
+let disposed = false;
+
+function trackListener(unlisten: UnlistenFn): void {
+  if (disposed) {
+    unlisten();
+    return;
+  }
+  unlisteners.push(unlisten);
+}
 
 watchEffect(() => {
   document.documentElement.dataset.animations = settings.value.animationsEnabled ? "on" : "off";
@@ -103,30 +135,38 @@ function openPlugin(session: PluginSessionInfo): void {
 
 onMounted(async () => {
   await ensureLoaded();
+  if (disposed || utilityWindow) return;
   const focusListener = getCurrentWindow().onFocusChanged?.(({ payload: focused }) => {
     if (focused) focusActiveInput();
   });
-  if (focusListener) unlisteners.push(await focusListener);
-  // 插件通过 ui.toast 发出的提示由宿主转发到插件所在窗口；之前没有监听者，
-  // 导致开发者工具的成功/失败提示全部丢失，表现为点按钮“没反应”。
-  unlisteners.push(
-    await listenHost<{ message?: string; tone?: ToastTone }>("plugin:toast", (options) => {
-      const message = options?.message;
-      if (!message) return;
-      showToast(message, options?.tone ?? "info");
-    }),
-  );
+  if (focusListener) {
+    trackListener(await focusListener);
+    if (disposed) return;
+  }
+  const handleWindowFocus = (): void => focusActiveInput(true);
+  window.addEventListener("focus", handleWindowFocus);
+  trackListener(() => window.removeEventListener("focus", handleWindowFocus));
+  // 防止含 Alt 的全局快捷键（如 Alt+Space）唤起窗口后，松开 Alt 触发 Chromium 菜单焦点模式吞掉后续按键。
+  const handleAltKeyup = (event: KeyboardEvent): void => {
+    if (event.key === "Alt") event.preventDefault();
+  };
+  window.addEventListener("keyup", handleAltKeyup, true);
+  trackListener(() => window.removeEventListener("keyup", handleAltKeyup, true));
   if (pluginWindow) return;
   let receivedSection = false;
-  unlisteners.push(
+  trackListener(
     await listenHost<{ pluginId?: string }>("nav:plugins", (request) => {
       pluginSettingsId.value = request?.pluginId ?? null;
       if (pluginSettingsId.value) pluginManagerKey.value++;
       sectionRequest.value = { section: "plugins" };
       openSettings();
     }),
-    await listenHost<PluginSessionInfo>("nav:plugin", openPlugin),
-    await listenHost<"general" | "shortcuts" | "plugins" | "sync" | "about">(
+  );
+  if (disposed) return;
+  trackListener(await listenHost<PluginSessionInfo>("nav:plugin", openPlugin));
+  if (disposed) return;
+  trackListener(
+    await listenHost<"general" | "shortcuts" | "plugins" | "schedules" | "sync" | "about">(
       "nav:settings-section",
       (section) => {
         receivedSection = true;
@@ -135,34 +175,42 @@ onMounted(async () => {
       },
     ),
   );
+  if (disposed) return;
   const section = await host.settingsSectionGet();
+  if (disposed) return;
   if (section && !receivedSection) {
     sectionRequest.value = { section };
     openSettings();
   }
   if (detached) {
-    unlisteners.push(
+    trackListener(
       await listenHost("window:shown", () => {
         settingsMounted.value = true;
       }),
     );
-    if (await getCurrentWindow().isVisible()) settingsMounted.value = true;
+    if (disposed) return;
+    if (await getCurrentWindow().isVisible()) {
+      if (!disposed) settingsMounted.value = true;
+    }
     return;
   }
-  unlisteners.push(
-    await listenHost("nav:settings", openSettings),
-    await listenHost("nav:search", showSearch),
-  );
+  trackListener(await listenHost("nav:settings", openSettings));
+  if (disposed) return;
+  trackListener(await listenHost("nav:search", showSearch));
 });
 
 onBeforeUnmount(() => {
+  disposed = true;
   if (focusTimer) clearTimeout(focusTimer);
   for (const unlisten of unlisteners) unlisten();
+  unlisteners.length = 0;
 });
 </script>
 
 <template>
-  <TooltipProvider>
+  <ToastOverlayView v-if="toastOverlayWindow" />
+  <ConfirmWindowView v-else-if="confirmDialogWindow" />
+  <TooltipProvider v-else>
     <div class="relative h-full min-w-0 w-full overflow-hidden">
       <PluginPanel
         v-if="view === 'plugin' && pluginSession"

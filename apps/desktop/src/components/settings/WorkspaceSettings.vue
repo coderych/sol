@@ -45,6 +45,41 @@ const areas = {
   entries: PhDatabase,
   clipboard: PhClipboardText,
 } satisfies Record<WorkspaceArea, Component>;
+const preferenceLabelKeys: Record<string, string> = {
+  theme: "general.theme",
+  language: "general.language",
+  displayMode: "general.displayMode",
+  blurPolicy: "general.blur",
+  blurDelayMs: "general.blurDelay",
+  autoPasteSeconds: "general.autoPaste",
+  clearQueryAfterLaunch: "general.clearAfterLaunch",
+  spaceToOpen: "general.spaceToOpen",
+  clearSearchIdle: "general.clearSearchIdle",
+  returnToSearch: "general.returnToSearch",
+  pluginReturnSeconds: "general.pluginReturnSeconds",
+  pluginSessionIdleMinutes: "general.pluginSessionIdle",
+  pluginPreferences: "plugins.behavior.title",
+  commandPreferences: "workspace.pref.commandPreferences",
+  clipboardHistory: "general.clipboardHistory",
+  showHotkeyHint: "general.showHotkeyHint",
+  showResultPath: "general.showResultPath",
+  showHostCommands: "general.showHostCommands",
+  showRecent: "general.showRecent",
+  logLevel: "general.logLevel",
+  maxResults: "general.maxResults",
+  animationsEnabled: "general.animations",
+  placeholder: "general.placeholder",
+  windowPosition: "general.windowPosition",
+  windowTop: "general.windowTop",
+  alwaysOnTop: "general.alwaysOnTop",
+};
+function formatIssueKey(issue: WorkspaceIssue): string {
+  if (issue.area === "preferences" && issue.key.length === 1) {
+    const labelKey = preferenceLabelKeys[issue.key[0]!];
+    if (labelKey) return t(labelKey);
+  }
+  return issue.key.join(" / ");
+}
 const working = ref(false);
 type Toggle = WorkspaceArea | "auto" | "clipboardFiles";
 const edits = ref<Partial<Record<Toggle, { value: boolean }>>>({});
@@ -82,6 +117,46 @@ const lastSync = computed(() =>
 let mounted = true;
 const scopeHelpOpen = ref(false);
 const detailsOpen = ref(false);
+const OVERVIEW_CACHE_PREFIX = "sol.workspace.overview.v1";
+function overviewCacheKey(accountId: string, section: keyof WorkspaceOverview): string {
+  return `${OVERVIEW_CACHE_PREFIX}.${section}:${accountId}`;
+}
+function readCachedOverview<K extends keyof WorkspaceOverview>(
+  accountId: string,
+  section: K,
+): WorkspaceOverview[K] | undefined {
+  const key = overviewCacheKey(accountId, section);
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as WorkspaceOverview[K]) : undefined;
+  } catch {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // Ignore storage errors.
+    }
+    return undefined;
+  }
+}
+function writeCachedOverview<K extends keyof WorkspaceOverview>(
+  accountId: string,
+  section: K,
+  value: WorkspaceOverview[K],
+): void {
+  try {
+    localStorage.setItem(overviewCacheKey(accountId, section), JSON.stringify(value));
+  } catch {
+    // Ignore storage quota or private-mode errors; the live request still succeeds.
+  }
+}
+function clearCachedOverview(accountId: string): void {
+  try {
+    localStorage.removeItem(overviewCacheKey(accountId, "usage"));
+    localStorage.removeItem(overviewCacheKey(accountId, "devices"));
+  } catch {
+    // Ignore storage errors.
+  }
+}
 function useOverviewSection<K extends keyof WorkspaceOverview>(section: K) {
   const data = shallowRef<WorkspaceOverview[K]>();
   const loading = ref(false);
@@ -96,7 +171,10 @@ function useOverviewSection<K extends keyof WorkspaceOverview>(section: K) {
     if (!account) return;
     try {
       const result = await host.workspaceOverview(account, section);
-      if (current()) data.value = result[section];
+      if (current()) {
+        data.value = result[section];
+        writeCachedOverview(account, section, result[section]);
+      }
     } catch {
       if (current()) {
         failed.value = true;
@@ -110,7 +188,9 @@ function useOverviewSection<K extends keyof WorkspaceOverview>(section: K) {
   watch(
     [() => status.value?.account?.id, () => status.value?.lastSyncAt],
     ([account], [previous]) => {
-      if (account !== previous) data.value = undefined;
+      if (account !== previous) {
+        data.value = account ? readCachedOverview(account, section) : undefined;
+      }
       void refresh();
     },
     { immediate: true },
@@ -168,8 +248,10 @@ async function retryStatus(): Promise<void> {
 }
 
 async function signOut(): Promise<void> {
+  const accountId = status.value?.account?.id;
   await perform(async () => {
     await host.workspaceSignOut();
+    if (accountId) clearCachedOverview(accountId);
     status.value = await host.workspaceStatus();
     showToast(t("workspace.signedOut"));
   });
@@ -215,6 +297,10 @@ async function run(issue?: WorkspaceIssue, choice?: WorkspaceDecision["choice"])
           }
         : undefined;
     status.value = await host.workspaceRun(decision);
+    if (status.value.error) {
+      showToast(status.value.error.message || t("workspace.syncError"), "error");
+      return;
+    }
     const unfinished = status.value.pending || status.value.issueCount > 0;
     showToast(
       t(unfinished ? "workspace.needsAttention" : "workspace.syncDone"),
@@ -256,7 +342,12 @@ onBeforeUnmount(() => {
       v-else-if="!status.configured || !status.account"
       class="flex flex-col items-center gap-2.5 px-6 py-11 text-center"
     >
-      <img :src="'/app-icon.png'" alt="" draggable="false" class="size-[52px] rounded-xl" />
+      <img
+        :src="'/app-icon.png'"
+        alt=""
+        draggable="false"
+        class="size-[52px] rounded-xl dark:invert"
+      />
       <h2 class="text-base font-semibold">
         {{
           t(
@@ -539,7 +630,7 @@ onBeforeUnmount(() => {
         >
           <h4 class="flex flex-wrap items-baseline gap-x-2 font-medium break-all">
             <span>{{ t(`workspace.area.${issue.area}`) }}</span>
-            <span class="text-muted-foreground">{{ issue.key.join(" / ") }}</span>
+            <span class="text-muted-foreground">{{ formatIssueKey(issue) }}</span>
           </h4>
           <div
             v-if="issue.kind === 'conflict' || issue.deviceSummary || issue.cloudSummary"
@@ -625,10 +716,19 @@ onBeforeUnmount(() => {
             />
           </Button>
         </template>
-        <p v-if="!devices && loadingDevices" role="status" class="sr-only">
-          {{ t("workspace.overviewLoading") }}
-        </p>
-        <ul v-if="devices?.length" class="settings-rows">
+        <template v-if="!devices && loadingDevices">
+          <p role="status" class="sr-only">
+            {{ t("workspace.overviewLoading") }}
+          </p>
+          <div aria-hidden="true" class="sol-settings-row flex items-center gap-3">
+            <span class="size-8 shrink-0 animate-pulse rounded-md bg-muted" />
+            <div class="grid flex-1 gap-1.5">
+              <span class="h-3.5 w-36 animate-pulse rounded bg-muted" />
+              <span class="h-3 w-48 animate-pulse rounded bg-muted" />
+            </div>
+          </div>
+        </template>
+        <ul v-else-if="devices?.length" class="settings-rows">
           <li
             v-for="device in devices"
             :key="device.id"

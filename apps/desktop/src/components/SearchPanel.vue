@@ -77,6 +77,27 @@ const inputElement = ref<HTMLInputElement | null>(null);
 const apps = shallowRef<AppEntry[]>([]);
 const files = shallowRef<FileSearchHit[]>([]);
 const pluginCommands = shallowRef<PluginCommand[]>([]);
+type PluginSuggestionEntry = {
+  command: PluginCommand;
+  suggestion: { id: string; title: string; subtitle?: string; icon?: string; data?: unknown };
+};
+type PendingSearchRestore = {
+  query: string;
+  results: SearchResult[];
+  groups: SearchGroup[];
+  recentOnly: boolean;
+  selectedIndex: number;
+  contentHeight: number;
+  suggestions: Array<[string, PluginSuggestionEntry]>;
+  expiresAt: number;
+};
+const pluginSuggestionMap = new Map<string, PluginSuggestionEntry>();
+/** 启动器打开插件后清空输入；短时间返回时恢复原结果，避免先闪出最近使用。 */
+let pendingSearchRestore: PendingSearchRestore | undefined;
+let preserveSelectionForQuery: string | undefined;
+let suppressNextQuerySearch = false;
+let restoredQuery: string | undefined;
+let searchRestoreGeneration = 0;
 const appsCount = ref(0);
 const filesCount = ref(0);
 const indexLoaded = ref(false);
@@ -205,8 +226,9 @@ const expanded = computed(
     (aggregate.value && visiblePinnedResults.value.length > 0),
 );
 
+const platform = ref<string | null>(null);
 const commandDescriptors = computed<CommandDescriptor[]>(() => [
-  ...hostCommandDescriptors(t, language.value),
+  ...hostCommandDescriptors(t, language.value, platform.value),
   ...pluginCommands.value,
 ]);
 
@@ -287,6 +309,7 @@ const resultsHeight = computed(() => {
       : 112;
   return Math.min(resultsMaxHeight.value, contentHeight.value > 0 ? contentHeight.value : fallback);
 });
+const resultsOverflow = computed(() => contentHeight.value > resultsHeight.value);
 const loadingLabel = computed(() =>
   indexing.value && appsCount.value === 0 ? t("search.indexing") : t("search.loading"),
 );
@@ -315,6 +338,44 @@ const visibleRows = computed(() =>
     : [],
 );
 const contentHeight = ref(0);
+
+function captureSearchRestore(text: string): PendingSearchRestore | undefined {
+  if (!text.trim()) return undefined;
+  return {
+    query: text,
+    results: results.value,
+    groups: groups.value,
+    recentOnly: recentOnly.value,
+    selectedIndex: selectedIndex.value,
+    contentHeight: contentHeight.value,
+    suggestions: [...pluginSuggestionMap.entries()],
+    expiresAt: Date.now() + 3200,
+  };
+}
+
+function restoreSearchResults(text: string): void {
+  const snapshot = pendingSearchRestore;
+  if (!snapshot) return;
+  pendingSearchRestore = undefined;
+  if (snapshot.query !== text || Date.now() > snapshot.expiresAt || query.value === text) return;
+  clearTimeout(searchTimer);
+  searchController?.abort();
+  requestSequence += 1;
+  searchPending.value = false;
+  searchRestoreGeneration += 1;
+  resultsQuery.value = text;
+  results.value = snapshot.results;
+  groups.value = snapshot.groups;
+  recentOnly.value = snapshot.recentOnly;
+  selectedIndex.value = snapshot.selectedIndex;
+  contentHeight.value = snapshot.contentHeight;
+  status.value = "ready";
+  preserveSelectionForQuery = text;
+  restoredQuery = text;
+  suppressNextQuerySearch = true;
+  pluginSuggestionMap.clear();
+  for (const [id, entry] of snapshot.suggestions) pluginSuggestionMap.set(id, entry);
+}
 
 /** 窗口尺寸必须与可见面板一致，避免截图/命中区域出现透明外边。 */
 function syncWindowSize(): void {
@@ -475,14 +536,79 @@ function resetQuery(): void {
 }
 
 function applyOutcome(outcome: ReturnType<typeof searchColumnar>, text: string): void {
+  const preserveSelection =
+    preserveSelectionForQuery === text && resultsQuery.value === text && selectedIndex.value >= 0;
+  const previousSelectedId = currentResults.value[selectedIndex.value]?.id;
+  const previousSelectedIndex = selectedIndex.value;
+  preserveSelectionForQuery = undefined;
   contentHeight.value = 0;
+  pluginSuggestionMap.clear();
   const decorated = outcome.results;
   resultsQuery.value = text;
   results.value = decorated;
   groups.value = groupResults(decorated);
   recentOnly.value = outcome.recentOnly;
   status.value = "ready";
-  selectedIndex.value = currentResults.value.length > 0 ? 0 : -1;
+  if (!preserveSelection || currentResults.value.length === 0) {
+    selectedIndex.value = currentResults.value.length > 0 ? 0 : -1;
+    return;
+  }
+  const matched = previousSelectedId
+    ? currentResults.value.findIndex((result) => result.id === previousSelectedId)
+    : -1;
+  selectedIndex.value =
+    matched >= 0 ? matched : Math.min(previousSelectedIndex, currentResults.value.length - 1);
+}
+
+async function appendPluginSuggestions(
+  text: string,
+  requestId: number,
+  baseResults: SearchResult[],
+): Promise<void> {
+  if (!text.trim()) return;
+  const providers = pluginCommands.value.filter((cmd) => cmd.suggest);
+  if (providers.length === 0) return;
+  const batches = await Promise.all(
+    providers.map(async (cmd) => {
+      try {
+        const items = await host.searchPluginSuggestions(cmd.id, text);
+        return items.map((item) => ({ cmd, item }));
+      } catch {
+        return [];
+      }
+    }),
+  );
+  if (requestId !== requestSequence) return;
+  const extra: SearchResult[] = [];
+  for (const batch of batches) {
+    for (const { cmd, item } of batch) {
+      const id = `suggest:${cmd.id}:${item.id}`;
+      pluginSuggestionMap.set(id, { command: cmd, suggestion: item });
+      extra.push({
+        id,
+        kind: "command",
+        title: item.title,
+        subtitle: item.subtitle ?? cmd.name,
+        target: cmd.id,
+        section: "commands",
+        baseScore: 90,
+        score: 90,
+        useCount: 0,
+        lastUsedAt: null,
+        appId: null,
+        commandId: cmd.id,
+        iconUrl: item.icon || cmd.iconUrl,
+        development: cmd.development,
+      });
+    }
+  }
+  if (extra.length === 0) return;
+  const merged = [...baseResults, ...extra];
+  results.value = merged;
+  groups.value = groupResults(merged);
+  if (selectedIndex.value < 0 && currentResults.value.length > 0) {
+    selectedIndex.value = 0;
+  }
 }
 
 function searchSnapshot(
@@ -530,6 +656,7 @@ async function runSearch(text: string, requestId: number): Promise<void> {
     }
     searchPending.value = false;
     applyOutcome(outcome, text);
+    void appendPluginSuggestions(text, requestId, outcome.results);
   } catch (cause) {
     if (requestId !== requestSequence) return;
     searchPending.value = false;
@@ -1004,6 +1131,7 @@ function armClearTimer(): void {
 function handleHidden(): void {
   rememberInputSelection();
   clearClearTimer();
+  restoredQuery = undefined;
   if (settings.value.clearSearchIdle === "immediate" && query.value.trim().length > 0) {
     resetQuery();
   }
@@ -1019,8 +1147,10 @@ async function handleShown(): Promise<void> {
   }
   focusInput();
   await loadUsage();
-  scheduleSearch(status.value === "ready" && resultsQuery.value === query.value);
-  await maybeAutoPaste();
+  if (restoredQuery !== query.value || query.value.trim().length === 0) {
+    scheduleSearch(status.value === "ready" && resultsQuery.value === query.value);
+    await maybeAutoPaste();
+  }
   armClearTimer();
   await nextTick();
   observePanel();
@@ -1106,6 +1236,22 @@ async function execute(index: number): Promise<void> {
       result.kind === "command" &&
       pluginCommands.value.some((command) => command.id === result.commandId)
     ) {
+      const suggested = pluginSuggestionMap.get(result.id);
+      if (suggested) {
+        const shouldEnter = await host.selectPluginSuggestion(
+          suggested.command.id,
+          query.value,
+          suggested.suggestion,
+        );
+        if (!shouldEnter) {
+          if (clearQuery) {
+            resetQuery();
+            clearCapsule();
+            scheduleSearch();
+          }
+          return;
+        }
+      }
       const text = capsuleItems.value.find((item) => item.kind === "text");
       const image = capsuleItems.value.find((item) => item.kind === "image");
       const paths = capsuleItems.value.filter((item) => item.kind === "files");
@@ -1126,14 +1272,21 @@ async function execute(index: number): Promise<void> {
                   item.paths.map((path, index) => ({
                     kind: item.kinds?.[index] ?? "file",
                     pathToken: item.tokens[index]!,
-                    name: path.split(/[\\/]/).at(-1)!,
+                    name: path.split(/[\\/]/).filter(Boolean).at(-1) ?? path,
                     displayPath: path,
                     availability: "available" as const,
                   })),
                 ),
               }
             : undefined;
+      pendingSearchRestore = clearQuery ? captureSearchRestore(query.value) : undefined;
+      const restoreGeneration = searchRestoreGeneration;
       const outcome = await host.pluginsRun(result.commandId!, query.value, input);
+      if (searchRestoreGeneration !== restoreGeneration) {
+        pendingSearchRestore = undefined;
+        return;
+      }
+      if (outcome.type !== "ui") pendingSearchRestore = undefined;
       if (clearQuery) {
         resetQuery();
         clearCapsule();
@@ -1182,6 +1335,7 @@ async function execute(index: number): Promise<void> {
       focusInput();
     }
   } catch (cause) {
+    pendingSearchRestore = undefined;
     const issue = asHostError(cause);
     const key = result.kind === "command" ? "search.commandFailed" : "search.launchFailed";
     actionError.value = t(key, { message: issue.detail ?? issue.message });
@@ -1192,19 +1346,6 @@ async function execute(index: number): Promise<void> {
     focusInput();
   } finally {
     executingId.value = null;
-  }
-}
-
-async function toggleDisplayMode(): Promise<void> {
-  if (!snapshot.value) {
-    return;
-  }
-  const next = settings.value.displayMode === "aggregate" ? "list" : "aggregate";
-  try {
-    await store.save({ ...settings.value, displayMode: next }, snapshot.value.revision);
-    liveMessage.value = t("search.modeChanged", { mode: t(`mode.${next}`) });
-  } catch (cause) {
-    actionError.value = asHostError(cause).message;
   }
 }
 
@@ -1219,7 +1360,7 @@ function handleEscape(): void {
     focusInput();
     return;
   }
-  void host.windowHide();
+  void host.windowEscape();
 }
 
 function completeQuery(): void {
@@ -1416,7 +1557,12 @@ function handleClipboardCleared(): void {
 watch(query, () => {
   closeContextMenu();
   lastQueryAt = query.value.trim().length > 0 ? Date.now() : 0;
-  scheduleSearch(true);
+  if (suppressNextQuerySearch) {
+    suppressNextQuerySearch = false;
+  } else {
+    restoredQuery = undefined;
+    scheduleSearch(true);
+  }
   armClearTimer();
 });
 watch(language, () => scheduleSearch());
@@ -1482,40 +1628,70 @@ watch(
   },
 );
 
+let disposed = false;
+function trackListener(unlisten: UnlistenFn): void {
+  if (disposed) {
+    unlisten();
+    return;
+  }
+  unlisteners.push(unlisten);
+}
+
 onMounted(async () => {
   document.addEventListener("keydown", onKeydown, true);
   document.addEventListener("mousedown", handleDocumentPointer);
   await ensureLoaded();
+  if (disposed) return;
   await refreshSearchGeometry();
+  if (disposed) return;
   await loadUsage();
-  unlisteners.push(await listenHost<AppIndexSnapshot>("apps:indexed", applyIndex));
-  unlisteners.push(await listenHost("files:indexed", () => void loadFiles()));
-  unlisteners.push(await listenHost("pins:changed", () => void loadPinned()));
-  unlisteners.push(await listenHost("plugins:changed", () => void loadPlugins()));
-  unlisteners.push(
-    await listenHost<string>("quick:search", (text) => {
-      query.value = text;
-      focusInput();
-    }),
-  );
-  unlisteners.push(
-    await listenHost<string>("quick:failed", (message) => {
-      actionError.value = message;
-    }),
-  );
-  unlisteners.push(
-    await listenHost("window:shown", () => {
-      void refreshSearchGeometry();
-      void handleShown();
-    }),
-  );
-  unlisteners.push(await listenHost("window:geometry-changed", () => void refreshSearchGeometry()));
-  unlisteners.push(await listenHost("window:hidden", handleHidden));
-  unlisteners.push(await listenHost<number>("clipboard:cleared", handleClipboardCleared));
-  unlisteners.push(await getCurrentWebview().onDragDropEvent(handleDragDrop));
-  await Promise.all([loadIndex(), loadFiles(), loadPinned(), loadPlugins()]);
+  if (disposed) return;
+  const hostListeners: Array<() => Promise<UnlistenFn>> = [
+    () => listenHost<AppIndexSnapshot>("apps:indexed", applyIndex),
+    () => listenHost("files:indexed", () => void loadFiles()),
+    () => listenHost("pins:changed", () => void loadPinned()),
+    () => listenHost("plugins:changed", () => void loadPlugins()),
+    () =>
+      listenHost<string>("quick:search", (text) => {
+        restoreSearchResults(text);
+        query.value = text;
+        focusInput();
+      }),
+    () =>
+      listenHost<string>("quick:failed", (message) => {
+        actionError.value = message;
+      }),
+    () =>
+      listenHost("window:shown", () => {
+        void refreshSearchGeometry();
+        void handleShown();
+      }),
+    () => listenHost("window:geometry-changed", () => void refreshSearchGeometry()),
+    () => listenHost("window:hidden", handleHidden),
+    () => listenHost<number>("clipboard:cleared", handleClipboardCleared),
+    () => getCurrentWebview().onDragDropEvent(handleDragDrop),
+  ];
+  for (const subscribe of hostListeners) {
+    const stop = await subscribe();
+    trackListener(stop);
+    if (disposed) return;
+  }
+  await Promise.all([
+    loadIndex(),
+    loadFiles(),
+    loadPinned(),
+    loadPlugins(),
+    host
+      .appInfo?.()
+      .then((info) => {
+        if (!disposed) platform.value = info.platform;
+      })
+      .catch(() => undefined),
+  ]);
+  if (disposed) return;
   scheduleSearch();
   await nextTick();
+  if (disposed) return;
   observePanel();
   if (props.active) {
     await handleShown();
@@ -1523,11 +1699,13 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  disposed = true;
   clearTimeout(searchTimer);
   searchController?.abort();
   geometrySequence++;
   requestSequence++;
   fileLoadSequence++;
+  releaseCapsuleMedia();
   document.removeEventListener("keydown", onKeydown, true);
   document.removeEventListener("mousedown", handleDocumentPointer);
   clearClearTimer();
@@ -1535,6 +1713,7 @@ onBeforeUnmount(() => {
   for (const unlisten of unlisteners) {
     unlisten();
   }
+  unlisteners.length = 0;
 });
 </script>
 
@@ -1624,14 +1803,9 @@ onBeforeUnmount(() => {
           role="listbox"
           :aria-label="t('search.results')"
           class="overflow-hidden"
-          :class="
-            settings.animationsEnabled
-              ? 'transition-[height] duration-[250ms] ease-out'
-              : 'transition-none'
-          "
           :style="{ height: `${resultsHeight}px` }"
         >
-          <ScrollArea class="sol-results-scroll h-full" type="auto">
+          <ScrollArea class="sol-results-scroll h-full" type="auto" :vertical="resultsOverflow">
             <div class="p-1.5">
               <div
                 v-if="status === 'loading'"
@@ -1685,7 +1859,7 @@ onBeforeUnmount(() => {
                 :selected-index="selectedIndex"
                 :expanded-groups="expandedGroups"
                 :columns="columns"
-                :query="query"
+                :query="resultsQuery"
                 :show-path="settings.showResultPath"
                 @hover="select($event, true)"
                 @execute="execute"

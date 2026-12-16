@@ -1,16 +1,14 @@
 {
   "name": "@sol/desktop",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vp dev",
-    "build": "vp run type-check && vp run build-only",
+    "build": "vp run typecheck && vp run build-only",
     "preview": "vp preview",
-    "type-check": "vue-tsc --build",
     "typecheck": "vue-tsc --build",
-    "test": "vp test",
-    "prepare": "vp config"
+    "test": "vp test"
   },
   "dependencies": {
     "@phosphor-icons/vue": "catalog:",

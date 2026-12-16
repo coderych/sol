@@ -24,11 +24,14 @@ const mocks = vi.hoisted(() => ({
   settings: null as any,
   usageRecords: [] as unknown[],
   hide: vi.fn(),
+  escape: vi.fn(),
   removeUsage: vi.fn(),
   notify: vi.fn().mockResolvedValue(undefined),
   geometry: vi.fn().mockResolvedValue(420),
   command: vi.fn().mockResolvedValue(undefined),
   runPlugin: vi.fn(),
+  searchSuggestions: vi.fn(),
+  selectSuggestion: vi.fn(),
 }));
 
 vi.mock("@sol/core", async (importOriginal) => {
@@ -90,10 +93,13 @@ vi.mock("@/lib/host", () => ({
     filesRescan: mocks.files,
     commandsRun: mocks.command,
     pluginsRun: mocks.runPlugin,
+    searchPluginSuggestions: mocks.searchSuggestions,
+    selectPluginSuggestion: mocks.selectSuggestion,
     windowSetSize: async () => {},
     windowSearchGeometry: mocks.geometry,
     appsLaunch: mocks.launch,
     windowHide: mocks.hide,
+    windowEscape: mocks.escape,
   },
 }));
 vi.mock("@tauri-apps/api/webview", () => ({
@@ -106,7 +112,11 @@ vi.mock("@/components/EntityIcon.vue", () => ({
   },
 }));
 vi.mock("@sol/ui", () => ({
-  ScrollArea: { template: "<div><slot /></div>" },
+  ScrollArea: {
+    props: { vertical: { type: Boolean, default: true } },
+    template:
+      '<div data-test-scroll-area :data-vertical="String(vertical)"><div data-reka-scroll-area-viewport><div><slot /></div></div></div>',
+  },
 }));
 
 function setPinnedFixture(_key: string, json: string): void {
@@ -134,7 +144,7 @@ const firstRow = () => root.querySelector<HTMLElement>('[role="option"]');
 it("disabled pinned plugin commands collapse the panel and restore with their stable ID", async () => {
   app.unmount();
   const id = "com.example.tools:search:a";
-  mocks.pluginRows = [{ id, pluginId: "com.example.tools", name: "A 搜索", role: "text-search" }];
+  mocks.pluginRows = [{ id, pluginId: "com.example.tools", name: "A 搜索" }];
   mocks.pins = [{ key: `command:${id}`, kind: "command", title: "A 搜索", target: id, args: "" }];
   mocks.settings.value.value = { ...DEFAULT_SETTINGS, displayMode: "aggregate", showRecent: false };
   app = createApp(SearchPanel, { active: true });
@@ -185,6 +195,36 @@ it("uses the current work area budget without a minimum height and ignores late 
   expect(results()?.style.height).toBe("83px");
 });
 
+it("only exposes the results scrollbar when measured content exceeds the work area budget", async () => {
+  app.unmount();
+  mocks.settings.value.value = { ...DEFAULT_SETTINGS, displayMode: "list", showRecent: true };
+  mocks.geometry.mockResolvedValue(120);
+  app = createApp(SearchPanel, { active: true });
+  app.mount(root);
+  await vi.advanceTimersByTimeAsync(0);
+  await input("chrome");
+  const scrollArea = () => root.querySelector<HTMLElement>("[data-test-scroll-area]");
+  expect(results()?.className).not.toContain("transition-[height]");
+  expect(scrollArea()?.dataset.vertical).toBe("false");
+
+  const content = root.querySelector<HTMLElement>("[data-reka-scroll-area-viewport] > div")!;
+  vi.spyOn(content, "getBoundingClientRect").mockReturnValue({
+    height: 400,
+    width: 720,
+    x: 0,
+    y: 0,
+    top: 0,
+    left: 0,
+    right: 720,
+    bottom: 400,
+    toJSON: () => ({}),
+  } as DOMRect);
+  await input("calc");
+  await nextTick();
+  expect(results()?.style.height).toBe("120px");
+  expect(scrollArea()?.dataset.vertical).toBe("true");
+});
+
 function indexSnapshot(names: string[], revision: number) {
   return {
     count: names.length,
@@ -218,9 +258,12 @@ beforeEach(async () => {
     .mockImplementation(async () => ({ apps: mocks.appRows, files: mocks.fileRows }));
   mocks.launch.mockClear();
   mocks.hide.mockClear();
+  mocks.escape.mockClear();
   mocks.notify.mockClear();
   mocks.command.mockReset().mockResolvedValue(undefined);
   mocks.runPlugin.mockReset().mockResolvedValue({ type: "script", afterSuccess: "hide" });
+  mocks.searchSuggestions.mockReset().mockResolvedValue([]);
+  mocks.selectSuggestion.mockReset().mockResolvedValue(true);
   mocks.geometry.mockReset().mockResolvedValue(420);
   mocks.pins = [];
   mocks.pinSet.mockReset().mockImplementation(async (entry: any, pinned: boolean) => {
@@ -413,7 +456,6 @@ describe("搜索快照与输入", () => {
         pluginId: "com.example.tools",
         name: "运行脚本",
         type: "script",
-        role: null,
         variantId: null,
       },
     ];
@@ -436,6 +478,116 @@ describe("搜索快照与输入", () => {
     expect(root.querySelector("input")!.value).toBe("");
   });
 
+  it("返回启动器时立即恢复关键字结果而不是先显示最近使用", async () => {
+    mocks.runPlugin.mockResolvedValueOnce({ type: "ui", sessionId: "session-1" });
+    mocks.pluginRows = [
+      {
+        id: "com.example.tools:run-a",
+        pluginId: "com.example.tools",
+        name: "运行脚本 A",
+        type: "script",
+        variantId: null,
+      },
+      {
+        id: "com.example.tools:run-b",
+        pluginId: "com.example.tools",
+        name: "运行脚本 B",
+        type: "script",
+        variantId: null,
+      },
+    ];
+    mocks.usageRecords = [
+      {
+        key: "app:chrome.exe\u0000",
+        kind: "app",
+        title: "Chrome",
+        target: "Chrome.exe",
+        useCount: 1,
+        lastUsedAt: 1,
+      },
+    ];
+    app.unmount();
+    app = createApp(SearchPanel, { active: true });
+    app.mount(root);
+    await vi.advanceTimersByTimeAsync(0);
+    await input("运行脚本");
+    const selected = () => root.querySelector<HTMLElement>('[role="option"][aria-selected="true"]');
+    const field = root.querySelector("input")!;
+    while (selected()?.title !== "com.example.tools:run-b") {
+      field.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+      await nextTick();
+    }
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(firstRow()?.title).toContain("Chrome.exe");
+
+    mocks.listeners.get("quick:search")!("运行脚本");
+    await nextTick();
+    expect(root.querySelector("input")!.value).toBe("运行脚本");
+    expect(firstRow()?.title).toBe("com.example.tools:run-a");
+    expect(selected()?.title).toBe("com.example.tools:run-b");
+
+    await vi.advanceTimersByTimeAsync(150);
+    expect(selected()?.title).toBe("com.example.tools:run-b");
+  });
+
+  it("返回启动器后保持第 22 项激活位置，不被后台刷新移到第 21 项", async () => {
+    mocks.runPlugin.mockResolvedValueOnce({ type: "ui", sessionId: "session-1" });
+    mocks.settings.value.value.maxResults = 50;
+    mocks.pluginRows = [
+      ...Array.from({ length: 21 }, (_, index) => ({
+        id: `com.example.tools:run-${index}`,
+        pluginId: "com.example.tools",
+        name: `历史运行 ${String(index + 1).padStart(2, "0")}`,
+        type: "ui",
+        variantId: null,
+      })),
+      {
+        id: "com.example.suggest:provide",
+        pluginId: "com.example.suggest",
+        name: "建议提供者",
+        type: "ui",
+        suggest: true,
+        variantId: null,
+      },
+    ];
+    mocks.searchSuggestions.mockImplementation(async (commandId: string) =>
+      commandId === "com.example.suggest:provide"
+        ? [{ id: "one", title: "动态历史建议", subtitle: "实时返回" }]
+        : [],
+    );
+    app.unmount();
+    app = createApp(SearchPanel, { active: true });
+    app.mount(root);
+    await vi.advanceTimersByTimeAsync(0);
+    await input("历史");
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      await vi.advanceTimersByTimeAsync(50);
+      await nextTick();
+    }
+    for (let flush = 0; flush < 5; flush += 1) await Promise.resolve();
+    await nextTick();
+    const selected = () => root.querySelector<HTMLElement>('[role="option"][aria-selected="true"]');
+    expect(mocks.searchSuggestions).toHaveBeenCalledWith("com.example.suggest:provide", "历史");
+    expect(root.querySelectorAll('[role="option"]')).toHaveLength(22);
+    expect(selected()?.textContent).toContain("历史运行 01");
+    const field = root.querySelector("input")!;
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+    await nextTick();
+    expect(selected()?.textContent).toContain("动态历史建议");
+
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await vi.advanceTimersByTimeAsync(0);
+    mocks.listeners.get("window:shown")!(undefined);
+    mocks.listeners.get("quick:search")!("历史");
+    await nextTick();
+    expect(selected()?.textContent).toContain("动态历史建议");
+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(root.querySelectorAll('[role="option"]')).toHaveLength(22);
+    expect(selected()?.textContent).toContain("动态历史建议");
+  });
+
   it("插件执行失败保留查询并反馈原因", async () => {
     mocks.runPlugin.mockRejectedValueOnce(new Error("plugin failed"));
     mocks.pluginRows = [
@@ -444,7 +596,6 @@ describe("搜索快照与输入", () => {
         pluginId: "com.example.tools",
         name: "运行脚本",
         type: "script",
-        role: null,
         variantId: null,
       },
     ];
@@ -572,7 +723,6 @@ describe("搜索快照与输入", () => {
         id,
         pluginId: "com.example.search",
         name: "使用 Google 搜索",
-        role: null,
         iconUrl: "/plugin-icons/google.svg",
       },
     ];
@@ -1424,8 +1574,8 @@ describe("搜索快照与输入", () => {
   it("navigates collapsed and expanded groups with the screenshot down-key path", async () => {
     mocks.usageRecords.push(
       ...Array.from({ length: 10 }, (_, index) => ({
-        key: "command:item-" + index,
-        kind: "command",
+        key: "app:item-" + index,
+        kind: "app",
         title: "Item " + index,
         target: "item-" + index,
         useCount: 1,
@@ -1527,6 +1677,16 @@ describe("搜索快照与输入", () => {
     expect(mocks.launch).toHaveBeenCalledWith("Chrome");
   });
 
+  it("lets the host route Escape to an active overlay before hiding Sol", async () => {
+    app.unmount();
+    app = createApp(SearchPanel, { active: true });
+    app.mount(root);
+    await vi.advanceTimersByTimeAsync(0);
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(mocks.hide).not.toHaveBeenCalled();
+    expect(mocks.escape).toHaveBeenCalledOnce();
+  });
+
   it("ignores repeated Escape after returning from settings", async () => {
     app.unmount();
     app = createApp(SearchPanel, { active: true });
@@ -1535,6 +1695,7 @@ describe("搜索快照与输入", () => {
     root
       .querySelector("input")!
       .dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", repeat: true, bubbles: true }));
+    expect(mocks.escape).not.toHaveBeenCalled();
     expect(mocks.hide).not.toHaveBeenCalled();
   });
 

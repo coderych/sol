@@ -71,10 +71,48 @@ pub async fn open(request: &bridge::Request) -> HostResult<Value> {
         return Err(HostError::new("TARGET_UNAVAILABLE", "工作区路径已不存在"));
     }
     let workspace = crate::plugins::files::checked(Path::new(path))?;
+    if !is_valid_workspace_target(source, &workspace) {
+        return Err(HostError::new(
+            "INVALID_ARGUMENT",
+            "目标路径不是有效的工作区目录或工作区文件",
+        ));
+    }
     tauri::async_runtime::spawn_blocking(move || launch(source, &workspace, new_window))
         .await
         .map_err(|_| HostError::new("IO_ERROR", "启动编辑器失败"))??;
     Ok(Value::Null)
+}
+
+fn is_valid_workspace_target(source: Source, path: &Path) -> bool {
+    if path.is_dir() {
+        return true;
+    }
+    if !path.is_file() {
+        return false;
+    }
+    match source {
+        Source::Vscode | Source::VscodeInsiders => path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("code-workspace")),
+        Source::Idea => {
+            let ext_ok = path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("ipr"));
+            let name_ok = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                matches!(
+                    n,
+                    "pom.xml"
+                        | "build.gradle"
+                        | "build.gradle.kts"
+                        | "settings.gradle"
+                        | "settings.gradle.kts"
+                )
+            });
+            ext_ok || name_ok
+        }
+    }
 }
 
 /// 默认强制新窗口，避免打开项目时覆盖编辑器里已有的工作区；插件只能显式传 false 复用窗口。
@@ -780,8 +818,11 @@ fn reg_string(value: &winreg::RegValue) -> Option<String> {
     }
     let units: Vec<u16> = value
         .bytes
-        .chunks_exact(2)
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .copied()
+        .map(u16::from_le_bytes)
         .collect();
     String::from_utf16(&units)
         .ok()
@@ -871,9 +912,9 @@ fn source_executable(source: Source) -> Option<PathBuf> {
 
 #[cfg(target_os = "windows")]
 fn vscode_executable(source: Source) -> Option<PathBuf> {
-    let folder = match source {
-        Source::Vscode => "Microsoft VS Code",
-        Source::VscodeInsiders => "Microsoft VS Code Insiders",
+    let (folder, binary) = match source {
+        Source::Vscode => ("Microsoft VS Code", "Code.exe"),
+        Source::VscodeInsiders => ("Microsoft VS Code Insiders", "Code - Insiders.exe"),
         Source::Idea => return None,
     };
     let mut roots = Vec::new();
@@ -887,7 +928,7 @@ fn vscode_executable(source: Source) -> Option<PathBuf> {
     }
     roots
         .into_iter()
-        .map(|root| root.join("Code.exe"))
+        .map(|root| root.join(binary))
         .find(|path| path.is_file())
 }
 
@@ -905,8 +946,58 @@ fn vscode_executable(source: Source) -> Option<PathBuf> {
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-fn vscode_executable(_: Source) -> Option<PathBuf> {
+fn find_in_path(names: &[&str]) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        for name in names {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
     None
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn vscode_executable(source: Source) -> Option<PathBuf> {
+    let (names, fallbacks): (&[&str], &[&str]) = match source {
+        Source::Vscode => (
+            &["code"],
+            &[
+                "/usr/bin/code",
+                "/usr/local/bin/code",
+                "/usr/share/code/bin/code",
+                "/snap/bin/code",
+                "/var/lib/flatpak/exports/bin/com.visualstudio.code",
+            ],
+        ),
+        Source::VscodeInsiders => (
+            &["code-insiders"],
+            &[
+                "/usr/bin/code-insiders",
+                "/usr/local/bin/code-insiders",
+                "/usr/share/code-insiders/bin/code-insiders",
+                "/snap/bin/code-insiders",
+                "/var/lib/flatpak/exports/bin/com.visualstudio.code.insiders",
+            ],
+        ),
+        Source::Idea => return None,
+    };
+    if let Some(found) = find_in_path(names) {
+        return Some(found);
+    }
+    if let Some(found) = fallbacks.iter().map(PathBuf::from).find(|p| p.is_file()) {
+        return Some(found);
+    }
+    let flatpak_id = match source {
+        Source::Vscode => "com.visualstudio.code",
+        Source::VscodeInsiders => "com.visualstudio.code.insiders",
+        Source::Idea => return None,
+    };
+    home()
+        .map(|h| h.join(".local/share/flatpak/exports/bin").join(flatpak_id))
+        .filter(|p| p.is_file())
 }
 
 #[cfg(target_os = "windows")]
@@ -963,6 +1054,73 @@ fn idea_executable() -> Option<PathBuf> {
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 fn idea_executable() -> Option<PathBuf> {
+    if let Some(found) = find_in_path(&["idea", "idea.sh"]) {
+        return Some(found);
+    }
+    if let Some(home) = home() {
+        let script = home.join(".local/share/JetBrains/Toolbox/scripts/idea");
+        if script.is_file() {
+            return Some(script);
+        }
+        let toolbox = home.join(".local/share/JetBrains/Toolbox/apps");
+        for product in ["IDEA-U", "IDEA-C", "idea-U", "idea-C"] {
+            let Ok(channels) = std::fs::read_dir(toolbox.join(product)) else {
+                continue;
+            };
+            for channel in channels.flatten() {
+                let Ok(versions) = std::fs::read_dir(channel.path()) else {
+                    continue;
+                };
+                for version in versions.flatten() {
+                    for bin in ["idea", "idea.sh"] {
+                        let candidate = version.path().join("bin").join(bin);
+                        if candidate.is_file() {
+                            return Some(candidate);
+                        }
+                    }
+                }
+            }
+        }
+        for app_id in [
+            "com.jetbrains.IntelliJ-IDEA-Ultimate",
+            "com.jetbrains.IntelliJ-IDEA-Community",
+        ] {
+            let flatpak = home.join(".local/share/flatpak/exports/bin").join(app_id);
+            if flatpak.is_file() {
+                return Some(flatpak);
+            }
+        }
+    }
+    for candidate in [
+        "/snap/bin/intellij-idea-ultimate",
+        "/snap/bin/intellij-idea-community",
+        "/var/lib/flatpak/exports/bin/com.jetbrains.IntelliJ-IDEA-Ultimate",
+        "/var/lib/flatpak/exports/bin/com.jetbrains.IntelliJ-IDEA-Community",
+        "/usr/local/bin/idea",
+        "/usr/bin/idea",
+    ] {
+        let path = PathBuf::from(candidate);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir("/opt") {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if !name.to_ascii_lowercase().starts_with("idea") {
+                continue;
+            }
+            for bin in ["idea", "idea.sh"] {
+                let candidate = entry.path().join("bin").join(bin);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
     None
 }
 

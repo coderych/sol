@@ -11,9 +11,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashSet},
+    sync::LazyLock,
     time::Duration,
 };
 use tauri::{AppHandle, Emitter, Manager};
+
+static HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .connect_timeout(Duration::from_secs(10))
+        .build()
+        .expect("初始化插件 HTTP 客户端")
+});
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_RESPONSE: usize = 4 * 1024 * 1024;
@@ -82,6 +92,72 @@ fn parse_url(value: &str) -> HostResult<Url> {
     }
     url.set_fragment(None);
     Ok(url)
+}
+
+fn is_forbidden_http_ip(ip: std::net::IpAddr, allow_loopback: bool) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            if v4.is_loopback() {
+                return !allow_loopback;
+            }
+            let o = v4.octets();
+            let cgnat = o[0] == 100 && (o[1] & 0xc0) == 64;
+            v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || v4.is_documentation()
+                || cgnat
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_forbidden_http_ip(std::net::IpAddr::V4(mapped), allow_loopback);
+            }
+            if v6.is_loopback() {
+                return !allow_loopback;
+            }
+            let seg = v6.segments();
+            let ula = (seg[0] & 0xfe00) == 0xfc00;
+            let link_local = (seg[0] & 0xffc0) == 0xfe80;
+            v6.is_unspecified() || v6.is_multicast() || ula || link_local
+        }
+    }
+}
+
+async fn validate_http_destination(url: &Url) -> HostResult<()> {
+    let allow_loopback = cfg!(debug_assertions) || cfg!(test);
+    let host = url
+        .host_str()
+        .ok_or_else(|| invalid("HTTP 地址缺少主机名"))?;
+    let port = url.port_or_known_default().unwrap_or(443);
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        if is_forbidden_http_ip(ip, allow_loopback) {
+            return Err(HostError::new(
+                "PERMISSION_DENIED",
+                "禁止插件 HTTP 请求访问本机、内网或链路本地地址",
+            ));
+        }
+        return Ok(());
+    }
+    let lower = host.to_ascii_lowercase();
+    if (lower == "localhost" || lower.ends_with(".localhost")) && !allow_loopback {
+        return Err(HostError::new(
+            "PERMISSION_DENIED",
+            "禁止插件 HTTP 请求访问 localhost",
+        ));
+    }
+    if let Ok(addrs) = tokio::net::lookup_host((host, port)).await {
+        for addr in addrs {
+            if is_forbidden_http_ip(addr.ip(), allow_loopback) {
+                return Err(HostError::new(
+                    "PERMISSION_DENIED",
+                    "目标域名解析到受限的本机或内网地址，已阻止请求",
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 fn path(value: &str) -> HostResult<String> {
     let lower = value.to_ascii_lowercase();
@@ -477,6 +553,7 @@ struct StreamBatch {
     events: Vec<String>,
     bytes: usize,
     since: tokio::time::Instant,
+    tail: String,
 }
 
 impl StreamBatch {
@@ -485,12 +562,44 @@ impl StreamBatch {
             events: Vec::new(),
             bytes: 0,
             since: tokio::time::Instant::now(),
+            tail: String::new(),
         }
     }
 
     fn push(&mut self, events: Vec<String>, bytes: usize, secrets: &[String]) {
+        let max_secret = secrets
+            .iter()
+            .filter(|s| s.len() >= 4)
+            .map(|s| s.len())
+            .max()
+            .unwrap_or(0);
         for mut event in events {
             redact_credentials(&mut event, secrets);
+            if max_secret > 1 && !self.tail.is_empty() {
+                let mut joined = format!("{}{event}", self.tail);
+                let boundary = self.tail.len();
+                let before = joined.clone();
+                redact_credentials(&mut joined, secrets);
+                if joined != before {
+                    let mut start = boundary.min(joined.len());
+                    while start > 0 && !joined.is_char_boundary(start) {
+                        start -= 1;
+                    }
+                    event = joined[start..].to_string();
+                }
+            }
+            if max_secret > 1 {
+                let keep = max_secret.saturating_sub(1);
+                if event.len() <= keep {
+                    self.tail = event.clone();
+                } else {
+                    let mut start = event.len() - keep;
+                    while start < event.len() && !event.is_char_boundary(start) {
+                        start += 1;
+                    }
+                    self.tail = event[start..].to_string();
+                }
+            }
             self.events.push(event);
         }
         self.bytes += bytes;
@@ -707,17 +816,13 @@ pub async fn execute(
             .collect::<HostResult<Vec<_>>>()?;
         (credentials, raw_secrets)
     };
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .retry(reqwest::retry::never())
-        .connect_timeout(Duration::from_secs(10))
-        .build()
-        .map_err(network)?;
+    let client = &*HTTP_CLIENT;
     let operation = async {
         let mut authenticated = true;
         for redirects in 0..=5 {
             bridge::ensure_active(app, &session.id, request)?;
             authorize_url(&super::installed(app, &session.plugin_id)?, &url)?;
+            validate_http_destination(&url).await?;
             let mut destination = url.clone();
             let mut outgoing = headers.clone();
             let mut encoded_form = form.clone();
@@ -1018,12 +1123,12 @@ mod tests {
     #[test]
     fn provider_urls_ignore_invisible_boundary_characters() {
         for value in [
-            "\u{200b}https://workbuddy2api.hin.asia/v1",
-            "\u{feff}https://workbuddy2api.hin.asia/v1",
-            "\u{00a0}https://workbuddy2api.hin.asia/v1\u{200b}",
+            "\u{200b}https://example.com/v1",
+            "\u{feff}https://example.com/v1",
+            "\u{00a0}https://example.com/v1\u{200b}",
         ] {
             let url = parse_url(value).unwrap();
-            assert_eq!(url.as_str(), "https://workbuddy2api.hin.asia/v1");
+            assert_eq!(url.as_str(), "https://example.com/v1");
         }
     }
 

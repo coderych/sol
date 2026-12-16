@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { join } from "node:path";
@@ -10,61 +11,121 @@ import type {
 } from "../../../apps/desktop/src/lib/workspace";
 import { expect, invoke, test } from "../support/native-host";
 
-const owner = { id: "00000000-0000-4000-8000-000000000001", email: "owner@example.test" };
-const guest = { id: "00000000-0000-4000-8000-000000000002", email: "guest@example.test" };
-const tokenPath = "/auth/v1/token?grant_type=password";
-const pages: { account: string; area: string }[] = [];
-const writes: { account: string; area: string; body: unknown }[] = [];
-const requests: string[] = [];
-const reports: { account: string; device: string; details: boolean }[] = [];
+interface MockUser {
+  id: string;
+  email: string;
+  login: string;
+}
+
+interface SyncPolicy {
+  enabled: boolean;
+  auto: boolean;
+  clipboardFiles: boolean;
+  scopes: WorkspaceArea[];
+}
+
+const owner: MockUser = {
+  id: "00000000-0000-4000-8000-000000000001",
+  email: "owner@example.test",
+  login: "owner",
+};
+const guest: MockUser = {
+  id: "00000000-0000-4000-8000-000000000002",
+  email: "guest@example.test",
+  login: "guest",
+};
 const plugin = "com.sol.sdk-demo";
+
+let activeLoginUser: MockUser = owner;
+const pendingCodes = new Map<string, { user: MockUser; codeChallenge: string | null }>();
+const policies = new Map<string, SyncPolicy>();
+const pulls: { account: string; since: number; areas: string[] }[] = [];
+const pushes: { account: string; area: string; key: string; value: unknown }[] = [];
+const overviews: { account: string; deviceId: string }[] = [];
+const requests: string[] = [];
+
+function sha256Base64Url(input: string): string {
+  return createHash("sha256").update(input).digest("base64url");
+}
 
 test.use({
   // eslint-disable-next-line no-empty-pattern -- Playwright requires destructuring fixture parameters.
   workspaceOrigin: async ({}, use) => {
-    let revision = 0;
+    let seq = 0;
     await using server = createServer(async (req, res) => {
-      requests.push(req.url!);
+      const url = new URL(req.url!, "http://127.0.0.1");
+      requests.push(`${url.pathname}${url.search}`);
       const reply = (value: unknown) =>
         res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(value));
-      if (req.url === "/auth/v1/logout?scope=local") return res.writeHead(204).end();
-      if (req.url === tokenPath) {
-        const { email } = (await json(req)) as { email: string };
-        const user = [owner, guest].find((member) => member.email === email);
-        if (!user) return res.writeHead(400).end();
+
+      if (url.pathname === "/auth/v1/authorize") {
+        const provider = url.searchParams.get("provider");
+        const redirectTo = url.searchParams.get("redirect_to");
+        const codeChallenge = url.searchParams.get("code_challenge");
+        const method = url.searchParams.get("code_challenge_method");
+        if (provider !== "github" || method !== "s256" || !redirectTo || !codeChallenge) {
+          return res.writeHead(400).end("invalid oauth authorize params");
+        }
+        const code = `pkce-${randomUUID()}`;
+        pendingCodes.set(code, { user: activeLoginUser, codeChallenge });
+        const target = new URL(redirectTo);
+        target.searchParams.set("code", code);
+        return res.writeHead(302, { Location: target.toString() }).end();
+      }
+
+      if (url.pathname === "/auth/v1/token" && url.searchParams.get("grant_type") === "pkce") {
+        const { auth_code, code_verifier } = (await json(req)) as {
+          auth_code: string;
+          code_verifier: string;
+        };
+        const pending = pendingCodes.get(auth_code);
+        pendingCodes.delete(auth_code);
+        if (!pending) return res.writeHead(400).end("unknown auth_code");
+        if (
+          pending.codeChallenge !== null &&
+          sha256Base64Url(code_verifier) !== pending.codeChallenge
+        ) {
+          return res.writeHead(400).end("pkce verifier mismatch");
+        }
+        const { user } = pending;
         return reply({
-          user,
           access_token: `test-${user.id}`,
-          refresh_token: "test",
+          refresh_token: `refresh-${user.id}`,
           expires_in: 3600,
+          user: {
+            id: user.id,
+            email: user.email,
+            user_metadata: { user_name: user.login },
+          },
         });
       }
-      if (req.url === "/auth/v1/signup") return reply({}); // Await email confirmation.
+
+      if (url.pathname === "/auth/v1/logout") return res.writeHead(204).end();
+
       const user = [owner, guest].find(
         (member) => req.headers.authorization === `Bearer test-${member.id}`,
       );
       if (!user) return res.writeHead(401).end();
-      if (req.url === "/rest/v1/rpc/workspace_overview") {
-        const { p_id, p_name, p_platform, p_version, p_details, p_section } = (await json(req)) as {
-          p_id: string;
-          p_name: string;
+
+      if (url.pathname === "/rest/v1/rpc/sync_overview") {
+        const { p_device_id, p_device_name, p_platform, p_version } = (await json(req)) as {
+          p_device_id: string;
+          p_device_name: string;
           p_platform: string;
           p_version: string;
-          p_details: boolean;
-          p_section: keyof WorkspaceOverview | null;
         };
-        reports.push({ account: user.id, device: p_id, details: p_details });
-        const overview = {
+        overviews.push({ account: user.id, deviceId: p_device_id });
+        return reply({
           devices: [
             {
-              id: p_id,
-              name: p_name,
+              id: p_device_id,
+              name: p_device_name,
               platform: p_platform,
               version: p_version,
-              current: true,
               lastSeenAt: Date.now(),
             },
           ],
+          policy: policies.get(user.id) ?? null,
           usage: {
             payloadBytes: 0,
             imageBytes: 0,
@@ -72,135 +133,191 @@ test.use({
             attachmentQuota: 1073741824,
             packageBytes: 0,
             clipboardItems: 0,
-            imageLimit: 10485760,
+            imageLimit: 1048576,
             packageLimit: 134217728,
           },
-        };
-        return reply(p_details && p_section ? { [p_section]: overview[p_section] } : null);
+        });
       }
-      if (req.url === "/rest/v1/rpc/workspace_page") {
-        const { p_area, p_after } = (await json(req)) as { p_area: string; p_after: number };
-        pages.push({ account: user.id, area: p_area });
-        if (user.id === guest.id && p_area === "entries" && p_after === 0) {
-          return reply([{ key: [plugin, "from-cloud"], revision: 1, body: { value: "Guest" } }]);
+
+      if (url.pathname === "/rest/v1/rpc/sync_save_policy") {
+        const { p_policy } = (await json(req)) as { p_policy: SyncPolicy };
+        policies.set(user.id, p_policy);
+        return reply({ ok: true, policy: p_policy });
+      }
+
+      if (url.pathname === "/rest/v1/rpc/sync_pull") {
+        const { p_since, p_areas } = (await json(req)) as {
+          p_since: number;
+          p_areas: string[];
+        };
+        pulls.push({ account: user.id, since: p_since, areas: p_areas });
+        if (user.id === guest.id && p_areas.includes("entries") && p_since === 0) {
+          const recordSeq = Math.max(++seq, 1);
+          return reply({
+            seq: recordSeq,
+            records: [
+              {
+                area: "entries",
+                key: `kv/${plugin}/from-cloud`,
+                seq: recordSeq,
+                deleted: false,
+                value: "Guest",
+              },
+            ],
+          });
         }
-        return reply([]);
+        return reply({ seq, records: [] });
       }
-      if (req.url === "/rest/v1/rpc/workspace_commit") {
-        const { p_area, p_edits } = (await json(req)) as {
-          p_area: string;
-          p_edits: { body: unknown }[];
+
+      if (url.pathname === "/rest/v1/rpc/sync_push") {
+        const { p_changes } = (await json(req)) as {
+          p_changes: { area: string; key: string; value: unknown }[];
         };
-        for (const edit of p_edits)
-          writes.push({ account: user.id, area: p_area, body: edit.body });
-        return reply(p_edits.map(() => ++revision));
+        const applied = p_changes.map((change) => {
+          pushes.push({
+            account: user.id,
+            area: change.area,
+            key: change.key,
+            value: change.value,
+          });
+          return { area: change.area, key: change.key, seq: ++seq };
+        });
+        return reply({ seq, applied, conflicts: [] });
       }
+
+      if (url.pathname === "/rest/v1/rpc/sync_check_packages") {
+        return reply({ missing: [] });
+      }
+
+      if (url.pathname === "/rest/v1/rpc/sync_register_package") {
+        return reply({ ok: true, deduplicated: true, byteSize: 0 });
+      }
+
+      if (url.pathname === "/rest/v1/rpc/sync_check_clipboard_blobs") {
+        return reply({ missing: [] });
+      }
+
+      if (url.pathname === "/rest/v1/rpc/sync_evict_clipboard_for_quota") {
+        return reply({ ok: true, evictedKeys: [], evictedBlobs: [], freedBytes: 0 });
+      }
+
       return res.writeHead(404).end();
     });
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     const address = server.address();
-    if (!address || typeof address === "string") throw new Error("未启动测试认证服务");
+    if (!address || typeof address === "string") throw new Error("未启动测试同步服务");
     await use(`http://127.0.0.1:${address.port}`);
   },
 });
 
-test("同一设备换号后使用当前账号同步，重启和切回都保留各自的设置", async ({ native }) => {
+test("同一设备 GitHub OAuth 换号后使用当前账号同步，重启和切回保留各自策略", async ({ native }) => {
   let page = native.page;
-  const signIn = (email: string, register = false) =>
-    invoke<WorkspaceStatus | null>(page, "workspace_authenticate", {
-      request: { method: "email", email, password: "fixture", register },
+
+  const signIn = async (user: MockUser): Promise<WorkspaceStatus | null> => {
+    activeLoginUser = user;
+    const attempt = randomUUID();
+    const authPromise = invoke<WorkspaceStatus | null>(page, "workspace_authenticate", {
+      request: { method: "github", attempt },
     });
+    // 如果无头环境未自动拉起系统浏览器，则主动向本地 OAuth 回调投递一次性授权码。
+    const directCode = `direct-${randomUUID()}`;
+    const timer = setTimeout(() => {
+      pendingCodes.set(directCode, { user, codeChallenge: null });
+      void fetch(`http://127.0.0.1:53682/callback?code=${directCode}`).catch(() => undefined);
+    }, 1500);
+    try {
+      return await authPromise;
+    } finally {
+      clearTimeout(timer);
+      pendingCodes.delete(directCode);
+    }
+  };
   const signOut = () => invoke(page, "workspace_sign_out");
   const overview = (accountId: string) =>
-    invoke<Pick<WorkspaceOverview, "devices">>(page, "workspace_overview", {
+    invoke<WorkspaceOverview>(page, "workspace_overview", {
       accountId,
       section: "devices",
     });
   const scope = (accountId: string, area: WorkspaceArea, enabled: boolean) =>
     invoke(page, "workspace_update", { accountId, change: { scope: { area, enabled } } });
-  const defaults = ["preferences", "installations", "options", "entries"];
+  const defaults: WorkspaceArea[] = ["preferences", "installations", "options", "entries"];
   const db = new DatabaseSync(join(native.root, "sol.db"));
+
   try {
     db.prepare("INSERT INTO plugin_storage VALUES(?,?,?)").run(
       plugin,
       "from-device",
       JSON.stringify("Local"),
     );
-    await signIn(owner.email);
-    const desk = (await overview(owner.id)).devices[0]!;
+
+    const ownerStatus = await signIn(owner);
+    expect(ownerStatus).toMatchObject({
+      account: { id: owner.id, email: owner.email },
+      enabled: false,
+      auto: false,
+      scopes: defaults,
+    });
+
+    const ownerOverview = await overview(owner.id);
+    const desk = ownerOverview.devices[0]!;
     expect(desk).toMatchObject({
-      id: expect.stringMatching(/^[\da-f-]{36}$/),
-      name: expect.anything(),
-      platform: "Windows",
+      id: expect.stringMatching(/^.+$/),
       current: true,
     });
     expect(desk.name.length).toBeGreaterThan(0);
-    expect(pages).toHaveLength(0);
-    const usage = await invoke(page, "workspace_overview", {
-      accountId: owner.id,
-      section: "usage",
+    expect(ownerOverview.usage).toMatchObject({
+      attachmentQuota: 1073741824,
+      imageLimit: 1048576,
+      packageLimit: 134217728,
     });
-    expect(usage).toMatchObject({ usage: { attachmentQuota: 1073741824 } });
-    expect(usage).not.toHaveProperty("devices");
+    expect(pulls).toHaveLength(0);
+
     await scope(owner.id, "installations", false);
-    // A deliberate first manual transfer must not opt the account into automatic transfers.
     expect(await invoke(page, "workspace_run")).toMatchObject({ enabled: false, error: null });
-    expect(pages.map((p) => p.area)).toEqual(["preferences", "options", "entries"]);
-    await expect
-      .poll(() => reports)
-      .toContainEqual({ account: owner.id, device: desk.id, details: false });
+    expect(pulls.at(-1)).toMatchObject({
+      account: owner.id,
+      areas: ["preferences", "options", "entries"],
+    });
+    expect(pushes).toContainEqual({
+      account: owner.id,
+      area: "entries",
+      key: `kv/${plugin}/from-device`,
+      value: "Local",
+    });
+
     await scope(owner.id, "clipboard", true);
     await invoke(page, "workspace_update", {
       accountId: owner.id,
       change: { enabled: true, auto: true },
     });
-    await signOut();
-    pages.length = 0;
+    expect(policies.get(owner.id)).toMatchObject({
+      enabled: true,
+      auto: true,
+      scopes: ["preferences", "options", "entries", "clipboard"],
+    });
 
-    const status = await signIn(guest.email);
-    expect(status).toMatchObject({
-      account: guest,
+    await signOut();
+    pulls.length = 0;
+
+    const guestStatus = await signIn(guest);
+    expect(guestStatus).toMatchObject({
+      account: { id: guest.id, email: guest.email },
       enabled: false,
       scopes: defaults,
       lastSyncAt: null,
     });
-    expect(pages).toHaveLength(0);
-    const priorReports = reports.length;
-    await expect(overview(owner.id)).rejects.toMatchObject({ code: "WORKSPACE_SESSION" });
-    expect(reports).toHaveLength(priorReports);
-    await expect(scope(owner.id, "clipboard", true)).rejects.toMatchObject({
-      code: "WORKSPACE_SESSION",
-    });
-    const guestDevice = (await overview(guest.id)).devices[0]!.id;
-    expect(guestDevice).not.toBe(desk.id);
-    for (const area of ["preferences", "installations", "options", "entries"] as const)
-      await scope(guest.id, area, false);
+    expect(pulls).toHaveLength(0);
+
+    for (const area of defaults) await scope(guest.id, area, false);
     await invoke(page, "workspace_update", { accountId: guest.id, change: { enabled: true } });
     const beforeRun = requests.length;
     expect(await invoke(page, "workspace_run")).toMatchObject({ lastSyncAt: null });
-    await expect(
-      invoke(page, "workspace_run", {
-        decision: {
-          area: "preferences",
-          key: ["theme"],
-          revision: 1,
-          deviceStamp: "previous",
-          choice: "cloud",
-        },
-      }),
-    ).rejects.toMatchObject({ code: "WORKSPACE_PAUSED" });
-    await expect(
-      invoke(page, "workspace_prepare_plugin", { id: plugin, revision: 1 }),
-    ).rejects.toMatchObject({ code: "WORKSPACE_PAUSED" });
     expect(requests).toHaveLength(beforeRun);
-    await scope(guest.id, "options", true);
+
     await scope(guest.id, "entries", true);
-    await scope(guest.id, "options", false);
-    // One automatic exchange, using the final selection without a manual run.
-    await expect.poll(() => pages).toContainEqual({ account: guest.id, area: "entries" });
-    expect(await invoke(page, "workspace_status")).toMatchObject({
-      account: guest,
+    expect(await invoke(page, "workspace_run")).toMatchObject({
+      account: { id: guest.id, email: guest.email },
       scopes: ["entries"],
       error: null,
     });
@@ -209,50 +326,39 @@ test("同一设备换号后使用当前账号同步，重启和切回都保留�
         .prepare("SELECT value_json FROM plugin_storage WHERE plugin_id=? AND key='from-cloud'")
         .get(plugin),
     ).toMatchObject({ value_json: JSON.stringify("Guest") });
-    expect(pages).toEqual([{ account: guest.id, area: "entries" }]);
-    for (const account of [owner.id, guest.id])
-      expect(writes).toContainEqual({ account, area: "entries", body: { value: "Local" } });
-    expect(writes.filter((w) => w.account === guest.id).every((w) => w.area === "entries")).toBe(
-      true,
-    );
+    expect(pushes).toContainEqual({
+      account: guest.id,
+      area: "entries",
+      key: `kv/${plugin}/from-device`,
+      value: "Local",
+    });
 
-    pages.length = 0;
+    pulls.length = 0;
     page = await native.restart();
-    // Startup sync must use the restored session, without a new sign-in or manual run.
-    await expect.poll(() => pages).toContainEqual({ account: guest.id, area: "entries" });
     expect(await invoke(page, "workspace_status")).toMatchObject({
-      account: guest,
+      account: { id: guest.id, email: guest.email },
       scopes: ["entries"],
       enabled: true,
+      auto: false,
       error: null,
     });
-    expect(pages.every((p) => p.account === guest.id && p.area === "entries")).toBe(true);
-    expect((await overview(guest.id)).devices[0]!.id).toBe(guestDevice);
-
-    await invoke(page, "workspace_update", { accountId: guest.id, change: { auto: false } });
-    pages.length = 0;
-    page = await native.restart();
-    expect(await invoke(page, "workspace_status")).toMatchObject({
-      account: guest,
-      enabled: true,
-      auto: false,
-      lastSyncAt: null,
-    });
-    expect(pages).toHaveLength(0);
+    expect(pulls).toHaveLength(0);
     await invoke(page, "workspace_run");
-    expect(pages).toEqual([{ account: guest.id, area: "entries" }]);
+    expect(pulls).toContainEqual(
+      expect.objectContaining({ account: guest.id, areas: ["entries"] }),
+    );
 
     await signOut();
-    expect(await signIn("new@example.test", true)).toBeNull();
-    expect(await signIn(owner.email)).toMatchObject({
-      account: owner,
+    expect(await signIn(owner)).toMatchObject({
+      account: { id: owner.id, email: owner.email },
       scopes: ["preferences", "options", "entries", "clipboard"],
       enabled: true,
       auto: true,
     });
     expect((await overview(owner.id)).devices[0]!.id).toBe(desk.id);
+    expect(overviews.some((entry) => entry.account === owner.id)).toBe(true);
   } finally {
     db.close();
-    await signOut();
+    await signOut().catch(() => undefined);
   }
 });

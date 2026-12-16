@@ -30,7 +30,8 @@ pub fn start(app: &AppHandle) {
                 }
             })?;
             // 监听父目录，编辑器原子替换或删除后重建 settings.json 仍有效。
-            watcher.watch(file.parent().unwrap(), RecursiveMode::NonRecursive)?;
+            let parent = file.parent().ok_or("设置文件路径缺少父目录")?;
+            watcher.watch(parent, RecursiveMode::NonRecursive)?;
             while receiver.recv().is_ok() {
                 let deadline = std::time::Instant::now() + Duration::from_millis(750);
                 while std::time::Instant::now() < deadline
@@ -70,7 +71,7 @@ mod tests {
         for other in [
             "data/.settings.tmp",
             "data/sol.db",
-            "data/plugin-settings/plugin.json",
+            "data/settings/plugin.json",
         ] {
             assert!(!relevant(
                 &Event::new(EventKind::Modify(ModifyKind::Any)).add_path(other.into()),

@@ -85,6 +85,13 @@ impl IndexStore {
 
     /// Replace rows and metadata together; an interrupted scan keeps the previous generation.
     pub fn replace<T: Serialize>(&self, entries: &[T], metadata: &Value) -> HostResult<bool> {
+        let mut prepared = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let value = serde_json::to_value(entry).map_err(db_error)?;
+            let payload = serde_json::to_string(&value).map_err(db_error)?;
+            prepared.push((value, payload));
+        }
+
         let mut connection = self.connection.lock().unwrap_or_else(|e| e.into_inner());
         // Reserve the writer before reading; a deferred WAL snapshot cannot upgrade
         // while the application and file scanners are writing through separate connections.
@@ -97,29 +104,29 @@ impl IndexStore {
                 .prepare("SELECT payload FROM search_entries WHERE kind=?1 ORDER BY position")
                 .map_err(db_error)?;
             let mut rows = previous.query([&self.kind]).map_err(db_error)?;
-            for entry in entries {
-                let payload =
-                    serde_json::to_string(&serde_json::to_value(entry).map_err(db_error)?)
-                        .map_err(db_error)?;
-                changed |= rows
+            for (_, payload) in &prepared {
+                let existing = rows
                     .next()
                     .map_err(db_error)?
                     .map(|row| row.get::<_, String>(0))
                     .transpose()
-                    .map_err(db_error)?
-                    .as_deref()
-                    != Some(payload.as_str());
+                    .map_err(db_error)?;
+                if existing.as_deref() != Some(payload.as_str()) {
+                    changed = true;
+                    break;
+                }
             }
-            changed |= rows.next().map_err(db_error)?.is_some();
+            if !changed {
+                changed = rows.next().map_err(db_error)?.is_some();
+            }
         }
-        tx.execute("DELETE FROM search_entries WHERE kind=?1", [&self.kind])
-            .map_err(db_error)?;
-        {
+        if changed {
+            tx.execute("DELETE FROM search_entries WHERE kind=?1", [&self.kind])
+                .map_err(db_error)?;
             let mut insert = tx
                 .prepare("INSERT INTO search_entries VALUES (?1,?2,?3,?4,?5,?6,?7,?8)")
                 .map_err(db_error)?;
-            for (position, entry) in entries.iter().enumerate() {
-                let value = serde_json::to_value(entry).map_err(db_error)?;
+            for (position, (value, payload)) in prepared.iter().enumerate() {
                 let name = value["name"].as_str().unwrap_or_default();
                 let target = value["target"]
                     .as_str()
@@ -140,7 +147,7 @@ impl IndexStore {
                             .join(" ")
                             .to_lowercase(),
                         !name.is_ascii() || !target.is_ascii(),
-                        serde_json::to_string(&value).map_err(db_error)?
+                        payload
                     ])
                     .map_err(db_error)?;
             }
@@ -189,8 +196,9 @@ impl IndexStore {
         targets: &[String],
     ) -> HostResult<Vec<T>> {
         // LIKE subsequences are a superset of exact/compact/fuzzy matching. Non-ASCII
-        // rows are retained for JS normalization and pinyin-pro's phrase-aware aliases.
-        // No LIMIT: usage bonuses and score tiers must see every possible match.
+        // rows are retained for ASCII queries so JS normalization & pinyin matching work,
+        // while capped to avoid full-table JSON deserialization on huge file indexes.
+        const MAX_CANDIDATES: i64 = 2000;
         let escaped = |value: &str| {
             value
                 .replace('!', "!!")
@@ -209,17 +217,22 @@ impl IndexStore {
                     .join("%")
             )
         };
+        let include_unicode_for_ascii = text.is_ascii();
         self.select(
             "SELECT payload FROM search_entries WHERE kind=?1 AND (
-                (?2 != '' AND (unicode=1 OR name LIKE ?3 ESCAPE '!' OR search_path LIKE ?4 ESCAPE '!'))
+                (?2 != '' AND ((?6 = 1 AND unicode=1) OR name LIKE ?3 ESCAPE '!' OR search_path LIKE ?4 ESCAPE '!'))
                 OR target IN (SELECT value FROM json_each(?5))
-                OR (?2 = '' AND position < 10)) ORDER BY position",
+                OR (?2 = '' AND position < 10))
+             ORDER BY (target IN (SELECT value FROM json_each(?5))) DESC, position
+             LIMIT ?7",
             params![
                 self.kind,
                 text,
                 pattern,
                 format!("%{}%", escaped(text)),
-                serde_json::to_string(targets).map_err(db_error)?
+                serde_json::to_string(targets).map_err(db_error)?,
+                i64::from(include_unicode_for_ascii),
+                MAX_CANDIDATES
             ],
         )
     }

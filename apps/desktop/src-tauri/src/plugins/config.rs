@@ -26,8 +26,7 @@ pub struct Upgrade {
 }
 
 pub fn path(root: &Path, plugin_id: &str) -> PathBuf {
-    root.join("plugin-settings")
-        .join(format!("{plugin_id}.json"))
+    crate::paths::plugin_settings_dir(root).join(format!("{plugin_id}.json"))
 }
 
 pub fn valid_reference(reference: &str) -> bool {

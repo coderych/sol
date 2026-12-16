@@ -190,21 +190,36 @@ fn run(args: &[&str], input: &[u8], active: &impl Fn() -> HostResult<()>) -> Hos
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn recognize(
-    image: image::DynamicImage,
-    language: Option<&str>,
-    active: impl Fn() -> HostResult<()>,
-) -> HostResult<Recognition> {
-    let listing = run(&["--list-langs"], &[], &active)?;
+static TESSERACT_LANGS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "linux")]
+fn list_langs(active: &impl Fn() -> HostResult<()>) -> HostResult<&'static [String]> {
+    if let Some(langs) = TESSERACT_LANGS.get() {
+        return Ok(langs.as_slice());
+    }
+    let listing = run(&["--list-langs"], &[], active)?;
     let listing = std::str::from_utf8(&listing).map_err(|_| provider())?;
-    let available: Vec<_> = listing
+    let available: Vec<String> = listing
         .lines()
         .filter(|line| {
             !line.is_empty()
                 && line.len() <= 64
                 && line.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         })
+        .map(str::to_owned)
         .collect();
+    let _ = TESSERACT_LANGS.set(available);
+    Ok(TESSERACT_LANGS.get().map(Vec::as_slice).unwrap_or(&[]))
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn recognize(
+    image: image::DynamicImage,
+    language: Option<&str>,
+    active: impl Fn() -> HostResult<()>,
+) -> HostResult<Recognition> {
+    let cached = list_langs(&active)?;
+    let available: Vec<&str> = cached.iter().map(String::as_str).collect();
     let (model, language) = model(language, &available)?;
     let output = run(
         &["stdin", "stdout", "-l", &model, "--psm", "3", "tsv"],

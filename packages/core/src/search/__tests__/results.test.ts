@@ -33,10 +33,10 @@ const APPS: AppEntry[] = [
 
 const FILES: FileSearchHit[] = [
   {
-    path: "C:\\Users\\YCH\\Desktop\\code-notes.md",
+    path: "C:\\Users\\Alice\\Desktop\\code-notes.md",
     name: "code-notes.md",
     isDirectory: false,
-    parent: "C:\\Users\\YCH\\Desktop",
+    parent: "C:\\Users\\Alice\\Desktop",
   },
 ];
 

@@ -2,7 +2,7 @@ use image::ImageEncoder;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 #[cfg(not(target_os = "linux"))]
 use clipboard_rs::Clipboard;
@@ -53,11 +53,54 @@ pub struct ClipboardSnapshot {
     pub file_image: bool,
 }
 
+/// 宿主回贴时生成的租约目录：用于区分用户复制与宿主临时文件。
+pub(crate) fn lease_root() -> PathBuf {
+    crate::paths::root().join(".clipboard-paste")
+}
+/// 判断路径是否属于宿主回贴时生成的租约目录。
+pub(crate) fn is_paste_lease(path: &Path) -> bool {
+    let root = lease_root();
+    // copy- 是插件主动复制的文件，只有历史回贴的 lease- 需要去重。
+    let replay = |relative: &Path| {
+        relative
+            .iter()
+            .next()
+            .is_some_and(|name| name.to_string_lossy().starts_with("lease-"))
+    };
+    if let Ok(relative) = path.strip_prefix(&root) {
+        return replay(relative);
+    }
+    path.canonicalize()
+        .ok()
+        .zip(root.canonicalize().ok())
+        .is_some_and(|(path, root)| path.strip_prefix(root).is_ok_and(replay))
+}
+
+/// 校验备份/同步里出现的文件名，防止路径穿越与保留设备名。
+pub(crate) fn safe_name(name: &str) -> HostResult<()> {
+    if name.is_empty()
+        || name.len() > 1024
+        || name.ends_with(['.', ' '])
+        || name.chars().any(|c| {
+            c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
+        || matches!(name, "." | "..")
+    {
+        return Err(HostError::new("INVALID_ARGUMENT", "剪贴板参数无效"));
+    }
+    let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit())
+    {
+        return Err(HostError::new("INVALID_ARGUMENT", "剪贴板参数无效"));
+    }
+    Ok(())
+}
+
 fn now_millis() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or(0)
+    crate::util::now_millis()
 }
 
 fn clipboard_dir() -> Option<PathBuf> {
@@ -117,7 +160,7 @@ fn write_image(
     // 文件已有压缩数据，直接复制；截图只编码一次，缩略图从原像素生成。
     let saved = match source {
         Some(source) => std::fs::copy(source, &original).is_ok(),
-        None if png.is_some() => std::fs::write(&original, png.unwrap()).is_ok(),
+        None if let Some(png) = png => std::fs::write(&original, png).is_ok(),
         None => image
             .to_rgba8()
             .is_ok_and(|pixels| save_png(&original, &pixels).is_ok()),
@@ -142,8 +185,17 @@ fn write_image(
 
 fn copied_image(files: &[String]) -> Option<clipboard_rs::RustImageData> {
     use std::io::Read;
-    if files.len() != 1 {
+    if files.is_empty() {
         return None;
+    }
+    for file in files.iter().skip(1) {
+        let mut header = [0u8; 32];
+        let path = Path::new(file);
+        if !path.is_file() {
+            return None;
+        }
+        let read = std::fs::File::open(path).ok()?.read(&mut header).ok()?;
+        image::guess_format(&header[..read]).ok()?;
     }
     let path = Path::new(&files[0]);
     if !path.is_file() {
@@ -234,9 +286,10 @@ fn windows_dib_png() -> Option<Vec<u8>> {
     if handle.is_null() {
         return None;
     }
+    const MAX_DIB_BYTES: usize = 64 * 1024 * 1024;
     let handle = handle as HANDLE;
     let size = unsafe { GlobalSize(handle) };
-    if size == 0 {
+    if size == 0 || size > MAX_DIB_BYTES {
         return None;
     }
     let pointer = unsafe { GlobalLock(handle) };
@@ -310,24 +363,28 @@ fn read_snapshot(
         }
     }
     let native_image = native.is_some();
-    let file_image = if files.len() == 1 {
-        copied_image(&files)
-    } else {
-        None
-    };
+    let file_image = copied_image(&files);
     let file_is_image = file_image.is_some();
-    let image = native.or(file_image);
+    let image = if files.len() > 1 && file_is_image {
+        file_image
+    } else {
+        native.or(file_image)
+    };
     let (image_path, image_thumb_path, image_width, image_height) = image
         .map(|image| {
             write_image(
                 revision,
                 image,
-                if native_image {
+                if native_image && !(files.len() > 1 && file_is_image) {
                     None
                 } else {
                     files.first().map(Path::new)
                 },
-                png.as_deref(),
+                if files.len() > 1 && file_is_image {
+                    None
+                } else {
+                    png.as_deref()
+                },
             )
         })
         .unwrap_or((None, None, None, None));
@@ -489,15 +546,19 @@ pub fn start_monitor(app: AppHandle, baseline_sequence: u64) {
     thread::spawn(move || {
         let mut last_sequence = baseline_sequence;
         let mut maintained = std::time::Instant::now();
+        let mut tracked = std::time::Instant::now();
         let mut delay = if cfg!(target_os = "linux") {
             Duration::ZERO
         } else {
-            Duration::from_millis(400)
+            Duration::from_millis(150)
         };
         loop {
             thread::sleep(delay);
-            delay = Duration::from_millis(400);
-            crate::clipboard::native::track_foreground(&app);
+            delay = Duration::from_millis(150);
+            if tracked.elapsed() >= Duration::from_millis(400) {
+                crate::clipboard::native::track_foreground(&app);
+                tracked = std::time::Instant::now();
+            }
             if maintained.elapsed() >= Duration::from_secs(60) {
                 if let Err(error) = history::maintain(&app) {
                     log::warn!("剪贴板历史清理失败：{error}");
@@ -529,21 +590,29 @@ pub fn start_monitor(app: AppHandle, baseline_sequence: u64) {
                 continue;
             }
             last_sequence = next.sequence;
-            match history::record(&app, &next) {
-                Ok(Some(job)) => {
-                    if let Err(
-                        std::sync::mpsc::TrySendError::Full(job)
-                        | std::sync::mpsc::TrySendError::Disconnected(job),
-                    ) = sender.try_send(job)
-                    {
-                        history::finish(&app, job, true);
+            if should_record_history(&app) {
+                match history::record(&app, &next) {
+                    Ok(Some(job)) => {
+                        if let Err(
+                            std::sync::mpsc::TrySendError::Full(job)
+                            | std::sync::mpsc::TrySendError::Disconnected(job),
+                        ) = sender.try_send(job)
+                        {
+                            history::finish(&app, job, true);
+                        }
                     }
+                    Ok(None) => {}
+                    Err(error) => log::warn!("剪贴板历史采集失败：{error}"),
                 }
-                Ok(None) => {}
-                Err(error) => log::warn!("剪贴板历史采集失败：{error}"),
+                if let Err(error) = history::trim(&app) {
+                    log::warn!("剪贴板历史条数裁剪失败：{error}");
+                }
             }
-            if let Err(error) = history::maintain(&app) {
-                log::warn!("剪贴板历史清理失败：{error}");
+            if maintained.elapsed() >= Duration::from_secs(15) {
+                if let Err(error) = history::maintain(&app) {
+                    log::warn!("剪贴板历史清理失败：{error}");
+                }
+                maintained = std::time::Instant::now();
             }
             if empty(&next) {
                 let _ = app.emit("clipboard:cleared", next.revision);
@@ -554,8 +623,65 @@ pub fn start_monitor(app: AppHandle, baseline_sequence: u64) {
     });
 }
 
+fn should_record_history(app: &AppHandle) -> bool {
+    let config = app
+        .state::<AppState>()
+        .settings
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .value
+        .clipboard_history
+        .clone();
+    if !config.enabled {
+        return false;
+    }
+    if is_sensitive_clipboard_content() {
+        return false;
+    }
+    if config.excluded_apps.is_empty() {
+        return true;
+    }
+    let Some(active) = crate::plugins::context_info::current_active_window() else {
+        return true;
+    };
+    let app_name = active.app_name.to_ascii_lowercase();
+    let app_path = active.app_path.to_ascii_lowercase();
+    !config.excluded_apps.iter().any(|pattern| {
+        let needle = pattern.trim().to_ascii_lowercase();
+        !needle.is_empty() && (app_name.contains(&needle) || app_path.contains(&needle))
+    })
+}
+
+#[cfg(windows)]
+fn is_sensitive_clipboard_content() -> bool {
+    use windows_sys::Win32::System::DataExchange::{
+        IsClipboardFormatAvailable, RegisterClipboardFormatW,
+    };
+    fn format_id(name: &str) -> u32 {
+        let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe { RegisterClipboardFormatW(wide.as_ptr()) }
+    }
+    static EXCLUDE_FMT: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    let exclude =
+        *EXCLUDE_FMT.get_or_init(|| format_id("ExcludeClipboardContentFromMonitorProcessing"));
+    exclude != 0 && unsafe { IsClipboardFormatAvailable(exclude) != 0 }
+}
+
+#[cfg(not(windows))]
+fn is_sensitive_clipboard_content() -> bool {
+    false
+}
+
 pub fn current_sequence() -> u64 {
     crate::platform::clipboard_sequence()
+}
+
+pub fn latest(app: &AppHandle) -> ClipboardSnapshot {
+    app.state::<AppState>()
+        .clipboard
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
 }
 
 #[tauri::command]
@@ -658,6 +784,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn copied_files_enter_history_but_replayed_files_do_not() {
+        let root = lease_root();
+        assert!(!is_paste_lease(&root.join("copy-example/0/Sol-001.png")));
+        assert!(is_paste_lease(&root.join("lease-example/0/Sol-001.png")));
+    }
+
+    #[test]
     fn dib_without_file_header_decodes_to_png() {
         let width = 2u32;
         let height = 2u32;
@@ -734,7 +867,7 @@ mod tests {
     }
 
     #[test]
-    fn copied_single_image_uses_pixels_but_documents_and_multiple_files_remain_paths() {
+    fn copied_images_use_first_image_but_mixed_files_remain_paths() {
         let dir = std::env::temp_dir().join(format!("sol-clipboard-image-{}", now_millis()));
         std::fs::create_dir_all(&dir).unwrap();
         let photo = dir.join("照片.png");
@@ -751,7 +884,13 @@ mod tests {
         let document = dir.join("document.txt");
         std::fs::write(&document, "not an image").unwrap();
         assert!(copied_image(&[document.to_string_lossy().into_owned()]).is_none());
-        assert!(copied_image(&[photo.clone(), photo]).is_none());
+        assert_eq!(
+            copied_image(&[photo.clone(), photo.clone()])
+                .unwrap()
+                .get_size(),
+            (12, 8)
+        );
+        assert!(copied_image(&[photo, document.to_string_lossy().into_owned()]).is_none());
         assert!(copied_image(&[dir.to_string_lossy().into_owned()]).is_none());
         std::fs::remove_dir_all(dir).unwrap();
     }

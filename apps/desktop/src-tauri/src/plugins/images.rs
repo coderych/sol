@@ -204,9 +204,20 @@ pub fn encode(image: &DynamicImage, format: image::ImageFormat) -> HostResult<Ve
         image
     };
     let mut output = Cursor::new(Vec::new());
-    image
-        .write_to(&mut output, format)
-        .map_err(|_| HostError::new("IO_ERROR", "图像编码失败"))?;
+    if format == image::ImageFormat::Png {
+        let encoder = image::codecs::png::PngEncoder::new_with_quality(
+            &mut output,
+            image::codecs::png::CompressionType::Fast,
+            image::codecs::png::FilterType::Sub,
+        );
+        image
+            .write_with_encoder(encoder)
+            .map_err(|_| HostError::new("IO_ERROR", "图像编码失败"))?;
+    } else {
+        image
+            .write_to(&mut output, format)
+            .map_err(|_| HostError::new("IO_ERROR", "图像编码失败"))?;
+    }
     if output.get_ref().len() > super::assets::READ_LIMIT {
         return Err(quota());
     }

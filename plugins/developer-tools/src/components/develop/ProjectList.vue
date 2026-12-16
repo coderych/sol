@@ -51,8 +51,8 @@ defineEmits<{
         {{ projects.length }}
       </span>
     </div>
-    <ScrollArea class="min-h-0 flex-1">
-      <div class="px-2 pb-2">
+    <ScrollArea :horizontal="false" class="min-h-0 flex-1">
+      <div class="w-full min-w-0 px-2 pb-2">
         <div
           v-if="!projects.length"
           class="mx-auto flex max-w-[212px] flex-col items-center gap-1.5 px-2 py-10 text-center"
@@ -70,7 +70,7 @@ defineEmits<{
           :key="project.root"
           role="button"
           tabindex="0"
-          class="group flex h-9 w-full cursor-default items-center gap-2 rounded-lg px-1.5 text-left transition-colors"
+          class="group flex h-9 w-full min-w-0 cursor-default items-center gap-2 overflow-hidden rounded-lg px-1.5 text-left transition-colors"
           :class="
             selected === project.root
               ? 'bg-[var(--result-selected-background)]'

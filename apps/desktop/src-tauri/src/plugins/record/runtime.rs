@@ -64,15 +64,11 @@ pub(super) struct Task {
     snapshot: Mutex<Snapshot>,
     result: Mutex<Option<assets::Info>>,
     pub lifecycle: Mutex<()>,
-    pub closing: tokio::sync::Mutex<()>,
     saved: AtomicBool,
     pub cancelled: AtomicBool,
     committed: AtomicBool,
     stopping: AtomicBool,
     pub creator: Option<(Session, bridge::Request)>,
-    pub controller: Mutex<Option<String>>,
-    pub ready: tokio::sync::watch::Sender<bool>,
-    pub rect: Option<screen::Rect>,
     commands: Mutex<Option<mpsc::Sender<Command>>>,
     first: tokio::sync::watch::Sender<Option<HostResult<()>>>,
     done: tokio::sync::watch::Sender<bool>,
@@ -89,16 +85,12 @@ pub(super) fn snapshot(task: &Task) -> Snapshot {
         .unwrap_or_else(|error| error.into_inner())
         .clone()
 }
-pub(super) fn is_saved(task: &Task) -> bool {
-    task.saved.load(Ordering::Acquire)
-}
 fn entry(
     owner: String,
     snapshot: Snapshot,
     result: Option<assets::Info>,
     saved: bool,
     creator: Option<(Session, bridge::Request)>,
-    rect: Option<screen::Rect>,
 ) -> Arc<Task> {
     let recovered = creator.is_none();
     Arc::new(Task {
@@ -106,15 +98,11 @@ fn entry(
         snapshot: Mutex::new(snapshot),
         result: Mutex::new(result),
         lifecycle: Mutex::new(()),
-        closing: tokio::sync::Mutex::new(()),
         saved: AtomicBool::new(saved),
         cancelled: AtomicBool::new(false),
         committed: AtomicBool::new(recovered),
         stopping: AtomicBool::new(recovered),
         creator,
-        controller: Mutex::new(None),
-        ready: tokio::sync::watch::channel(false).0,
-        rect,
         commands: Mutex::new(None),
         first: tokio::sync::watch::channel(None).0,
         done: tokio::sync::watch::channel(recovered).0,
@@ -146,7 +134,7 @@ pub(crate) fn recover_startup(app: &AppHandle) -> HostResult<()> {
             .transpose()?;
         tasks.entries.insert(
             snapshot.task_id.clone(),
-            entry(owner, snapshot, result, saved, None, None),
+            entry(owner, snapshot, result, saved, None),
         );
     }
     tasks.loaded = true;
@@ -201,7 +189,6 @@ fn record_permission(task: &Task, permissions: &[String]) -> HostResult<()> {
     }
 }
 fn event(app: &AppHandle, task: &Task, snapshot: &Snapshot) {
-    super::control::update(app, task, snapshot);
     let entries: Vec<_> = app
         .state::<AppState>()
         .plugins
@@ -367,8 +354,6 @@ impl Drop for Creating {
             self.task.cancelled.store(true, Ordering::Release);
             if let Err(error) = cancel(&self.app, &self.task) {
                 log::warn!("录制创建清理失败：{}", error.code);
-            } else {
-                super::control::close(&self.app, &self.task);
             }
         }
     }
@@ -401,7 +386,7 @@ async fn start(app: &AppHandle, session: &Session, request: &bridge::Request) ->
     let state = app.state::<AppState>();
     let mutation = state.plugins.mutation.lock().await;
     let selected = screen::selected(app, session, request, &input.selection)?;
-    {
+    let stale_completed: Vec<Arc<Task>> = {
         let mut tasks = state
             .plugins
             .record
@@ -410,12 +395,28 @@ async fn start(app: &AppHandle, session: &Session, request: &bridge::Request) ->
         tasks
             .entries
             .retain(|_, task| !(*task.done.borrow() && snapshot(task).state == "cancelled"));
-        if tasks.entries.values().any(|task| {
-            task.owner == session.plugin_id
-                && (!*task.done.borrow()
-                    || (!task.saved.load(Ordering::Acquire) && snapshot(task).state == "completed"))
-        }) {
+        if tasks
+            .entries
+            .values()
+            .any(|task| task.owner == session.plugin_id && !*task.done.borrow())
+        {
             return Err(HostError::new("CONFLICT", "请先停止并保存或放弃当前录制"));
+        }
+        tasks
+            .entries
+            .values()
+            .filter(|task| task.owner == session.plugin_id && *task.done.borrow())
+            .cloned()
+            .collect()
+    };
+    for old in stale_completed {
+        let snap = snapshot(&old);
+        if snap.state == "completed" && snap.result_asset_id.is_some() {
+            if !old.saved.swap(true, Ordering::AcqRel) {
+                let _ = store::save(app, &old.owner, &snap, true);
+            }
+        } else {
+            let _ = cancel(app, &old);
         }
     }
     let initial = Snapshot {
@@ -443,7 +444,6 @@ async fn start(app: &AppHandle, session: &Session, request: &bridge::Request) ->
         None,
         false,
         Some((session.clone(), request.clone())),
-        Some(selected.rect),
     );
     let (sender, receiver) = mpsc::channel();
     *task
@@ -562,7 +562,6 @@ async fn start(app: &AppHandle, session: &Session, request: &bridge::Request) ->
     })
     .await
     .map_err(|_| HostError::new("TIMEOUT", "录制初始化超时"))??;
-    super::control::create(app, &task).await?;
     let _mutation = state.plugins.mutation.lock().await;
     let _lifecycle = task
         .lifecycle
@@ -593,36 +592,6 @@ async fn start(app: &AppHandle, session: &Session, request: &bridge::Request) ->
     drop(_lifecycle);
     crate::tray::refresh(app);
     Ok(json!(snapshot(&task)))
-}
-pub(super) async fn native_command(
-    app: &AppHandle,
-    task: &Task,
-    action: Action,
-) -> HostResult<Snapshot> {
-    active(app, task)?;
-    if !task.committed.load(Ordering::Acquire)
-        || task.stopping.load(Ordering::Acquire)
-        || *task.done.borrow()
-    {
-        return Err(HostError::new("CONFLICT", "录制正在准备、封装或已经结束"));
-    }
-    let (reply, response) = tokio::sync::oneshot::channel();
-    task.commands
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .as_ref()
-        .ok_or_else(|| HostError::new("NOT_FOUND", "录制线程已结束"))?
-        .send(Command {
-            action,
-            reply,
-            authorize: None,
-        })
-        .map_err(io)?;
-    tokio::time::timeout(Duration::from_secs(5), response)
-        .await
-        .map_err(|_| HostError::new("TIMEOUT", "录制控制超时，请读取最新状态"))?
-        .map_err(io)??;
-    Ok(snapshot(task))
 }
 pub(super) async fn native_stop(app: &AppHandle, task: &Task) -> HostResult<Snapshot> {
     begin_stop(app, task, || active(app, task))?;
@@ -657,7 +626,6 @@ pub(super) async fn native_cancel(app: &AppHandle, task: &Task) -> HostResult<()
     })
     .await
     .map_err(|_| HostError::new("TIMEOUT", "录制已取消，原生资源仍在释放，请稍后重试"))??;
-    super::control::close(app, task);
     Ok(())
 }
 fn begin_stop(
@@ -800,6 +768,18 @@ struct AnnotationInput {
     task_id: String,
     annotations: Value,
 }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TrimSegmentInput {
+    start_ms: u64,
+    end_ms: u64,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TrimInput {
+    asset_id: String,
+    segments: Vec<TrimSegmentInput>,
+}
 pub(crate) async fn execute(
     app: &AppHandle,
     session: &Session,
@@ -808,7 +788,152 @@ pub(crate) async fn execute(
     if request.method == "screen.record.start" {
         return start(app, session, request).await;
     }
+    if request.method == "screen.record.trim" {
+        let input: TrimInput =
+            serde_json::from_value(request.params.clone()).map_err(|_| invalid())?;
+        let mut segments: Vec<(u64, u64)> = input
+            .segments
+            .into_iter()
+            .map(|seg| (seg.start_ms, seg.end_ms))
+            .collect();
+        if segments.is_empty() {
+            return Err(HostError::new("INVALID_ARGUMENT", "至少需要保留一段视频"));
+        }
+        segments.sort_by_key(|seg| seg.0);
+        for pair in segments.windows(2) {
+            if pair[1].0 < pair[0].1 {
+                return Err(HostError::new("INVALID_ARGUMENT", "裁剪片段不能重叠"));
+            }
+        }
+        if segments.iter().any(|&(s, e)| e <= s) {
+            return Err(HostError::new(
+                "INVALID_ARGUMENT",
+                "剪辑结束时间必须大于开始时间",
+            ));
+        }
+        let info = assets::info(app, session, &input.asset_id)?;
+        if info.mime_type != "video/mp4" {
+            return Err(HostError::new("UNSUPPORTED_FEATURE", "仅支持裁剪 MP4 视频"));
+        }
+        let job = images::job()?;
+        let app_clone = app.clone();
+        let session_clone = session.clone();
+        let request_clone = request.clone();
+        let asset_id = info.id.clone();
+        let dims = info.width.zip(info.height);
+        let published = tokio::task::spawn_blocking(move || {
+            let _job = job;
+            let active = || bridge::ensure_active(&app_clone, &session_clone.id, &request_clone);
+            active()?;
+            let dir = assets::directory();
+            let src_asset_path = super::super::files::checked(&dir.join(&asset_id))?;
+            std::fs::create_dir_all(&dir).map_err(io)?;
+            let temp_in = dir.join(format!("{}.mp4", super::super::id(".trim-in")));
+            let temp_out = dir.join(format!("{}.mp4", super::super::id(".trim-out")));
+            let copy_res = std::fs::copy(&src_asset_path, &temp_in).map_err(io);
+            if let Err(error) = copy_res {
+                let _ = std::fs::remove_file(&temp_in);
+                return Err(error);
+            }
+            let trim_res = super::native::trim_mp4(&temp_in, &temp_out, &segments, &active);
+            let _ = std::fs::remove_file(&temp_in);
+            if let Err(error) = trim_res {
+                let _ = std::fs::remove_file(&temp_out);
+                return Err(error);
+            }
+            let published = assets::publish(
+                &app_clone,
+                &session_clone,
+                &request_clone,
+                &temp_out,
+                "video/mp4",
+                dims,
+            );
+            let _ = std::fs::remove_file(&temp_out);
+            published
+        })
+        .await
+        .map_err(io)??;
+        return Ok(json!({ "asset": published }));
+    }
     recover_startup(app)?;
+    if request.method == "screen.record.history" {
+        if request
+            .params
+            .as_object()
+            .is_none_or(|value| !value.is_empty())
+        {
+            return Err(invalid());
+        }
+        let state = app.state::<AppState>();
+        let entries: Vec<_> = {
+            let tasks = state
+                .plugins
+                .record
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            tasks
+                .entries
+                .values()
+                .filter(|task| task.owner == session.plugin_id)
+                .cloned()
+                .collect()
+        };
+        let timestamps = store::history_timestamps(app, &session.plugin_id);
+        let mut items = Vec::new();
+        for task in entries {
+            let snap = snapshot(&task);
+            if snap.state != "completed" {
+                continue;
+            }
+            let Some(asset_id) = snap.result_asset_id.as_ref() else {
+                continue;
+            };
+            if state
+                .plugins
+                .assets
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .observe_history(&task.owner, &session.id, asset_id)
+                .is_err()
+            {
+                continue;
+            }
+            let info = assets::info(app, session, asset_id).ok();
+            let created_at = timestamps.get(&snap.task_id).copied().unwrap_or(0);
+            items.push((
+                created_at,
+                json!({
+                    "taskId": snap.task_id,
+                    "assetId": asset_id,
+                    "format": snap.format,
+                    "byteSize": info.as_ref().map_or(snap.byte_size, |i| i.byte_size),
+                    "elapsedMs": snap.elapsed_ms,
+                    "width": info.as_ref().and_then(|i| i.width),
+                    "height": info.as_ref().and_then(|i| i.height),
+                    "createdAt": created_at,
+                }),
+            ));
+        }
+        items.sort_by_key(|item| std::cmp::Reverse(item.0));
+        let items: Vec<Value> = items.into_iter().map(|(_, item)| item).collect();
+        return Ok(json!({ "items": items }));
+    }
+    if request.method == "screen.record.deleteHistory" {
+        let input: Identifier =
+            serde_json::from_value(request.params.clone()).map_err(|_| invalid())?;
+        if input.task_id.is_empty() || input.task_id.len() > 128 {
+            return Err(invalid());
+        }
+        if let Ok(found) = task(app, &session.plugin_id, &input.task_id) {
+            let snap = snapshot(&found);
+            if snap.state != "completed" {
+                return Err(HostError::new("CONFLICT", "只能删除已完成的录屏记录"));
+            }
+            let _ = cancel(app, &found);
+        }
+        return Ok(Value::Null);
+    }
     if request.method == "screen.record.getCurrent" {
         if request
             .params
@@ -872,6 +997,19 @@ pub(crate) async fn execute(
                 serde_json::from_value(request.params.clone()).map_err(|_| invalid())?;
             (input.task_id, Some(Action::Annotations(input.annotations)))
         }
+        "screen.record.setSelection" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct SelectionInput {
+                task_id: String,
+                selection: crate::plugins::screen::Selection,
+            }
+            let input: SelectionInput =
+                serde_json::from_value(request.params.clone()).map_err(|_| invalid())?;
+            let selected =
+                crate::plugins::screen::selected(app, session, request, &input.selection)?;
+            (input.task_id, Some(Action::Selection(selected)))
+        }
         _ => {
             let input: Identifier =
                 serde_json::from_value(request.params.clone()).map_err(|_| invalid())?;
@@ -918,7 +1056,7 @@ pub(crate) async fn execute(
         "screen.record.pause" => command(app, session, request, &task, Action::Pause).await,
         "screen.record.resume" => command(app, session, request, &task, Action::Resume).await,
         "screen.record.setAudio" => command(app, session, request, &task, action.unwrap()).await,
-        "screen.record.setAnnotations" => {
+        "screen.record.setAnnotations" | "screen.record.setSelection" => {
             command(app, session, request, &task, action.unwrap()).await?;
             Ok(Value::Null)
         }
@@ -952,27 +1090,9 @@ pub(crate) fn exported(app: &AppHandle, owner: &str, asset: &str) -> HostResult<
     crate::tray::refresh(app);
     Ok(())
 }
-pub(super) fn save_result(app: &AppHandle, task: &Task, path: &std::path::Path) -> HostResult<()> {
-    let _lifecycle = task
-        .lifecycle
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    active(app, task)?;
-    let next = snapshot(task);
-    if next.state != "completed" {
-        return Err(HostError::new("CONFLICT", "录制没有可保存的完整结果"));
-    }
-    let id = next
-        .result_asset_id
-        .as_deref()
-        .ok_or_else(|| HostError::new("NOT_FOUND", "录制结果不存在"))?;
-    let (_, bytes) = assets::content(app, id, 128 * 1024 * 1024)?;
-    assets::write_file(path, &bytes, true)?;
-    store::save(app, &task.owner, &next, true)?;
-    task.saved.store(true, Ordering::Release);
-    drop(_lifecycle);
-    crate::tray::refresh(app);
-    Ok(())
+fn blocks_quiescence(done: bool) -> bool {
+    // 录制停止后结果已提交为持久资产并出现在历史中，不再依赖手动导出解除管理阻挡。
+    !done
 }
 pub(crate) fn ensure_quiescent(app: &AppHandle, owner: Option<&str>) -> HostResult<()> {
     if owner.is_some() {
@@ -985,33 +1105,33 @@ pub(crate) fn ensure_quiescent(app: &AppHandle, owner: Option<&str>) -> HostResu
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     if tasks.entries.values().any(|task| {
-        owner.is_none_or(|owner| task.owner == owner)
-            && (!*task.done.borrow()
-                || (!task.saved.load(Ordering::Acquire) && snapshot(task).state == "completed"))
+        owner.is_none_or(|owner| task.owner == owner) && blocks_quiescence(*task.done.borrow())
     }) {
         return Err(HostError::new(
             "CONFLICT",
-            "请先停止并保存录制结果，再管理插件或退出",
+            "请先结束当前录制，再管理插件或退出",
         ));
     }
     Ok(())
 }
-pub(super) fn recording_for_session(app: &AppHandle, session: &Session) -> Option<Arc<Task>> {
-    session.command_id.as_ref()?;
-    app.state::<AppState>()
+pub(crate) async fn force_clear_plugin(app: &AppHandle, owner: &str) {
+    let tasks: Vec<_> = app
+        .state::<AppState>()
         .plugins
         .record
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .entries
         .values()
-        .find(|task| {
-            task.owner == session.plugin_id
-                && task.committed.load(Ordering::Acquire)
-                && !task.cancelled.load(Ordering::Acquire)
-                && !*task.done.borrow()
-        })
+        .filter(|task| task.owner == owner)
         .cloned()
+        .collect();
+    for task in tasks {
+        if !*task.done.borrow() {
+            let _ = native_cancel(app, &task).await;
+        }
+    }
+    remove_data(app, owner);
 }
 pub(crate) fn remove_data(app: &AppHandle, owner: &str) {
     let state = app.state::<AppState>();
@@ -1028,6 +1148,7 @@ pub(crate) fn remove_data(app: &AppHandle, owner: &str) {
         .collect();
     tasks.entries.retain(|_, task| task.owner != owner);
     drop(tasks);
+    store::remove_owner(app, owner);
     for id in assets {
         assets::collect(app, &id);
     }
@@ -1037,10 +1158,15 @@ pub(crate) fn remove_data(app: &AppHandle, owner: &str) {
 mod tests {
     use super::*;
     #[test]
+    fn completed_history_result_does_not_block_plugin_stop_or_exit() {
+        assert!(blocks_quiescence(false));
+        assert!(!blocks_quiescence(true));
+    }
+    #[test]
     fn restored_result_remains_available_to_host_without_authorizing_new_capture() {
         let make = |state: &str, result: Option<&str>| {
             let snapshot: Snapshot = serde_json::from_value(json!({"taskId":"record-task-test","state":state,"elapsedMs":100,"byteSize":100,"format":"gif","systemAudio":{"enabled":false},"microphone":{"enabled":false},"resultAssetId":result})).unwrap();
-            entry("org.sol.test".into(), snapshot, None, false, None, None)
+            entry("org.sol.test".into(), snapshot, None, false, None)
         };
         record_permission(&make("completed", Some("asset-test")), &[]).unwrap();
         for state in [

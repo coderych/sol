@@ -4,10 +4,20 @@
     "input": {},
     "expected": {
       "clipboardHistory": {
+        "enabled": true,
         "maxItems": 1000,
         "retentionDays": 30,
         "maxFileBytes": 104857600,
-        "maxTotalFileBytes": 1073741824
+        "maxTotalFileBytes": 1073741824,
+        "excludedApps": [
+          "1password",
+          "bitwarden",
+          "keepass",
+          "keepassxc",
+          "enpass",
+          "dashlane",
+          "lastpass"
+        ]
       }
     },
     "issues": []
@@ -16,18 +26,22 @@
     "name": "剪贴板历史可设置完整限制",
     "input": {
       "clipboardHistory": {
+        "enabled": false,
         "maxItems": 1,
         "retentionDays": 3650,
         "maxFileBytes": 1,
-        "maxTotalFileBytes": 8589934592
+        "maxTotalFileBytes": 8589934592,
+        "excludedApps": ["1Password", "keepassxc"]
       }
     },
     "expected": {
       "clipboardHistory": {
+        "enabled": false,
         "maxItems": 1,
         "retentionDays": 3650,
         "maxFileBytes": 1,
-        "maxTotalFileBytes": 8589934592
+        "maxTotalFileBytes": 8589934592,
+        "excludedApps": ["1password", "keepassxc"]
       }
     },
     "issues": []
@@ -36,18 +50,30 @@
     "name": "剪贴板历史拒绝单文件大于总量",
     "input": {
       "clipboardHistory": {
+        "enabled": true,
         "maxItems": 1000,
         "retentionDays": 30,
         "maxFileBytes": 100,
-        "maxTotalFileBytes": 99
+        "maxTotalFileBytes": 99,
+        "excludedApps": []
       }
     },
     "expected": {
       "clipboardHistory": {
+        "enabled": true,
         "maxItems": 1000,
         "retentionDays": 30,
         "maxFileBytes": 104857600,
-        "maxTotalFileBytes": 1073741824
+        "maxTotalFileBytes": 1073741824,
+        "excludedApps": [
+          "1password",
+          "bitwarden",
+          "keepass",
+          "keepassxc",
+          "enpass",
+          "dashlane",
+          "lastpass"
+        ]
       }
     },
     "issues": ["clipboardHistory"]
@@ -56,19 +82,31 @@
     "name": "剪贴板历史拒绝未知字段和非整数",
     "input": {
       "clipboardHistory": {
+        "enabled": true,
         "maxItems": 1.5,
         "retentionDays": 30,
         "maxFileBytes": 100,
         "maxTotalFileBytes": 100,
-        "enabled": true
+        "excludedApps": [],
+        "unknownField": true
       }
     },
     "expected": {
       "clipboardHistory": {
+        "enabled": true,
         "maxItems": 1000,
         "retentionDays": 30,
         "maxFileBytes": 104857600,
-        "maxTotalFileBytes": 1073741824
+        "maxTotalFileBytes": 1073741824,
+        "excludedApps": [
+          "1password",
+          "bitwarden",
+          "keepass",
+          "keepassxc",
+          "enpass",
+          "dashlane",
+          "lastpass"
+        ]
       }
     },
     "issues": ["clipboardHistory"]
@@ -284,8 +322,7 @@
       "clearSearchIdle": "3m",
       "returnToSearch": "3m",
       "pluginSessionIdleMinutes": 10,
-      "returnToSearchAfterExecute": true,
-      "pluginEscapeBehavior": "returnToSearch",
+      "pluginReturnSeconds": 30,
       "pluginPreferences": {},
       "pluginSources": [],
       "maxResults": 20,
@@ -391,16 +428,22 @@
     "issues": ["pluginPreferences"]
   },
   {
-    "name": "完成返回策略和 Esc 可修改",
-    "input": {
-      "returnToSearchAfterExecute": false,
-      "pluginEscapeBehavior": "hide"
-    },
-    "expected": {
-      "returnToSearchAfterExecute": false,
-      "pluginEscapeBehavior": "hide"
-    },
+    "name": "完成返回和手动返回独立",
+    "input": { "pluginReturnSeconds": 0 },
+    "expected": { "pluginReturnSeconds": 0 },
     "issues": []
+  },
+  {
+    "name": "插件总是返回",
+    "input": { "pluginReturnSeconds": -1 },
+    "expected": { "pluginReturnSeconds": -1 },
+    "issues": []
+  },
+  {
+    "name": "插件返回秒数下限",
+    "input": { "pluginReturnSeconds": -2 },
+    "expected": { "pluginReturnSeconds": 30 },
+    "issues": ["pluginReturnSeconds"]
   },
   {
     "name": "空闲回收最大值",
@@ -560,7 +603,28 @@
     "expected": {
       "commandPreferences": {
         "com.example.tools:search:my_1": {
-          "enabled": false
+          "enabled": false,
+          "minimizeTo": "inherit"
+        }
+      }
+    },
+    "issues": []
+  },
+  {
+    "name": "指令可单独设置最小化位置",
+    "input": {
+      "commandPreferences": {
+        "com.example.tools:tray": {
+          "enabled": true,
+          "minimizeTo": "tray"
+        }
+      }
+    },
+    "expected": {
+      "commandPreferences": {
+        "com.example.tools:tray": {
+          "enabled": true,
+          "minimizeTo": "tray"
         }
       }
     },

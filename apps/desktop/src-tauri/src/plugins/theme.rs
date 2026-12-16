@@ -12,7 +12,11 @@ fn tokens() -> &'static (Tokens, Tokens) {
     TOKENS.get_or_init(|| {
         let mut css = CSS.to_string();
         while let Some(start) = css.find("/*") {
-            let end = start + css[start..].find("*/").expect("闭合 CSS 注释") + 2;
+            let Some(rel_end) = css[start..].find("*/") else {
+                css.truncate(start);
+                break;
+            };
+            let end = start + rel_end + 2;
             css.replace_range(start..end, "");
         }
         let mut light = Tokens::new();
@@ -53,16 +57,36 @@ impl Theme {
     }
 }
 
+fn parse_hex_color(raw: &str) -> Option<Color> {
+    let hex = raw.trim().strip_prefix('#')?;
+    match hex.len() {
+        3 => {
+            let nibble = |i| u8::from_str_radix(&hex[i..i + 1], 16).ok().map(|v| v * 17);
+            Some(Color(nibble(0)?, nibble(1)?, nibble(2)?, 255))
+        }
+        6 | 8 => {
+            let byte = |i| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+            Some(Color(byte(0)?, byte(2)?, byte(4)?, 255))
+        }
+        _ => None,
+    }
+}
+
 fn resolve(mode: &str, system: Appearance, animations: bool) -> Theme {
     let dark = mode == "dark" || (mode == "system" && system == Appearance::Dark);
     let tokens = if dark { &tokens().1 } else { &tokens().0 }.clone();
-    let hex = tokens["--background"]
-        .strip_prefix('#')
-        .expect("宿主背景使用实色十六进制");
-    let channel = |offset| u8::from_str_radix(&hex[offset..offset + 2], 16).expect("有效背景色");
+    let fallback = if dark {
+        Color(24, 24, 27, 255)
+    } else {
+        Color(255, 255, 255, 255)
+    };
+    let background = tokens
+        .get("--background")
+        .and_then(|v| parse_hex_color(v))
+        .unwrap_or(fallback);
     Theme {
         snapshot: json!({"appearance":if dark {"dark"} else {"light"},"reducedMotion":!animations,"fontScale":1}),
-        background: Color(channel(0), channel(2), channel(4), 255),
+        background,
         tokens,
     }
 }
@@ -93,7 +117,7 @@ pub fn refresh<R: Runtime>(app: &AppHandle<R>, system: Option<Appearance>) {
         return;
     };
     let theme = current(app, system);
-    let mut entries: Vec<_> = state
+    let entries: Vec<_> = state
         .plugins
         .sessions
         .lock()
@@ -108,38 +132,10 @@ pub fn refresh<R: Runtime>(app: &AppHandle<R>, system: Option<Appearance>) {
                 .map(|label| (label, session.window.clone()))
         })
         .collect();
-    let content_labels: std::collections::HashSet<_> =
-        entries.iter().map(|(label, _)| label.clone()).collect();
-    entries.extend(
-        super::scroll::controller_labels(
-            &state
-                .plugins
-                .scroll
-                .lock()
-                .unwrap_or_else(|error| error.into_inner()),
-        )
-        .into_iter()
-        .map(|label| (label.clone(), label)),
-    );
-    entries.extend(
-        super::record::controller_labels(
-            &state
-                .plugins
-                .record
-                .lock()
-                .unwrap_or_else(|error| error.into_inner()),
-        )
-        .into_iter()
-        .map(|label| (label.clone(), label)),
-    );
     let script = format!("globalThis.__SOL_APPLY_THEME__({});", theme.payload());
     for (label, window) in entries {
         if let Some(view) = app.get_webview(&label) {
-            let background = if content_labels.contains(&label) {
-                Color(0, 0, 0, 0)
-            } else {
-                theme.background
-            };
+            let background = Color(0, 0, 0, 0);
             if view.set_background_color(Some(background)).is_err() || view.eval(&script).is_err() {
                 log::warn!("插件主题更新失败：{label}");
             }
@@ -173,7 +169,7 @@ mod tests {
         );
         assert_eq!(dark.tokens["--border"], "rgb(255 255 255 / 12%)");
         assert_eq!(dark.tokens["--color-background"], "var(--background)");
-        assert_eq!(dark.tokens["--card-radius"], "12px");
+        assert_eq!(dark.tokens["--card-radius"], "10px");
         assert!(dark.tokens["--font-sans"].contains("Microsoft YaHei UI"));
         assert_eq!(dark.snapshot["reducedMotion"], true);
         assert_eq!(

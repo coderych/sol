@@ -17,6 +17,7 @@ export interface ClipboardAPI {
   writeText(text: string, options?: CallOptions): Promise<void>;
   writeImage(assetId: string, options?: CallOptions): Promise<void>;
   writePaths(items: PathItem[], options?: CallOptions): Promise<void>;
+  writeAsset(assetId: string, fileName?: string, options?: CallOptions): Promise<void>;
   onChange(callback: () => void): Unsubscribe;
   paste(itemId: string, options?: CallOptions): Promise<PasteResult>;
   /** 写入文本并模拟粘贴到原应用；内容不进入剪贴板历史。 */
@@ -38,6 +39,8 @@ export const clipboard: ClipboardAPI = {
   writeText: (text, options) => call("clipboard.writeText", { text }, options),
   writeImage: (assetId, options) => call("clipboard.writeImage", { assetId }, options),
   writePaths: (items, options) => call("clipboard.writePaths", { items }, options),
+  writeAsset: (assetId, fileName, options) =>
+    call("clipboard.writeAsset", { assetId, ...(fileName ? { fileName } : {}) }, options),
   onChange: (callback) => on("clipboard", callback),
   paste: (itemId, options) => call("clipboard.paste", { itemId }, options),
   pasteText: (text, options) => call("clipboard.pasteText", { text }, options),

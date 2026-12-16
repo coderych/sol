@@ -6,14 +6,12 @@ const commands: CommandDescriptor[] = [
     id: "com.example.tools:search:a",
     pluginId: "com.example.tools",
     name: "A 搜索",
-    role: "text-search",
     matches: [{ type: "text" }, { type: "image" }],
   },
   {
     id: "com.example.tools:search:b",
     pluginId: "com.example.tools",
     name: "B 搜索",
-    role: "text-search",
     matches: [{ type: "text" }, { type: "image" }],
   },
   {
@@ -69,22 +67,30 @@ describe("宿主命令偏好", () => {
       type: "ui",
       matches: [{ type: "keyword", value: "panel", mode: "fuzzy" }],
     };
-    const usage = [a, b, panel.id, "com.example.tools:deleted", "sol:copy-text"].map((target) => ({
-      key: `command:${target}`,
-      target,
-      kind: "command" as const,
-      title: target,
-      useCount: 1,
-      lastUsedAt: 1000,
-    }));
+    const hostSettings: CommandDescriptor = {
+      id: "sol:settings",
+      name: "设置",
+      accepts: [],
+      matches: [{ type: "keyword", value: "settings", mode: "fuzzy" }],
+    };
+    const usage = [a, b, panel.id, "com.example.tools:deleted", hostSettings.id, "sol:removed"].map(
+      (target) => ({
+        key: `command:${target}`,
+        target,
+        kind: "command" as const,
+        title: target,
+        useCount: 1,
+        lastUsedAt: 1000,
+      }),
+    );
     const outcome = searchColumnar({
       ...snapshot,
       query: "",
-      commands: [...commands, panel],
+      commands: [...commands, panel, hostSettings],
       usage,
       commandPreferences: { [b]: { enabled: false } },
     });
-    expect(outcome.results.map((row) => row.target)).toEqual([panel.id, "sol:copy-text"]);
-    expect(usage).toHaveLength(5);
+    expect(outcome.results.map((row) => row.target)).toEqual([panel.id, hostSettings.id]);
+    expect(usage).toHaveLength(6);
   });
 });

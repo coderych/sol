@@ -1,5 +1,5 @@
-use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::path::{Component, Path, PathBuf};
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -24,7 +24,6 @@ pub struct FileSearchHit {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileIndexSnapshot {
-    pub files: Vec<FileSearchHit>,
     pub roots: Vec<String>,
     pub count: usize,
     pub indexing: bool,
@@ -73,7 +72,6 @@ impl FileIndex {
 
     pub fn snapshot(&self) -> FileIndexSnapshot {
         FileIndexSnapshot {
-            files: Vec::new(),
             roots: self.roots.clone(),
             count: self.entries.len(),
             indexing: self.indexing,
@@ -86,10 +84,7 @@ impl FileIndex {
 }
 
 fn now_millis() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or(0)
+    crate::util::now_millis()
 }
 
 /// 数据源只来自用户显式配置；默认不扫描任何目录。
@@ -118,14 +113,53 @@ fn ignored(name: &str) -> bool {
     )
 }
 
-pub(crate) fn within_roots(roots: &[String], path: &Path) -> bool {
-    let candidate = path.canonicalize();
-    roots.iter().any(|root| {
-        let root = PathBuf::from(root);
-        match &candidate {
-            Ok(candidate) => candidate.starts_with(root.canonicalize().unwrap_or(root)),
-            Err(_) => path.starts_with(root),
+fn normalize_lexical(path: &Path) -> Option<PathBuf> {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    return None;
+                }
+            }
+            other => out.push(other.as_os_str()),
         }
+    }
+    Some(out)
+}
+
+fn resolve_for_scope(path: &Path) -> Option<PathBuf> {
+    let normalized = normalize_lexical(path)?;
+    if let Ok(canon) = normalized.canonicalize() {
+        return Some(crate::platform::plain_path(&canon));
+    }
+    let mut tail = Vec::new();
+    let mut cursor = normalized.as_path();
+    while let Some(name) = cursor.file_name() {
+        tail.push(name.to_os_string());
+        let Some(parent) = cursor.parent() else {
+            break;
+        };
+        if let Ok(canon_parent) = parent.canonicalize() {
+            let mut resolved = crate::platform::plain_path(&canon_parent);
+            for part in tail.into_iter().rev() {
+                resolved.push(part);
+            }
+            return Some(resolved);
+        }
+        cursor = parent;
+    }
+    normalized.is_absolute().then_some(normalized)
+}
+
+pub(crate) fn within_roots(roots: &[String], path: &Path) -> bool {
+    let Some(candidate) = resolve_for_scope(path) else {
+        return false;
+    };
+    roots.iter().any(|root| {
+        resolve_for_scope(Path::new(root))
+            .is_some_and(|resolved_root| candidate.starts_with(resolved_root))
     })
 }
 
@@ -419,14 +453,15 @@ pub fn reveal_target(path: String) -> HostResult<()> {
 
 #[tauri::command]
 pub fn open_url(url: String) -> HostResult<()> {
-    let lower = url.to_ascii_lowercase();
-    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+    let parsed = url::Url::parse(url.trim())
+        .map_err(|_| HostError::new(FILE_UNAVAILABLE, "链接格式无效"))?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host().is_none() {
         return Err(HostError::new(
             FILE_UNAVAILABLE,
             "只允许打开 http/https 链接",
         ));
     }
-    crate::platform::open_path(Path::new(&url))
+    crate::platform::open_path(Path::new(parsed.as_str()))
         .map_err(|error| HostError::with_detail(FILE_UNAVAILABLE, "无法打开链接", error))
 }
 
@@ -468,7 +503,6 @@ mod tests {
         let mut index = FileIndex::default();
         assert!(index.replace_entries(0, entries));
         let hits = index.entries.all::<FileSearchHit>().unwrap();
-        assert!(index.snapshot().files.is_empty());
         assert_eq!(index.snapshot().count, 2);
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].name, "report.pdf");
@@ -552,6 +586,8 @@ mod tests {
         std::fs::write(&inside, "x").unwrap();
         assert!(within_roots(&roots, &inside));
         assert!(within_roots(&roots, &dir.join("missing.txt")));
+        assert!(!within_roots(&roots, &dir.join("..\\outside.txt")));
+        assert!(!within_roots(&roots, &dir.join("../outside.txt")));
         assert!(!within_roots(&roots, Path::new("C:\\Windows\\win.ini")));
         let _ = std::fs::remove_dir_all(&dir);
     }

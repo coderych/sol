@@ -88,9 +88,3 @@ export function useSettings() {
 
   return { snapshot, loading, error, load, ensureLoaded, save, reset };
 }
-
-export function settingsLanguage(): "zh-CN" | "en-US" {
-  return snapshot.value?.value.language ?? "zh-CN";
-}
-
-export type { UnlistenFn };

@@ -11,6 +11,11 @@ export interface TabSummary {
   preview: boolean;
 }
 
+const modPrefix =
+  typeof navigator !== "undefined" && /mac/i.test(navigator.platform || navigator.userAgent)
+    ? "⌘"
+    : "Ctrl+";
+
 const props = defineProps<{
   tabs: TabSummary[];
   activeId: string;
@@ -117,7 +122,7 @@ function onStripDblClick(event: MouseEvent): void {
           type="button"
           class="sol-tab-close"
           :aria-label="`关闭 ${tab.name}`"
-          :title="`关闭 ${tab.name} (Ctrl+W)`"
+          :title="`关闭 ${tab.name} (${modPrefix}W)`"
           @click.stop="emit('close', tab.id)"
         >
           <PhX class="size-3" aria-hidden="true" />

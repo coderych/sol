@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed } from "vue";
 import type { SearchResult } from "@sol/core";
 import { PhSpinnerGap as LoaderCircle } from "@phosphor-icons/vue";
 import EntityIcon from "@/components/EntityIcon.vue";
@@ -20,6 +21,21 @@ defineEmits<{
 }>();
 const { t } = useI18n();
 
+const highlightedResults = computed(() =>
+  props.results.map((result) => ({
+    result,
+    titleParts: highlightParts(
+      result.title,
+      result.highlight?.field === "title" ? props.query : "",
+      result.highlight?.kind,
+    ),
+    keywordParts:
+      result.highlight?.field === "keyword"
+        ? highlightParts(result.highlight.text, props.query, result.highlight.kind)
+        : null,
+  })),
+);
+
 function groupLabel(id: string): string {
   return t(`group.${id}`);
 }
@@ -28,7 +44,7 @@ function groupLabel(id: string): string {
 <template>
   <div>
     <div
-      v-for="(result, index) in props.results"
+      v-for="({ result, titleParts, keywordParts }, index) in highlightedResults"
       :key="result.id"
       :id="`sol-result-${index}`"
       role="option"
@@ -57,11 +73,7 @@ function groupLabel(id: string): string {
       <span class="min-w-0 flex-1">
         <span class="block truncate">
           <span
-            v-for="(part, partIndex) in highlightParts(
-              result.title,
-              result.highlight?.field === 'title' ? props.query : '',
-              result.highlight?.kind,
-            )"
+            v-for="(part, partIndex) in titleParts"
             :key="partIndex"
             :class="part.match ? 'font-semibold text-foreground' : ''"
             >{{ part.text }}</span
@@ -73,16 +85,9 @@ function groupLabel(id: string): string {
         >
           {{ result.subtitle }}
         </span>
-        <span
-          v-if="result.highlight?.field === 'keyword'"
-          class="block truncate text-xs text-muted-foreground"
-        >
+        <span v-if="keywordParts" class="block truncate text-xs text-muted-foreground">
           <span
-            v-for="(part, partIndex) in highlightParts(
-              result.highlight.text,
-              props.query,
-              result.highlight.kind,
-            )"
+            v-for="(part, partIndex) in keywordParts"
             :key="partIndex"
             :class="part.match ? 'font-semibold text-foreground' : ''"
             >{{ part.text }}</span

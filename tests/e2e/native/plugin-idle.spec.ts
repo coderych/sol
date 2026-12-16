@@ -59,7 +59,6 @@ async function limit(page: Page, minutes: number) {
       value: {
         ...current.value,
         pluginSessionIdleMinutes: minutes,
-        returnToSearchAfterExecute: false,
         returnToSearch: "never",
       },
       expectedRevision: current.revision,
@@ -160,7 +159,6 @@ test("真实空闲回收不受轮询保活，调低即时生效，保护可见�
       JSON.stringify({
         idle: current.value.pluginSessionIdleMinutes,
         preferences: current.value.pluginPreferences,
-        returnAfter: current.value.returnToSearchAfterExecute,
         returnTimer: current.value.returnToSearch,
         reason,
       }),
@@ -221,24 +219,15 @@ test("全局回收分钟设置校验、保存和重启保留", async ({ page, na
   expect((await nativeSettings(host)).value.pluginSessionIdleMinutes).toBe(15);
 });
 
-test("升级恢复旧版本待确认日志保持原 revision，下一次保存写入完整新版本", async ({
-  page,
-  native,
-}) => {
+test("恢复待确认日志保持原 revision，下一次保存递增版本", async ({ page, native }) => {
   const before = await nativeSettings(page);
   const values: Record<string, unknown> = { ...before.value, placeholder: "旧日志恢复" };
-  delete values.pluginSessionIdleMinutes;
-  delete values.returnToSearchAfterExecute;
-  delete values.pluginEscapeBehavior;
-  delete values.pluginPreferences;
-  delete values.pluginSources;
-  delete values.clipboardHistory;
-  const document = { schemaVersion: 5, revision: before.revision + 1, values };
+  const document = { schemaVersion: SETTINGS_VERSION, revision: before.revision + 1, values };
   await native.terminate();
   const db = new DatabaseSync(join(native.root, "sol.db"));
-  db.prepare(
-    "INSERT INTO config_write_journal(item_key,config_json,sync_effect_json) VALUES('settings',?,'null')",
-  ).run(JSON.stringify(document));
+  db.prepare("INSERT INTO config_write_journal(item_key,config_json) VALUES('settings',?)").run(
+    JSON.stringify(document),
+  );
   db.close();
   const host = await native.restart();
   expect(await nativeSettings(host)).toMatchObject({
@@ -255,6 +244,6 @@ test("升级恢复旧版本待确认日志保持原 revision，下一次保存�
   expect(JSON.parse(await readFile(join(native.root, "settings.json"), "utf8"))).toMatchObject({
     schemaVersion: SETTINGS_VERSION,
     revision: document.revision + 1,
-    values: { pluginSessionIdleMinutes: 20, pluginSources: [], placeholder: "旧日志恢复" },
+    values: { pluginSessionIdleMinutes: 20, placeholder: "旧日志恢复" },
   });
 });

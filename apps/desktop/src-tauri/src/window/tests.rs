@@ -480,3 +480,213 @@ fn detached_window_keeps_its_taskbar_entry_and_pin_is_opt_in() {
     assert_eq!(settings["alwaysOnTop"], false);
     assert_eq!(settings["create"], false);
 }
+
+#[test]
+fn confirm_window_allows_blur_hide_when_leaving_app_and_cancels_when_owner_hides() {
+    let app = test_app();
+    let handle = app.handle();
+    let state = handle.state::<AppState>();
+
+    // 焦点从主窗口切到确认弹窗属于应用内切焦点，不触发主窗口失焦隐藏。
+    assert!(same_app_window_focused(
+        MAIN_LABEL,
+        [
+            (MAIN_LABEL, false),
+            (crate::plugins::confirm::WINDOW_LABEL, true),
+        ]
+    ));
+    // 确认弹窗本身失焦到外部软件时，没有任何应用内窗口持有焦点，应允许失焦隐藏。
+    assert!(!same_app_window_focused(
+        MAIN_LABEL,
+        [
+            (MAIN_LABEL, false),
+            (crate::plugins::confirm::WINDOW_LABEL, false),
+        ]
+    ));
+
+    // 模拟主窗口打开了确认弹窗：隐藏主窗口时会自动取消归属它的确认弹窗。
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    crate::plugins::confirm::insert_active_for_test(handle, Some(MAIN_LABEL), tx);
+    assert_eq!(
+        crate::plugins::confirm::active_owner(handle).as_deref(),
+        Some(MAIN_LABEL)
+    );
+    assert_eq!(state.active_dialogs.load(Ordering::SeqCst), 0);
+
+    // 取消其他窗口的确认框不会影响归属主窗口的确认框。
+    crate::plugins::confirm::cancel_for_owner(handle, "plugin-window-other");
+    assert_eq!(
+        crate::plugins::confirm::active_owner(handle).as_deref(),
+        Some(MAIN_LABEL)
+    );
+
+    // 隐藏主窗口后，归属主窗口的确认框被取消并返回 false。
+    let main = app.get_window(MAIN_LABEL).unwrap();
+    hide_window_now(handle, &main);
+    assert_eq!(crate::plugins::confirm::active_owner(handle), None);
+    assert_eq!(rx.try_recv().ok(), Some(false));
+}
+
+#[test]
+fn active_webview_label_tracks_authoritative_view_for_main_detached_and_confirm_windows() {
+    let app = test_app();
+    let handle = app.handle();
+    let state = handle.state::<AppState>();
+
+    // 默认搜索态、设置窗口与确认弹窗均聚焦自身 WebView。
+    assert_eq!(
+        active_webview_label(handle, MAIN_LABEL).as_deref(),
+        Some(MAIN_LABEL)
+    );
+    assert_eq!(
+        active_webview_label(handle, SETTINGS_LABEL).as_deref(),
+        Some(SETTINGS_LABEL)
+    );
+    assert_eq!(
+        active_webview_label(handle, crate::plugins::confirm::WINDOW_LABEL).as_deref(),
+        Some(crate::plugins::confirm::WINDOW_LABEL)
+    );
+
+    let make_session = |id: &str, window: &str, presentation: &str, header: &str, focus: bool| {
+        crate::plugins::sessions::Session {
+            id: id.into(),
+            plugin_id: "com.sol.demo".into(),
+            command_id: Some("com.sol.demo:open".into()),
+            window: window.into(),
+            webview: Some(format!("plugin-{id}")),
+            presentation: presentation.into(),
+            header: header.into(),
+            chrome: "host".into(),
+            title: "Demo".into(),
+            window_options: Default::default(),
+            window_size: None,
+            context: serde_json::Value::Null,
+            ready: true,
+            precreated: false,
+            shown: true,
+            shell_ready: true,
+            entered: tokio::sync::watch::channel(Some(true)).0,
+            visible: true,
+            minimized: false,
+            skip_taskbar: false,
+            escape_enabled: true,
+            launcher_return: None,
+            idle: Default::default(),
+            terminal: None,
+            sub_input: serde_json::json!({ "focus": focus }),
+            input_resources: Default::default(),
+            parent: None,
+            call_chain: Vec::new(),
+            paste_target: None,
+            origin: None,
+        }
+    };
+
+    // 内嵌插件请求内容焦点时，主窗口应聚焦插件内容 WebView；仅在可见且未被导航切回搜索时生效。
+    state.plugins.sessions.lock().unwrap().entries.insert(
+        "s1".into(),
+        make_session("s1", MAIN_LABEL, "embedded", "host", true),
+    );
+    state.nav.lock().unwrap().set_frames_for_test(
+        vec![
+            crate::navigation::Frame::Search,
+            crate::navigation::Frame::Plugin("s1".into()),
+        ],
+        None,
+    );
+    assert_eq!(
+        active_webview_label(handle, MAIN_LABEL).as_deref(),
+        Some("plugin-s1")
+    );
+
+    // 导航退回搜索后，即使内嵌会话仍驻留，主窗口也必须聚焦 main 而不是隐藏的子 WebView。
+    state
+        .nav
+        .lock()
+        .unwrap()
+        .set_frames_for_test(vec![crate::navigation::Frame::Search], None);
+    assert_eq!(
+        active_webview_label(handle, MAIN_LABEL).as_deref(),
+        Some(MAIN_LABEL)
+    );
+
+    // 内嵌插件未请求内容焦点时（或为 header 输入），主窗口应聚焦 main Header。
+    state.plugins.sessions.lock().unwrap().entries.insert(
+        "s2".into(),
+        make_session("s2", MAIN_LABEL, "embedded", "host", false),
+    );
+    state.nav.lock().unwrap().set_frames_for_test(
+        vec![
+            crate::navigation::Frame::Search,
+            crate::navigation::Frame::Plugin("s2".into()),
+        ],
+        None,
+    );
+    assert_eq!(
+        active_webview_label(handle, MAIN_LABEL).as_deref(),
+        Some(MAIN_LABEL)
+    );
+
+    // 分离插件窗口：focus:true 或 header:none 聚焦内容页，否则聚焦外壳 Header。
+    state.plugins.sessions.lock().unwrap().entries.insert(
+        "s3".into(),
+        make_session("s3", "plugin-window-s3", "detached", "host", true),
+    );
+    state.plugins.sessions.lock().unwrap().entries.insert(
+        "s4".into(),
+        make_session("s4", "plugin-window-s4", "detached", "host", false),
+    );
+    state.plugins.sessions.lock().unwrap().entries.insert(
+        "s5".into(),
+        make_session("s5", "plugin-window-s5", "detached", "none", false),
+    );
+    assert_eq!(
+        active_webview_label(handle, "plugin-window-s3").as_deref(),
+        Some("plugin-s3")
+    );
+    assert_eq!(
+        active_webview_label(handle, "plugin-window-s4").as_deref(),
+        Some("plugin-shell-s4")
+    );
+    assert_eq!(
+        active_webview_label(handle, "plugin-window-s5").as_deref(),
+        Some("plugin-s5")
+    );
+
+    // 未声明 subInput 的插件（如翻译、计算稿纸）应直接聚焦内容 WebView。
+    let mut no_sub_input_embedded = make_session("s6", MAIN_LABEL, "embedded", "host", false);
+    no_sub_input_embedded.sub_input = serde_json::Value::Null;
+    state
+        .plugins
+        .sessions
+        .lock()
+        .unwrap()
+        .entries
+        .insert("s6".into(), no_sub_input_embedded);
+    state.nav.lock().unwrap().set_frames_for_test(
+        vec![
+            crate::navigation::Frame::Search,
+            crate::navigation::Frame::Plugin("s6".into()),
+        ],
+        None,
+    );
+    assert_eq!(
+        active_webview_label(handle, MAIN_LABEL).as_deref(),
+        Some("plugin-s6")
+    );
+
+    let mut no_sub_input_detached =
+        make_session("s7", "plugin-window-s7", "detached", "host", false);
+    no_sub_input_detached.sub_input = serde_json::Value::Null;
+    state
+        .plugins
+        .sessions
+        .lock()
+        .unwrap()
+        .entries
+        .insert("s7".into(), no_sub_input_detached);
+    assert_eq!(
+        active_webview_label(handle, "plugin-window-s7").as_deref(),
+        Some("plugin-s7")
+    );
+}

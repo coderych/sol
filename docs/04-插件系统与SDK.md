@@ -7,7 +7,7 @@
 
 插件元数据、配置、权限和分发保持统一。原生能力由 Rust 提供；ui 前端不限框架，script 不提供 DOM、Node、任意文件系统或网络访问。
 
-当前 `@sol/sdk` 导出 host、commands、lifecycle、ui、window、settings、storage、files、developer、notification、icons、assets、clipboard、network、http、process、system、ocr、log。`browser.open` 已移除，`screen.*` 与录屏 API 暂不导出；宿主内部保留原生截屏/录屏实现，供后续插件自实现媒体能力时替换。窗口支持清单级 `window` 配置与运行时窗口状态、边界、系统按钮、Header 显隐和固定控制。
+当前 `@sol/sdk` 导出 `host`、`commands`、`lifecycle`、`ui`、`window`、`settings`、`storage`、`files`、`developer`、`notification`、`icons`、`assets`、`clipboard`、`network`、`http`、`process`、`workspace`、`system`、`ocr`、`log`、`screen`、`input`、`schedule`、`search`。`screen.*`（截图、滚动长图与录屏）、`input.*`（输入监听与模拟）、`schedule.*`（定时任务）、`search.*`（动态搜索建议）与 `workspace.*`（编辑器最近工作区）均已导出并随官方插件（含 `com.sol.screenshot` 与 `com.sol.screen-recorder`）提供；`browser.open` 已移除，外部链接由 `system.openUrl` 替代。窗口支持清单级 `window` 配置与运行时窗口状态、边界、系统按钮、Header 显隐和固定控制。
 
 ## 阅读导航
 
@@ -21,10 +21,10 @@
 
 ## 1. 设计边界
 
-- 搜索阶段读取已校验的命令元数据，只产生候选；复制、网络查询、结束进程等副作用必须在确认之后执行。插件外链已下线；屏幕捕获和录屏 SDK 暂缓，恢复后同样只在确认之后执行。
+- 搜索阶段读取已校验的命令元数据，只产生候选；复制、网络查询、结束进程、屏幕捕获与录屏等副作用必须在确认之后执行。
 - `script`：确认后在独立插件进程中执行 handler，无业务页面和 Header。每次顶层调用新建进程，handler 返回即完成；顶层调用成功后默认隐藏启动器，显式 `afterSuccess: "keep"` 保留启动器，失败保留并反馈。
 - `ui`：建立隔离页面会话，`presentation` 为 `embedded`、`detached` 或 `overlay`。`embedded` 在主窗口内容区；`detached` 使用独立窗口与子 WebView；`overlay` 是宿主创建的无 Header 悬浮窗口，只渲染插件提供的内容。
-- `overlay` 当前保留给捕获/录制类 ui；在 `screen.*` 未导出的阶段，普通插件不能使用 overlay。宿主仍决定窗口边界、DPI、焦点、Esc、超时和销毁，插件不能创建任意透明窗口或后台常驻覆盖层。
+- `overlay` 供捕获/录制类 ui 使用（如官方截图与录屏插件）。宿主仍决定窗口边界、DPI、焦点、Esc、超时和销毁，插件不能创建任意透明窗口或后台常驻覆盖层。
 - 窗口外观由清单 `window.header` 与 `window.chrome` 控制：`header` 为 `host` 或 `none`；`chrome` 为 `host`（宿主按钮）、`system`（系统标题栏/红绿灯）或 `none`（无窗口按钮）。`chrome: "none"` 必须配合 `header: "none"`，embedded 只允许宿主 Header 和宿主按钮。
 - 插件只能通过框架无关的 `@sol/sdk` 请求系统能力。`ui` 指令可用 Vue、React、Svelte、原生 JavaScript 等构建本地 HTML/JS/CSS，不要求依赖 `@sol/ui`；`script` 指令只运行自包含 JS bundle，不加载 HTML/CSS。
 - 官方 `ui` 指令使用 Vue 和 `@sol/ui`。第三方可自行实现内容区，但须遵循宿主 Header、主题、键盘和滚动协议。`script` 指令不绘制界面，进度、Toast、确认框等由宿主在调用场景反馈。
@@ -103,29 +103,28 @@
 }
 ```
 
-| 字段                                     | 约束                                                                                                                                                                                             |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `id` / `name` / `version`                | 稳定反向域名 ID、本地化显示名、SemVer；官方插件统一从 `0.1.0` 开始，同 ID 不从另一市场源静默替换                                                                                                 |
-| `engines.sol`                            | 必填的 Node.js 范围字符串（`^`、`~`、`>=`、`<`、`\|\|`、空格/逗号 AND）；唯一宿主 SDK 兼容门禁，官方插件写 `"^0.1.0"`                                                                            |
-| `description` / `icon`                   | 本地化描述与真实包内图像资产；图标为相对路径                                                                                                                                                     |
-| `changelog`                              | 可选本地化更新日志，最多 20000 字符；随清单进入已安装摘要与市场报价，详情页按版本展示                                                                                                            |
-| `languages`                              | 1–16 种语言的顶层翻译表，每语言 1–1024 个键；`name`、`description`、`changelog`、`command.name`、`window.title` 等用 `t:键` 引用                                                                 |
-| `commands[].code` / `name`               | 插件内唯一稳定 code 与本地化显示名，全局 ID 为 `<pluginId>:<code>`                                                                                                                               |
-| `commands[].type`                        | 必填 `script` 或 `ui`，决定该条指令的运行环境                                                                                                                                                    |
-| `commands[].icon`                        | 可选包内资产，默认使用插件图标                                                                                                                                                                   |
-| `commands[].runtime` / `handler`         | script 必填，指向包内自包含 JS bundle 和其注册处理函数；ui 不使用                                                                                                                                |
-| `commands[].entry`                       | ui 必填的包内 HTML 入口；script 不使用                                                                                                                                                           |
-| `commands[].presentation`                | ui 默认 embedded，可选 detached、overlay；script 不使用                                                                                                                                          |
-| `commands[].window`                      | ui 可选窗口配置：尺寸/最小尺寸、center、resizable、alwaysOnTop、header、chrome、title；embedded 只允许宿主 Header 和宿主按钮；embedded 声明 center 时宿主把主窗口垂直居中，detached 在创建时居中 |
-| `commands[].instance`                    | ui 默认 single，embedded/detached 可选 multiple，overlay 仅 single                                                                                                                               |
-| `commands[].detachable`                  | embedded 或 detached 可配置，默认 false；detached 配置后允许「取消分离」回主窗口                                                                                                                 |
-| `commands[].afterSuccess`                | 仅 script，默认 hide，可选 keep；程序调用不隐藏调用方                                                                                                                                            |
-| `commands[].role`                        | 兼容旧清单的保留字段；当前不参与匹配、排序或执行                                                                                                                                                 |
-| `commands[].matches`                     | 可选声明式规则数组；省略时仅名称检索，不自动执行                                                                                                                                                 |
-| `commands[].argsSchema` / `resultSchema` | 可选参数/结果 schema，公开程序调用时必须声明                                                                                                                                                     |
-| `settingsSchema`                         | 可选表单字段 DSL（`fields` 数组），缺省为 `{ "fields": [] }`；不再有 `settingsSchema.languages`，翻译统一读取清单顶层 `languages`                                                                |
-| `settingsEntry`                          | 可选包内设置 HTML，作为独立 ui 设置会话；与指令类型无关                                                                                                                                          |
-| `permissions`                            | 插件能力与 scope 声明；实际调用仍须授权并验证资源归属                                                                                                                                            |
+| 字段                                     | 约束                                                                                                                                                                                                                                                       |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id` / `name` / `version`                | 稳定反向域名 ID、本地化显示名、SemVer；官方插件统一从 `0.1.0` 开始，同 ID 不从另一市场源静默替换                                                                                                                                                           |
+| `engines.sol`                            | 必填的 Node.js 范围字符串（`^`、`~`、`>=`、`<`、`\|\|`、空格/逗号 AND）；唯一宿主 SDK 兼容门禁，官方插件写 `"^0.1.0"`                                                                                                                                      |
+| `description` / `icon`                   | 本地化描述与真实包内图像资产；图标为相对路径                                                                                                                                                                                                               |
+| `changelog`                              | 可选本地化更新日志，最多 20000 字符；随清单进入已安装摘要与市场报价，详情页按版本展示                                                                                                                                                                      |
+| `languages`                              | 1–16 种语言的顶层翻译表，每语言 1–1024 个键；`name`、`description`、`changelog`、`command.name`、`window.title` 等用 `t:键` 引用                                                                                                                           |
+| `commands[].code` / `name`               | 插件内唯一稳定 code 与本地化显示名，全局 ID 为 `<pluginId>:<code>`                                                                                                                                                                                         |
+| `commands[].type`                        | 必填 `script` 或 `ui`，决定该条指令的运行环境                                                                                                                                                                                                              |
+| `commands[].icon`                        | 可选包内资产，默认使用插件图标                                                                                                                                                                                                                             |
+| `commands[].runtime` / `handler`         | script 必填，指向包内自包含 JS bundle 和其注册处理函数；ui 不使用                                                                                                                                                                                          |
+| `commands[].entry`                       | ui 必填的包内 HTML 入口；script 不使用                                                                                                                                                                                                                     |
+| `commands[].presentation`                | ui 默认 embedded，可选 detached、overlay；script 不使用                                                                                                                                                                                                    |
+| `commands[].window`                      | ui 可选窗口配置：尺寸/最小尺寸、center、resizable、alwaysOnTop、transparent、ignoreCursorEvents、minimizeTo、contextMenu、header、chrome、title；embedded 只允许宿主 Header 和宿主按钮；embedded 声明 center 时宿主把主窗口垂直居中，detached 在创建时居中 |
+| `commands[].instance`                    | ui 默认 single，embedded/detached 可选 multiple，overlay 仅 single                                                                                                                                                                                         |
+| `commands[].detachable`                  | embedded 或 detached 可配置，默认 false；detached 配置后允许「取消分离」回主窗口                                                                                                                                                                           |
+| `commands[].afterSuccess`                | 仅 script，默认 hide，可选 keep；程序调用不隐藏调用方                                                                                                                                                                                                      |
+| `commands[].matches`                     | 可选声明式规则数组；省略时仅名称检索，不自动执行                                                                                                                                                                                                           |
+| `commands[].argsSchema` / `resultSchema` | 可选参数/结果 schema，公开程序调用时必须声明                                                                                                                                                                                                               |
+| `settingsSchema`                         | 可选表单字段 DSL（`fields` 数组），缺省为 `{ "fields": [] }`；不再有 `settingsSchema.languages`，翻译统一读取清单顶层 `languages`                                                                                                                          |
+| `settingsEntry`                          | 可选包内设置 HTML，作为独立 ui 设置会话；与指令类型无关                                                                                                                                                                                                    |
+| `permissions`                            | 插件能力与 scope 声明；实际调用仍须授权并验证资源归属                                                                                                                                                                                                      |
 
 `engines.sol` 比较的对象是宿主插件桥接协议版本 `HOST_SDK_VERSION`（当前 `0.1.0`），不是 Tauri 应用版本，也不是 `@sol/sdk` 包元数据。安装预览不匹配返回 `INCOMPATIBLE_SDK` 并拒绝；市场刷新跳过不兼容报价；已安装但不匹配的插件仍显示在插件管理器，运行时强制禁用且不进入搜索，启用时返回 `INCOMPATIBLE_SDK`，可卸载或安装兼容版本。错误消息包含所需范围与当前版本。
 
@@ -142,13 +141,31 @@ detached/overlay 指令可声明窗口配置：
   "center": true,
   "resizable": true,
   "alwaysOnTop": false,
+  "transparent": false,
+  "ignoreCursorEvents": false,
+  "minimizeTo": "tray",
+  "contextMenu": [
+    { "type": "item", "id": "open-project", "label": "打开最近项目" },
+    { "type": "separator" },
+    { "type": "item", "id": "clear-cache", "label": "清空缓存" }
+  ],
   "header": "host",
   "chrome": "system",
   "title": "示例窗口"
 }
 ```
 
-`header: "none"` 时插件自绘 Header；`chrome: "system"` 使用系统标题栏/按钮，`chrome: "none"` 仅用于 overlay 且要求 `header: "none"`。
+`header: "none"` 时插件自绘 Header；`chrome: "system"` 使用系统标题栏/按钮，`chrome: "none"` 仅用于 overlay 且要求 `header: "none"`。`minimizeTo` 可选 `taskbar` 或 `tray`，省略时使用任务栏。选择 `tray` 后，窗口创建时即准备托盘图标并隐藏任务栏入口；恢复窗口后图标继续保留且不回到任务栏，直到窗口会话结束。系统托盘菜单按 Tauri `Menu`/`MenuItem` 模型配置任意唯一 ID、标签和分隔线；点击自定义项后宿主向页面推送 `context-menu` 事件，payload 为 `{ id, event: "click" }`。省略 `contextMenu` 时使用宿主默认的显示、关闭菜单，显式空数组表示不显示右键菜单。
+
+```ts
+const unsubscribe = sol.window.onContextMenu(({ id, event }) => {
+  if (event === "click" && id === "open-project") {
+    void sol.window.show();
+  }
+});
+```
+
+宿主设置可为每条支持最小化的插件指令单独覆盖 `minimizeTo`，保存在 `commandPreferences[commandId].minimizeTo`。值不是 `inherit` 时优先于清单，`inherit` 或不存在时使用该指令的 `window.minimizeTo`。只有 detached，或 embedded 且 `detachable: true` 的 UI 指令会出现在该设置中；overlay、普通 embedded 等不能独立最小化的指令不显示最小化位置配置。
 
 包内路径检查解压路径、真实路径和 MIME，禁止绝对路径、越界、包外符号链接。script runtime 不允许原生模块、外部 import 或 HTML；同一 runtime 可由多条 script 指令复用，每次调用仍使用独立进程。
 
@@ -321,7 +338,7 @@ await sol.commands.ready();
 
 宿主确认框绑定发起会话所属窗口；script 没有页面时绑定启动器窗口。显示期间抑制失焦隐藏，关闭后恢复窗口焦点和失焦策略。SDK 的 ui.confirm 等待用户选择，不使用普通桥请求的自动超时。
 
-宿主负责 Header、原生窗口外观、内容可用矩形和 embedded 的 Esc 按视图栈退回（无来路时隐藏启动器）；插件负责内容区内的 padding / gap。分离窗口的 Esc 只最小化窗口并收起菜单/页面弹层，覆盖层的 Esc 只收起弹层，两者都不关闭窗口或取消分离（见 4.2 末尾）。`header: "host"` 时宿主绘制 Header；`header: "none"` 时插件自绘 Header 并负责内容安全区。`chrome: "host"` 时外壳绘制 1px 边框、采用 12px 自定义圆角并关闭系统阴影；`chrome: "system"` 时使用系统标题栏和原生窗口按钮，宿主不再绘制圆角或窗口按钮；`chrome: "none"` 仅用于 overlay。插件可以直接复用 `@sol/ui`，页面以 `ScrollArea` 提供滚动，不显示浏览器原生滚动条。宿主为窗口边框保留内容 WebView 左右与底部的 2px 内距，overlay 顶部同样保留 2px；系统 Chrome 的 macOS 红绿灯安全区通过会话 `insets` 提供。
+宿主负责 Header、原生窗口外观、内容可用矩形和 内嵌插件的手动返回（按停留时长退栈或隐藏，无来路时退回搜索）；插件负责内容区内的 padding / gap。分离窗口的 Esc 只最小化窗口并收起菜单/页面弹层，覆盖层的 Esc 只收起弹层，两者都不关闭窗口或取消分离（见 4.2 末尾）。`header: "host"` 时宿主绘制 Header；`header: "none"` 时插件自绘 Header 并负责内容安全区。`chrome: "host"` 时外壳绘制 1px 边框、采用 12px 自定义圆角并关闭系统阴影；`chrome: "system"` 时使用系统标题栏和原生窗口按钮，宿主不再绘制圆角或窗口按钮；`chrome: "none"` 仅用于 overlay。插件可以直接复用 `@sol/ui`，页面以 `ScrollArea` 提供滚动，不显示浏览器原生滚动条。宿主为窗口边框保留内容 WebView 左右与底部的 2px 内距，overlay 顶部同样保留 2px；系统 Chrome 的 macOS 红绿灯安全区通过会话 `insets` 提供。
 
 **主题预注入。** 宿主在创建 ui WebView 时把原生背景色设为当前 `--background` 的实色值，并在插件入口执行前向 document 根元素写入完整主题令牌和 `.dark` 状态；插件样式与入口脚本在其后加载，首帧和未绘制区域不能露出 WebView 默认底色。`--background`、`--card`、`--foreground`、`--border` 等令牌只由宿主写入，插件页面通过 `var()` 消费；不得在 `html`、`body`、根挂载点或铺满视口的容器上设置与宿主不一致的页面底色，也不得用 `!important` 覆盖注入变量。主题切换时宿主同时更新原生背景色与根元素状态，不重载页面、不丢失页面状态；`overlay` 的底色由宿主按捕获场景决定（允许透明），插件不得自行设置窗口底色。
 
@@ -337,19 +354,19 @@ Header 的“插件设置”按钮复用独立 settingsEntry 会话；未声明�
 
 `embedded` 分离迁移同一内容 WebView 和 session，不重复执行业务。必须先真实验证 Tauri 子 WebView 的嵌入/reparent/焦点/叠层；失败保留原面板。不用复制第二个页面冒充状态保留。`detached` 指令直接创建独立窗口；需要同时保留多个内容窗口的指令显式声明 `multiple`。
 
-**暂缓能力：overlay 与媒体 SDK。** `overlay` 是宿主创建的无 Header 悬浮窗口，保留用于截图选区、标注工具栏或录屏控制条；当前 `screen.*` 未从 SDK 导出，普通插件不能使用 overlay。宿主决定窗口边界、显示器与 DPI、置顶、焦点、Esc、超时和销毁；插件不能改变窗口层级、创建任意透明窗口或后台常驻。`screen.*` 和录屏 API 恢复导出时，屏幕像素、目标选择、捕获和录制任务仍由宿主提供；UI 关闭或崩溃时，宿主保留录制任务和托盘恢复入口。
+**overlay 与媒体 SDK。** `overlay` 是宿主创建的无 Header 悬浮窗口，用于截图选区、标注工具栏或录屏控制条（已由 `com.sol.screenshot` 与 `com.sol.screen-recorder` 使用）。宿主决定窗口边界、显示器与 DPI、置顶、焦点、Esc、超时和销毁；插件不能改变窗口层级、创建任意透明窗口或后台常驻。屏幕像素、目标选择、捕获和录制任务通过已导出的 `screen.*` 由宿主提供；UI 关闭或崩溃时，宿主保留录制任务和托盘恢复入口。
 
-**暂缓能力：`window.pinImage`。** 当前 SDK 未导出图片置顶方法；宿主原生图片置顶实现保留。恢复导出后，它使用本会话获准的 PNG/JPEG/WebP 图片创建独立置顶 session，支持多实例，要求捕获授权。图片窗口复用宿主外壳、Header、实体图标、拖拽区、固定按钮与窗口按钮；内容仅加载宿主图片页面，不运行插件入口。
-
-ui 页面的 ready/onEnter 接收成功后记录一次使用；后续复制、分离不重复计数。`commands.complete(invocationId, result?)` 表示业务成功结束，只有当前 `embedded` 页面按 returnToSearchAfterExecute 返回搜索；`detached` 与 `overlay` 不因该设置自动关闭。不能在结果刚显示时自动退出。
+ui 页面的 ready/onEnter 接收成功后记录一次使用；后续复制、分离不重复计数。`commands.complete(invocationId, result?)` 表示业务成功结束，页面保持打开。
 
 隐藏保留页面和任务，但会话不可见且空闲达到 `pluginSessionIdleMinutes`（默认 10 分钟，0 表示不回收）时由宿主销毁；×/返回搜索隐藏并保留会话，由保活时长回收。独立 Header、固定按钮、更多菜单、拖拽窗口按钮由宿主统一实现；`chrome: "system"` 时窗口按钮由系统提供，插件只配置子输入，不绘制重复 Header。`header: "none"` 时插件自绘 Header，并使用 `insets` 避开系统红绿灯。`overlay` 不显示普通 Header，关闭/取消只由宿主提供的覆盖层控制（显式关闭）完成，Esc 为 no-op。
 
 **会话空闲回收。** 计时仅在会话不可见且无进行中 invocation、阻塞确认框或原生任务时运行；最小化窗口视为用户保留，不进入空闲回收。分离窗口与嵌入页面使用同一规则：关闭按钮/隐藏动作收起窗口后开始计时，最小化不回收。恢复显示、再次调用与分离迁移重置计时，隐藏页面的普通 bridge 请求不重置，插件不能通过轮询保活。超时后宿主先发送 dispose 并给予短暂宽限，再关闭 WebView 与 session；未完成的跨插件调用按取消结束，迟到响应与旧 session 请求返回 INVALID_CONTEXT。回收会丢失页面状态、草稿与异步结果，再次打开创建新会话并重新握手。活动原生任务不随会话销毁，任务结束后若会话仍不可见再重新计时。overlay、独立设置窗口与 script 进程不受该设置影响；该字段只由宿主设置控制，插件清单不能声明或覆盖。设置即时生效：调低后已超期会话在下一轮回收，调高不恢复已销毁会话。
 
-**每插件行为。** 宿主为每个插件保存 `autoDetach`（自动分离窗口）、`launchAtStartup`（跟随启动）与 `sessionIdleMinutes`（保活时长），属于宿主偏好而不是插件配置；SDK 不暴露，插件清单不能声明或覆盖。两个开关默认关闭，`sessionIdleMinutes` 默认 `"inherit"` 跟随全局 `pluginSessionIdleMinutes`（全局 0 表示不回收），也可为 `"immediate"`（页面隐藏后立即回收）或 1–1440 分钟；旧版 `terminateOnBackground` 开关已停用，读取时忽略且不回写。自动分离仅对 embedded 且 detachable 的 ui 指令生效，打开时复用已有会话或新建会话，并直接以分离窗口显示；跟随启动只对 ui 指令生效，宿主启动时最多预创建一个隐藏会话（优先最近使用的启用 ui 指令，否则第一条启用且 embedded、single 的 ui 指令），不显示、不发送 onEnter、不记录使用，首次显示前不参与空闲回收。预创建不等于允许后台执行：首次 onEnter 前除生命周期注册、commands.ready、host.getInfo 与 settings.get 外，业务与副作用 API 返回 INVALID_CONTEXT。script 指令不显示这些设置，仍按调用创建和销毁。Header 更多菜单与已安装插件卡片编辑同一份偏好，修改即时生效。
+**每插件行为。** 宿主为每个插件保存 `autoDetach`（自动分离窗口）、`launchAtStartup`（跟随启动）与 `sessionIdleMinutes`（保活时长），属于宿主偏好而不是插件配置；SDK 不暴露，插件清单不能声明或覆盖。两个开关默认关闭，`sessionIdleMinutes` 默认 `"inherit"` 跟随全局 `pluginSessionIdleMinutes`（全局 0 表示不回收），也可为 `"immediate"`（页面隐藏后立即回收）或 1–1440 分钟。自动分离仅对 embedded 且 detachable 的 ui 指令生效，打开时复用已有会话或新建会话，并直接以分离窗口显示；跟随启动只对 ui 指令生效，宿主启动时最多预创建一个隐藏会话（优先最近使用的启用 ui 指令，否则第一条启用且 embedded、single 的 ui 指令），不显示、不发送 onEnter、不记录使用，首次显示前不参与空闲回收。预创建不等于允许后台执行：首次 onEnter 前除生命周期注册、commands.ready、host.getInfo 与 settings.get 外，业务与副作用 API 返回 INVALID_CONTEXT。script 指令不显示这些设置，仍按调用创建和销毁。Header 更多菜单与已安装插件卡片编辑同一份偏好，修改即时生效。
 
-保存自动分离偏好后，当前可见且可分离的 embedded 页面也保留状态迁移。启动预创建的 embedded 页面位于隐藏宿主窗口，首次打开时迁移到目标窗口并建立新的 invocation，不发送旧调用的 leave。尚未首次显示的页面不参加回收。插件行为在更多菜单的“运行设置”二级菜单中直接编辑，与设置页插件卡片共用偏好。插件 Esc 先交给页面弹层和 IME 消费，再按宿主视图栈处理：搜索是栈底，设置与嵌入插件按打开顺序入栈，ESC 逐级退回；由插件快捷动作直接唤起（搜索框可见或窗口隐藏）时没有来路，ESC 隐藏主窗口。显式关闭（Header ×、执行后返回）直接回到搜索。主唤起键或失焦隐藏属于暂存，再次主唤起键恢复当前插件视图并把搜索补为来路，随后 ESC 回搜索；ESC、插件快捷键与分离窗口接管属于丢弃，视图立即复位为搜索。分离设置窗口聚焦时用插件快捷键打开嵌入插件，ESC 收起主窗口并回到分离设置。`pluginEscapeBehavior=hide` 时始终隐藏。嵌入会话复用时宿主重新显示内容 WebView，避免白屏。settings 页（插件自己的设置页）保留 Esc 关闭自身，detached 最小化自身窗口，overlay 为 no-op：均不销毁会话、不取消分离。宿主 Header 与插件内容均处理 Esc；插件可调用 `sol.window.setEscapeEnabled(false)` 禁用当前会话的默认处理，关闭按钮仍有效，新会话默认启用。分离窗口的 Header 关闭按钮、系统标题栏关闭与窗口关闭请求只收起窗口并保留会话与分离状态，`window.close()` 与更多菜单的“结束运行”结束会话；取消分离只由显式 attach 触发。从启动器或插件管理运行插件时分离设置窗口先收起，快捷键直接切换分离窗口时设置页保持可见。宿主在唤起主窗口、显示/恢复分离窗口、显示设置窗口时执行前台激活并对未获得焦点的情况短暂重试，窗口获得原生焦点后各视图恢复输入框焦点。显式 complete 的自动返回只处理当前 embedded，程序调用与 fail 保留页面；宿主先返回搜索，再给予 IPC 响应宽限，销毁前复核 invocation 与窗口归属。隐藏后返回搜索的全局计时也覆盖 embedded 插件页面。
+在编辑器中可用 `await sol.window.create()` 新建空白窗口，或用 `await sol.window.create({ args: { file: "notes.md" } })` 传入当前指令声明的参数。若需绑定当前调用，可在第二个参数传入 `{ invocationId, signal }`。无需额外指令或 `commands:call` 权限。新窗口拥有独立会话，`onEnter` 收到相同的指令 ID、全新的会话和调用 ID，`trigger` 为 `"window"`，不继承查询或输入。它可以继续创建窗口，关闭来源窗口不会关闭它。新窗口不能收回主界面，也不参与常规启动或快捷键的窗口复用。`single`、`multiple` 继续控制常规调用，`window.detach()` 仍用于分离当前页面。
+
+保存自动分离偏好后，当前可见且可分离的 embedded 页面也保留状态迁移。启动预创建的 embedded 页面位于隐藏宿主窗口，首次打开时迁移到目标窗口并建立新的 invocation，不发送旧调用的 leave。尚未首次显示的页面不参加回收。插件行为在更多菜单的“运行设置”二级菜单中直接编辑，与设置页插件卡片共用偏好。插件 Esc 先交给页面弹层和 IME 消费，再按宿主视图栈处理：搜索是栈底，设置与嵌入插件按打开顺序入栈，ESC 逐级退回；由插件快捷动作直接唤起（搜索框可见或窗口隐藏）时没有来路，返回时以搜索为上一级。显式关闭（Header ×、执行后返回）直接回到搜索。主唤起键或失焦隐藏属于暂存，再次主唤起键恢复当前插件视图并把搜索补为来路，随后 ESC 回搜索；ESC、插件快捷键与分离窗口接管属于丢弃，视图立即复位为搜索。分离设置窗口聚焦时用插件快捷键打开嵌入插件，ESC 收起主窗口并回到分离设置。Esc 和标题栏返回共用 `pluginReturnSeconds`。-1 始终返回，0 始终隐藏，正数表示停留满相应秒数后再返回时隐藏。嵌入会话复用时宿主重新显示内容 WebView，避免白屏。settings 页（插件自己的设置页）保留 Esc 关闭自身，detached 最小化自身窗口，overlay 为 no-op：均不销毁会话、不取消分离。宿主 Header 与插件内容均处理 Esc；插件可调用 `sol.window.setEscapeEnabled(false)` 禁用当前会话的默认处理，关闭按钮仍有效，新会话默认启用。分离窗口的 Header 关闭按钮、系统标题栏关闭与窗口关闭请求只收起窗口并保留会话与分离状态，`window.close()` 与更多菜单的“结束运行”结束会话；取消分离只由显式 attach 触发。从启动器或插件管理运行插件时分离设置窗口先收起，快捷键直接切换分离窗口时设置页保持可见。宿主在唤起主窗口、显示/恢复分离窗口、显示设置窗口时执行前台激活并对未获得焦点的情况短暂重试，窗口获得原生焦点后各视图恢复输入框焦点。显式 complete 的自动返回只处理当前 embedded，程序调用与 fail 保留页面；宿主先返回搜索，再给予 IPC 响应宽限，销毁前复核 invocation 与窗口归属。隐藏后返回搜索的全局计时也覆盖 embedded 插件页面。
 
 插件管理位于设置页，搜索、安装、导入、市场与配置复用同一栏目；更多菜单由设置页提供。已安装列表与详情卡片为存在已显示 ui 会话（含隐藏或最小化的分离窗口，不含预创建、插件设置页、图片置顶与脚本会话）的插件显示运行标识；“打开”按钮始终打开或恢复插件，点击运行标识弹出结束运行确认，确认后由 `plugins_stop` 关闭该插件全部会话并保留安装、配置与历史，录制/长图任务未结束时拒绝。运行状态通过宿主 `plugins:sessions` 事件实时更新。已安装列表按各插件指令使用记录的最新时间倒序（从未运行的按名称），可安装列表按市场 `publishedAt` 倒序、缺失时保持索引顺序。包与构建目录选择器绑定发起窗口，并在整个选择期间持有失焦隐藏保护。Header 无上下文标签时省略右侧分段，无子输入时保留弹性占位，使窗口控件靠右。内容布局一次提交完整矩形，避免迁移后的子 WebView 在分步位置与尺寸更新中重新读取旧父窗口坐标。
 
@@ -374,7 +391,7 @@ ui 页面的 ready/onEnter 接收成功后记录一次使用；后续复制、�
 官方「开发者工具」插件（`com.sol.developer-tools`，能力 `developer:manage`）提供同一流程的图形入口：左右布局管理本地工程，新建时选择图标、名称、ID、类型（界面/脚本/混合）、语言（TypeScript/JavaScript）与模板（Vue/React/Preact/Svelte/Solid/原生），打开后可编辑工程信息、校验构建、打包并通过开发服务器实时预览。开发预览以显式注册进入插件系统，与正式安装一样出现在启动器，但图标叠加 DEV 徽标且不从市场更新；填写本机 HTTP 开发服务器地址时，界面入口直接加载该来源以保留 Vite HMR，脚本动作仍使用本地构建产物快照。开发注册不写入来源、不覆盖正式安装，停止预览只移除注册与宿主快照，不删除作者工程。
 
 插件需要执行脚本时使用 SDK 的 `sol.process.exec`（宿主 `process.exec`）：在已授权项目目录内执行 shell 命令（Windows `cmd.exe`、其它平台 `/bin/sh`），输出上限 256 KiB、默认超时 120 秒。`sol.process.exec({ token, command, cwd?, timeoutMs?, confirmed? })` 是唯一的公开脚本执行 API（`token` 来自项目授权签发的目录令牌），返回 `{ stdout, stderr, code, durationMs, truncated, cwd, root }`；持有 `developer:manage` 授权的插件都可调用。宿主对递归删除、强制删除、`git reset --hard`、`git clean`、`git push --force`、格式化、`dd`、关机、下载后直接执行等危险命令做模式匹配：未带 `confirmed: true` 时返回 `CONFIRM_REQUIRED` 并说明原因，调用方应先让用户确认再带该标记重试。
-需要按文件形态保存的较大数据（例如会话 transcript）使用 `storage.file*`，落在 `~/.sol/plugin-data/<plugin_id>/`，与包目录、KV 分离，便于直接查看、备份与迁移；文件不参与账号同步。
+需要按文件形态保存的较大数据（例如会话 transcript）使用 `storage.file*`，落在 `~/.sol/data/files/<plugin_id>/`，与包目录、KV 分离，便于直接查看、备份与迁移；文件不参与账号同步。
 
 ```text
 plugins/script-example/
@@ -397,7 +414,7 @@ script 入口必须自包含：SDK 与业务代码打进同一文件，不能依
 
 官方插件使用同一市场链路：构建期生成根索引 `plugins/index.json`，每个插件的包放在自身目录的 `releases/<version>.zip`（如 `plugins/sdk-demo/releases/0.1.0.zip`），打包时映射为应用资源中的 `official-market/`。官方市场打包保留已发布版本，根索引使用目录声明，刷新时自动读取目录内的各版本；同一插件的更新/切换必须来自原来源，版本选择采用顶部命令面板式弹窗（搜索 + 版本列表），标注最新/当前版本，选择当前版本即重新安装。旧版本包目录随安装保留，支持切换回旧版本；插件数据位于包目录之外，切换版本不删除用户数据。首次启动时宿主播种一个普通来源（ID `sol-official-market`，URL `sol://official-market`，运行时解析到应用资源目录）；它可编辑、启停、删除，删除后不会自动复活，重置全部设置后恢复默认来源。官方插件不默认安装，是否安装由用户在市场中决定，安装后与第三方插件一样可更新、卸载。
 
-根索引只包含 `plugins` 与 `directories`，不再有 `schemaVersion`。显式条目必填 `id`、SemVer `version`、`url`、64 位十六进制 `sha256` 与 `engines`，`name`/`description` 可省略，支持本地化对象（如 `{ "zh-CN": "示例插件" }`）但不支持 `t:`（索引没有语言表，`t:` 只会显示去掉前缀的键名）；只有目录模式（读取 zip 内清单）同时支持本地化对象与 `t:`。显式条目与目录声明可带可选的 `publishedAt`（毫秒，上架/更新时间），宿主投影到市场条目用于“可安装”排序；缺失时保持市场索引顺序。一个索引最多包含 4096 个不同的插件版本；同一 ID/version 不能重复，未知字段或非法条目使该来源整次刷新失败。
+根索引只包含 `plugins` 与 `directories`。官方目录条目用 `version` 指定当前版本，只加载同名 ZIP 并核对包内版本。未指定版本的目录仍列出多个版本。显式条目必填 `id`、SemVer `version`、`url`、64 位十六进制 `sha256` 与 `engines`，`name`/`description` 可省略，支持本地化对象（如 `{ "zh-CN": "示例插件" }`）但不支持 `t:`（索引没有语言表，`t:` 只会显示去掉前缀的键名）；只有目录模式（读取 zip 内清单）同时支持本地化对象与 `t:`。显式条目与目录声明可带可选的 `publishedAt`（毫秒，上架/更新时间），宿主投影到市场条目用于“可安装”排序；缺失时保持市场索引顺序。一个索引最多包含 4096 个不同的插件版本；同一 ID/version 不能重复，未知字段或非法条目使该来源整次刷新失败。
 
 ```json
 {
@@ -462,16 +479,21 @@ packages/sdk/src/
 │  ├─ window.ts               窗口状态、边界、Header 与固定
 │  ├─ settings.ts             配置与凭据
 │  ├─ storage.ts              插件 KV
+│  ├─ developer.ts            插件开发工程管理与打包
 │  ├─ icons.ts                实体图标
 │  ├─ assets.ts               受控二进制与图像编辑
 │  ├─ clipboard.ts            当前剪贴板、历史与回贴
 │  ├─ files.ts                选择、读取、写入与路径定位
 │  ├─ notification.ts         系统通知
 │  ├─ network.ts              网卡与 IP
-│  ├─ http.ts                 受控网络请求
+│  ├─ http.ts                 受控网络请求与 SSE 流式请求
 │  ├─ process.ts              进程与端口
 │  ├─ workspace.ts            编辑器最近工作区
-│  ├─ system.ts               固定系统动作
+│  ├─ system.ts               固定系统动作与外链打开
+│  ├─ screen.ts               屏幕捕获、滚动长图与录屏
+│  ├─ input.ts                输入监听与模拟
+│  ├─ schedule.ts             定时任务
+│  ├─ search.ts               主搜索框动态建议
 │  ├─ ocr.ts                  本地识别
 │  └─ log.ts                  结构化日志
 ├─ core/                      桥、传输、错误与调用封装
@@ -500,7 +522,7 @@ import type { InvocationContext } from "@sol/sdk";
 
 `CallOptions` 接收 invocationId、本地 `AbortSignal` 和 timeoutMs。SDK 为请求分配 requestId，信号通过取消消息通知宿主，不序列化 AbortSignal；宿主针对可取消 I/O 与查询停止工作。取消不会撤销已提交的系统操作。常规请求由宿主设定有限超时，记录停止、视频封装等操作有各自超时预算；插件的 timeoutMs 不能绕过宿主上限。script 环境提供最小 `AbortController`/`setTimeout` 兼容层，长同步计算由宿主超时终止进程。
 
-新的业务调用必须传入捕获的 ctx.invocationId，包括 files、developer、notification.show、commands.open/call、HTTP、IP、剪贴板写入/回贴、进程结束、system.run、screen.createSelection/capture/scroll.start/record.start、OCR；宿主拒绝已替换的调用。signal 用于取消但不能代替身份关联，旧异步回调不能从全局当前上下文借用新 ID。配置/主题/UI/窗口/资产读取等是会话自有操作；已存在录制或长图任务的 get/control/subscribe 按 pluginId 与当前 session 授权，不绑定创建任务时的旧 invocation，因此控制器可重建。设置会话的授权 HTTP 测试可没有 invocationId，其余业务入口缺失返回 INVALID_CONTEXT。
+新的业务调用必须传入捕获的 ctx.invocationId，包括 files、developer、notification.show、commands.open/call、HTTP、IP、剪贴板写入/回贴、进程结束、system.run、screen.createSelection/capture/scroll.start/record.start、OCR；宿主拒绝已替换的调用。signal 用于取消但不能代替身份关联，旧异步回调不能从全局当前上下文借用新 ID。配置/主题/UI/窗口/资产读取等是会话自有操作；已存在录制或长图任务的 get/control/subscribe 按 pluginId 与当前 session 授权，不绑定创建任务时的旧 invocation，因此同一插件可在新会话中继续操作任务。设置会话的授权 HTTP 测试可没有 invocationId，其余业务入口缺失返回 INVALID_CONTEXT。
 
 宿主以 `{requestId, ok, result}` 或 `{requestId, ok:false, error:{code,message,details}}` 响应。SDK 将脱敏错误重建为 Error 对象，不只依赖编译期类型。
 
@@ -552,7 +574,7 @@ import type { InvocationContext } from "@sol/sdk";
 
 host.requestOsPermission 与能力查询共用状态返回，但先复核当前调用及底层插件授权；录制子能力使用 screen:record，滚动子能力使用 screen:capture，自动回贴还须 clipboard:history。设置页允许显式申请，预创建或已结束的业务调用拒绝。macOS 使用系统屏幕、麦克风、事件投递和输入监听的权限接口；每种提示在本次宿主运行中只申请一次，用户拒绝后不循环弹窗。Windows 麦克风被系统拒绝时打开固定的隐私设置页，打开设置不表示已获授权。Linux 的权限状态由现有桌面服务决定；Wayland 屏幕共享未提供共享来源选择，独立权限申请返回明确的不支持原因。申请结束后重新探测，返回一项 CapabilityStatus，不采纳插件声称的授权状态。
 
-feature 是本章权限表中的能力名称；screen:capture 与 screen:record 另提供 `screen:scroll-auto`、`screen:scroll-manual`、`record:mp4`、`record:gif`、`record:system-audio`、`record:microphone`、`record:pause` 子能力状态。子能力仍需要父能力授权。
+feature 是本章权限表中的能力名称；screen:capture 与 screen:record 另提供 `screen:scroll-auto`、`screen:scroll-manual`、`record:mp4`、`record:gif`、`record:system-audio`、`record:microphone`、`record:pause`、`record:trim` 子能力状态。视频裁剪目前仅支持 Windows。`system:window` 提供前台窗口和资源管理器目录，`system:browser-url` 单独标识浏览器地址读取能力，当前三端均未实现。子能力仍需要父能力授权。
 
 Windows 媒体能力在后台执行所请求的实际样本探测：WGC 读取 2×2 短帧，H.264/AAC 和 GIF 编码宿主生成的颜色/音频样本后再解码，系统音和麦克风从默认设备取得带 QPC 的采集包。系统音探测采用无声播放，不播放测试音；麦克风探测最多等待 500 ms。屏幕与音源样本只在原生内存检查，不传给插件，不创建录制任务或持久资产。未授权插件可以查询支持状态，但仍不能调用录制或捕获；系统拒绝时保留 supported 与 osPermission=denied 的区分并返回原因，不弹系统授权。macOS 探测代码使用 ScreenCaptureKit 帧、H.264/AAC/GIF 编解码与带 host clock 的音源样本；麦克风权限未确定时只报告原因，不申请权限。Linux 按已接入的 X11/Wayland 捕获、长图、MP4/GIF 编解码和音源样本探测结果报告，桌面协议或运行库不支持的能力返回具体原因。两平台已通过完整应用与测试目标检查、系统库链接，原生实测状态单独记录。
 
@@ -572,6 +594,7 @@ script handler 收到 InvocationContext，成功返回 void 或 `{data: JsonValu
 | window.getState            | → PluginWindowState                        | ui；返回 presentation、header、chrome、title、可见/焦点/最小化/最大化/全屏、固定、可缩放、Esc、bounds、scaleFactor 与 insets                                                                                                                                                                                                 |
 | window.onStateChange       | 回调 PluginWindowState                     | ui；窗口移动、缩放、焦点、最小化/最大化、全屏和 Header 变化时通知                                                                                                                                                                                                                                                            |
 | window.hide/show/close     | 无参数 → void                              | 仅 ui；overlay 只能请求关闭自身；活动录制关闭走保护流程                                                                                                                                                                                                                                                                      |
+| window.create              | { args? }? → void                          | 当前 UI 指令新建独立窗口，参数按该指令的 argsSchema 校验。仅 embedded、detached 可用。                                                                                                                                                                                                                                       |
 | window.detach              | 无参数 → void                              | 仅 ui 的可分离 embedded；迁移保留 session，失败仍保留原面板                                                                                                                                                                                                                                                                  |
 | window.minimize            | 无参数 → void                              | 仅 detached；最小化不销毁会话                                                                                                                                                                                                                                                                                                |
 | window.maximize/unmaximize | 无参数 → void                              | 仅 detached                                                                                                                                                                                                                                                                                                                  |
@@ -584,7 +607,7 @@ script handler 收到 InvocationContext，成功返回 void 或 `{data: JsonValu
 | window.setHeader           | `{ visible, title? }` → void               | 仅 detached；运行时显示/隐藏宿主 Header，并重排内容区                                                                                                                                                                                                                                                                        |
 | window.setEscapeEnabled    | boolean → void                             | 仅 ui；当前会话默认启用，false 禁用整个会话的宿主默认 Esc 及对应默认动作事件。单次取消用 ui.onDefaultAction；embedded 按来路返回或隐藏，detached 最小化，overlay 不关闭自身，插件设置页关闭；关闭按钮不受影响                                                                                                                |
 
-宿主负责 embedded 的胶囊/搜索/更多、detached 的图标/标题/搜索/固定/更多/窗口控制，以及 overlay 的窗口边界、焦点、Esc、超时和销毁。`chrome: "system"` 时窗口按钮由系统提供，宿主 Header 只保留插件图标、标题、搜索和固定等应用级控件。SDK 不提供随意创建透明窗口或给任意窗口注入 HTML 的接口。`header: "none"` 时插件自绘 Header，必须保留可拖动区域和关闭路径。预览视频/GIF 使用 assets.getUrl 配合 HTML video/img，仅 ui 可用；`screen.*` 与 `window.pinImage` 当前未导出。
+宿主负责 embedded 的胶囊/搜索/更多、detached 的图标/标题/搜索/固定/更多/窗口控制，以及 overlay 的窗口边界、焦点、Esc、超时和销毁。`chrome: "system"` 时窗口按钮由系统提供，宿主 Header 只保留插件图标、标题、搜索和固定等应用级控件。SDK 不提供随意创建透明窗口或给任意窗口注入 HTML 的接口。`header: "none"` 时插件自绘 Header，必须保留可拖动区域和关闭路径。预览视频/GIF 使用 assets.getUrl 配合 HTML video/img，仅 ui 可用。
 
 插件可按页面当前状态取消某一次默认动作，无需来回切换会话级 Esc 开关：
 
@@ -628,7 +651,7 @@ macOS 凭据使用本机 Keychain，Linux 使用加密 D-Bus Secret Service 会�
 | storage.fileRemove    | key → void                             | 幂等删除单个文件                                            |
 | storage.fileList      | 可选 prefix → string[]                 | 递归列出私有文件区，最多 2000 项                            |
 
-插件配置入口位于已安装插件页面与插件 Header 的“插件设置”按钮；插件行为快捷开关位于插件的管理页，两者编辑同一份宿主偏好。默认使用宿主渲染的 schema 表单；插件可用 settingsEntry 打开独立设置 session，不执行命令或计 usage。字段 field 是 schema 明确声明的稳定 ID，可含多引擎命名空间；不允许临时新增未声明的 key 名绕过权限。同步载荷按插件整体传输配置、按键传输 KV；单键 64KB、单插件 KV 总量 1MB，凭据不参与同步，插件应使用 secret API 而非 KV 保存密钥。需要按文件形态保存的较大数据（例如会话 transcript）使用 `storage.file*`，落在 `~/.sol/plugin-data/<plugin_id>/`，与包目录、KV 分离，便于直接查看、备份与迁移；文件不参与账号同步。
+插件配置入口位于已安装插件页面与插件 Header 的“插件设置”按钮；插件行为快捷开关位于插件的管理页，两者编辑同一份宿主偏好。默认使用宿主渲染的 schema 表单；插件可用 settingsEntry 打开独立设置 session，不执行命令或计 usage。字段 field 是 schema 明确声明的稳定 ID，可含多引擎命名空间；不允许临时新增未声明的 key 名绕过权限。同步载荷按插件整体传输配置、按键传输 KV；单键 64KB、单插件 KV 总量 1MB，凭据不参与同步，插件应使用 secret API 而非 KV 保存密钥。需要按文件形态保存的较大数据（例如会话 transcript）使用 `storage.file*`，落在 `~/.sol/data/files/<plugin_id>/`，与包目录、KV 分离，便于直接查看、备份与迁移；文件不参与账号同步。
 
 ### 6.7 图标与资产
 
@@ -716,7 +739,7 @@ macOS/Linux 的网卡与 IP 查询已接入 getifaddrs，保留接口状态、�
 
 ### 6.10 截图、长图与 OCR
 
-**范围：截图与长图暂缓，OCR 当前可用。** 当前 `@sol/sdk` 未导出 `screen.*` 与录屏 API，`browser.open` 已从 SDK 和权限枚举移除；宿主内部保留原生截屏/录屏实现。以下 `screen.*` 内容描述恢复导出后的契约，只有对应平台真实流程通过后才报告 supported=true；`ocr.recognize` 继续按本节契约提供。
+**范围：截图、长图、录屏与 OCR 均已通过 `@sol/sdk` 导出。** `screen.*` 与 `ocr.recognize` 按本节契约提供，官方截图（`com.sol.screenshot`）与录屏（`com.sol.screen-recorder`）插件已接入；每个 capability 仅在对应平台真实流程通过后报告 `supported=true`。`browser.open` 已移除，改用 `system.openUrl`。
 
 | API                      | 参数与返回                                 | 约束                                                                                          |
 | ------------------------ | ------------------------------------------ | --------------------------------------------------------------------------------------------- |
@@ -737,9 +760,9 @@ macOS/Linux 的网卡与 IP 查询已接入 getifaddrs，保留接口状态、�
 
 auto 由宿主尝试滚动目标并采集；manual 监听用户实际滚动后采集，使用重叠区域配准/去重。开始时绑定目标并给出可见停止/取消控制，动态内容无法配准、不可滚动、权限不足明确提示。手动模式不能宣称可无误拼接任何页面。
 
-Windows 长图已接入独立 Rust 任务和宿主控制器。自动模式绑定原窗口、进程出生标识、物理边界与 DPI，定向发送滚轮消息，目标被遮挡或改变时拒绝继续；手动模式监听目标的真实滚轮、拖动和导航键，Esc 取消。配准保留原始宽度，去除重叠和已采集内容的向上回看，固定顶部与底部各最多保留一个视口的四分之一；匹配不唯一或动态内容变化返回 PROVIDER_ERROR。默认高度为 20000 像素，并按实际宽度收紧至 32 Mi 像素总量；达到上限停止并保留已采集结果，进度反馈 QUOTA_EXCEEDED。停止完成 PNG 封装后 finish 返回会话获准资产，重复调用返回同一结果。
+Windows 长图已接入独立 Rust 任务。自动模式绑定原窗口、进程出生标识、物理边界与 DPI，定向发送滚轮消息，目标被遮挡或改变时拒绝继续；手动模式监听目标的真实滚轮、拖动和导航键，Esc 取消。配准保留原始宽度，去除重叠和已采集内容的向上回看，固定顶部与底部各最多保留一个视口的四分之一；匹配不唯一或动态内容变化返回 PROVIDER_ERROR。默认高度为 20000 像素，并按实际宽度收紧至 32 Mi 像素总量；达到上限停止并保留已采集结果，进度反馈 QUOTA_EXCEEDED。停止完成 PNG 封装后 finish 返回会话获准资产，重复调用返回同一结果。
 
-任务归属插件，创建页面关闭或 invocation 替换后继续；同插件新页面持 taskId 查询并完成，跨插件拒绝。可信宿主控制器使用实际显示器工作区与 DPI 放置，独立命令权限、精确 URL 与 WebView 身份校验，提供停止、返回页面和取消，主题跟随宿主。开始提交前取消会清理任务；完成结果由任务独立持有，cancel 撤销任务持有但保留已授予页面的资产。导出取消或失败不标记已保存；成功导出后可禁用、更新、卸载或退出。活动任务与未保存结果阻止这些操作并明确提示先保存或取消，后台清理尚未结束时也不切换包。Windows 已通过真实自动长图 1600 像素拼接、手动方向键及向上回看去重、尺寸上限、原生 Esc 清理，并验证创建页关闭后继续、重复完成、资产隔离、保存与禁用保护；多屏/DPI、性能和其他平台仍待验收。
+任务归属插件，创建页面关闭或 invocation 替换后继续；同插件新页面持 taskId 查询并完成，跨插件拒绝。开始提交前取消会清理任务；完成结果由任务独立持有，cancel 撤销任务持有但保留已授予页面的资产。导出取消或失败不标记已保存；成功导出后可禁用、更新、卸载或退出。活动任务与未保存结果阻止这些操作并明确提示先保存或取消，后台清理尚未结束时也不切换包。Windows 已通过真实自动长图 1600 像素拼接、手动方向键及向上回看去重、尺寸上限、原生 Esc 清理，并验证创建页关闭后继续、重复完成、资产隔离、保存与禁用保护；多屏/DPI、性能和其他平台仍待验收。
 
 OCR 在宿主后台执行，对获准资产/region 校验后调用本地模型；缺语言模型返回明确原因。OCR 块保留稳定 ID 与原 bounds，便于调用方关联后续处理结果。马赛克是合成像素操作，不保证恢复不可逆的模糊操作；对必须隐藏的文字支持实色遮挡。
 
@@ -759,7 +782,7 @@ macOS 持续帧已接入 SCStream，按所选帧率配置采集，私有串行�
 
 Windows OCR 使用系统本地语言模型，在后台线程识别会话获准的 PNG/JPEG/WebP 资产，不访问网络。默认采用用户首选语言，缺少匹配的首选语言时采用实际安装的第一个模型；指定语言缺模型返回 NOT_FOUND 并提示安装。region 使用图像物理整数坐标，越界、溢出、小数和额外字段拒绝；返回逐词块、稳定 ID 和原图 bounds，裁剪区域的坐标偏移还原到原图。透明像素先合成白底，不识别隐藏 RGB；不缩放超过引擎 MaxImageDimension 的图像，返回 QUOTA_EXCEEDED，调用方可先裁剪。十秒识别超时、取消、调用替换或资产撤销后不发布结果。host.getCapabilities 对宿主生成的真实数字图像运行本地识别，通过才报告 ocr:recognize 的 supported=true；authorized 单独反映插件授权。macOS/Linux 使用上文的本地 OCR 后端。
 
-### 6.11 录屏（暂缓）
+### 6.11 录屏
 
 | API                          | 参数与返回                      | 约束                                                                                                          |
 | ---------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------- |
@@ -776,31 +799,29 @@ Windows OCR 使用系统本地语言模型，在后台线程识别会话获准�
 
 MP4 双音源需要独立采集、重采样、混音和统一时间基准；关闭其中一路不关闭另一路。GIF 选项不支持音轨，start 与 setAudio 都要求两路 enabled=false，UI 同步禁用音频控件。格式、帧率和编码器能力在开始前检验，不能录完才报告无法生成所选格式。
 
-显式 record.cancel 在提交取消状态后异步等待原生线程清理完成，成功返回即可重新启动录制；可信控制器使用同一入口，清理完成后才关闭窗口。等待最多三十秒，超时说明资源仍在释放，启动与插件管理继续保护尚未退出的原生线程，不提前标记完成或创建第二路录制。
+显式 record.cancel 在提交取消状态后异步等待原生线程清理完成，成功返回即可重新启动录制。等待最多三十秒，超时说明资源仍在释放，启动与插件管理继续保护尚未退出的原生线程，不提前标记完成或创建第二路录制。
 
 macOS 与 Linux 已接入 H.264/AAC MP4 和 GIF 代码；Linux 支持 X11 独立窗口，显示器录制在桌面提供独立背景与窗口合成接口时排除 Sol。两平台沿用宿主任务、资产、生命周期、控制授权与恢复服务；暂停停止原生流，恢复先准备候选来源、音源和首帧，再从已编码末尾续接。macOS 使用 AVAssetWriter 像素缓冲池与独立 PCM 缓冲区，AAC 为 48 kHz 双声道、128 kbps，按累计样本数生成时间戳；结束后原生解码核验。容量超限复制完整独立 H.264 帧与不超过视频末尾的 AAC 访问单元，保留 priming 信息；过短前缀放不下有效音频单元时保留视频。候选符合实际容量且可解码后再替换，最终时长同步缩短。
 
-macOS 系统音从 13 起采用独立 ScreenCaptureKit 流，采集系统输出并排除 Sol 自身音频；旧系统不枚举该音源，打开时返回版本原因。麦克风使用独立的 AVCaptureAudioDataOutput 回调类，不依赖 ScreenCaptureKit 协议注册；枚举使用 10.15 起已有的设备类型常量，12.3+ 样本通过 synchronizationClock 换算为 CMClock host clock，12.0–12.2 使用既有 masterClock。采集包在原生内存复制为双声道 float32，再按既有混音时间轴应用独立开关、音量与暂停续接。采集队列限制为一秒，时间间断、设备断开及权限撤回明确失败；候选准备失败保留原配置，原流停止失败终止任务并反馈。在开始采集之前或已暂停时可申请麦克风权限，录制中的未授权启用请求立即反馈并保留配置，避免授权对话框阻塞录制时钟。能力探测与设备列表查询不弹授权。
+macOS 最低支持版本为 14.0：系统音采用独立 ScreenCaptureKit 流，采集系统输出并排除 Sol 自身音频；麦克风使用独立的 AVCaptureAudioDataOutput 回调类并通过 synchronizationClock 换算为 CMClock host clock。采集包在原生内存复制为双声道 float32，再按既有混音时间轴应用独立开关、音量与暂停续接。采集队列限制为一秒，时间间断、设备断开及权限撤回明确失败；候选准备失败保留原配置，原流停止失败终止任务并反馈。在开始采集之前或已暂停时可申请麦克风权限，录制中的未授权启用请求立即反馈并保留配置，避免授权对话框阻塞录制时钟。能力探测与设备列表查询不弹授权。
 
 Linux 使用 GStreamer 1.20+ 原生 appsrc 管线封装 MP4：RGBA 独立复制并将透明度合成黑色，软件 x264 编码关闭重排序且每帧独立，float32/48 kHz/stereo 编码为 AAC；按实际字节和一秒时间限制 appsrc 缓冲。容量超限以 qtdemux/parse/mux 复制完整压缩前缀并验证解码，不做二次有损编码。音源从 libpulse 查询，原生 monitor 与麦克风分别选择，PulseAudio 或 PipeWire 的 PulseAudio 兼容服务经 pulsesrc 采集并重采样至双声道 48 kHz；管线固定使用独立 monotonic clock，校准至宿主时钟。依赖安装要求见技术栈指南；没有编码插件或音频服务时报告具体原因。
 
-Linux X11 显示器录制用 XRender 在服务器上将背景 pixmap 和 XComposite 窗口像素按叠放次序合成至独立结果，XRes 核对窗口所属进程并跳过 Sol、其子进程和所属窗口管理器外框；窗口 Shape 与透明度进入合成。缺少独立背景、XRes、XComposite、XRender 或 Shape 时明确拒绝并提示选择独立窗口，不录入宿主控制器。该结果不包含合成器额外绘制的阴影等效果；原生排除像素测试需在隔离 Xvfb/Xephyr 执行，当前仅通过目标编译。
+Linux X11 显示器录制用 XRender 在服务器上将背景 pixmap 和 XComposite 窗口像素按叠放次序合成至独立结果，XRes 核对窗口所属进程并跳过 Sol、其子进程和所属窗口管理器外框；窗口 Shape 与透明度进入合成。缺少独立背景、XRes、XComposite、XRender 或 Shape 时明确拒绝并提示选择独立窗口。该结果不包含合成器额外绘制的阴影等效果；原生排除像素测试需在隔离 Xvfb/Xephyr 执行，当前仅通过目标编译。
 
-Wayland 门户的交互选区入口已移除，当前版本不再签发门户来源：捕获与录制在 Wayland 下不可用，screen.sources 返回空列表，权限申请返回 UNSUPPORTED_FEATURE。门户来源声明 coordinateSpace: source，bounds 从 (0,0) 起；scaleFactor 由返回的逻辑尺寸和实际视频像素计算，不将合成器坐标冒充桌面物理坐标。光标模式由来源的 cursorIncluded 固定；后续 capture/record 必须使用同一模式。
-
-门户请求提前订阅 Response 和 Closed，校验请求/会话路径及单一视频节点；权限撤回、连接结束、调用取消和来源尺寸变化均停止发布。每次截图或录制恢复新建 PipeWire 协议连接，GStreamer 按真实 RGBA stride 复制像素并保留直通 alpha，仅保留最新完整帧；视频 PTS 经 segment 换算为 running time，再校准到宿主单调时钟。单次截图和显式停止等待管线回到 Null。独立窗口录制已接入共用 worker、音源与编码器；标准门户不能选择性排除 Sol 控制窗口，因此拒绝显示器录制。定向滚动、目标输入监听和任意前台窗口回贴仍明确返回不支持。门户与 PipeWire 代码已通过 Linux 目标检查，尚无真实 Wayland 桌面验收。
+Wayland 下屏幕捕获、录屏与滚动截图当前均不可用：`screen.sources` 返回空列表，能力探测与权限申请直接返回 `UNSUPPORTED_FEATURE`，不会触发门户弹窗。定向滚动、目标输入监听和任意前台窗口回贴同样明确返回不支持。
 
 macOS/Linux 每路音源在固定后台线程内准备、读取和停止，原生对象留在创建线程；待提交候选持续校验并丢弃 PCM，两路健康后重查调用授权、排空旧混音并串行替换。候选失败或请求取消保留旧配置，退休音源异步停止，停止错误终止任务；退出时先通知所有音源再等待线程回收。普通控制按次序等待准备，停止可抢先处理。传输与混音各有一秒上限，完整音频包超过当前混音容量时留在传输队列；视频积压从下一帧到期时刻计算，避免将 1 fps 的正常等待算作积压。线程测试使用不可跨线程的原生对象替身，并覆盖慢准备期间旧音源继续、取消后清理、停止失败和缓冲边界；真实两平台慢设备和暂停/停止仍待实测。
 
-GIF 控制器不枚举音源；其他格式音源查询失败时说明原因、禁用音频控件，并保留暂停、停止和结果保存入口。运行时分别探测真实帧、GIF/H.264/AAC 编解码与音源，授权仍单独判断。macOS 编解码、压缩前缀与音源测试已通过 ARM64 完整应用/测试目标检查及真实 SDK 链接，Linux 管线、音源与测试已通过 x86_64 完整应用/测试目标检查及真实 GTK、WebKit、GStreamer、PulseAudio 系统库链接；两平台测试程序尚未原生执行。Windows 跨编译与链接不等于实际桌面、权限或编解码验收通过。
+GIF 录制不枚举音源；其他格式音源查询失败时说明原因、禁用音频控件，并保留暂停、停止和结果保存入口。运行时分别探测真实帧、GIF/H.264/AAC 编解码与音源，授权仍单独判断。macOS 编解码、压缩前缀与音源测试已通过 ARM64 完整应用/测试目标检查及真实 SDK 链接，Linux 管线、音源与测试已通过 x86_64 完整应用/测试目标检查及真实 GTK、WebKit、GStreamer、PulseAudio 系统库链接；两平台测试程序尚未原生执行。Windows 跨编译与链接不等于实际桌面、权限或编解码验收通过。
 
 Windows screen.record.devices 已接入实际活动音频端点查询，返回系统播放端点（system）与麦克风输入端点（microphone）的原始设备 ID 和名称，读取前后复核活动状态，不发布已拔出的设备。macOS 13+ 返回一个系统输出音源 macos-system-output（不含 Sol）和当前连接且未挂起的原生麦克风 uniqueID/名称；实际打开时再次复核类型与状态。Linux 从音频服务查询原生名称及 monitor 身份，ID 为 pulse:<服务 cookie>:<source index>:<source name>；显式旧 ID 或类型不匹配时拒绝，不回退到默认设备。系统音默认选当前默认 sink 的 monitor，麦克风默认源必须为非 monitor，否则提示选择具体设备。查询要求 screen:record，UI/QuickJS 共用，拒绝额外参数。端点枚举、短时实际采集与完整录制分别验证；媒体能力按运行时样本结果报告，插件授权独立判断。
 
-Windows 录制线程已连接持续 WGC、WASAPI 双音源与本机编码器，原始帧不经过 JS。Media Foundation 将 RGBA 帧转换为 H.264 MP4，并将 48 kHz 双声道 PCM 编码为 AAC；封装结束后用系统 Source Reader 解码验证。GIF 显式封装并检查落盘错误，累计时间戳分配厘秒时长。MP4 为 1–60 fps 且要求偶数宽高；GIF 为 1–50 fps，禁止音轨，开始前拒绝不支持的参数。软件混音按 QPC 时基对齐两路，分别应用开关与音量、去除重叠、补齐空隙并限制幅度。暂停关闭采集流，恢复重新建立时基并从已编码视频末尾续接。控制命令串行执行，切换设备先创建候选流，标注先校验并生成缓存图层；候选失败保留旧配置。已接入 start/getCurrent/get/setAudio/setAnnotations/pause/resume/stop/cancel 与进度事件；stop 合并封装，验证后将结果资产与 recording_task 的持久引用在同一事务中提交。成功导出释放当前槽位，取消移除任务持有但保留页面已有资产授权。备份包含录制恢复记录并校验资产归属；卸载保留数据时保留已完成结果，移除数据时先清引用。启动将未完成任务标记失败，清理受控临时文件并保护已封装结果。可信控制器、托盘恢复和页面关闭保护已接入，相关 Sol 窗口采用可恢复的原生捕获排除租约；已通过真实窗口 MP4 像素、暂停续接、实时标注、隐藏后继续录制与完成结果重启恢复，以及 GIF 取消和目标关闭后的失败清理；新增原生流程已验证控制器覆盖目标时仍保留底层桌面像素、双音源独立开关与音量、AAC 音画同步，以及关闭三选项、保存取消保留与托盘恢复后的保存和禁用清理；多屏负坐标、完整生命周期与性能仍待验收。
+Windows 录制线程已连接持续 WGC、WASAPI 双音源与本机编码器，原始帧不经过 JS。Media Foundation 将 RGBA 帧转换为 H.264 MP4，并将 48 kHz 双声道 PCM 编码为 AAC；封装结束后用系统 Source Reader 解码验证。GIF 显式封装并检查落盘错误，累计时间戳分配厘秒时长。MP4 为 1–60 fps 且要求偶数宽高；GIF 为 1–50 fps，禁止音轨，开始前拒绝不支持的参数。软件混音按 QPC 时基对齐两路，分别应用开关与音量、去除重叠、补齐空隙并限制幅度。暂停关闭采集流，恢复重新建立时基并从已编码视频末尾续接。控制命令串行执行，切换设备先创建候选流，标注先校验并生成缓存图层；候选失败保留旧配置。已接入 start/getCurrent/get/setAudio/setAnnotations/pause/resume/stop/cancel 与进度事件；stop 合并封装，验证后将结果资产与 recording_task 的持久引用在同一事务中提交。成功导出释放当前槽位，取消移除任务持有但保留页面已有资产授权。备份包含录制恢复记录并校验资产归属；卸载保留数据时保留已完成结果，移除数据时先清引用。启动将未完成任务标记失败，清理受控临时文件并保护已封装结果。相关 Sol 窗口采用可恢复的原生捕获排除租约。
 
 Windows MP4 解码核验按实际样本的可见区域与 stride 读取像素，裁去 H.264 宏块补齐行列，保持原始选区尺寸与边缘。无标注时借用采集帧，存在标注时才复制合成；GIF 只在需要可变像素时取得副本，MP4 将 RGBA 直接转换到独立 Media Foundation 样本缓冲区。半透明像素合成到黑色背景，已提交帧不引用后续可修改的采集缓冲区。真实编解码回归覆盖非宏块尺寸、四边像素、透明度与源图修改后的旧帧；编码器性能测量与完整 WGC 采集性能分别记录。
 
-stop 返回的是宿主临时结果资产；先预览，再 assets.export。导出取消/失败保留结果直到用户明确放弃或清理策略确认，不能随控制器 onDispose 丢弃尚未保存的视频。录制 task、结果 asset 与控制器 session 各自独立。成功导出释放当前录制槽位，未保存结果先保留；显式放弃通过 cancel 释放槽位。宿主持久记录已封装待保存结果，使应用重启后仍能从 getCurrent 恢复，未完成录制的异常中断另按恢复策略反馈。Windows 可信控制器已接入原生命令、独立双音源控件、暂停/继续、停止/保存及受控 MP4/GIF 预览；任务归属、WebView 标签与固定 URL 同时校验，普通插件页面不能借用控制器权限。托盘可恢复控制器或停止并预览；关闭控制器或按 Esc 提供“停止并保存 / 继续录制 / 取消关闭”，保存取消或失败保留控制入口。控制器采用共享动态主题、物理屏幕工作区和 DPI 定位，自身启用捕获保护。可信控制器已通过页面行为与原生关闭/托盘键鼠流程，保存取消保留结果，成功保存后禁用会关闭控制器；托盘恢复与插件管理共用变更锁。多屏负坐标、完整生命周期与性能验收仍待完成。
+stop 返回临时结果资产，插件可先预览再调用 assets.export。导出取消或失败时保留结果，重启后可通过 getCurrent 恢复。成功导出或明确调用 cancel 放弃结果后释放槽位。托盘只为录制中或已暂停的任务提供停止入口，预览和保存由插件页面处理。
 
 GIF 按帧预编码 LZW 后检查 128 MiB 资产预算，包含本地调色板、分块与 trailer；下一帧放不下时不写入任何该帧字节，停止并封装此前内容。MP4 达到落盘预算后停止接收视频帧，补齐已有视频对应的音频并完成封装；若编码器缓冲或容器尾部使最终文件超限，原生复制 H.264/AAC 压缩样本，保留原媒体类型、序列头与解码时间戳，封装较短前缀。视频在下一独立解码点前结束以保留完整 GOP，没有可用边界时保留首个独立帧；音频只复制结束时间不超过视频的完整 AAC 包。按实际封装大小重试，验证可解码后原子替换，不做二次有损编码。该补救仅保留此前内容，快照时长同步缩短；真实 128 MiB 预算的逐帧颜色和封装耗时测量见实施记录。此类有效结果的 state 为 completed，error.code=QUOTA_EXCEEDED 表示容量停止原因，resultAssetId 仍有效，重复 stop、预览、保存及重启恢复继续可用。单帧与容器无法放入预算或封装失败时明确返回错误，不将截断或未封装文件当作有效结果。
 
@@ -831,7 +852,10 @@ GIF 按帧预编码 LZW 后检查 128 MiB 资产预算，包含本地调色板�
 | system:lock / sleep / empty-recycle-bin | 三个固定系统动作，每项独立授权                                                                                                             |
 | system:open-url                         | 用默认浏览器打开宿主校验的 http/https 链接，不执行任意命令                                                                                 |
 | workspace:read / open                   | 读取编辑器最近工作区 / 用对应编辑器打开工作区                                                                                              |
-| screen:capture / record                 | 暂缓：宿主原生截屏/长图/录制保留，当前 SDK 未导出                                                                                          |
+| screen:capture / record                 | `screen.*` 截图、滚动长图、取色与录屏控制（已随官方截图/录屏插件导出）                                                                     |
+| input:listen / simulate                 | `input.*` 键盘/鼠标活动监听与模拟输入                                                                                                      |
+| schedule:manage                         | `schedule.*` 插件定时任务注册与查询                                                                                                        |
+| search:suggest                          | `search.*` 主搜索框动态建议提供                                                                                                            |
 | ocr:recognize                           | 对获准图片进行本地 OCR                                                                                                                     |
 | commands:call                           | open/call，限定目标 commandId 范围并转授必要输入资产                                                                                       |
 
@@ -987,7 +1011,7 @@ export interface InvocationContext {
   query: string; // 未裁剪的原始查询。
   input?: InputPayload;
   args?: JsonValue; // 仅用于声明了参数 schema 的命令调用。
-  trigger: "launcher" | "shortcut" | "plugin";
+  trigger: "launcher" | "shortcut" | "plugin" | "window";
   signal: AbortSignal; // SDK 本地对象，不跨 IPC 序列化。
 }
 export interface ActionResult {
@@ -1496,6 +1520,15 @@ export interface UIAPI {
 ```ts
 export type HeaderMode = "host" | "none";
 export type ChromeMode = "host" | "system" | "none";
+export type WindowResizeDirection =
+  | "East"
+  | "North"
+  | "NorthEast"
+  | "NorthWest"
+  | "South"
+  | "SouthEast"
+  | "SouthWest"
+  | "West";
 export interface WindowOptions {
   width?: number;
   height?: number;
@@ -1504,9 +1537,17 @@ export interface WindowOptions {
   center?: boolean;
   resizable?: boolean;
   alwaysOnTop?: boolean;
+  transparent?: boolean;
+  ignoreCursorEvents?: boolean;
+  minimizeTo?: "taskbar" | "tray";
+  contextMenu?: ({ type: "item"; id: string; label: string } | { type: "separator" })[];
   header?: HeaderMode;
   chrome?: ChromeMode;
   title?: string;
+}
+export interface PluginContextMenuEvent {
+  id: string;
+  event: "click";
 }
 export interface WindowInsets {
   top: number;
@@ -1525,6 +1566,8 @@ export interface PluginWindowState {
   maximized: boolean;
   fullscreen: boolean;
   alwaysOnTop: boolean;
+  transparent: boolean;
+  ignoreCursorEvents: boolean;
   resizable: boolean;
   escapeEnabled: boolean;
   bounds: Rect;
@@ -1534,6 +1577,7 @@ export interface PluginWindowState {
 export interface WindowAPI {
   getState(options?: CallOptions): Promise<PluginWindowState>;
   onStateChange(callback: (state: PluginWindowState) => void): Unsubscribe;
+  onContextMenu(callback: (event: PluginContextMenuEvent) => void): Unsubscribe;
   hide(): Promise<void>;
   show(): Promise<void>;
   close(): Promise<void>;
@@ -1544,8 +1588,15 @@ export interface WindowAPI {
   setFullscreen(value: boolean): Promise<void>;
   setBounds(bounds: Rect): Promise<void>;
   setResizable(value: boolean): Promise<void>;
+  setSkipTaskbar(value: boolean): Promise<void>;
   setAlwaysOnTop(value: boolean): Promise<void>;
+  setTransparent(value: boolean): Promise<void>;
+  setIgnoreCursorEvents(
+    value: boolean,
+    options?: { forward?: boolean; interactiveRects?: Rect[] },
+  ): Promise<void>;
   startDragging(): Promise<void>;
+  startResize(direction: WindowResizeDirection): Promise<void>;
   setTitle(title: string): Promise<void>;
   setHeader(options: { visible: boolean; title?: string }): Promise<void>;
   setEscapeEnabled(value: boolean): Promise<void>;
@@ -1716,7 +1767,7 @@ export interface SystemAPI {
 }
 ```
 
-### screen/types.ts（暂缓）
+### screen/types.ts
 
 ```ts
 export interface ScreenAPI {
@@ -1796,9 +1847,14 @@ export interface SolAPI {
   network: NetworkAPI;
   http: HttpAPI;
   process: ProcessAPI;
+  workspace: WorkspaceAPI;
   system: SystemAPI;
   ocr: OcrAPI;
   log: LogAPI;
+  screen: ScreenAPI;
+  input: InputAPI;
+  schedule: ScheduleAPI;
+  search: SearchAPI;
 }
 export declare const sol: SolAPI;
 ```
@@ -1807,9 +1863,9 @@ export declare const sol: SolAPI;
 
 - ui 程序调用：complete 返回满足 resultSchema 的 data；非法结果拒绝提交，fail/取消/超时/页面销毁使调用方收到错误；重复提交不重复完成，旧 invocation 不能终结新调用。
 - 窗口组合：`header: "host" | "none"` 与 `chrome: "host" | "system" | "none"` 按清单生效；系统 Chrome 使用原生窗口按钮，macOS 返回红绿灯安全区；固定、最小化、最大化/还原、全屏、边界、标题、Header 显隐和 Esc 行为可通过 `window.*` 控制；最小化不销毁会话。
-- 暂缓能力：`screen.*` 与录屏恢复导出后，overlay 提交合法来源与物理矩形可截图/录屏；越界、失效来源、伪造或跨会话句柄及未授权调用均拒绝。
+- 媒体与覆盖层能力：`screen.*` 与录屏通过 `@sol/sdk` 导出，overlay 提交合法来源与物理矩形可截图/录屏；越界、失效来源、伪造或跨会话句柄及未授权调用均拒绝。
 
-公共类型通过严格编译只证明签名自洽，不证明宿主实现。实现验收还需：script 与 ui 指令握手、script 进程超时/取消/崩溃清理、ui 的 embedded/detached/overlay 三形态、Header 与页面分离、窗口 Header/Chrome 组合、系统窗口按钮、固定与窗口状态、方法/schema/权限枚举对照、未授权与跨会话调用、迟到响应、订阅清理、动态命令删除、文件快照回贴、OCR 与图像合成。屏幕捕获、长图、录屏与 MP4/GIF/双音源为暂缓能力，恢复导出后单独验收；每个 capability 只有对应平台通过真实流程才返回 supported=true。
+公共类型通过严格编译只证明签名自洽，不证明宿主实现。实现验收还需：script 与 ui 指令握手、script 进程超时/取消/崩溃清理、ui 的 embedded/detached/overlay 三形态、Header 与页面分离、窗口 Header/Chrome 组合、系统窗口按钮、固定与窗口状态、方法/schema/权限枚举对照、未授权与跨会话调用、迟到响应、订阅清理、动态命令删除、文件快照回贴、OCR、图像合成、屏幕捕获、长图与 MP4/GIF/双音源录屏；每个 capability 只有对应平台通过真实流程才返回 supported=true。
 
 技术依据和接入见 [Tauri](./reference/tauri.md)、[原生服务](./07-技术栈使用指南.md#33-原生服务与能力状态)；宿主与数据职责见 [02](./02-技术架构设计.md)、[05](./05-数据与同步.md)。
 

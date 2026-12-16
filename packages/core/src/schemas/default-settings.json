@@ -1,0 +1,61 @@
+{
+  "theme": "system",
+  "language": "zh-CN",
+  "hotkey": "Shift+Space",
+  "blurPolicy": "always",
+  "blurDelayMs": 200,
+  "autoPasteSeconds": 3,
+  "clearQueryAfterLaunch": true,
+  "spaceToOpen": false,
+  "clearSearchIdle": "3m",
+  "returnToSearch": "3m",
+  "pluginReturnSeconds": 30,
+  "pluginSessionIdleMinutes": 10,
+  "pluginPreferences": {},
+  "pluginSources": [],
+  "officialMarketSeeded": false,
+  "clipboardHistory": {
+    "enabled": true,
+    "maxItems": 1000,
+    "retentionDays": 30,
+    "maxFileBytes": 104857600,
+    "maxTotalFileBytes": 1073741824,
+    "excludedApps": [
+      "1password",
+      "bitwarden",
+      "keepass",
+      "keepassxc",
+      "enpass",
+      "dashlane",
+      "lastpass"
+    ]
+  },
+  "showHotkeyHint": false,
+  "showResultPath": true,
+  "showHostCommands": true,
+  "showRecent": true,
+  "displayMode": "aggregate",
+  "logLevel": "info",
+  "fileSearchEnabled": true,
+  "fileSearchDirectories": [],
+  "quickActions": [
+    {
+      "id": "open-settings",
+      "accelerator": "Ctrl+Shift+S",
+      "kind": "settings",
+      "commandId": null,
+      "query": null,
+      "target": null,
+      "title": null,
+      "enabled": true
+    }
+  ],
+  "commandPreferences": {},
+  "maxResults": 20,
+  "animationsEnabled": true,
+  "placeholder": "",
+  "windowPosition": "cursor",
+  "windowTop": 120,
+  "autostart": true,
+  "alwaysOnTop": false
+}

@@ -17,9 +17,6 @@ mod native;
 #[cfg(target_os = "macos")]
 #[path = "screen/macos.rs"]
 mod native;
-#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-#[path = "screen/unsupported.rs"]
-mod native;
 
 #[cfg(target_os = "macos")]
 pub(in crate::plugins) use native::{at_least, kit};
@@ -32,65 +29,62 @@ pub(super) fn uses_portal() -> bool {
 pub(in crate::plugins) mod pixels;
 
 pub(super) fn probe() -> HostResult<()> {
-    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-    {
-        let source = native::sources()?
-            .into_iter()
-            .find(|source| {
-                #[cfg(target_os = "linux")]
-                if source.coordinate_space == Some("source") {
-                    return true;
-                }
-                source.kind == Kind::Display
-            })
-            .ok_or_else(|| HostError::new("TARGET_UNAVAILABLE", "没有可捕获的屏幕来源"))?;
-        let rect = Rect {
-            x: source.bounds.x,
-            y: source.bounds.y,
-            width: source.bounds.width.min(2),
-            height: source.bounds.height.min(2),
-        };
-        // 只在原生内存验证捕获帧，不发布桌面像素或创建结果资产。
-        let cursor = {
+    #[cfg(target_os = "linux")]
+    if uses_portal() {
+        return Err(HostError::new(
+            "UNSUPPORTED_FEATURE",
+            "当前 Wayland 会话暂不支持屏幕来源探测",
+        ));
+    }
+    let source = native::sources()?
+        .into_iter()
+        .find(|source| {
             #[cfg(target_os = "linux")]
-            {
-                source.cursor_included.unwrap_or(false)
+            if source.coordinate_space == Some("source") {
+                return true;
             }
-            #[cfg(not(target_os = "linux"))]
-            {
-                false
-            }
-        };
-        if source.capture(rect, cursor, || Ok(()))?.dimensions() != (rect.width, rect.height) {
-            return Err(io("capture probe dimensions"));
+            source.kind == Kind::Display
+        })
+        .ok_or_else(|| HostError::new("TARGET_UNAVAILABLE", "没有可捕获的屏幕来源"))?;
+    let rect = Rect {
+        x: source.bounds.x,
+        y: source.bounds.y,
+        width: source.bounds.width.min(2),
+        height: source.bounds.height.min(2),
+    };
+    // 只在原生内存验证捕获帧，不发布桌面像素或创建结果资产。
+    let cursor = {
+        #[cfg(target_os = "linux")]
+        {
+            source.cursor_included.unwrap_or(false)
         }
-        Ok(())
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    };
+    if source.capture(rect, cursor, || Ok(()))?.dimensions() != (rect.width, rect.height) {
+        return Err(io("capture probe dimensions"));
     }
-    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-    {
-        Err(HostError::new(
-            "UNSUPPORTED_PLATFORM",
-            "此平台尚未接入屏幕捕获",
-        ))
-    }
+    Ok(())
 }
 
 fn invalid() -> HostError {
     HostError::new("INVALID_ARGUMENT", "屏幕来源、模式或物理矩形无效")
 }
+#[cfg(not(windows))]
 pub(super) fn probe_scroll(manual: bool) -> HostResult<()> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    {
-        native::probe_input(manual)
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        let _ = manual;
-        probe()
-    }
+    native::probe_input(manual)
 }
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn probe_record() -> HostResult<()> {
+    #[cfg(target_os = "linux")]
+    if uses_portal() {
+        return Err(HostError::new(
+            "UNSUPPORTED_FEATURE",
+            "当前 Wayland 会话暂不支持录屏探测",
+        ));
+    }
     let kind = if cfg!(target_os = "linux") {
         Kind::Window
     } else {
@@ -198,6 +192,8 @@ struct SourceInfo {
     kind: Kind,
     name: String,
     bounds: Rect,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    content_bounds: Option<Rect>,
     scale_factor: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     coordinate_space: Option<&'static str>,
@@ -210,6 +206,16 @@ fn source_info(id: String, source: &native::Source) -> SourceInfo {
         kind: source.kind,
         name: source.name.clone(),
         bounds: source.bounds,
+        content_bounds: {
+            #[cfg(windows)]
+            {
+                source.content_bounds
+            }
+            #[cfg(not(windows))]
+            {
+                None
+            }
+        },
         scale_factor: source.scale_factor,
         coordinate_space: {
             #[cfg(target_os = "linux")]
@@ -405,7 +411,38 @@ fn refresh(
             .map(|(id, source)| source_info(id.clone(), source))
             .collect());
     }
+    #[cfg(windows)]
+    let mut sources = native::sources()?;
+    #[cfg(not(windows))]
     let sources = native::sources()?;
+    #[cfg(windows)]
+    {
+        let mut excluded_hwnds = Vec::new();
+        if let Some(win) = app.get_window(&session.window)
+            && let Ok(hwnd) = win.hwnd()
+        {
+            excluded_hwnds.push(hwnd.0 as usize);
+        }
+        let state = app.state::<AppState>();
+        let sessions = state
+            .plugins
+            .sessions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        for entry in sessions.entries.values() {
+            if entry.presentation == "overlay"
+                && let Some(win) = app.get_window(&entry.window)
+                && let Ok(hwnd) = win.hwnd()
+            {
+                excluded_hwnds.push(hwnd.0 as usize);
+            }
+        }
+        sources.retain(|source| {
+            source
+                .window_handle()
+                .is_none_or(|handle| !excluded_hwnds.contains(&handle))
+        });
+    }
     register_sources(app, session, request, sources)
 }
 fn register_sources(
@@ -523,9 +560,9 @@ impl Hidden {
             .entries
             .values()
             .filter(|entry| {
-                all || entry.id == session.id
+                all || entry.window == "main"
+                    || entry.id == session.id
                     || entry.presentation == "overlay"
-                    || entry.window == "main"
             })
             .cloned()
             .collect();
@@ -574,6 +611,10 @@ impl Hidden {
                 result.windows.push((entry, window, dialog));
                 result.windows.last().unwrap().1.hide().map_err(io)?;
             }
+        }
+        if !result.windows.is_empty() {
+            // 等待 Windows DWM 合成器完成无边框窗口隐藏帧刷新，避免截屏残影。
+            std::thread::sleep(std::time::Duration::from_millis(60));
         }
         Ok(result)
     }
@@ -738,7 +779,11 @@ pub async fn execute(
         };
         let _job = images::job()?;
         source.verify()?;
-        let _hidden = Hidden::new(&app, &session)?;
+        let _hidden = if session.presentation == "overlay" {
+            None
+        } else {
+            Some(Hidden::new(&app, &session)?)
+        };
         let image = source.capture(input.selection.rect, input.include_cursor, || bridge::ensure_active(&app, &session.id, &request))?;
         source.verify()?;
         bridge::ensure_active(&app, &session.id, &request)?;

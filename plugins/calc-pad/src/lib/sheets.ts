@@ -1,4 +1,4 @@
-/** 多稿纸数据结构（块式算式行 + 备注 + 右侧时间戳/自定义标题历史）与旧版迁移。 */
+/** 多稿纸数据结构（块式算式行 + 备注 + 右侧时间戳/自定义标题历史）。 */
 
 export interface CalcRow {
   id: string;
@@ -20,7 +20,6 @@ export interface CalcPadStore {
 }
 
 export const SHEETS_KEY = "sheets";
-export const LEGACY_PAD_KEY = "pad";
 
 let idSeed = 1;
 
@@ -75,38 +74,10 @@ export function sheetDisplayTitle(sheet: Pick<CalcSheet, "title" | "updatedAt">)
   return manual || formatSheetTimestamp(sheet.updatedAt);
 }
 
-/** 将自由文本拆分为块式行（兼容从上一版 content 字段迁移）。 */
-export function rowsFromContent(content: string): CalcRow[] {
-  const result: CalcRow[] = [];
-  for (const raw of content.split(/\r?\n/)) {
-    const trimmed = raw.trim();
-    if (!trimmed) continue;
-    const hashIdx = raw.indexOf("#");
-    if (hashIdx > 0) {
-      const text = raw.slice(0, hashIdx).trim();
-      const note = raw.slice(hashIdx + 1).trim();
-      if (text || note) result.push(createRow(text, note));
-      continue;
-    }
-    if (trimmed.startsWith("#")) {
-      const note = trimmed.replace(/^#+\s*/, "").trim();
-      if (note) result.push(createRow("", note));
-      continue;
-    }
-    result.push(createRow(trimmed, ""));
-  }
-  if (!result.length) result.push(createRow());
-  return result;
-}
-
 function normalizeRows(raw: unknown): CalcRow[] | null {
   if (!Array.isArray(raw)) return null;
   const rows: CalcRow[] = [];
   for (const item of raw) {
-    if (typeof item === "string") {
-      rows.push(createRow(item));
-      continue;
-    }
     if (typeof item !== "object" || item === null) continue;
     const candidate = item as Record<string, unknown>;
     if (typeof candidate.text !== "string") continue;
@@ -119,7 +90,7 @@ function normalizeRows(raw: unknown): CalcRow[] | null {
   return rows.length ? rows : null;
 }
 
-/** 规范化已存储的多稿纸数据（兼容旧版 content 结构）。 */
+/** 规范化已存储的多稿纸数据。 */
 export function normalizeStore(raw: unknown): CalcPadStore | null {
   if (typeof raw !== "object" || raw === null) return null;
   const record = raw as Record<string, unknown>;
@@ -132,11 +103,8 @@ export function normalizeStore(raw: unknown): CalcPadStore | null {
     const updatedAt = typeof candidate.updatedAt === "number" ? candidate.updatedAt : Date.now();
     const createdAt = typeof candidate.createdAt === "number" ? candidate.createdAt : updatedAt;
     const title = typeof candidate.title === "string" ? candidate.title : "";
-    let rows = normalizeRows(candidate.rows);
-    if (!rows && typeof candidate.content === "string") {
-      rows = rowsFromContent(candidate.content);
-    }
-    if (!rows) rows = [createRow()];
+    const rows = normalizeRows(candidate.rows);
+    if (!rows) continue;
     sheets.push({
       id: candidate.id,
       title,
@@ -151,15 +119,6 @@ export function normalizeStore(raw: unknown): CalcPadStore | null {
       ? record.activeId
       : sheets[0]!.id;
   return { activeId, sheets };
-}
-
-/** 将最早期 `{ rows: [{ text, note }] }` 迁移为多稿纸结构。 */
-export function migrateLegacyPad(raw: unknown): CalcPadStore | null {
-  if (typeof raw !== "object" || raw === null) return null;
-  const rows = normalizeRows((raw as Record<string, unknown>).rows);
-  if (!rows) return null;
-  const sheet = createSheet(rows);
-  return { activeId: sheet.id, sheets: [sheet] };
 }
 
 /** 为右侧列表项生成悬浮预览文本。 */

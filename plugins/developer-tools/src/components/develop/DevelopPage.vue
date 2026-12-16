@@ -12,7 +12,6 @@ import NewProjectForm from "./NewProjectForm.vue";
 import ProjectDetail from "./ProjectDetail.vue";
 import ProjectList from "./ProjectList.vue";
 import { t } from "../../lib/i18n";
-import { confirmDialog } from "../../lib/confirm";
 import { showToast } from "../../lib/toast";
 import {
   DEFAULT_DEV_URL,
@@ -347,13 +346,12 @@ async function revealProject(record: ProjectRecord | null = selected.value): Pro
 }
 
 async function removeProject(record: ProjectRecord): Promise<void> {
-  const confirmed = await confirmDialog(
-    {
-      title: t("confirm.removeTitle"),
-      message: t("confirm.removeMessage"),
-    },
-    t("confirm.removeTitle"),
-  );
+  const confirmed = await sol.ui.confirm({
+    title: t("confirm.removeTitle"),
+    message: t("confirm.removeMessage"),
+    confirmLabel: t("confirm.removeTitle"),
+    tone: "destructive",
+  });
   if (!confirmed) return;
   busy.value = true;
   try {

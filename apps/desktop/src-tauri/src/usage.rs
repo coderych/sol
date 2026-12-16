@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -71,123 +71,46 @@ pub struct UsageOpen {
     pub elapsed_ms: u64,
 }
 
-const MIGRATIONS: &[(i64, &str)] = &[
-    // 旧版本迁移编号保持不变，插件表不再参与运行链。
-    (
-        1,
-        "CREATE TABLE usage_records (
-            key TEXT PRIMARY KEY NOT NULL,
-            kind TEXT NOT NULL,
-            title TEXT NOT NULL,
-            target TEXT NOT NULL,
-            use_count INTEGER NOT NULL DEFAULT 1,
-            last_used_at INTEGER NOT NULL
-        );
-        CREATE INDEX usage_recent ON usage_records(last_used_at DESC);",
-    ),
-    (
-        2,
-        "CREATE TABLE installed_plugin (
-            id TEXT PRIMARY KEY NOT NULL,
-            version TEXT NOT NULL,
-            enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
-            installed_at INTEGER NOT NULL,
-            source_id TEXT,
-            manifest_json TEXT NOT NULL CHECK (json_valid(manifest_json))
-        );
-        CREATE TABLE plugin_grant (
-            plugin_id TEXT NOT NULL REFERENCES installed_plugin(id) ON DELETE CASCADE,
-            permission TEXT NOT NULL,
-            scope_json TEXT NOT NULL CHECK (json_valid(scope_json)),
-            granted_at INTEGER NOT NULL,
-            PRIMARY KEY (plugin_id, permission)
-        );
-        CREATE TABLE plugin_storage (
-            plugin_id TEXT NOT NULL,
-            key TEXT NOT NULL,
-            value_json TEXT NOT NULL CHECK (json_valid(value_json)),
-            PRIMARY KEY (plugin_id, key)
-        );",
-    ),
-    (
-        3,
-        "CREATE TABLE pinned_records (
-            key TEXT PRIMARY KEY NOT NULL,
-            kind TEXT NOT NULL,
-            title TEXT NOT NULL,
-            target TEXT NOT NULL,
-            args TEXT NOT NULL,
-            position INTEGER NOT NULL
-        );",
-    ),
-    (4, "SELECT 1;"),
-    (
-        5,
-        "CREATE TABLE asset (
-            id TEXT PRIMARY KEY NOT NULL,
-            owner_plugin_id TEXT,
-            relative_path TEXT NOT NULL UNIQUE,
-            mime_type TEXT NOT NULL,
-            byte_size INTEGER NOT NULL CHECK (byte_size >= 0),
-            content_hash TEXT NOT NULL,
-            created_at INTEGER NOT NULL,
-            width INTEGER,
-            height INTEGER
-        );",
-    ),
-    (
-        6,
-        include_str!("../migrations/0006_config_write_journal.sql"),
-    ),
-    (7, include_str!("../migrations/0007_clipboard_history.sql")),
-    (8, include_str!("../migrations/0008_recording_task.sql")),
-    // Versions 9 and 10 belong to the retired sync prototype.
-    (11, include_str!("../migrations/0011_workspace_history.sql")),
-    (
-        12,
-        "CREATE TABLE IF NOT EXISTS development_plugin (
-            plugin_id TEXT PRIMARY KEY NOT NULL REFERENCES installed_plugin(id) ON DELETE CASCADE,
-            registration_json TEXT NOT NULL CHECK (json_valid(registration_json))
-        );",
-    ),
-];
+const INITIAL_SCHEMA_VERSION: i64 = 1;
+const INITIAL_SCHEMA_SQL: &str = include_str!("../migrations/0001_initial.sql");
 
 fn now_millis() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or(0)
+    crate::util::now_millis()
 }
 
-fn apply_migrations(
-    connection: &mut Connection,
-    migrations: &[(i64, &str)],
-) -> rusqlite::Result<()> {
-    connection.execute_batch(
-        "CREATE TABLE IF NOT EXISTS schema_migrations (
+fn ensure_schema(connection: &mut Connection, sql: &str) -> rusqlite::Result<()> {
+    let has_meta: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='schema_migrations')",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_meta {
+        let versions: Vec<i64> = {
+            let mut stmt =
+                connection.prepare("SELECT version FROM schema_migrations ORDER BY version")?;
+            stmt.query_map([], |row| row.get(0))?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        if versions == [INITIAL_SCHEMA_VERSION] {
+            return Ok(());
+        }
+        return Err(rusqlite::Error::InvalidParameterName(format!(
+            "unsupported schema versions: {versions:?}"
+        )));
+    }
+    let tx = connection.transaction()?;
+    tx.execute_batch(
+        "CREATE TABLE schema_migrations (
             version INTEGER PRIMARY KEY NOT NULL,
             applied_at INTEGER NOT NULL
         );",
     )?;
-    let current: i64 = connection.query_row(
-        "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
-        [],
-        |row| row.get(0),
+    tx.execute_batch(sql)?;
+    tx.execute(
+        "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
+        params![INITIAL_SCHEMA_VERSION, now_millis() as i64],
     )?;
-
-    for (version, sql) in migrations {
-        if *version <= current {
-            continue;
-        }
-        let tx = connection.transaction()?;
-        // 任一条迁移失败即整体回滚，不保留半迁移结构。
-        tx.execute_batch(sql)?;
-        tx.execute(
-            "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, ?2)",
-            params![version, now_millis() as i64],
-        )?;
-        tx.commit()?;
-    }
+    tx.commit()?;
     Ok(())
 }
 
@@ -198,29 +121,26 @@ fn configure(connection: &Connection) -> rusqlite::Result<()> {
 }
 
 pub(crate) fn try_open(path: &Path) -> rusqlite::Result<Connection> {
-    open_with_migrations(path, MIGRATIONS)
-}
-
-pub(crate) fn backup_schema(version: i64) -> rusqlite::Result<Connection> {
-    let mut connection = open_with_migrations(
-        Path::new(":memory:"),
-        &MIGRATIONS[..MIGRATIONS.partition_point(|&(v, _)| v <= version)],
-    )?;
-    if (9..=10).contains(&version) {
-        let archived = [
-            (9, include_str!("backup/legacy/v9.sql")),
-            (10, include_str!("backup/legacy/v10.sql")),
-        ];
-        apply_migrations(&mut connection, &archived[..(version - 8) as usize])?;
-    }
-    Ok(connection)
-}
-
-fn open_with_migrations(path: &Path, migrations: &[(i64, &str)]) -> rusqlite::Result<Connection> {
     let mut connection = Connection::open(path)?;
     configure(&connection)?;
-    apply_migrations(&mut connection, migrations)?;
+    ensure_schema(&mut connection, INITIAL_SCHEMA_SQL)?;
     Ok(connection)
+}
+
+fn backup_corrupt_db(path: &Path) -> Option<PathBuf> {
+    if !path.exists() {
+        return None;
+    }
+    let stamp = now_millis();
+    let backup = path.with_file_name(format!("sol.db.bak-{stamp}"));
+    if std::fs::rename(path, &backup).is_ok() {
+        for suffix in ["-wal", "-shm"] {
+            let sidecar = PathBuf::from(format!("{}{suffix}", path.display()));
+            let _ = std::fs::remove_file(sidecar);
+        }
+        return Some(backup);
+    }
+    None
 }
 
 #[cfg(test)]
@@ -254,13 +174,31 @@ fn open_at(dir: &Path) -> UsageOpen {
             elapsed_ms: started.elapsed().as_millis() as u64,
         },
         Err(error) => {
-            diagnostics.push(format!(
-                "数据库打开失败，保留原文件与待恢复配置，本次使用内存历史：{error}"
-            ));
-            log::warn!("使用记录库打开失败：{error}");
+            log::warn!("使用记录库打开失败，将备份旧库并重建：{error}");
+            let backed_up = backup_corrupt_db(&path);
+            if let Ok(connection) = try_open(&path) {
+                if let Some(backup) = backed_up {
+                    diagnostics.push(format!(
+                        "旧数据库异常，已备份至 {} 并重建：{error}",
+                        backup.display()
+                    ));
+                } else {
+                    diagnostics.push(format!("旧数据库异常，已重建：{error}"));
+                }
+                return UsageOpen {
+                    store: UsageStore {
+                        connection: Mutex::new(connection),
+                        path,
+                        in_memory: false,
+                    },
+                    diagnostics,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                };
+            }
+            diagnostics.push(format!("数据库重建失败，本次降级使用内存库：{error}"));
             let mut connection = Connection::open_in_memory().expect("内存 SQLite 不可用");
             let _ = configure(&connection);
-            let _ = apply_migrations(&mut connection, MIGRATIONS);
+            let _ = ensure_schema(&mut connection, INITIAL_SCHEMA_SQL);
             UsageOpen {
                 store: UsageStore {
                     connection: Mutex::new(connection),
@@ -504,44 +442,6 @@ mod tests {
     }
 
     #[test]
-    fn replacing_legacy_sync_preserves_business_rows_and_pending_configuration() {
-        let mut db = backup_schema(10).unwrap();
-        db.execute_batch(
-            "INSERT INTO usage_records VALUES('key','command','title','target',2,42);
-             INSERT INTO plugin_storage VALUES('org.sol.example','key','null');
-             INSERT INTO clipboard_item(id,primary_kind,payload_json,preview,content_hash,snapshot_state,created_at,pinned)
-                 VALUES('clipboard-example','text','{}','local text','hash','ready',1,0);
-             INSERT INTO config_write_journal VALUES('settings','{\"theme\":\"dark\"}','{}');
-             INSERT INTO sync_state VALUES('removed','metadata');",
-        )
-        .unwrap();
-        apply_migrations(&mut db, MIGRATIONS).unwrap();
-        apply_migrations(&mut db, MIGRATIONS).unwrap();
-
-        let value = |sql: &str| {
-            db.query_row(sql, [], |row| row.get::<_, String>(0))
-                .unwrap()
-        };
-        assert_eq!(value("SELECT title FROM usage_records"), "title");
-        assert_eq!(value("SELECT value_json FROM plugin_storage"), "null");
-        assert_eq!(value("SELECT preview FROM clipboard_item"), "local text");
-        assert_eq!(
-            value("SELECT config_json FROM config_write_journal"),
-            "{\"theme\":\"dark\"}"
-        );
-        assert!(
-            db.prepare("SELECT sync_effect_json FROM config_write_journal")
-                .is_err()
-        );
-        assert!(
-            !db.prepare("SELECT 1 FROM sqlite_schema WHERE name GLOB 'sync_*'")
-                .unwrap()
-                .exists([])
-                .unwrap()
-        );
-    }
-
-    #[test]
     fn deleting_usage_is_persistent_and_does_not_remove_other_records() {
         let path = temp_path("delete");
         let store = store_at(&path);
@@ -745,12 +645,9 @@ mod tests {
         let path = temp_path("rollback");
         let mut connection = Connection::open(&path).unwrap();
         configure(&connection).unwrap();
-        let migrations: &[(i64, &str)] = &[(
-            1,
-            "CREATE TABLE partial (id INTEGER);
-             CREATE TABLE broken (;",
-        )];
-        assert!(apply_migrations(&mut connection, migrations).is_err());
+        let bad_sql = "CREATE TABLE partial (id INTEGER);
+             CREATE TABLE broken (;";
+        assert!(ensure_schema(&mut connection, bad_sql).is_err());
         let table: Option<String> = connection
             .query_row(
                 "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'partial'",
@@ -760,26 +657,18 @@ mod tests {
             .optional()
             .unwrap();
         assert!(table.is_none());
-        let version: i64 = connection
-            .query_row(
-                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(version, 0);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
-    fn a_fresh_database_does_not_apply_retired_sync_migrations() {
+    fn fresh_database_has_one_baseline() {
         let db = try_open(Path::new(":memory:")).unwrap();
-        assert!(
-            !db.prepare("SELECT 1 FROM schema_migrations WHERE version IN (9,10)")
-                .unwrap()
-                .exists([])
-                .unwrap()
-        );
+        let count: i64 = db
+            .query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, 1);
         assert!(
             db.prepare("SELECT clip_id FROM workspace_clipboard_removal")
                 .is_ok()
@@ -787,7 +676,7 @@ mod tests {
     }
 
     #[test]
-    fn unreadable_database_is_preserved_instead_of_discarding_pending_configuration() {
+    fn unreadable_database_is_backed_up_and_rebuilt() {
         let dir = std::env::temp_dir().join(format!(
             "sol-usage-{}-{}-corrupt",
             std::process::id(),
@@ -798,9 +687,13 @@ mod tests {
         std::fs::write(&path, b"not-a-database").unwrap();
         assert!(try_open(&path).is_err());
         let opened = open_at(&dir);
-        assert!(opened.store.in_memory);
-        assert_eq!(std::fs::read(&path).unwrap(), b"not-a-database");
+        assert!(!opened.store.in_memory);
         assert!(!opened.diagnostics.is_empty());
+        let has_backup = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with("sol.db.bak-"));
+        assert!(has_backup);
         drop(opened);
         let _ = std::fs::remove_dir_all(&dir);
     }

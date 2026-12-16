@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-toast-overlay-resize"
+description = "Enables the toast_overlay_resize command without any pre-configured scope."
+commands.allow = ["toast_overlay_resize"]
+
+[[permission]]
+identifier = "deny-toast-overlay-resize"
+description = "Denies the toast_overlay_resize command without any pre-configured scope."
+commands.deny = ["toast_overlay_resize"]

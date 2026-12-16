@@ -13,6 +13,32 @@ export default defineConfig({
       },
     },
   },
-  build: { rolldownOptions: { input: { view: "index.html" } } },
+  build: {
+    rolldownOptions: {
+      input: { view: "index.html" },
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: "milkdown",
+              test: /node_modules[\\/]@milkdown/,
+            },
+            {
+              name: "prosemirror",
+              test: /node_modules[\\/]prosemirror-/,
+            },
+            {
+              name: "markdown-parser",
+              test: /node_modules[\\/](markdown-it|remark-|unified|mdast-|micromark|unist-|hast-)/,
+            },
+            {
+              name: "vendor",
+              test: /node_modules[\\/](vue|@vue|@phosphor-icons)/,
+            },
+          ],
+        },
+      },
+    },
+  },
   test: { include: ["src/**/__tests__/**/*.test.ts"] },
 });

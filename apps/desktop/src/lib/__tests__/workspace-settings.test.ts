@@ -15,6 +15,10 @@ const mocks = vi.hoisted(() => ({
   workspaceUpdate: vi.fn(),
   workspaceRun: vi.fn(),
   workspacePreparePlugin: vi.fn(),
+  showToast: vi.fn(),
+}));
+vi.mock("@/composables/use-toast", () => ({
+  showToast: mocks.showToast,
 }));
 vi.mock("@/lib/host", () => ({
   host: mocks,
@@ -82,6 +86,7 @@ async function mount(status: WorkspaceStatus) {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  localStorage.clear();
   mocks.workspaceOverview.mockResolvedValue(overview);
   root = document.createElement("div");
   document.body.append(root);
@@ -143,45 +148,17 @@ it("cancels only the dismissed GitHub attempt and lets a fresh attempt sign in",
   expect(mocks.workspaceRun).not.toHaveBeenCalled();
 });
 
-it("shows auth errors inside the dialog and keeps email confirmation distinct from sign-in", async () => {
+it("shows auth errors inside the dialog and allows retrying GitHub sign-in", async () => {
   mocks.workspaceAuthenticate
     .mockRejectedValueOnce({ message: "Denied" })
-    .mockResolvedValueOnce(null)
     .mockResolvedValueOnce(account);
   const dialog = await openLogin();
   dialog.querySelector<HTMLButtonElement>("button")!.click();
   await flush();
   expect(dialog.querySelector('[role="alert"]')?.textContent).toBe("Denied");
-  [...dialog.querySelectorAll("button")]
-    .find((button) => /创建账号|Create an account/.test(button.textContent ?? ""))!
-    .click();
-  await flush();
-  const fill = (id: string, value: string) => {
-    const input = dialog.querySelector<HTMLInputElement>(id)!;
-    input.value = value;
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-  };
-  fill("#workspace-email", "member@example.test");
-  fill("#workspace-password", "test-password");
-  await nextTick();
-  const submit = () =>
-    dialog
-      .querySelector("form")!
-      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-  submit();
-  await flush();
-  const credentials = { method: "email", email: "member@example.test", password: "test-password" };
-  expect(mocks.workspaceAuthenticate).toHaveBeenLastCalledWith({ ...credentials, register: true });
-  expect(dialog.querySelector('[role="status"]')?.textContent).toMatch(
-    /确认邮件|confirmation email/,
-  );
-  expect(dialog.querySelector<HTMLInputElement>("#workspace-password")!.value).toBe("");
   expect(authenticated).not.toHaveBeenCalled();
-  fill("#workspace-password", "test-password");
-  await nextTick();
-  submit();
+  dialog.querySelector<HTMLButtonElement>("button")!.click();
   await flush();
-  expect(mocks.workspaceAuthenticate).toHaveBeenLastCalledWith({ ...credentials, register: false });
   expect(authenticated).toHaveBeenCalledExactlyOnceWith(account);
 });
 
@@ -440,6 +417,8 @@ it("resolves a single conflict with the observed cloud revision and device stamp
   };
   mocks.workspaceRun.mockResolvedValue({ ...account, enabled: true });
   await mount({ ...account, enabled: true, issues: [issue], issueCount: 1 });
+  expect(root.querySelector("article h4")?.textContent).toMatch(/主题|Theme/);
+  expect(root.querySelector("article h4")?.textContent).not.toContain("theme");
   const buttons = root.querySelectorAll<HTMLButtonElement>("article button");
   expect(buttons).toHaveLength(2);
   buttons[1]?.click();
@@ -451,6 +430,23 @@ it("resolves a single conflict with the observed cloud revision and device stamp
     deviceStamp: "observed",
     choice: "cloud",
   });
+});
+
+it("displays localized setting labels instead of raw preference keys in conflicts", async () => {
+  const issue: WorkspaceIssue = {
+    area: "preferences",
+    key: ["windowTop"],
+    revision: 26,
+    deviceStamp: "local:0",
+    kind: "conflict",
+    deviceSummary: "120",
+    cloudSummary: "119",
+    hasPackage: false,
+  };
+  await mount({ ...account, enabled: true, issues: [issue], issueCount: 1 });
+  const heading = root.querySelector("article h4")?.textContent ?? "";
+  expect(heading).toMatch(/顶部距离|Default window top offset/);
+  expect(heading).not.toContain("windowTop");
 });
 
 it("lists unfinished sync areas as pending work that can be retried", async () => {
@@ -506,4 +502,79 @@ it("offers plugin management, not a download, when the cloud installation was de
   expect(button?.textContent).toMatch(/打开插件管理|Open Plugins/);
   button?.click();
   expect(mocks.workspacePreparePlugin).not.toHaveBeenCalled();
+});
+
+it("hydrates cached usage and devices immediately on remount while refreshing in the background", async () => {
+  await mount(account);
+  expect(root.querySelector(".quota-used")?.textContent).toContain("1 MiB");
+  expect(root.textContent).toContain("Sol Desk");
+
+  app?.unmount();
+  app = undefined;
+
+  const pendingUsage = Promise.withResolvers<Pick<WorkspaceOverview, "usage">>();
+  const pendingDevices = Promise.withResolvers<Pick<WorkspaceOverview, "devices">>();
+  mocks.workspaceOverview
+    .mockReturnValueOnce(pendingUsage.promise)
+    .mockReturnValueOnce(pendingDevices.promise);
+
+  await mount(account);
+  // Cached data is visible immediately before the background refresh resolves.
+  expect(root.querySelector(".quota-used")?.textContent).toContain("1 MiB");
+  expect(root.querySelector("progress")?.value).toBe(1054720);
+  expect(root.textContent).toContain("Sol Desk");
+
+  pendingUsage.resolve({
+    usage: {
+      ...overview.usage,
+      packageBytes: 2 * 1024 * 1024,
+    },
+  });
+  pendingDevices.resolve({
+    devices: [
+      ...overview.devices,
+      {
+        id: "laptop",
+        name: "MacBook Pro",
+        platform: "macOS",
+        version: "1.2.4",
+        current: false,
+        lastSeenAt: Date.UTC(2026, 10, 29),
+      },
+    ],
+  });
+  await flush();
+  expect(root.querySelector(".quota-used")?.textContent).toContain("2 MiB");
+  expect(root.textContent).toContain("MacBook Pro");
+});
+
+it("clears cached overview on sign-out", async () => {
+  mocks.workspaceSignOut.mockResolvedValue(undefined);
+  await mount(account);
+  expect(localStorage.getItem("sol.workspace.overview.v1.usage:member")).not.toBeNull();
+  expect(localStorage.getItem("sol.workspace.overview.v1.devices:member")).not.toBeNull();
+
+  [...root.querySelectorAll("button")]
+    .find((b) => /退出登录|Sign out/.test(b.textContent!))!
+    .click();
+  await flush();
+  expect(localStorage.getItem("sol.workspace.overview.v1.usage:member")).toBeNull();
+  expect(localStorage.getItem("sol.workspace.overview.v1.devices:member")).toBeNull();
+});
+
+it("shows error toast instead of sync complete when workspaceRun returns status.error", async () => {
+  mocks.workspaceRun.mockResolvedValue({
+    ...account,
+    enabled: true,
+    error: { code: "SYNC_FAILED", message: "网络超时" },
+  });
+  await mount({ ...account, enabled: true });
+  mocks.showToast.mockClear();
+
+  [...root.querySelectorAll("button")]
+    .find((b) => /立即同步|Sync now/.test(b.textContent!))!
+    .click();
+  await flush();
+
+  expect(mocks.showToast).toHaveBeenCalledExactlyOnceWith("网络超时", "error");
 });

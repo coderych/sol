@@ -37,7 +37,11 @@ const SECTION_ORDER: readonly ResultSection[] = ["recent", "apps", "files", "com
 /** 最佳匹配保留所有高相关度且接近首项的结果，不从来源分组移除。 */
 export function bestMatches(results: readonly SearchResult[]): SearchResult[] {
   const ranked = rankResults(results);
-  const threshold = Math.max(700, Math.max(0, ...ranked.map((result) => result.baseScore)) - 160);
+  let maxBaseScore = 0;
+  for (const result of ranked) {
+    if (result.baseScore > maxBaseScore) maxBaseScore = result.baseScore;
+  }
+  const threshold = Math.max(700, maxBaseScore - 160);
   return ranked.filter((result) => result.baseScore >= threshold);
 }
 

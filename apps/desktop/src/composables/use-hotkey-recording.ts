@@ -69,7 +69,11 @@ export function useHotkeyRecording(
       }
       return;
     }
-    if (request !== generation || !active()) return;
+    if (request !== generation) return;
+    if (!active()) {
+      stop();
+      return;
+    }
     window.addEventListener("keydown", onKeydown, true);
     window.addEventListener("keyup", onKeyup, true);
     // 先结束 WebView 捕获，再由宿主的 30 秒兜底恢复全局快捷键。

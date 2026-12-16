@@ -19,6 +19,14 @@ pub(crate) fn focus_main_webview<R: tauri::Runtime>(app: &AppHandle<R>) {
 }
 
 #[derive(Clone, Debug)]
+pub struct LauncherReturn {
+    pub query: String,
+    pub opened_at: Instant,
+}
+
+const LAUNCHER_RETURN_WINDOW: Duration = Duration::from_secs(3);
+
+#[derive(Clone, Debug)]
 pub struct Session {
     pub id: String,
     pub plugin_id: String,
@@ -41,7 +49,13 @@ pub struct Session {
     pub shell_ready: bool,
     pub entered: tokio::sync::watch::Sender<Option<bool>>,
     pub visible: bool,
+    /// 托盘最小化会隐藏原生窗口，但仍保留“用户最小化”的语义，空闲回收不将其当作后台隐藏。
+    pub minimized: bool,
+    /// 窗口当前是否隐藏任务栏图标；overlay 选区/录制期间为 true，Windows 下同步维护 WS_EX_TOOLWINDOW 防止遮挡判定令浏览器视频黑屏。
+    pub skip_taskbar: bool,
     pub escape_enabled: bool,
+    /// 启动器最近一次直接打开本窗口的记录；用于短时间内返回启动器并还原搜索。
+    pub launcher_return: Option<LauncherReturn>,
     pub idle: super::idle::Idle,
     pub terminal: Option<Value>,
     pub sub_input: Value,
@@ -53,10 +67,31 @@ pub struct Session {
     pub origin: Option<String>,
 }
 
+impl Session {
+    pub(super) fn takes_overlay_keys(&self) -> bool {
+        self.presentation == "overlay"
+            && self.visible
+            && self.skip_taskbar
+            && self.window_options.ignore_cursor_events != Some(true)
+            && self.webview.is_some()
+    }
+
+    fn created_window(&self) -> bool {
+        self.context["trigger"] == "window"
+    }
+
+    pub(super) fn can_reuse(&self, command_id: &str, multiple: bool) -> bool {
+        self.command_id.as_deref() == Some(command_id)
+            && !self.created_window()
+            && (self.precreated || !multiple)
+    }
+}
+
 #[derive(Default)]
 pub struct Sessions {
     pub entries: HashMap<String, Session>,
     pub dialogs: HashMap<String, usize>,
+    pub cursor_watch_gen: HashMap<String, u64>,
 }
 
 #[derive(Deserialize)]
@@ -87,6 +122,8 @@ pub struct Info {
     pub chrome: String,
     pub title: String,
     pub always_on_top: bool,
+    pub transparent: bool,
+    pub ignore_cursor_events: bool,
     pub insets: super::manifest::WindowInsets,
     pub width: Option<u32>,
     pub height: Option<u32>,
@@ -105,6 +142,113 @@ pub fn get(app: &AppHandle, id: &str) -> HostResult<Session> {
         .filter(|session| !session.idle.disposing)
         .cloned()
         .ok_or_else(|| HostError::new("INVALID_CONTEXT", "会话已销毁"))
+}
+
+pub(crate) fn active_selection_overlay(app: &AppHandle) -> Option<Session> {
+    app.state::<AppState>()
+        .plugins
+        .sessions
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .entries
+        .values()
+        .find(|entry| entry.takes_overlay_keys())
+        .cloned()
+}
+
+pub(crate) fn escape_selection(app: &AppHandle, session: &Session) {
+    if session.escape_enabled {
+        event(
+            app,
+            session,
+            "default-action",
+            &json!({"action": "escape", "source": "host"}),
+        );
+    }
+}
+
+pub(super) fn record_launcher_return<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    session: &Session,
+    trigger: &str,
+    query: &str,
+) {
+    let returning = (trigger == "launcher"
+        && matches!(session.presentation.as_str(), "embedded" | "detached"))
+    .then(|| LauncherReturn {
+        query: query.to_owned(),
+        opened_at: Instant::now(),
+    });
+    let state = app.state::<AppState>();
+    let mut sessions = state
+        .plugins
+        .sessions
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if let Some(current) = sessions.entries.get_mut(&session.id)
+        && current.window == session.window
+    {
+        current.launcher_return = returning;
+    }
+}
+
+pub(crate) fn take_recent_launcher_return<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    session: &Session,
+) -> Option<String> {
+    let state = app.state::<AppState>();
+    let mut sessions = state
+        .plugins
+        .sessions
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let current = sessions.entries.get_mut(&session.id)?;
+    if current.window != session.window
+        || !matches!(current.presentation.as_str(), "embedded" | "detached")
+        || current.idle.disposing
+    {
+        return None;
+    }
+    let recent = current
+        .launcher_return
+        .as_ref()
+        .is_some_and(|returning| returning.opened_at.elapsed() < LAUNCHER_RETURN_WINDOW);
+    if recent {
+        current.launcher_return.take().map(|value| value.query)
+    } else {
+        current.launcher_return = None;
+        None
+    }
+}
+
+pub(crate) fn clear_launcher_return<R: tauri::Runtime>(app: &AppHandle<R>, id: &str) {
+    if let Some(current) = app
+        .state::<AppState>()
+        .plugins
+        .sessions
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .entries
+        .get_mut(id)
+    {
+        current.launcher_return = None;
+    }
+}
+
+fn mark_launcher_return_shown<R: tauri::Runtime>(app: &AppHandle<R>, session: &Session) {
+    let state = app.state::<AppState>();
+    let mut sessions = state
+        .plugins
+        .sessions
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if let Some(current) = sessions.entries.get_mut(&session.id)
+        && current.window == session.window
+        && current.presentation == "detached"
+        && let Some(returning) = current.launcher_return.as_mut()
+    {
+        returning.opened_at = Instant::now();
+    }
 }
 
 pub fn event(app: &AppHandle, session: &Session, kind: &str, payload: &Value) {
@@ -156,7 +300,7 @@ pub fn broadcast_all_plugins(app: &AppHandle, kind: &str, payload: &Value) {
 }
 
 /// 正在运行的插件：存在已显示的 ui 会话（含隐藏/最小化的分离窗口）。
-/// 预创建、未显示的页面、插件设置页、图片置顶与脚本会话不计入。
+/// 预创建、未显示的页面、插件设置页与脚本会话不计入。
 pub fn running_plugins(app: &AppHandle) -> Vec<String> {
     let mut running: Vec<String> = app
         .state::<AppState>()
@@ -170,7 +314,6 @@ pub fn running_plugins(app: &AppHandle) -> Vec<String> {
             session.shown
                 && !session.precreated
                 && !session.idle.disposing
-                && session.context.get("imagePin").is_none()
                 && matches!(
                     session.presentation.as_str(),
                     "embedded" | "detached" | "overlay"
@@ -183,7 +326,7 @@ pub fn running_plugins(app: &AppHandle) -> Vec<String> {
     running
 }
 
-fn emit_running(app: &AppHandle) {
+pub(super) fn emit_running(app: &AppHandle) {
     let _ = app.emit("plugins:sessions", running_plugins(app));
 }
 
@@ -221,11 +364,13 @@ pub fn state_snapshot(app: &AppHandle, session: &Session) -> HostResult<Value> {
         "header": session.header,
         "chrome": session.chrome,
         "visible": window.is_visible().unwrap_or(false),
-        "focused": window.is_focused().unwrap_or(false),
-        "minimized": window.is_minimized().unwrap_or(false),
+        "focused": crate::window::is_focused(&window),
+        "minimized": session.minimized || window.is_minimized().unwrap_or(false),
         "maximized": window.is_maximized().unwrap_or(false),
         "fullscreen": window.is_fullscreen().unwrap_or(false),
         "alwaysOnTop": window.is_always_on_top().unwrap_or(false),
+        "transparent": session.window_options.transparent.unwrap_or(false),
+        "ignoreCursorEvents": session.window_options.ignore_cursor_events.unwrap_or(false),
         "resizable": window.is_resizable().unwrap_or(true),
         "escapeEnabled": session.escape_enabled,
         "bounds": {
@@ -272,6 +417,30 @@ pub(super) fn effective_window_size(session: &Session) -> (u32, u32) {
     }
 }
 
+/// 内嵌插件即使仍在启动器窗口里，也用清单或会话声明的目标尺寸创建内容页，
+/// 避免插件先以搜索框尺寸完成首帧、动态测量高度后再跳变。
+pub(super) fn content_view_size(session: &Session, current: (f64, f64)) -> (f64, f64) {
+    if session.window == "main" && session.presentation == "embedded" {
+        let (width, height) = effective_window_size(session);
+        return (f64::from(width).max(1.), f64::from(height).max(1.));
+    }
+    let width = if current.0 > 0. {
+        current.0
+    } else {
+        session.window_options.width.map_or(718., f64::from).max(1.)
+    };
+    let height = if current.1 > 0. {
+        current.1
+    } else {
+        session
+            .window_options
+            .height
+            .map_or(440., f64::from)
+            .max(1.)
+    };
+    (width, height)
+}
+
 pub fn info(app: &AppHandle, session: &Session) -> HostResult<Info> {
     let plugin = super::installed(app, &session.plugin_id)?;
     let always_on_top = app
@@ -301,6 +470,7 @@ pub fn info(app: &AppHandle, session: &Session) -> HostResult<Info> {
         presentation: session.presentation.clone(),
         detachable: command.is_some_and(|command| command.command.detachable == Some(true)),
         attachable: session.presentation == "detached"
+            && !session.created_window()
             && command.is_some_and(|command| command.command.detachable == Some(true)),
         settings: plugin.package.manifest.settings_entry.is_some()
             || plugin
@@ -320,6 +490,8 @@ pub fn info(app: &AppHandle, session: &Session) -> HostResult<Info> {
         chrome: session.chrome.clone(),
         title: session.title.clone(),
         always_on_top,
+        transparent: session.window_options.transparent.unwrap_or(false),
+        ignore_cursor_events: session.window_options.ignore_cursor_events.unwrap_or(false),
         insets: window_insets(&session.chrome),
         // 插件声明的尺寸优先于清单默认值，宿主初始布局因此不会覆盖动态调整。
         width: Some(width),
@@ -342,6 +514,142 @@ pub fn set_window_size<R: tauri::Runtime>(app: &AppHandle<R>, session_id: &str, 
     }
 }
 
+pub(super) fn resolve_minimize_target(
+    preference: Option<&crate::settings::CommandPreference>,
+    options: &super::manifest::WindowOptions,
+) -> super::manifest::MinimizeTarget {
+    match preference.map(|preference| preference.minimize_to.as_str()) {
+        Some("taskbar") => super::manifest::MinimizeTarget::Taskbar,
+        Some("tray") => super::manifest::MinimizeTarget::Tray,
+        _ => options.minimize_target(),
+    }
+}
+
+pub(super) fn minimize_window_placement(
+    target: super::manifest::MinimizeTarget,
+    minimized: bool,
+    base_skip_taskbar: bool,
+) -> (bool, bool) {
+    match target {
+        super::manifest::MinimizeTarget::Tray => (true, true),
+        super::manifest::MinimizeTarget::Taskbar => ((!minimized && base_skip_taskbar), false),
+    }
+}
+
+fn minimize_target(app: &AppHandle, session: &Session) -> super::manifest::MinimizeTarget {
+    let preference = session.command_id.as_ref().and_then(|command_id| {
+        app.state::<AppState>()
+            .settings
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .value
+            .command_preferences
+            .get(command_id)
+            .cloned()
+    });
+    resolve_minimize_target(preference.as_ref(), &session.window_options)
+}
+
+fn tray_menu_label(action: &str, locale: &str) -> &'static str {
+    match (action, locale.starts_with("zh")) {
+        ("show", true) => "显示插件",
+        ("show", false) => "Show Plugin",
+        (_, true) => "关闭插件",
+        (_, false) => "Close Plugin",
+    }
+}
+
+fn tray_menu_entries(app: &AppHandle, session: &Session) -> Option<crate::tray::PluginMenu> {
+    let locale = super::active_locale(app);
+    let languages = super::installed(app, &session.plugin_id)
+        .ok()
+        .map(|plugin| plugin.package.manifest.languages)
+        .unwrap_or_default();
+    let configured = match &session.window_options.context_menu {
+        Some(items) if items.is_empty() => return None,
+        Some(items) => items,
+        None => {
+            return Some(crate::tray::PluginMenu {
+                custom: false,
+                entries: vec![
+                    crate::tray::PluginMenuEntry::HostAction {
+                        id: "show",
+                        label: tray_menu_label("show", &locale).into(),
+                    },
+                    crate::tray::PluginMenuEntry::Separator,
+                    crate::tray::PluginMenuEntry::HostAction {
+                        id: "close",
+                        label: tray_menu_label("close", &locale).into(),
+                    },
+                ],
+            });
+        }
+    };
+    Some(crate::tray::PluginMenu {
+        custom: true,
+        entries: configured
+            .iter()
+            .map(|item| match item {
+                super::manifest::WindowContextMenuItem::Separator => {
+                    crate::tray::PluginMenuEntry::Separator
+                }
+                super::manifest::WindowContextMenuItem::Item { id, label } => {
+                    crate::tray::PluginMenuEntry::Item {
+                        id: id.clone(),
+                        label: super::manifest::localize(label, &locale, &languages),
+                    }
+                }
+            })
+            .collect(),
+    })
+}
+
+pub(super) fn sync_minimize_window(
+    app: &AppHandle,
+    session: &Session,
+    minimized: bool,
+) -> HostResult<()> {
+    if session.presentation != "detached" {
+        return Ok(());
+    }
+    let window = app
+        .get_window(&session.window)
+        .ok_or_else(|| HostError::new("INVALID_CONTEXT", "窗口不存在"))?;
+    let target = minimize_target(app, session);
+    let (skip_taskbar, use_tray) =
+        minimize_window_placement(target, minimized, session.skip_taskbar);
+    let tray_visible = crate::tray::plugin_visible(app, &session.id);
+    if (use_tray && tray_visible)
+        || (!use_tray && !tray_visible && (!minimized || !session.skip_taskbar))
+    {
+        return Ok(());
+    }
+    window
+        .set_skip_taskbar(skip_taskbar)
+        .map_err(|_| HostError::new("IO_ERROR", "窗口任务栏设置失败"))?;
+    if use_tray {
+        if let Err(error) = crate::tray::show_plugin(
+            app,
+            &session.id,
+            &session.title,
+            window_icon(app, session),
+            tray_menu_entries(app, session),
+        ) {
+            // 托盘不可用时至少保留任务栏入口，避免窗口最小化后无法恢复。
+            window
+                .set_skip_taskbar(false)
+                .map_err(|_| HostError::new("IO_ERROR", "窗口任务栏恢复失败"))?;
+            return Err(HostError::new(
+                "IO_ERROR",
+                format!("插件托盘创建失败：{error}"),
+            ));
+        }
+    } else {
+        crate::tray::hide_plugin(app, &session.id);
+    }
+    Ok(())
+}
+
 fn store(app: &AppHandle, session: Session) {
     app.state::<AppState>()
         .plugins
@@ -358,20 +666,55 @@ pub async fn start(app: &AppHandle, request: RunRequest, trigger: &str) -> HostR
 
 pub async fn start_from(
     app: &AppHandle,
-    mut request: RunRequest,
+    request: RunRequest,
     trigger: &str,
     origin: Option<super::command_calls::Origin>,
 ) -> HostResult<Value> {
-    if origin.is_none() && trigger != "startup" {
+    start_inner(app, request, trigger, origin, None).await
+}
+
+pub(super) async fn create_window(
+    app: &AppHandle,
+    session: &Session,
+    request: &super::bridge::Request,
+) -> HostResult<Value> {
+    let source = super::command_calls::Parent {
+        session: session.id.clone(),
+        invocation: super::bridge::string(&session.context, "invocationId")?.into(),
+        request: request.request_id.clone(),
+    };
+    let run = RunRequest {
+        command_id: session
+            .command_id
+            .clone()
+            .ok_or_else(|| HostError::new("INVALID_CONTEXT", "缺少当前指令"))?,
+        query: String::new(),
+        input: None,
+        args: request.params.get("args").cloned(),
+    };
+    start_inner(app, run, "window", None, Some(source)).await
+}
+
+async fn start_inner(
+    app: &AppHandle,
+    mut request: RunRequest,
+    trigger: &str,
+    origin: Option<super::command_calls::Origin>,
+    creator: Option<super::command_calls::Parent>,
+) -> HostResult<Value> {
+    if origin.is_none() && creator.is_none() && trigger != "startup" {
         crate::clipboard::native::remember_target(app);
     }
     let state = app.state::<AppState>();
     let mutation = state.plugins.mutation.lock().await;
-    if let Some(origin) = &origin {
-        super::command_calls::check_parent(app, &origin.parent)?;
-    }
-    let paste_target = if let Some(origin) = &origin {
-        get(app, &origin.parent.session)?.paste_target
+    // 创建窗口只校验调用来源，不建立父子生命周期关系。
+    let source = creator
+        .as_ref()
+        .or_else(|| origin.as_ref().map(|o| &o.parent))
+        .map(|parent| super::command_calls::check_parent(app, parent))
+        .transpose()?;
+    let paste_target = if let Some(source) = &source {
+        source.paste_target.clone()
     } else if trigger == "startup" {
         None
     } else {
@@ -386,9 +729,13 @@ pub async fn start_from(
     let preference = super::preferences::get(app, &command.plugin_id);
     let auto_detach =
         !precreated && preference.auto_detach && command.command.detachable == Some(true);
+    let is_overlay_command = command.command.presentation.as_deref() == Some("overlay");
+    #[cfg(windows)]
+    let _opening = (is_overlay_command && trigger == "shortcut")
+        .then(|| super::overlay_keys::OpeningSelection::new(app));
     if precreated
         && (command.kind != "ui"
-            || !preference.launch_at_startup
+            || (!preference.launch_at_startup && !is_overlay_command)
             || state
                 .plugins
                 .sessions
@@ -415,7 +762,7 @@ pub async fn start_from(
     }
     let invocation = super::id("invocation");
     let is_script = command.kind == "script";
-    if !is_script {
+    if !is_script && creator.is_none() {
         let reused = {
             let state = app.state::<AppState>();
             let sessions = state
@@ -427,9 +774,10 @@ pub async fn start_from(
                 .entries
                 .values()
                 .find(|session| {
-                    session.command_id.as_ref() == Some(&command.id)
-                        && (session.precreated
-                            || command.command.instance.as_deref() != Some("multiple"))
+                    session.can_reuse(
+                        &command.id,
+                        command.command.instance.as_deref() == Some("multiple"),
+                    )
                 })
                 .cloned()
         };
@@ -440,6 +788,7 @@ pub async fn start_from(
                 session = get(app, &session.id)?;
             }
             let replace = was_precreated
+                || session.presentation == "overlay"
                 || request.input.is_some()
                 || !request.query.is_empty()
                 || request.args.is_some();
@@ -521,6 +870,16 @@ pub async fn start_from(
                 session = get(app, &session.id)?;
             }
             drop(mutation);
+            if session.presentation == "overlay" {
+                // 仅通过启动器打开覆盖层时才收起启动器窗口；快捷键等其他入口不隐藏启动器、设置页或任何插件窗口。
+                if trigger == "launcher" {
+                    crate::navigation::hide_launcher_for_detached(app, trigger);
+                }
+                // 可见的浮动工具栏由插件清空画面后再扩展，避免旧内容先被拉伸至全屏。
+                if session.skip_taskbar || !session.visible {
+                    position_overlay_on_cursor_monitor(app, &session);
+                }
+            }
             if replace && session.ready {
                 if !was_precreated {
                     event(app, &session, "leave", &json!("replaced"));
@@ -528,9 +887,14 @@ pub async fn start_from(
                 event(app, &session, "enter", &session.context);
             }
             await_enter(app, &session).await?;
-            hide_settings_for_launcher(app, &session, trigger);
+            if session.presentation != "overlay" {
+                hide_settings_for_launcher(app, &session, trigger);
+            }
+            record_launcher_return(app, &session, trigger, &request.query);
             show_from(app, &session, Some(trigger))?;
-            reveal_from_launcher(app, &session, trigger);
+            if session.presentation != "overlay" {
+                reveal_from_launcher(app, &session, trigger);
+            }
             if replace && matches!(trigger, "launcher" | "shortcut") {
                 record_usage(app, &command)?;
             }
@@ -550,7 +914,9 @@ pub async fn start_from(
     request.input = input;
     let presentation = if is_script {
         "script"
-    } else if (auto_detach || origin.as_ref().is_some_and(|origin| origin.wait_result))
+    } else if (creator.is_some()
+        || auto_detach
+        || origin.as_ref().is_some_and(|origin| origin.wait_result))
         && command
             .command
             .presentation
@@ -613,7 +979,10 @@ pub async fn start_from(
         shell_ready: false,
         entered: tokio::sync::watch::channel(None).0,
         visible: !precreated,
+        minimized: false,
+        skip_taskbar: presentation == "overlay",
         escape_enabled: true,
+        launcher_return: None,
         idle: Default::default(),
         terminal: None,
         sub_input: Value::Null,
@@ -622,7 +991,9 @@ pub async fn start_from(
         parent: origin.as_ref().map(|origin| origin.parent.clone()),
         call_chain: origin
             .as_ref()
-            .map_or_else(|| vec![command.id.clone()], |origin| origin.chain.clone()),
+            .map(|o| o.chain.clone())
+            .or_else(|| source.map(|s| s.call_chain))
+            .unwrap_or_else(|| vec![command.id.clone()]),
         origin: plugin
             .development
             .as_ref()
@@ -699,13 +1070,24 @@ pub async fn start_from(
         super::command_calls::watch_parent(app, &id, &origin.parent);
     }
     drop(mutation);
+    if !precreated && session.presentation == "overlay" {
+        if trigger == "launcher" {
+            crate::navigation::hide_launcher_for_detached(app, trigger);
+        }
+        position_overlay_on_cursor_monitor(app, &session);
+    }
     await_enter(app, &session).await?;
     if precreated {
         return Ok(Value::Null);
     }
-    hide_settings_for_launcher(app, &session, trigger);
+    if session.presentation != "overlay" {
+        hide_settings_for_launcher(app, &session, trigger);
+    }
+    record_launcher_return(app, &session, trigger, &request.query);
     show_from(app, &session, Some(trigger))?;
-    reveal_from_launcher(app, &session, trigger);
+    if session.presentation != "overlay" {
+        reveal_from_launcher(app, &session, trigger);
+    }
     if matches!(trigger, "launcher" | "shortcut") {
         record_usage(app, &command)?;
     }
@@ -807,14 +1189,25 @@ fn set_window_app_id(raw: isize, app_id: &str) -> HostResult<()> {
     use windows::Win32::System::Com::StructuredStorage::{
         PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0, PropVariantClear,
     };
-    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemAlloc};
+    use windows::Win32::System::Com::{
+        COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemAlloc, CoUninitialize,
+    };
     use windows::Win32::System::Variant::VT_LPWSTR;
     use windows::Win32::UI::Shell::PropertiesSystem::{
         IPropertyStore, SHGetPropertyStoreForWindow,
     };
     use windows::core::{GUID, PWSTR};
 
-    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+    let com_hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let _com = ComGuard(com_hr.is_ok());
     // PKEY_AppUserModel_ID：9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3, 5
     const APP_USER_MODEL_ID: PROPERTYKEY = PROPERTYKEY {
         fmtid: GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3),
@@ -868,14 +1261,13 @@ fn apply_app_user_model_id(
         .map_err(|_| HostError::new("IO_ERROR", "无法读取插件窗口句柄"))?
         .0 as isize;
     let app_id = app_id.to_owned();
-    let (sender, receiver) = std::sync::mpsc::channel();
+    // 异步投递到主线程设置任务栏标识，避免在持有 mutation 锁的建窗流程中阻塞等待主线程。
     app.run_on_main_thread(move || {
-        let _ = sender.send(set_window_app_id(raw, &app_id));
+        if let Err(error) = set_window_app_id(raw, &app_id) {
+            log::warn!("插件任务栏标识设置失败：{}", error.message);
+        }
     })
-    .map_err(|_| HostError::new("IO_ERROR", "无法安排任务栏标识设置"))?;
-    receiver
-        .recv()
-        .map_err(|_| HostError::new("IO_ERROR", "任务栏标识设置未完成"))?
+    .map_err(|_| HostError::new("IO_ERROR", "无法安排任务栏标识设置"))
 }
 
 #[cfg(not(windows))]
@@ -883,20 +1275,550 @@ fn apply_app_user_model_id(_: &AppHandle, _: &tauri::Window, _: &str) -> HostRes
     Ok(())
 }
 
+fn overlay_target_monitor(app: &AppHandle) -> Option<tauri::Monitor> {
+    if let Ok(cursor) = app.cursor_position()
+        && let Ok(monitors) = app.available_monitors()
+        && let Some(monitor) = monitors.into_iter().find(|monitor| {
+            let pos = monitor.position();
+            let size = monitor.size();
+            let x = f64::from(pos.x);
+            let y = f64::from(pos.y);
+            cursor.x >= x
+                && cursor.x < x + f64::from(size.width)
+                && cursor.y >= y
+                && cursor.y < y + f64::from(size.height)
+        })
+    {
+        return Some(monitor);
+    }
+    app.get_window("main")
+        .and_then(|main| main.current_monitor().ok().flatten())
+        .or_else(|| app.primary_monitor().ok().flatten())
+}
+
+/// 在 overlay 窗口显示前将其定位到光标所在显示器；若物理位置与尺寸已一致则跳过，避免 WebView2 重建表面引发闪屏。
+fn position_overlay_on_cursor_monitor(app: &AppHandle, session: &Session) {
+    if session.presentation != "overlay" {
+        return;
+    }
+    let Some(window) = app.get_window(&session.window) else {
+        return;
+    };
+    if window.is_minimized().unwrap_or(false) {
+        return;
+    }
+    let Some(monitor) = overlay_target_monitor(app) else {
+        return;
+    };
+    let target_pos = *monitor.position();
+    let target_size = *monitor.size();
+    let pos_matches = window
+        .outer_position()
+        .is_ok_and(|pos| (pos.x - target_pos.x).abs() <= 1 && (pos.y - target_pos.y).abs() <= 1);
+    let size_matches = window.inner_size().is_ok_and(|size| {
+        size.width.abs_diff(target_size.width) <= 1 && size.height.abs_diff(target_size.height) <= 1
+    });
+    if pos_matches && size_matches {
+        return;
+    }
+    let _ = window.set_position(tauri::Position::Physical(target_pos));
+    let _ = window.set_size(tauri::Size::Physical(target_size));
+    if let Some(view_label) = session.webview.as_deref()
+        && let Some(view) = app.get_webview(view_label)
+    {
+        let _ = view.set_bounds(tauri::Rect {
+            position: tauri::Position::Physical(tauri::PhysicalPosition::new(0, 0)),
+            size: tauri::Size::Physical(target_size),
+        });
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn overlay_tool_window_ex_style(current: isize, tool_window: bool) -> isize {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    };
+    if tool_window {
+        (current | (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) as isize) & !(WS_EX_APPWINDOW as isize)
+    } else {
+        (current & !((WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) as isize)) | WS_EX_APPWINDOW as isize
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn overlay_ignore_cursor_ex_style(
+    current: isize,
+    ignore: bool,
+    tool_window: bool,
+) -> isize {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{WS_EX_LAYERED, WS_EX_TRANSPARENT};
+    let styled = overlay_tool_window_ex_style(current, tool_window);
+    let click_through = (WS_EX_LAYERED | WS_EX_TRANSPARENT) as isize;
+    if ignore {
+        styled | click_through
+    } else {
+        styled & !click_through
+    }
+}
+
+/// 同步 Windows overlay 窗口的 WS_EX_TOOLWINDOW 扩展样式：
+/// 选区/录制等全屏透明覆盖层启用 WS_EX_TOOLWINDOW，防止 Chromium NativeWindowOcclusionTrackerWin
+/// 将覆盖层误判为不透明全屏遮挡窗口而暂停/黑屏下方浏览器视频；切到预览窗口恢复任务栏时移除。
+/// 由于 tao 在 show / set_resizable / set_always_on_top / set_ignore_cursor_events 中会按内部
+/// WindowFlags 重写 GWL_EXSTYLE，需在这些状态变更后重新同步。
+pub(super) fn sync_overlay_tool_window(window: &tauri::Window, tool_window: bool) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GWL_EXSTYLE, GetWindowLongPtrW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+            SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos,
+        };
+        let Ok(hwnd) = window.hwnd() else {
+            return;
+        };
+        unsafe {
+            let current = GetWindowLongPtrW(hwnd.0, GWL_EXSTYLE);
+            let next = overlay_tool_window_ex_style(current, tool_window);
+            if next != current {
+                SetWindowLongPtrW(hwnd.0, GWL_EXSTYLE, next);
+                let _ = SetWindowPos(
+                    hwnd.0,
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, tool_window);
+    }
+}
+
+/// 将已显示的 Windows overlay 窗口提升到 HWND_TOPMOST（任务栏 Shell_TrayWnd 之上），不抢占焦点。
+pub(super) fn raise_overlay_above_taskbar(app: &AppHandle, window: &tauri::Window) {
+    #[cfg(windows)]
+    {
+        let handle = app.clone();
+        let label = window.label().to_owned();
+        let _ = app.run_on_main_thread(move || {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                HWND_TOPMOST, IsWindowVisible, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+            };
+            let Some(window) = handle.get_window(&label) else {
+                return;
+            };
+            let Ok(hwnd) = window.hwnd() else {
+                return;
+            };
+            unsafe {
+                if IsWindowVisible(hwnd.0) != 0 {
+                    SetWindowPos(
+                        hwnd.0,
+                        HWND_TOPMOST,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                }
+            }
+        });
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, window);
+    }
+}
+
+/// 在 Windows 上直接通过 GWL_EXSTYLE 切换 overlay 窗口的鼠标穿透，避免经过 tao 的
+/// `set_ignore_cursor_events`：
+/// 非抢焦显示的 overlay 使用 `SW_SHOWNOACTIVATE` 绕过了 tao 内部的 `WindowFlags::VISIBLE`，
+/// 经过 tao 修改 flags 会触发 `ShowWindow(hwnd, SW_HIDE)` 导致录制中蒙版与悬浮工具栏整窗消失，
+/// 同时还会用内部 flags 覆盖 `WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`。
+pub(super) fn set_overlay_ignore_cursor_events(
+    app: &AppHandle,
+    window: &tauri::Window,
+    ignore: bool,
+    tool_window: bool,
+) -> HostResult<()> {
+    #[cfg(windows)]
+    {
+        let handle = app.clone();
+        let label = window.label().to_owned();
+        app.run_on_main_thread(move || {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                GWL_EXSTYLE, GetWindowLongPtrW, HWND_TOPMOST, IsWindowVisible, SWP_FRAMECHANGED,
+                SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW,
+                SetWindowPos,
+            };
+            let Some(window) = handle.get_window(&label) else {
+                return;
+            };
+            let Ok(hwnd) = window.hwnd() else {
+                return;
+            };
+            unsafe {
+                let current = GetWindowLongPtrW(hwnd.0, GWL_EXSTYLE);
+                let next = overlay_ignore_cursor_ex_style(current, ignore, tool_window);
+                let style_changed = next != current;
+                if style_changed {
+                    SetWindowLongPtrW(hwnd.0, GWL_EXSTYLE, next);
+                }
+                let raise = tool_window && IsWindowVisible(hwnd.0) != 0;
+                if style_changed || raise {
+                    let mut flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+                    if style_changed {
+                        flags |= SWP_FRAMECHANGED;
+                    }
+                    let insert_after = if raise {
+                        HWND_TOPMOST
+                    } else {
+                        flags |= SWP_NOZORDER;
+                        std::ptr::null_mut()
+                    };
+                    let _ = SetWindowPos(hwnd.0, insert_after, 0, 0, 0, 0, flags);
+                }
+            }
+        })
+        .map_err(|_| HostError::new("IO_ERROR", "鼠标穿透设置失败"))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, tool_window);
+        window
+            .set_ignore_cursor_events(ignore)
+            .map_err(|_| HostError::new("IO_ERROR", "鼠标穿透设置失败"))
+    }
+}
+
+/// 在向 tao 派发窗口状态变更（set_resizable / set_always_on_top 等）后排队到同一主线程队列执行，
+/// 恢复 overlay 的工具窗扩展样式，并在窗口本应可见时补救 tao 因 WindowFlags::VISIBLE=false 触发的 SW_HIDE。
+pub(super) fn sync_overlay_window_after_tao(app: &AppHandle, session_id: &str) {
+    #[cfg(windows)]
+    {
+        let handle = app.clone();
+        let sid = session_id.to_owned();
+        let _ = app.run_on_main_thread(move || {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                GWL_EXSTYLE, GetWindowLongPtrW, HWND_TOPMOST, IsWindowVisible, SW_SHOWNOACTIVATE,
+                SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+                SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+            };
+            let Ok(current) = get(&handle, &sid) else {
+                return;
+            };
+            if current.presentation != "overlay" {
+                return;
+            }
+            let Some(window) = handle.get_window(&current.window) else {
+                return;
+            };
+            let Ok(hwnd) = window.hwnd() else {
+                return;
+            };
+            let ignore = current.window_options.ignore_cursor_events == Some(true);
+            unsafe {
+                let style = GetWindowLongPtrW(hwnd.0, GWL_EXSTYLE);
+                let next = overlay_ignore_cursor_ex_style(style, ignore, current.skip_taskbar);
+                if next != style {
+                    SetWindowLongPtrW(hwnd.0, GWL_EXSTYLE, next);
+                    let _ = SetWindowPos(
+                        hwnd.0,
+                        std::ptr::null_mut(),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                    );
+                }
+                if current.visible && current.skip_taskbar {
+                    if IsWindowVisible(hwnd.0) == 0 {
+                        ShowWindow(hwnd.0, SW_SHOWNOACTIVATE);
+                    }
+                    SetWindowPos(
+                        hwnd.0,
+                        HWND_TOPMOST,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    );
+                }
+            }
+        });
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, session_id);
+    }
+}
+
+pub(super) fn hide_window(app: &AppHandle, session: &Session) -> HostResult<()> {
+    hide_window_inner(app, session, false)
+}
+
+fn hide_window_inner(app: &AppHandle, session: &Session, minimized: bool) -> HostResult<()> {
+    let state = app.state::<AppState>();
+    let owner = app
+        .get_window(&session.window)
+        .ok_or_else(|| HostError::new("INVALID_CONTEXT", "窗口不存在"))?;
+    super::screen::window_hidden(app, &session.window);
+    if session.window == "main" {
+        crate::navigation::hide_main(app, crate::navigation::HideKind::Dismissed);
+        return Ok(());
+    }
+    // 非抢焦选区没有接管焦点，恢复旧回贴目标会让前台的 Sol 失焦隐藏。
+    let restore_focus = if session.presentation == "overlay" {
+        let focused = crate::window::is_focused(&owner);
+        hide_overlay_window(&owner) && focused
+    } else {
+        owner
+            .hide()
+            .map_err(|_| HostError::new("IO_ERROR", "窗口操作失败"))?;
+        false
+    };
+    if let Some(current) = state
+        .plugins
+        .sessions
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entries
+        .get_mut(&session.id)
+    {
+        current.visible = false;
+        current.minimized = minimized;
+        current.launcher_return = None;
+        current.idle.reset();
+    }
+    event(app, session, "visibility", &json!(false));
+    emit_running(app);
+    if session.presentation == "overlay" {
+        super::overlay_keys::sync(app);
+    }
+    if restore_focus {
+        let target = session.paste_target.clone();
+        let _ = app.run_on_main_thread(move || {
+            crate::clipboard::native::restore_focus(target);
+        });
+    }
+    Ok(())
+}
+
+pub(super) fn minimize_window(app: &AppHandle, session: &Session) -> HostResult<()> {
+    let window = app
+        .get_window(&session.window)
+        .ok_or_else(|| HostError::new("INVALID_CONTEXT", "窗口不存在"))?;
+    if session.presentation != "detached" {
+        return window
+            .minimize()
+            .map_err(|_| HostError::new("IO_ERROR", "最小化窗口失败"));
+    }
+    clear_launcher_return(app, &session.id);
+    let target = minimize_target(app, session);
+    if target == super::manifest::MinimizeTarget::Tray {
+        if let Err(error) = sync_minimize_window(app, session, true) {
+            // 托盘不可用时退回系统最小化，至少保留任务栏入口。
+            log::warn!("插件托盘不可用，回退任务栏最小化：{}", error.message);
+            super::confirm::cancel_for_owner(app, &session.window);
+            return window
+                .minimize()
+                .map_err(|_| HostError::new("IO_ERROR", "最小化窗口失败"));
+        }
+        super::confirm::cancel_for_owner(app, &session.window);
+        return hide_window_inner(app, session, true);
+    }
+    sync_minimize_window(app, session, true)?;
+    super::confirm::cancel_for_owner(app, &session.window);
+    window
+        .minimize()
+        .map_err(|_| HostError::new("IO_ERROR", "最小化窗口失败"))
+}
+
+#[cfg(windows)]
+struct TrayMinimizeState {
+    app: AppHandle,
+    session_id: String,
+    window: String,
+}
+
+#[cfg(windows)]
+const TRAY_MINIMIZE_SUBCLASS_ID: usize = 0x534F4C54;
+
+#[cfg(windows)]
+unsafe extern "system" fn tray_minimize_proc(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    msg: u32,
+    wparam: windows_sys::Win32::Foundation::WPARAM,
+    lparam: windows_sys::Win32::Foundation::LPARAM,
+    id: usize,
+    ref_data: usize,
+) -> windows_sys::Win32::Foundation::LRESULT {
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SC_MINIMIZE, WM_NCDESTROY, WM_SYSCOMMAND};
+
+    if msg == WM_NCDESTROY {
+        unsafe {
+            RemoveWindowSubclass(hwnd, Some(tray_minimize_proc), id);
+            if ref_data != 0 {
+                drop(Box::from_raw(ref_data as *mut TrayMinimizeState));
+            }
+            return DefSubclassProc(hwnd, msg, wparam, lparam);
+        }
+    }
+
+    if msg == WM_SYSCOMMAND && ref_data != 0 && (wparam as u32 & 0xfff0) == SC_MINIMIZE {
+        let state = unsafe { &*(ref_data as *const TrayMinimizeState) };
+        let should_tray = get(&state.app, &state.session_id).is_ok_and(|session| {
+            session.window == state.window
+                && session.presentation == "detached"
+                && minimize_target(&state.app, &session) == super::manifest::MinimizeTarget::Tray
+        });
+        if should_tray {
+            let app = state.app.clone();
+            let handle = state.app.clone();
+            let session_id = state.session_id.clone();
+            let window = state.window.clone();
+            let _ = handle.run_on_main_thread(move || {
+                if let Ok(session) = get(&app, &session_id)
+                    && session.window == window
+                    && session.presentation == "detached"
+                    && minimize_target(&app, &session) == super::manifest::MinimizeTarget::Tray
+                {
+                    super::confirm::cancel_for_owner(&app, &session.window);
+                    if let Err(error) = hide_window_inner(&app, &session, true) {
+                        log::warn!("系统标题栏最小化到托盘失败：{}", error.message);
+                    }
+                }
+            });
+            return 0;
+        }
+    }
+
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
+#[cfg(windows)]
+fn install_tray_minimize_handler(app: &AppHandle, window: &tauri::Window, session_id: &str) {
+    if window.hwnd().is_err() {
+        return;
+    }
+    let handle = app.clone();
+    let label = window.label().to_owned();
+    let session_id = session_id.to_owned();
+    let _ = app.run_on_main_thread(move || {
+        use windows_sys::Win32::UI::Shell::{GetWindowSubclass, SetWindowSubclass};
+        let Some(window) = handle.get_window(&label) else {
+            return;
+        };
+        let Ok(raw) = window.hwnd() else {
+            return;
+        };
+        let mut existing = 0usize;
+        unsafe {
+            if GetWindowSubclass(
+                raw.0,
+                Some(tray_minimize_proc),
+                TRAY_MINIMIZE_SUBCLASS_ID,
+                &mut existing,
+            ) != 0
+            {
+                return;
+            }
+            let state = Box::new(TrayMinimizeState {
+                app: handle.clone(),
+                session_id,
+                window: label,
+            });
+            let ptr = Box::into_raw(state) as usize;
+            if SetWindowSubclass(
+                raw.0,
+                Some(tray_minimize_proc),
+                TRAY_MINIMIZE_SUBCLASS_ID,
+                ptr,
+            ) == 0
+            {
+                drop(Box::from_raw(ptr as *mut TrayMinimizeState));
+            }
+        }
+    });
+}
+
+/// 隐藏 overlay 窗口（返回隐藏前是否真实可见）：
+/// Windows 非抢焦显示使用 `SW_SHOWNOACTIVATE` 绕过了 tao 的 `WindowFlags::VISIBLE`，
+/// 因此隐藏时必须显式调用 `ShowWindow(hwnd, SW_HIDE)`，避免 tao 误判已隐藏而跳过隐藏导致透明全屏窗残留吃掉所有点击。
+fn hide_overlay_window(window: &tauri::Window) -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindowVisible, SW_HIDE, ShowWindow};
+        let was_visible = window
+            .hwnd()
+            .ok()
+            .is_some_and(|hwnd| unsafe { IsWindowVisible(hwnd.0) } != 0);
+        let _ = window.hide();
+        if let Ok(hwnd) = window.hwnd() {
+            unsafe {
+                ShowWindow(hwnd.0, SW_HIDE);
+            }
+        }
+        was_visible
+    }
+    #[cfg(not(windows))]
+    {
+        let was_visible = window.is_visible().unwrap_or(false);
+        let _ = window.hide();
+        was_visible
+    }
+}
+
 pub(super) fn shell(app: &AppHandle, session: &Session) -> HostResult<tauri::Window> {
     let system = session.chrome == "system";
+    let is_overlay = session.presentation == "overlay";
+    let use_tray = minimize_target(app, session) == super::manifest::MinimizeTarget::Tray;
     let options = &session.window_options;
-    let width = options.width.map_or(900., f64::from);
-    let height = options.height.map_or(620., f64::from);
-    let min_width = options.min_width.map_or(480., f64::from).min(width);
-    let min_height = options.min_height.map_or(360., f64::from).min(height);
+    let overlay_monitor = if is_overlay {
+        overlay_target_monitor(app)
+    } else {
+        None
+    };
+    let (width, height) = if let Some(ref monitor) = overlay_monitor
+        && options.width.is_none()
+        && options.height.is_none()
+    {
+        let scale = monitor.scale_factor().max(1.);
+        let size = monitor.size();
+        (
+            f64::from(size.width) / scale,
+            f64::from(size.height) / scale,
+        )
+    } else {
+        (
+            options.width.map_or(900., f64::from),
+            options.height.map_or(620., f64::from),
+        )
+    };
+    let (min_width, min_height) = if is_overlay {
+        (
+            options.min_width.map_or(48., f64::from).min(width),
+            options.min_height.map_or(48., f64::from).min(height),
+        )
+    } else {
+        (
+            options.min_width.map_or(480., f64::from).min(width),
+            options.min_height.map_or(360., f64::from).min(height),
+        )
+    };
     let mut builder = tauri::WindowBuilder::new(app, &session.window)
         .title(&session.title)
-        .always_on_top(
-            options.always_on_top.unwrap_or(false)
-                || session.presentation == "overlay"
-                || session.context.get("imagePin").is_some(),
-        )
+        .always_on_top(options.always_on_top.unwrap_or(false) || is_overlay)
         .transparent(!system)
         .background_color(tauri::webview::Color(0, 0, 0, 0))
         .inner_size(width, height)
@@ -904,7 +1826,20 @@ pub(super) fn shell(app: &AppHandle, session: &Session) -> HostResult<tauri::Win
         .resizable(options.resizable.unwrap_or(true))
         .decorations(system)
         .shadow(system)
+        .skip_taskbar(is_overlay || use_tray)
+        .focused(!is_overlay)
         .visible(false);
+    #[cfg(windows)]
+    if is_overlay {
+        // 禁用 GDI 重定向位图，避免 tao 对透明全屏覆盖层调用 DwmEnableBlurBehindWindow
+        // 与下方浏览器的硬件视频叠加层 (MPO / DirectComposition) 冲突导致黑屏或模糊。
+        builder = builder.no_redirection_bitmap(true);
+    }
+    if let Some(ref monitor) = overlay_monitor {
+        let scale = monitor.scale_factor().max(1.);
+        let pos = monitor.position();
+        builder = builder.position(f64::from(pos.x) / scale, f64::from(pos.y) / scale);
+    }
     #[cfg(target_os = "macos")]
     if system {
         builder = builder
@@ -917,22 +1852,80 @@ pub(super) fn shell(app: &AppHandle, session: &Session) -> HostResult<tauri::Win
     let window = builder
         .build()
         .map_err(|_| HostError::new("IO_ERROR", "无法创建插件窗口"))?;
-    if let Some(icon) = window_icon(app, session)
+    if use_tray {
+        window
+            .set_skip_taskbar(true)
+            .map_err(|_| HostError::new("IO_ERROR", "无法隐藏任务栏入口"))?;
+    }
+    #[cfg(windows)]
+    if (is_overlay || use_tray)
+        && let Ok(hwnd) = window.hwnd()
+    {
+        use windows_sys::Win32::Graphics::Dwm::{
+            DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute,
+        };
+        // 禁用 DWM 显隐过渡，避免覆盖层残影及托盘窗口隐藏、恢复时出现缩放掉帧。
+        let disable: i32 = 1;
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd.0,
+                DWMWA_TRANSITIONS_FORCEDISABLED as u32,
+                (&disable as *const i32).cast(),
+                std::mem::size_of::<i32>() as u32,
+            );
+        }
+    }
+    #[cfg(windows)]
+    if is_overlay {
+        sync_overlay_tool_window(&window, session.skip_taskbar);
+    }
+    let icon = window_icon(app, session);
+    if let Some(icon) = icon.clone()
         && let Err(error) = window.set_icon(icon)
     {
         log::warn!("插件窗口图标设置失败：{error}");
     }
-    let identity = format!("sol.plugin.{}", session.plugin_id);
-    if let Err(error) = apply_app_user_model_id(app, &window, &identity) {
-        log::warn!("插件任务栏标识设置失败：{error}");
+    if use_tray {
+        if let Err(error) = crate::tray::show_plugin(
+            app,
+            &session.id,
+            &session.title,
+            icon,
+            tray_menu_entries(app, session),
+        ) {
+            log::warn!("插件托盘创建失败，回退任务栏入口：{error}");
+            let _ = window.set_skip_taskbar(false);
+        } else {
+            #[cfg(windows)]
+            install_tray_minimize_handler(app, &window, &session.id);
+        }
+    }
+    if options.ignore_cursor_events == Some(true) {
+        if is_overlay {
+            if let Err(error) =
+                set_overlay_ignore_cursor_events(app, &window, true, session.skip_taskbar)
+            {
+                log::warn!("插件窗口鼠标穿透设置失败：{}", error.message);
+            }
+        } else if let Err(error) = window.set_ignore_cursor_events(true) {
+            log::warn!("插件窗口鼠标穿透设置失败：{error}");
+        }
+    }
+    if !is_overlay {
+        let identity = format!("sol.plugin.{}", session.plugin_id);
+        if let Err(error) = apply_app_user_model_id(app, &window, &identity) {
+            log::warn!("插件任务栏标识设置失败：{error}");
+        }
     }
     super::record::protect_window(&window)?;
+    if !is_overlay {
+        crate::window::install_focus_guard(app, &window);
+    }
     if !system && session.chrome != "none" {
         super::rounded::install(&window)?;
     }
     if matches!(session.presentation.as_str(), "detached" | "settings")
         && !options.center.unwrap_or(false)
-        && session.context.get("imagePin").is_none()
         && let Some(monitor) = app
             .get_window("main")
             .and_then(|main| main.current_monitor().ok().flatten())
@@ -949,42 +1942,64 @@ pub(super) fn shell(app: &AppHandle, session: &Session) -> HostResult<tauri::Win
             // 删除/迁移会话先于程序化关窗；只保护仍归属该窗口的原生关闭。
             if let Ok(session) = get(&handle, &id)
                 && session.window == label
+                && session.presentation == "detached"
             {
-                if super::record::has_recording_session(&handle, &session) {
-                    api.prevent_close();
-                    let app = handle.clone();
-                    tauri::async_runtime::spawn(async move {
-                        if let Err(error) =
-                            request_close(&app, &session, None, false, "closed").await
-                        {
-                            log::warn!("录制页面关闭未完成：{error:?}");
-                        }
-                    });
-                } else if session.presentation == "detached"
-                    && session.context.get("imagePin").is_none()
-                {
-                    // 分离窗口的系统关闭只收起窗口：会话、页面与分离状态保留，
-                    // 结束运行仍由“更多”菜单与显式 close 动作完成。
-                    api.prevent_close();
-                    super::screen::window_hidden(&handle, &session.window);
-                    if let Some(window) = handle.get_window(&session.window) {
-                        let _ = window.hide();
+                // 启动器刚打开的分离窗口在短时间内返回并还原搜索；其余情况只收起窗口，
+                // 会话、页面与分离状态保留，结束运行仍由“更多”菜单与显式 close 动作完成。
+                api.prevent_close();
+                match try_return_detached_to_launcher(&handle, &session) {
+                    Ok(true) => return,
+                    Ok(false) => {}
+                    Err(error) => {
+                        log::warn!("分离窗口返回启动器失败：{}", error.message);
                     }
-                    if let Some(current) = handle
-                        .state::<AppState>()
-                        .plugins
-                        .sessions
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .entries
-                        .get_mut(&session.id)
-                    {
-                        current.visible = false;
-                        current.idle.reset();
-                    }
-                    self::event(&handle, &session, "visibility", &json!(false));
                 }
+                super::screen::window_hidden(&handle, &session.window);
+                if let Some(window) = handle.get_window(&session.window) {
+                    let _ = window.hide();
+                }
+                if let Some(current) = handle
+                    .state::<AppState>()
+                    .plugins
+                    .sessions
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .entries
+                    .get_mut(&session.id)
+                {
+                    current.visible = false;
+                    current.minimized = false;
+                    current.launcher_return = None;
+                    current.idle.reset();
+                }
+                self::event(&handle, &session, "visibility", &json!(false));
             }
+        }
+        if let tauri::WindowEvent::Resized(size) = event
+            && size.width > 0
+            && size.height > 0
+        {
+            // WebView 创建/销毁期间会重入窗口事件，不能在 WndProc 内同步取 WebView 锁或调用 eval。
+            let size = *size;
+            let app_handle = handle.clone();
+            let sid = id.clone();
+            let win_label = label.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let inner = app_handle.clone();
+                let _ = app_handle.run_on_main_thread(move || {
+                    if let Ok(session) = get(&inner, &sid)
+                        && session.presentation == "overlay"
+                        && session.window == win_label
+                        && let Some(view_label) = session.webview.as_deref()
+                        && let Some(view) = inner.get_webview(view_label)
+                    {
+                        let _ = view.set_bounds(tauri::Rect {
+                            position: tauri::Position::Physical(tauri::PhysicalPosition::new(0, 0)),
+                            size: tauri::Size::Physical(size),
+                        });
+                    }
+                });
+            });
         }
         if matches!(
             event,
@@ -992,26 +2007,48 @@ pub(super) fn shell(app: &AppHandle, session: &Session) -> HostResult<tauri::Win
                 | tauri::WindowEvent::Moved(_)
                 | tauri::WindowEvent::Focused(_)
                 | tauri::WindowEvent::ScaleFactorChanged { .. }
-        ) && let Ok(session) = get(&handle, &id)
-            && session.window == label
-            && let Ok(state) = state_snapshot(&handle, &session)
-        {
-            self::event(&handle, &session, "window-state", &state);
+        ) {
+            // 异步派发 window-state，避免在 WndProc 回调内同步调用 view.eval 引发 WebView2 死锁；
+            // 隐藏会话与覆盖层不派发，减少焦点切换时对主线程的同步查询风暴。
+            let app_handle = handle.clone();
+            let sid = id.clone();
+            let win_label = label.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                if let Ok(session) = get(&app_handle, &sid)
+                    && session.window == win_label
+                    && session.visible
+                    && session.presentation != "overlay"
+                    && let Ok(state) = state_snapshot(&app_handle, &session)
+                {
+                    self::event(&app_handle, &session, "window-state", &state);
+                }
+            });
         }
         if matches!(event, tauri::WindowEvent::Destroyed) {
-            // 分离失败而关闭临时窗口时，会话仍属于原窗口。
+            crate::tray::hide_plugin(&handle, &id);
+            super::confirm::cancel_for_owner(&handle, &label);
+            // 分离失败而关闭临时窗口时，会话仍属于原窗口。先摘除会话并释放 sessions 锁，再清理资源，避免主线程嵌套持锁。
             let state = handle.state::<AppState>();
-            let mut sessions = state
-                .plugins
-                .sessions
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            if sessions
-                .entries
-                .get(&id)
-                .is_some_and(|session| session.window == label)
-                && let Some(session) = sessions.entries.remove(&id)
-            {
+            let removed = {
+                let mut sessions = state
+                    .plugins
+                    .sessions
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                if sessions
+                    .entries
+                    .get(&id)
+                    .is_some_and(|session| session.window == label)
+                {
+                    sessions.cursor_watch_gen.remove(&id);
+                    sessions.entries.remove(&id)
+                } else {
+                    None
+                }
+            };
+            if let Some(session) = removed {
+                super::command_calls::cancel_children(&handle, &id, None, None);
+                super::input_listen::revoke(&id);
                 state
                     .plugins
                     .files
@@ -1021,8 +2058,11 @@ pub(super) fn shell(app: &AppHandle, session: &Session) -> HostResult<tauri::Win
                 super::assets::revoke(&handle, &id);
                 super::screen::revoke(&handle, &id);
                 session.entered.send_replace(Some(false));
+                if session.presentation == "overlay" {
+                    super::overlay_keys::sync(&handle);
+                }
+                emit_running(&handle);
             }
-            drop(sessions);
             state
                 .plugins
                 .preference_dialogs
@@ -1031,28 +2071,23 @@ pub(super) fn shell(app: &AppHandle, session: &Session) -> HostResult<tauri::Win
                 .remove(&id);
         }
     });
-    // 覆盖层铺满屏幕完成捕获交互，不提供窗口缩放。
-    let overlay = if session.presentation == "overlay" {
-        "&overlay=1"
-    } else {
-        ""
-    };
-    let url = format!(
-        "index.html#view=plugin&sessionId={}&detached=1{overlay}",
-        session.id
-    );
-    window
-        .add_child(
-            tauri::webview::WebviewBuilder::new(
-                format!("plugin-shell-{}", session.id),
-                WebviewUrl::App(url.into()),
+    // 覆盖层（header=none, chrome=none）不需要宿主外壳 WebView：
+    // 跳过创建可省去一半 WebView2 启动开销，并彻底消除底层不透明外壳页的闪屏。
+    if !is_overlay {
+        let url = format!("index.html#view=plugin&sessionId={}&detached=1", session.id);
+        window
+            .add_child(
+                tauri::webview::WebviewBuilder::new(
+                    format!("plugin-shell-{}", session.id),
+                    WebviewUrl::App(url.into()),
+                )
+                .transparent(true)
+                .auto_resize(),
+                LogicalPosition::new(0., 0.),
+                LogicalSize::new(width, height),
             )
-            .transparent(true)
-            .auto_resize(),
-            LogicalPosition::new(0., 0.),
-            LogicalSize::new(width, height),
-        )
-        .map_err(|_| HostError::new("IO_ERROR", "无法创建插件窗口外壳"))?;
+            .map_err(|_| HostError::new("IO_ERROR", "无法创建插件窗口外壳"))?;
+    }
     Ok(window)
 }
 
@@ -1091,11 +2126,12 @@ fn create_ui(app: &AppHandle, entry: &str, session: &Session) -> HostResult<()> 
     .transparent(true)
     .initialization_script(include_str!("ui-bridge.js"))
     .initialization_script(format!(
-        "globalThis.__SOL_EDGE_RESIZE__ = {}; globalThis.__SOL_EDGE_RESIZE_TOP__ = {};",
+        "globalThis.__SOL_EDGE_RESIZE__ = {}; globalThis.__SOL_EDGE_RESIZE_TOP__ = {}; globalThis.__SOL_TRANSPARENT__ = {};",
         session.presentation == "detached"
             && session.chrome == "host"
             && session.window_options.resizable.unwrap_or(true),
         session.header == "none",
+        session.presentation == "overlay" || session.window_options.transparent == Some(true),
     ))
     .initialization_script(format!(
         "globalThis.__SOL_APPLY_THEME__({});",
@@ -1109,13 +2145,7 @@ fn create_ui(app: &AppHandle, entry: &str, session: &Session) -> HostResult<()> 
     .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
     .on_download(|_, _| false)
     .background_color(tauri::webview::Color(0, 0, 0, 0));
-    let top = if session.presentation == "overlay" {
-        1.
-    } else if session.header == "none" {
-        0.
-    } else {
-        56.
-    };
+    let top = if session.header == "none" { 0. } else { 56. };
     let scale = window.scale_factor().unwrap_or(1.).max(1.);
     let inner = window.inner_size().ok().map_or((0., 0.), |size| {
         (
@@ -1123,32 +2153,12 @@ fn create_ui(app: &AppHandle, entry: &str, session: &Session) -> HostResult<()> 
             f64::from(size.height) / scale,
         )
     });
-    let width = if inner.0 > 0. {
-        inner.0
-    } else {
-        session.window_options.width.map_or(718., f64::from).max(1.)
-    };
-    let height = if inner.1 > 0. {
-        inner.1
-    } else {
-        session
-            .window_options
-            .height
-            .map_or(440., f64::from)
-            .max(1.)
-    };
+    let (width, height) = content_view_size(session, inner);
     let inset = if session.chrome == "host" { 2. } else { 0. };
     window
         .add_child(
             view,
-            LogicalPosition::new(
-                if session.presentation == "overlay" {
-                    1.
-                } else {
-                    inset
-                },
-                top,
-            ),
+            LogicalPosition::new(inset, top),
             LogicalSize::new((width - inset * 2.).max(1.), (height - top - inset).max(1.)),
         )
         .map_err(|_| HostError::new("IO_ERROR", "无法创建插件内容 WebView"))?;
@@ -1167,6 +2177,7 @@ fn create_ui(app: &AppHandle, entry: &str, session: &Session) -> HostResult<()> 
         window
             .set_always_on_top(true)
             .map_err(|_| HostError::new("IO_ERROR", "无法设置捕获窗口"))?;
+        sync_overlay_window_after_tao(app, &session.id);
     }
     Ok(())
 }
@@ -1196,6 +2207,8 @@ async fn await_enter(app: &AppHandle, session: &Session) -> HostResult<()> {
 pub fn valid_url(url: &tauri::Url, plugin_id: &str, origin: Option<&str>) -> bool {
     if let Some(origin) = origin
         && let Ok(local) = tauri::Url::parse(origin)
+        && local.scheme() == "http"
+        && matches!(local.host_str(), Some("127.0.0.1" | "localhost"))
     {
         return url.scheme() == local.scheme()
             && url.host_str() == local.host_str()
@@ -1229,6 +2242,9 @@ pub fn show(app: &AppHandle, session: &Session) -> HostResult<()> {
 pub fn show_from(app: &AppHandle, session: &Session, trigger: Option<&str>) -> HostResult<()> {
     get(app, &session.id)?;
     crate::clipboard::native::remember_target(app);
+    if trigger != Some("launcher") {
+        clear_launcher_return(app, &session.id);
+    }
     if session.window == "main" {
         return crate::navigation::show_embedded(app, session, trigger);
     }
@@ -1264,27 +2280,11 @@ pub(super) fn mark_shell_ready<R: tauri::Runtime>(app: &AppHandle<R>, id: &str) 
     }
 }
 
-/// 等待外壳 Header 就绪；超时返回 false，由调用方决定是否仍然显示窗口。
-pub(super) async fn await_shell_ready<R: tauri::Runtime>(
-    app: &AppHandle<R>,
-    id: &str,
-    label: &str,
-    timeout: Duration,
-) -> bool {
-    let started = Instant::now();
-    while !shell_ready(app, id, label) {
-        if started.elapsed() >= timeout {
-            return false;
-        }
-        tokio::time::sleep(SHELL_READY_POLL).await;
-    }
-    true
-}
-
 /// 恢复插件最近一次请求的焦点：focus:true 表示自绘输入/列表在内容页；
 /// 其余情况聚焦外壳 Header，使可见搜索框可直接键入。
 fn focus_session_webview(app: &AppHandle, session: &Session) {
     let content_focus = session.header == "none"
+        || session.sub_input.is_null()
         || session.sub_input.get("focus").and_then(Value::as_bool) == Some(true);
     let focus_label = if content_focus {
         session.webview.clone()
@@ -1305,7 +2305,11 @@ fn focus_session_webview(app: &AppHandle, session: &Session) {
 /// 若此时立即 show，会先看到内容、标题栏晚一步补上。
 fn present_shell_window(app: &AppHandle, session: &Session) {
     let label = session.window.clone();
-    if shell_ready(app, &session.id, &label) {
+    // overlay 或无宿主 Header 窗口不会挂载外壳页，无需等待 plugin_shell_ready（否则会硬等 1000ms 超时）。
+    if session.presentation == "overlay"
+        || session.header == "none"
+        || shell_ready(app, &session.id, &label)
+    {
         show_shell_now(app, session);
         return;
     }
@@ -1331,22 +2335,69 @@ fn present_shell_window(app: &AppHandle, session: &Session) {
 }
 
 fn show_shell_now(app: &AppHandle, session: &Session) {
-    let Some(window) = app.get_window(&session.window) else {
-        return;
-    };
-    let _ = window.unminimize();
-    if window.show().is_err() {
-        return;
-    }
-    log::info!("插件窗口显示：{}（{}）", session.plugin_id, session.window);
-    crate::window::focus_window(app, &session.window);
-    focus_session_webview(app, session);
-    notify_shown(app, session);
+    let handle = app.clone();
+    let focused = session.clone();
+    // 在同一主线程任务内原子完成显示、置顶前置与 WebView 聚焦，避免消息交错导致焦点停在旧窗口或外层 HWND。
+    let _ = app.run_on_main_thread(move || {
+        let Some(window) = handle.get_window(&focused.window) else {
+            return;
+        };
+        #[cfg(windows)]
+        if focused.presentation == "overlay" && focused.skip_taskbar {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                HWND_TOPMOST, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+                SWP_SHOWWINDOW, SetWindowPos, ShowWindow,
+            };
+            sync_overlay_tool_window(&window, true);
+            super::overlay_keys::sync(&handle);
+            if let Ok(hwnd) = window.hwnd() {
+                unsafe {
+                    ShowWindow(hwnd.0, SW_SHOWNOACTIVATE);
+                    SetWindowPos(
+                        hwnd.0,
+                        HWND_TOPMOST,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    );
+                }
+            }
+            log::info!(
+                "插件窗口显示（非抢焦）：{}（{}）",
+                focused.plugin_id,
+                focused.window
+            );
+            notify_shown(&handle, &focused);
+            return;
+        }
+        // 托盘最小化使用 hide 而非系统最小化；只在真正处于系统最小化时还原，
+        // 避免对隐藏窗口调用 SW_RESTORE 触发系统放大动画。
+        if window.is_minimized().unwrap_or(false) {
+            let _ = window.unminimize();
+        }
+        if window.show().is_err() {
+            return;
+        }
+        if focused.presentation == "detached" {
+            mark_launcher_return_shown(&handle, &focused);
+        }
+        if focused.presentation == "overlay" {
+            sync_overlay_tool_window(&window, focused.skip_taskbar);
+            super::overlay_keys::sync(&handle);
+        }
+        log::info!("插件窗口显示：{}（{}）", focused.plugin_id, focused.window);
+        crate::window::bring_to_front_on_main_thread(&window);
+        focus_session_webview(&handle, &focused);
+        crate::window::focus_window(&handle, &focused.window);
+        notify_shown(&handle, &focused);
+    });
 }
 
 /// 显示会话窗口并同步回贴目标、焦点与可见性；不修改主窗口导航状态。
 pub(crate) fn present(app: &AppHandle, session: &Session) -> HostResult<()> {
-    get(app, &session.id)?;
+    let current = get(app, &session.id)?;
     // 复用窗口（如快捷键切换显隐）时同步最新回贴目标，避免会话停留在上次唤起时的快照。
     // 先取 clipboard_target 快照再单独锁 sessions，不嵌套持锁。
     let paste_target = app
@@ -1363,8 +2414,10 @@ pub(crate) fn present(app: &AppHandle, session: &Session) -> HostResult<()> {
             .unminimize()
             .and_then(|_| window.show())
             .map_err(|_| HostError::new("IO_ERROR", "插件窗口无法显示"))?;
-        // 嵌入页面可能因上一次 ESC/返回被单独隐藏；复用会话时必须重新显示内容页。
+        // 新打开或从搜索/设置返回时由 PluginPanel 在窗口尺寸校准后显示内容页；
+        // 主窗口仅被暂存隐藏并恢复时，保留内容页的已就绪状态，可直接恢复显示。
         if session.presentation == "embedded"
+            && current.shell_ready
             && let Some(view) = session
                 .webview
                 .as_deref()
@@ -1372,8 +2425,6 @@ pub(crate) fn present(app: &AppHandle, session: &Session) -> HostResult<()> {
         {
             let _ = view.show();
         }
-        crate::window::focus_window(app, &session.window);
-        focus_session_webview(app, session);
     }
     if let Some(current) = app
         .state::<AppState>()
@@ -1385,11 +2436,15 @@ pub(crate) fn present(app: &AppHandle, session: &Session) -> HostResult<()> {
         .get_mut(&session.id)
     {
         current.visible = true;
+        current.minimized = false;
         current.shown = true;
         current.idle.reset();
         if let Some(target) = paste_target {
             current.paste_target = Some(target);
         }
+    }
+    if session.window == "main" {
+        crate::window::focus_window(app, &session.window);
     }
     event(app, session, "visibility", &json!(true));
     if session.window == "main" {
@@ -1398,7 +2453,6 @@ pub(crate) fn present(app: &AppHandle, session: &Session) -> HostResult<()> {
         present_shell_window(app, session);
     }
     emit_running(app);
-    return_after_complete(app, session);
     Ok(())
 }
 
@@ -1415,6 +2469,7 @@ pub fn toggle_quick_window(app: &AppHandle, command_id: &str) -> bool {
         .filter(|session| {
             session.command_id.as_deref() == Some(command_id)
                 && session.presentation == "detached"
+                && !session.created_window()
                 && session.window != "main"
                 && !session.precreated
                 && !session.idle.disposing
@@ -1436,13 +2491,15 @@ pub fn toggle_quick_window(app: &AppHandle, command_id: &str) -> bool {
         return false;
     };
     let visible = window.is_visible().unwrap_or(false);
-    let focused = crate::window::is_focused(&window);
+    let focused = crate::window::is_focused(&window)
+        || super::confirm::is_focused_for_owner(app, &session.window);
     let minimized = window.is_minimized().unwrap_or(false);
     if crate::window::window_should_hide(visible, focused, minimized) {
         super::screen::window_hidden(app, &session.window);
         if window.hide().is_err() {
             return false;
         }
+        super::confirm::cancel_for_owner(app, &session.window);
         if let Some(current) = app
             .state::<AppState>()
             .plugins
@@ -1453,6 +2510,8 @@ pub fn toggle_quick_window(app: &AppHandle, command_id: &str) -> bool {
             .get_mut(&session.id)
         {
             current.visible = false;
+            current.minimized = false;
+            current.launcher_return = None;
         }
         event(app, &session, "visibility", &json!(false));
     } else {
@@ -1478,7 +2537,20 @@ fn reveal_from_launcher(app: &AppHandle, session: &Session, trigger: &str) {
         return;
     }
     crate::navigation::hide_launcher_for_detached(app, trigger);
-    crate::window::focus_window(app, &session.window);
+    // 非抢焦 overlay 在启动器隐藏后会被任务栏抢回最顶层，重新置顶到任务栏之上且不抢焦点。
+    if session.presentation == "overlay" && session.skip_taskbar {
+        if let Some(window) = app.get_window(&session.window) {
+            raise_overlay_above_taskbar(app, &window);
+        }
+        return;
+    }
+    // 首次创建独立窗口仍在等待外壳挂载时，由 show_shell_now 在显示后统一接管焦点。
+    if app
+        .get_window(&session.window)
+        .is_some_and(|window| window.is_visible().unwrap_or(false))
+    {
+        crate::window::focus_window(app, &session.window);
+    }
 }
 
 fn activate_precreated(app: &AppHandle, session: &Session) -> HostResult<()> {
@@ -1516,90 +2588,49 @@ fn activate_precreated(app: &AppHandle, session: &Session) -> HostResult<()> {
     Ok(())
 }
 
-pub fn return_after_complete(app: &AppHandle, session: &Session) {
-    let app = app.clone();
-    let expected = session.clone();
-    tauri::async_runtime::spawn(async move {
-        let state = app.state::<AppState>();
-        let mutation = state.plugins.mutation.lock().await;
-        if !state
-            .settings
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .value
-            .return_to_search_after_execute
-        {
-            return;
-        }
-        let Ok(current) = get(&app, &expected.id) else {
-            return;
-        };
-        if state
-            .plugins
-            .sessions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .dialogs
-            .get(&current.window)
-            .is_some_and(|count| *count > 0)
-        {
-            return;
-        }
-        if current.context != expected.context
-            || current.presentation != "embedded"
-            || !current.visible
-            || !current.shown
-            || current.precreated
-            || current.context["trigger"] == "plugin"
-            || current
-                .terminal
-                .as_ref()
-                .is_none_or(|terminal| terminal["method"] != "commands.complete")
-        {
-            return;
-        }
-        crate::navigation::return_to_search(&app);
-        drop(mutation);
-        // 先兑现 IPC，避免关闭 WebView 中断 complete 的 Promise。
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        let _mutation = state.plugins.mutation.lock().await;
-        if get(&app, &expected.id).is_ok_and(|current| {
-            current.context == expected.context
-                && current.presentation == "embedded"
-                && !current.visible
-        }) {
-            remove_current(
-                &app,
-                &expected.id,
-                Some(&expected.context),
-                None,
-                "returned",
-            );
-        }
-    });
-}
-
 pub fn remove(app: &AppHandle, id: &str, reason: &str) {
+    crate::tray::hide_plugin(app, id);
     remove_current(app, id, None, None, reason)
 }
 
 pub fn remove_child(app: &AppHandle, id: &str, parent: &super::command_calls::Parent) {
+    crate::tray::hide_plugin(app, id);
     remove_current(app, id, None, Some(parent), "closed")
 }
 
 fn close_ui(app: &AppHandle, session: &Session) {
-    if let Some(view) = session
-        .webview
-        .as_ref()
-        .and_then(|label| app.get_webview(label))
-    {
-        let _ = view.close();
-    }
+    // 先立即隐藏独立窗口，再投递到主线程下一轮消息循环执行销毁，
+    // 避免在 plugin_bridge IPC 回调或持有 mutation 锁期间同步 close WebView2 引发死锁。
+    // 独立窗口调用 window.close() 会连带销毁其子 WebView2，无需重复 view.close() 引发竞态。
     if session.window != "main"
         && let Some(window) = app.get_window(&session.window)
     {
-        let _ = window.close();
+        if session.presentation == "overlay" {
+            hide_overlay_window(&window);
+        } else {
+            let _ = window.hide();
+        }
     }
+    if session.presentation == "overlay" {
+        super::overlay_keys::sync(app);
+    }
+    let handle = app.clone();
+    let webview_label = (session.window == "main")
+        .then(|| session.webview.clone())
+        .flatten();
+    let window_label = (session.window != "main").then(|| session.window.clone());
+    let _ = app.run_on_main_thread(move || {
+        if let Some(label) = webview_label
+            && let Some(view) = handle.get_webview(&label)
+        {
+            let _ = view.close();
+        }
+        if let Some(label) = window_label
+            && let Some(window) = handle.get_window(&label)
+        {
+            let _ = window.close();
+        }
+    });
 }
 
 fn remove_current(
@@ -1647,6 +2678,7 @@ fn remove_current(
         super::command_calls::cancel_children(app, id, None, None);
         super::assets::revoke(app, id);
         super::screen::revoke(app, id);
+        super::input_listen::revoke(id);
         app.state::<AppState>()
             .plugins
             .files
@@ -1680,8 +2712,12 @@ fn remove_current(
 pub async fn remove_plugin(app: &AppHandle, plugin_id: &str) -> HostResult<()> {
     super::scroll::ensure_quiescent(app, Some(plugin_id))?;
     super::record::ensure_quiescent(app, Some(plugin_id))?;
+    force_remove_plugin(app, plugin_id).await
+}
+
+pub async fn force_remove_plugin(app: &AppHandle, plugin_id: &str) -> HostResult<()> {
     super::scroll::remove_plugin(app, plugin_id);
-    super::record::remove_plugin(app, plugin_id);
+    super::record::force_remove_plugin(app, plugin_id).await;
     let processes: Vec<_> = app
         .state::<AppState>()
         .plugins
@@ -1726,7 +2762,6 @@ pub async fn stop(app: &AppHandle, plugin_id: &str) -> HostResult<()> {
     super::scroll::ensure_quiescent(app, Some(plugin_id))?;
     super::record::ensure_quiescent(app, Some(plugin_id))?;
     super::scroll::remove_plugin(app, plugin_id);
-    super::record::remove_plugin(app, plugin_id);
     let ids: Vec<String> = state
         .plugins
         .sessions
@@ -1803,7 +2838,10 @@ pub fn attach(app: &AppHandle, session: &Session) -> HostResult<()> {
             .ok_or_else(|| HostError::new("INVALID_CONTEXT", "会话已销毁"))?;
         current.window = "main".into();
         current.presentation = "embedded".into();
+        current.shell_ready = false;
         current.visible = true;
+        current.minimized = false;
+        current.launcher_return = None;
         current.idle.reset();
         current.clone()
     };
@@ -1882,6 +2920,8 @@ fn move_detached(app: &AppHandle, session: &Session, return_to_search: bool) -> 
         };
         current.window = moved.window;
         current.presentation = "detached".into();
+        current.minimized = false;
+        current.launcher_return = None;
         current.idle.reset();
         current.clone()
     };
@@ -1958,6 +2998,7 @@ async fn open_settings(app: &AppHandle, plugin_id: String) -> HostResult<()> {
                 window_options: Default::default(),
                 window_size: None,
                 escape_enabled: true,
+                launcher_return: None,
                 context: Value::Null,
                 ready: false,
                 precreated: false,
@@ -1965,6 +3006,8 @@ async fn open_settings(app: &AppHandle, plugin_id: String) -> HostResult<()> {
                 shell_ready: false,
                 entered: tokio::sync::watch::channel(None).0,
                 visible: true,
+                minimized: false,
+                skip_taskbar: false,
                 idle: Default::default(),
                 terminal: None,
                 sub_input: Value::Null,
@@ -2009,8 +3052,7 @@ async fn reload(app: &AppHandle, expected: &Session) -> HostResult<()> {
     if !matches!(
         expected.presentation.as_str(),
         "embedded" | "detached" | "settings"
-    ) || expected.context.get("imagePin").is_some()
-    {
+    ) {
         return Err(HostError::new("INVALID_CONTEXT", "此会话不能重新加载"));
     }
     let state = app.state::<AppState>();
@@ -2056,6 +3098,7 @@ async fn reload(app: &AppHandle, expected: &Session) -> HostResult<()> {
     next.ready = false;
     next.shown = false;
     next.visible = false;
+    next.minimized = false;
     next.precreated = false;
     next.shell_ready = false;
     next.entered = tokio::sync::watch::channel(None).0;
@@ -2143,6 +3186,7 @@ async fn reload(app: &AppHandle, expected: &Session) -> HostResult<()> {
         .get_mut(&original.id)
     {
         current.visible = false;
+        current.minimized = false;
     }
     remove(app, &original.id, "replaced");
     Ok(())
@@ -2242,6 +3286,12 @@ pub async fn plugin_control(
                     .or_insert_with(|| super::bridge::DialogGuard::new(&app, &session.window));
                 view.hide()
                     .map_err(|_| HostError::new("IO_ERROR", "无法显示偏好弹层"))?;
+                if app
+                    .get_window(&session.window)
+                    .is_some_and(|window| crate::window::is_focused(&window))
+                {
+                    crate::window::focus_active_webview(&app, &session.window);
+                }
             } else {
                 state
                     .plugins
@@ -2252,12 +3302,18 @@ pub async fn plugin_control(
                 if session.visible {
                     view.show()
                         .map_err(|_| HostError::new("IO_ERROR", "无法恢复插件页面"))?;
+                    if app
+                        .get_window(&session.window)
+                        .is_some_and(|window| crate::window::is_focused(&window))
+                    {
+                        crate::window::focus_active_webview(&app, &session.window);
+                    }
                 }
-                return_after_complete(&app, &session);
             }
         }
         "detach" => detach(&app, &session)?,
         "attach" => attach(&app, &session)?,
+        "minimize" => minimize_window(&app, &session)?,
         "pin" => {
             if session.presentation != "detached" {
                 return Err(HostError::new("INVALID_CONTEXT", "仅独立窗口可以固定"));
@@ -2272,6 +3328,7 @@ pub async fn plugin_control(
             window
                 .set_always_on_top(pinned)
                 .map_err(|_| HostError::new("IO_ERROR", "固定窗口失败"))?;
+            super::confirm::sync_owner_layer(&app, &session.window, pinned);
             app.emit_to(&session.window, "plugin:header", info(&app, &session)?)
                 .map_err(|_| HostError::new("IO_ERROR", "Header 更新失败"))?;
             event(
@@ -2323,20 +3380,34 @@ pub async fn plugin_control(
                 .ok_or_else(|| HostError::new("INVALID_CONTEXT", "页面不存在"))?;
             if visible { view.show() } else { view.hide() }
                 .map_err(|_| HostError::new("IO_ERROR", "页面可见性更新失败"))?;
-            let state = app.state::<AppState>();
-            let mut sessions = state
-                .plugins
-                .sessions
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if let Some(current) = sessions.entries.get_mut(&session.id) {
-                current.visible = visible;
-                if visible {
-                    current.idle.reset();
+            {
+                let state = app.state::<AppState>();
+                let mut sessions = state
+                    .plugins
+                    .sessions
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if let Some(current) = sessions.entries.get_mut(&session.id) {
+                    current.visible = visible;
+                    current.shell_ready = visible;
+                    current.minimized = false;
+                    if visible {
+                        current.idle.reset();
+                    }
                 }
+            }
+            if visible
+                && app
+                    .get_window(&session.window)
+                    .is_some_and(|window| crate::window::is_focused(&window))
+            {
+                crate::window::focus_active_webview(&app, &session.window);
             }
         }
         "hide" => {
+            if try_return_detached_to_launcher(&app, &session)? {
+                return Ok(());
+            }
             super::screen::window_hidden(&app, &session.window);
             if session.window == "main" {
                 crate::navigation::hide_main(&app, crate::navigation::HideKind::Dismissed);
@@ -2345,7 +3416,9 @@ pub async fn plugin_control(
                     .ok_or_else(|| HostError::new("INVALID_CONTEXT", "窗口不存在"))?
                     .hide()
                     .map_err(|_| HostError::new("IO_ERROR", "隐藏窗口失败"))?;
+                super::confirm::cancel_for_owner(&app, &session.window);
                 // 分离窗口收起后保留会话与分离状态：再次打开同一指令会恢复该窗口。
+                // 启动器刚打开时已在上面优先返回启动器并还原搜索。
                 if let Some(current) = state
                     .plugins
                     .sessions
@@ -2355,6 +3428,8 @@ pub async fn plugin_control(
                     .get_mut(&session.id)
                 {
                     current.visible = false;
+                    current.minimized = false;
+                    current.launcher_return = None;
                     current.idle.reset();
                 }
                 event(&app, &session, "visibility", &json!(false));
@@ -2373,45 +3448,37 @@ pub(crate) async fn request_close(
     reason: &str,
 ) -> HostResult<()> {
     let state = app.state::<AppState>();
-    loop {
-        let mutation = state.plugins.mutation.lock().await;
-        let current = get(app, &session.id)?;
-        if escaped && !current.escape_enabled {
-            return Ok(());
-        }
-        if current.window != session.window || current.context != session.context {
-            return Err(HostError::new("INVALID_CONTEXT", "页面已被替换或迁移"));
-        }
-        if let Some(request) = request {
-            super::bridge::ensure_active(app, &session.id, request)?;
-        }
-        let main_embedded = current.presentation == "embedded" && current.window == "main";
-        let active = main_embedded && crate::navigation::is_active_embedded(app, &current.id);
-        if main_embedded && !active && (escaped || reason == "back") {
-            return Ok(());
-        }
-        if super::record::has_recording_session(app, &current) {
-            drop(mutation);
-            if super::record::close_session(app, &current, request).await? {
-                return Ok(());
-            }
-            continue;
-        }
-        if active && reason == "back" {
-            crate::navigation::back_embedded(app, &current)?;
-        } else if escaped {
-            escape(app, &current)?;
-        } else if active {
-            // 嵌入页面的返回/关闭是“回到搜索”，会话保留给保活时长回收。
-            return_embedded_to_search(app, &current)?;
-        } else {
-            remove_current(app, &current.id, Some(&current.context), None, reason);
-        }
+    let _mutation = state.plugins.mutation.lock().await;
+    let current = get(app, &session.id)?;
+    if escaped && !current.escape_enabled {
         return Ok(());
     }
+    if current.window != session.window || current.context != session.context {
+        return Err(HostError::new("INVALID_CONTEXT", "页面已被替换或迁移"));
+    }
+    if let Some(request) = request {
+        super::bridge::ensure_active(app, &session.id, request)?;
+    }
+    let main_embedded = current.presentation == "embedded" && current.window == "main";
+    let active = main_embedded && crate::navigation::is_active_embedded(app, &current.id);
+    if main_embedded && !active && (escaped || reason == "back") {
+        return Ok(());
+    }
+    if active && (escaped || reason == "back") {
+        crate::navigation::back_embedded(app, &current)?;
+    } else if escaped {
+        escape(app, &current)?;
+    } else if active {
+        // 显式关闭回到搜索，会话保留给保活时长回收。
+        return_embedded_to_search(app, &current)?;
+    } else {
+        remove_current(app, &current.id, Some(&current.context), None, reason);
+    }
+    Ok(())
 }
 /// 隐藏嵌入页面的内容 WebView 并同步会话可见性；会话保留给保活时长回收。
 fn hide_embedded_view<R: tauri::Runtime>(app: &AppHandle<R>, session: &Session) {
+    super::confirm::cancel_for_owner(app, &session.window);
     if let Some(view) = session
         .webview
         .as_ref()
@@ -2429,6 +3496,8 @@ fn hide_embedded_view<R: tauri::Runtime>(app: &AppHandle<R>, session: &Session) 
         .get_mut(&session.id)
     {
         current.visible = false;
+        current.shell_ready = false;
+        current.minimized = false;
         current.idle.reset();
     }
 }
@@ -2479,25 +3548,33 @@ fn return_embedded_to_search(app: &AppHandle, session: &Session) -> HostResult<(
     Ok(())
 }
 
-fn escape(app: &AppHandle, session: &Session) -> HostResult<()> {
-    // 图片置顶窗口由自身页面处理 ESC，不参与宿主最小化。
-    if session.context.get("imagePin").is_some() {
-        return Ok(());
+fn try_return_detached_to_launcher(app: &AppHandle, session: &Session) -> HostResult<bool> {
+    if session.presentation != "detached" {
+        return Ok(false);
     }
+    let Some(query) = take_recent_launcher_return(app, session) else {
+        return Ok(false);
+    };
+    hide_window_inner(app, session, false)?;
+    crate::navigation::show_search(app, Some(query));
+    Ok(true)
+}
+
+fn escape(app: &AppHandle, session: &Session) -> HostResult<()> {
     match session.presentation.as_str() {
-        "embedded" => crate::navigation::escape_embedded(app, session),
-        // 分离窗口的 ESC 只最小化：会话、页面与分离状态全部保留。
-        "detached" => app
-            .get_window(&session.window)
-            .ok_or_else(|| HostError::new("INVALID_CONTEXT", "窗口不存在"))?
-            .minimize()
-            .map_err(|_| HostError::new("IO_ERROR", "最小化窗口失败")),
-        // 插件自己的设置页保持 ESC 关闭；显式关闭与取消分离的入口不受影响。
-        "settings" => {
+        // 启动器刚打开的分离窗口在短时间内返回并还原搜索；其余情况保持最小化。
+        "detached" => {
+            if try_return_detached_to_launcher(app, session)? {
+                Ok(())
+            } else {
+                minimize_window(app, session)
+            }
+        }
+        // 插件自己的设置页与覆盖层保持 ESC 关闭。
+        "settings" | "overlay" => {
             remove(app, &session.id, "returned");
             Ok(())
         }
-        // 浮层页面：ESC 只收起菜单（上层已处理），不关闭窗口。
         _ => Ok(()),
     }
 }
@@ -2533,9 +3610,9 @@ pub async fn plugin_bounds(
         size: LogicalSize::new(width, height).into(),
     })
     .map_err(|_| HostError::new("IO_ERROR", "页面尺寸调整失败"))?;
-    let (top, bottom) = if session.presentation == "overlay" {
-        (12., 10.)
-    } else if session.chrome == "system" || session.chrome == "none" {
+    let (top, bottom) = if session.presentation == "overlay"
+        || matches!(session.chrome.as_str(), "system" | "none")
+    {
         (0., 0.)
     } else {
         // 插件页面距窗口边缘 1px（宿主边框内缘），圆角取窗口半径 12 - 1。

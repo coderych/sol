@@ -4,12 +4,10 @@ import { createApp, h, nextTick, ref, type App } from "vue";
 import EntityIcon from "../../components/EntityIcon.vue";
 import { setThemeMode } from "../../composables/use-theme.js";
 
-const mocks = vi.hoisted(() => ({
-  settingsIcon: vi.fn().mockResolvedValue("/windows-settings.png"),
-}));
+const settingsIcon = vi.hoisted(() => vi.fn().mockResolvedValue("/windows-settings.png"));
 vi.mock("@/lib/host", () => ({
   assetUrl: (path: string | null) => path,
-  host: { systemSettingsIcon: mocks.settingsIcon },
+  host: { systemSettingsIcon: settingsIcon },
 }));
 
 vi.mock("@/lib/icon-colors", () => ({
@@ -129,38 +127,25 @@ it("插件窗口 iconUrl 使用 data URL 时铺满圆角区域", async () => {
   expect(root.querySelector(".sol-entity-icon--tile")).toBeNull();
 });
 
-it("内置指令使用与插件一致的彩色圆角底板", async () => {
-  root = document.createElement("div");
-  document.body.append(root);
-  app = createApp({
-    render: () => h(EntityIcon, { kind: "command", commandId: "sol:settings" }),
-  });
-  app.mount(root);
-  await nextTick();
-  const wrapper = root.querySelector<HTMLElement>(".sol-entity-icon")!;
-  expect(wrapper.style.getPropertyValue("--icon-background")).toBe("#4f46e5");
-  expect(wrapper.querySelector("svg")).not.toBeNull();
-});
-
-it("系统设置显示 Windows 原生图标，复用组件切换命令时更新图标", async () => {
+it("复用组件时切换内置指令和系统设置的本地图标", async () => {
   const commandId = ref("sol:settings");
   root = document.createElement("div");
   document.body.append(root);
   app = createApp({ render: () => h(EntityIcon, { kind: "command", commandId: commandId.value }) });
   app.mount(root);
-  expect(root.querySelector("svg")).not.toBeNull();
+  expect(root.querySelector("img")?.getAttribute("src")).toBe("/src/assets/commands/settings.png");
+  expect(root.querySelector(".sol-entity-icon--tile")).toBeNull();
 
   commandId.value = "sol:system:proxy";
   await vi.waitFor(() => {
     expect(root.querySelector("img")?.getAttribute("src")).toBe("/windows-settings.png");
-    expect(root.querySelector("svg")).toBeNull();
   });
-  expect(mocks.settingsIcon).toHaveBeenCalledWith(96, false);
-
+  expect(settingsIcon).toHaveBeenCalledWith(96, false);
   setThemeMode("dark");
-  await vi.waitFor(() => expect(mocks.settingsIcon).toHaveBeenCalledWith(96, true));
-  commandId.value = "sol:settings";
+  await vi.waitFor(() => expect(settingsIcon).toHaveBeenCalledWith(96, true));
+
+  commandId.value = "sol:about";
   await nextTick();
-  expect(root.querySelector("img")).toBeNull();
-  expect(root.querySelector("svg")).not.toBeNull();
+  expect(root.querySelector("img")?.getAttribute("src")).toBe("/app-icon.png");
+  expect(root.querySelector(".sol-entity-icon--tile")).not.toBeNull();
 });

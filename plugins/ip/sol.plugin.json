@@ -7,12 +7,12 @@
   },
   "description": "t:description",
   "changelog": "t:changelog",
-  "icon": "public/icon.svg",
+  "icon": "public/icon.png",
   "languages": {
     "zh-CN": {
       "name": "本机 IP",
-      "description": "确认后复制本机 IP 到剪贴板并发送系统通知，成功后隐藏启动器",
-      "changelog": "- 将本机 IP 地址复制到剪贴板，成功后发送系统通知。\n- 支持 IPv4 和 IPv6，可按公网或内网地址筛选。",
+      "description": "确认后复制本机 IP 到剪贴板并显示 Toast 提示，成功后隐藏启动器",
+      "changelog": "- 将本机 IP 地址复制到剪贴板，成功后显示 Toast 提示。\n- 支持 IPv4 和 IPv6，可按公网或内网地址筛选。",
       "command.copy": "复制本机 IP",
       "settings.family": "地址族",
       "settings.scope": "地址范围",
@@ -25,8 +25,8 @@
     },
     "en-US": {
       "name": "Local IP",
-      "description": "Copy this machine's IP to the clipboard and send a system notification, then hide the launcher",
-      "changelog": "- Copy the local IP address to the clipboard and get a system notification.\n- Choose IPv4 or IPv6 and filter for public or private addresses.",
+      "description": "Copy this machine's IP to the clipboard with a toast confirmation, then hide the launcher",
+      "changelog": "- Copy the local IP address to the clipboard and show a toast confirmation.\n- Choose IPv4 or IPv6 and filter for public or private addresses.",
       "command.copy": "Copy Local IP",
       "settings.family": "Address family",
       "settings.scope": "Address scope",
@@ -119,5 +119,5 @@
       ]
     }
   ],
-  "permissions": ["network:interfaces", "clipboard:write", "notifications:show"]
+  "permissions": ["network:interfaces", "clipboard:write"]
 }

@@ -61,25 +61,6 @@ export function filterWorkspaces(
     .slice(0, preferences.maxItems);
 }
 
-export function groupWorkspaces(
-  items: readonly RecentWorkspace[],
-): Array<{ source: WorkspaceSource; label: string; items: RecentWorkspace[] }> {
-  const groups: Array<{ source: WorkspaceSource; label: string; items: RecentWorkspace[] }> = [];
-  for (const item of items) {
-    const existing = groups.find((group) => group.source === item.source);
-    if (existing) existing.items.push(item);
-    else groups.push({ source: item.source, label: sourceLabel(item.source), items: [item] });
-  }
-  return groups;
-}
-
-/** 转换成资源管理器同款 file URI，供列表副标题展示。 */
-export function fileUri(path: string): string {
-  const normalized = path.replace(/\\/g, "/");
-  const prefix = normalized.startsWith("/") ? "file://" : "file:///";
-  return prefix + encodeURI(normalized).replace(/#/g, "%23").replace(/\?/g, "%3F");
-}
-
 /** 中间省略路径，保留盘符/根目录与最后两级，便于区分同名项目。 */
 export function shortPath(path: string, limit = 68): string {
   if (path.length <= limit) return path;
@@ -88,20 +69,6 @@ export function shortPath(path: string, limit = 68): string {
   const head = parts.slice(0, 2).join("/");
   const candidate = `${head}/…/${tail}`;
   return candidate.length <= limit ? candidate : `…/${tail}`;
-}
-
-export function relativeTime(stamp: number | undefined, now: number): string {
-  if (!stamp) return "";
-  const diff = Math.max(0, now - stamp);
-  const minutes = Math.floor(diff / 60_000);
-  if (minutes < 1) return "刚刚";
-  if (minutes < 60) return `${minutes} 分钟前`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours} 小时前`;
-  const days = Math.floor(hours / 24);
-  if (days < 7) return `${days} 天前`;
-  const date = new Date(stamp);
-  return `${date.getMonth() + 1}/${date.getDate()}`;
 }
 
 /** 去掉「vsc」「idea」等触发词，剩余内容作为 subInput 搜索词。 */
@@ -119,15 +86,9 @@ export function stripWorkspaceTrigger(query: string): string {
   return text;
 }
 
-export function scopeLabel(scope: WorkspaceScope): string {
-  if (scope === "vscode") return "VS Code";
-  return "IntelliJ IDEA";
-}
-
 /**
  * 从 `EDITOR_NOT_FOUND` 错误里取出宿主给的安装指引。
- * details 是跨进程 JSON，字段可能缺失或被旧宿主改成别的形状；只有结构完整才渲染，
- * 否则退回普通错误提示，避免把任意失败都误报成「请安装命令」。
+ * 只有字段结构完整时才渲染指引卡片，否则退回普通错误提示。
  */
 export function parseEditorHelp(error: unknown): EditorInstallHelp | null {
   if (typeof error !== "object" || error === null) return null;

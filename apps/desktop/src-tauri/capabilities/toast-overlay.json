@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "toast-overlay",
+  "description": "全局应用内 Toast 浮层窗口权限",
+  "webviews": ["sol-toast"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-settings-get",
+    "allow-toast-overlay-ready",
+    "allow-toast-overlay-resize",
+    "allow-toast-overlay-hide"
+  ]
+}

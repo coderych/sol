@@ -71,7 +71,7 @@ onMounted(async () => {
       state.value = next;
     }),
   ];
-  // ready 握手由入口 app（DemoView 挂载时）完成；本视图因首次 onEnter 才挂载，
+  // ready 握手由入口 App完成；本视图因首次 onEnter 才挂载，
   // 到达这里时握手必然已结束，直接读取窗口状态即可。
   try {
     state.value = await win.getState();
@@ -86,7 +86,11 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="flex h-full min-h-0 flex-col bg-background text-foreground" :style="contentStyle">
+  <div
+    class="flex h-full min-h-0 flex-col text-foreground"
+    :class="state?.transparent ? 'bg-transparent' : 'bg-background'"
+    :style="contentStyle"
+  >
     <header
       v-if="showCustomHeader"
       class="flex h-11 shrink-0 items-center gap-2 border-b border-border bg-card px-3 select-none"
@@ -200,6 +204,24 @@ onBeforeUnmount(() => {
             @click="run(() => win.setBounds({ x: 40, y: 40, width: 520, height: 360 }))"
           >
             移动到 (40, 40)
+          </button>
+          <button
+            v-if="state?.header === 'none' && state?.chrome === 'none'"
+            class="rounded border border-border px-3 py-1.5 text-xs hover:bg-muted"
+            @click="run(() => win.setTransparent(!(state?.transparent ?? false)))"
+          >
+            {{ state?.transparent ? "取消透明" : "设为透明" }}
+          </button>
+          <button
+            v-if="state?.presentation === 'detached'"
+            class="rounded border border-border px-3 py-1.5 text-xs hover:bg-muted"
+            @click="
+              run(() =>
+                win.setIgnoreCursorEvents(!(state?.ignoreCursorEvents ?? false), { forward: true }),
+              )
+            "
+          >
+            {{ state?.ignoreCursorEvents ? "关闭穿透" : "鼠标穿透" }}
           </button>
           <button
             class="rounded border border-destructive/40 px-3 py-1.5 text-xs text-destructive hover:bg-muted"

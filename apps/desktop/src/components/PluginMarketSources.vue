@@ -132,16 +132,32 @@ async function save(): Promise<void> {
 }
 async function remove(id: string): Promise<void> {
   if (busy.value || conflict.value) return;
+  if (!baseline.value.some((source) => source.id === id)) {
+    draft.value = draft.value.filter((source) => source.id !== id);
+    if (expanded.value === id) expanded.value = null;
+    return;
+  }
   busy.value = true;
   error.value = "";
+  const unsavedDrafts = structuredClone(
+    toRaw(draft.value).filter((source) => !baseline.value.some((saved) => saved.id === source.id)),
+  );
   try {
     await store.ensureLoaded();
     const current = store.snapshot.value;
     if (!current) throw store.error.value ?? new Error(t("plugins.settingsChanged"));
+    if (JSON.stringify(stored.value) !== JSON.stringify(baseline.value)) {
+      markConflict();
+      return;
+    }
     const value = structuredClone(toRaw(current.value));
     value.pluginSources = value.pluginSources.filter((source) => source.id !== id);
     await store.save(value, current.revision);
-    sync();
+    baseline.value = structuredClone(toRaw(stored.value));
+    draft.value = [...structuredClone(toRaw(stored.value)), ...unsavedDrafts];
+    if (expanded.value === id) expanded.value = null;
+    conflict.value = false;
+    error.value = "";
     emit("changed");
   } catch (cause) {
     const issue = asHostError(cause);

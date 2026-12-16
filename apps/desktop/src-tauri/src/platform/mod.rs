@@ -40,17 +40,10 @@ pub fn launch(entry: &AppEntry) -> HostResult<()> {
     }
     #[cfg(target_os = "macos")]
     {
-        let output = macos::launch_command(entry)?
-            .output()
-            .map_err(|error| HostError::io(APP_LAUNCH_FAILED, "应用启动失败", error))?;
-        if !output.status.success() {
-            return Err(HostError::with_detail(
-                APP_LAUNCH_FAILED,
-                "Launch Services 无法启动应用",
-                String::from_utf8_lossy(&output.stderr),
-            ));
-        }
-        Ok(())
+        macos::launch_command(entry)?
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| HostError::io(APP_LAUNCH_FAILED, "应用启动失败", error))
     }
 }
 
@@ -115,6 +108,9 @@ pub fn reveal_path(path: &std::path::Path) -> std::io::Result<()> {
     }
     #[cfg(target_os = "linux")]
     {
+        if reveal_via_dbus(path) {
+            return Ok(());
+        }
         let parent = path.parent().unwrap_or(path);
         std::process::Command::new("xdg-open")
             .arg(parent)
@@ -123,5 +119,21 @@ pub fn reveal_path(path: &std::path::Path) -> std::io::Result<()> {
     }
 }
 
-#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-compile_error!("Sol 当前仅支持 Windows、macOS 与 Linux 桌面平台");
+#[cfg(target_os = "linux")]
+fn reveal_via_dbus(path: &std::path::Path) -> bool {
+    let Ok(uri) = url::Url::from_file_path(path) else {
+        return false;
+    };
+    let Ok(conn) = dbus::blocking::Connection::new_session() else {
+        return false;
+    };
+    let proxy = conn.with_proxy(
+        "org.freedesktop.FileManager1",
+        "/org/freedesktop/FileManager1",
+        std::time::Duration::from_secs(2),
+    );
+    let uris = vec![uri.as_str()];
+    proxy
+        .method_call::<(), _, _, _>("org.freedesktop.FileManager1", "ShowItems", (uris, ""))
+        .is_ok()
+}

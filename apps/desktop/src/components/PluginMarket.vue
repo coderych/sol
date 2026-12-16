@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
+  PhAppWindow as AppWindow,
   PhCaretDown as ChevronDown,
   PhCaretRight as ChevronRight,
   PhDownloadSimple as Download,
   PhPackage as Package,
   PhMagnifyingGlass as Search,
   PhSlidersHorizontal as SlidersHorizontal,
+  PhTerminalWindow as Terminal,
 } from "@phosphor-icons/vue";
 import { Button, Input, ScrollArea, Tabs, TabsContent, TabsList, TabsTrigger } from "@sol/ui";
 import type {
@@ -16,10 +18,17 @@ import type {
   PluginMarketSnapshot,
   PluginSummary,
 } from "@sol/core";
+import EntityIcon from "@/components/EntityIcon.vue";
+import PluginHttpScopes from "@/components/PluginHttpScopes.vue";
 import PluginMarketSources from "@/components/PluginMarketSources.vue";
 import SettingsGroup from "@/components/settings/SettingsGroup.vue";
 import { host, asHostError } from "@/lib/host";
-import { sortInstalledPlugins, sortMarketPlugins } from "@/lib/plugins-manager";
+import { uniqueCommandMatches } from "@/lib/command-tags";
+import {
+  isHighRiskPermission,
+  sortInstalledPlugins,
+  sortMarketPlugins,
+} from "@/lib/plugins-manager";
 import { compareVersions, isNewerVersion } from "@/lib/plugin-version";
 import { useSettings } from "@/composables/use-settings";
 import { useI18n } from "@/composables/use-i18n";
@@ -53,7 +62,7 @@ const busy = ref(false);
 const query = ref("");
 const selectedId = ref<string | null>(props.initialPluginId ?? null);
 const showSources = ref(false);
-type DetailTab = "description" | "changelog";
+type DetailTab = "description" | "changelog" | "commands" | "permissions";
 const detailTab = ref<DetailTab>("description");
 function setDetailTab(value: string | number): void {
   detailTab.value = String(value) as DetailTab;
@@ -66,6 +75,7 @@ let mounted = false;
 let disposed = false;
 let pending = false;
 const sources = computed(() => store.snapshot.value?.value.pluginSources ?? []);
+const sourcesKey = computed(() => JSON.stringify(sources.value));
 function matches(plugin: { name: string; id: string; description: string | null }): boolean {
   return `${plugin.name} ${plugin.id} ${plugin.description ?? ""}`
     .toLowerCase()
@@ -119,6 +129,9 @@ const selectedOffer = computed(() => {
   const choice = detail.value && selections.value[detail.value.id];
   return versionOptions.value.find((offer) => offer.offerId === choice) ?? versionOptions.value[0];
 });
+const offerCommands = computed(() => selectedOffer.value?.commands ?? []);
+const offerPermissions = computed(() => selectedOffer.value?.permissions ?? []);
+const offerHttpScopes = computed(() => selectedOffer.value?.httpScopes ?? []);
 function chooseVersion(): void {
   const id = detail.value?.id;
   if (!id || !selectedOffer.value) return;
@@ -169,12 +182,13 @@ async function prepare(): Promise<void> {
   }
 }
 defineExpose({ refresh: () => load(true) });
-watch(sources, () => {
+watch(sourcesKey, () => {
   market.value = { sources: [], plugins: [] };
   if (mounted) void load(false);
 });
 onMounted(async () => {
   await store.ensureLoaded();
+  if (disposed) return;
   mounted = true;
   await load(true);
 });
@@ -235,7 +249,7 @@ onBeforeUnmount(() => {
                   :aria-label="plugin.name"
                   @click="inspect(plugin.id)"
                 >
-                  <img :src="plugin.iconUrl" alt="" class="size-6 shrink-0 rounded-md" />
+                  <EntityIcon kind="asset" :src="plugin.iconUrl" :size="24" />
                   <span class="min-w-0 flex-1">
                     <span class="flex min-w-0 items-center gap-1.5">
                       <span class="min-w-0 truncate text-xs leading-4 font-medium">{{
@@ -310,17 +324,7 @@ onBeforeUnmount(() => {
                 :aria-label="plugin.name"
                 @click="inspect(plugin.id)"
               >
-                <img
-                  v-if="plugin.icon"
-                  :src="plugin.icon"
-                  alt=""
-                  class="size-6 shrink-0 rounded-md object-cover"
-                />
-                <span
-                  v-else
-                  class="flex size-6 shrink-0 items-center justify-center rounded-md bg-accent text-xs font-semibold"
-                  >{{ plugin.name.slice(0, 1) }}</span
-                >
+                <EntityIcon kind="asset" :src="plugin.icon" :size="24" />
                 <span class="min-w-0 flex-1">
                   <span class="block truncate text-xs leading-4 font-medium">{{
                     plugin.name
@@ -397,17 +401,7 @@ onBeforeUnmount(() => {
             <div
               class="mx-auto flex w-full max-w-5xl shrink-0 items-center gap-3 px-5 pt-5 @min-[760px]:px-6"
             >
-              <img
-                v-if="detail.icon"
-                :src="detail.icon"
-                alt=""
-                class="size-9 shrink-0 rounded-lg object-cover"
-              />
-              <span
-                v-else
-                class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-background"
-                ><Package class="size-5"
-              /></span>
+              <EntityIcon kind="asset" :src="detail.icon" :size="36" />
               <div class="flex min-w-0 flex-1 items-center gap-2">
                 <h2 class="truncate text-base font-semibold" :title="detail.name">
                   {{ detail.name }}
@@ -444,6 +438,10 @@ onBeforeUnmount(() => {
                     t("plugins.market.description")
                   }}</TabsTrigger>
                   <TabsTrigger value="changelog">{{ t("plugins.market.changelog") }}</TabsTrigger>
+                  <TabsTrigger value="commands">{{ t("plugins.detail.commands") }}</TabsTrigger>
+                  <TabsTrigger value="permissions">{{
+                    t("plugins.detail.permissions")
+                  }}</TabsTrigger>
                 </TabsList>
               </div>
               <TabsContent
@@ -507,6 +505,122 @@ onBeforeUnmount(() => {
                     <p v-if="!changelogOffers.length" class="text-sm text-muted-foreground">
                       {{ t("plugins.market.noChangelog") }}
                     </p>
+                  </div>
+                </ScrollArea>
+              </TabsContent>
+              <TabsContent
+                value="commands"
+                force-mount
+                class="min-h-0 flex-1 data-[state=inactive]:hidden"
+              >
+                <ScrollArea class="h-full">
+                  <div class="mx-auto max-w-5xl px-5 pt-5 pb-5 @min-[760px]:px-6">
+                    <div v-if="offerCommands.length" class="sol-settings-group-card">
+                      <div class="sol-settings-group-body">
+                        <div class="sol-settings-rows">
+                          <div
+                            v-for="command in offerCommands"
+                            :key="command.id"
+                            :data-command-id="command.id"
+                            class="space-y-2.5 px-3 py-3"
+                          >
+                            <div class="flex items-center gap-3">
+                              <span
+                                class="flex size-5 shrink-0 items-center justify-center text-muted-foreground"
+                              >
+                                <img
+                                  v-if="command.iconUrl"
+                                  :src="command.iconUrl"
+                                  alt=""
+                                  class="size-4 object-contain"
+                                />
+                                <component
+                                  v-else
+                                  :is="command.type === 'ui' ? AppWindow : Terminal"
+                                  class="size-4"
+                                />
+                              </span>
+                              <div
+                                class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1"
+                              >
+                                <span class="break-words text-sm font-medium">{{
+                                  command.name
+                                }}</span>
+                                <span class="text-xs text-muted-foreground">{{
+                                  t(
+                                    command.type === "ui"
+                                      ? "plugins.detail.uiCommand"
+                                      : "plugins.detail.scriptCommand",
+                                  )
+                                }}</span>
+                              </div>
+                            </div>
+                            <div
+                              v-if="uniqueCommandMatches(command.matches).length"
+                              class="flex flex-wrap gap-1.5"
+                            >
+                              <span
+                                v-for="match in uniqueCommandMatches(command.matches)"
+                                :key="
+                                  match.type === 'keyword'
+                                    ? `keyword:${match.value}`
+                                    : `type:${match.type}`
+                                "
+                                class="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground"
+                                :class="match.type === 'keyword' ? 'font-mono text-foreground' : ''"
+                              >
+                                {{
+                                  match.type === "keyword"
+                                    ? match.value
+                                    : t("plugins.market.match." + match.type)
+                                }}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                    <p v-else class="text-sm text-muted-foreground">
+                      {{ t("plugins.detail.noCommands") }}
+                    </p>
+                  </div>
+                </ScrollArea>
+              </TabsContent>
+              <TabsContent
+                value="permissions"
+                force-mount
+                class="min-h-0 flex-1 data-[state=inactive]:hidden"
+              >
+                <ScrollArea class="h-full">
+                  <div class="mx-auto max-w-5xl px-5 pt-5 pb-5 @min-[760px]:px-6">
+                    <SettingsGroup :level="3" :title="t('plugins.detail.permissions')">
+                      <div class="sol-settings-block">
+                        <div v-if="offerPermissions.length" class="flex flex-wrap gap-2">
+                          <span
+                            v-for="permission in offerPermissions"
+                            :key="permission"
+                            class="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-xs leading-4"
+                            :class="
+                              isHighRiskPermission(permission)
+                                ? 'border-destructive/50 bg-destructive/10 text-destructive'
+                                : 'border-border bg-accent'
+                            "
+                            >{{ permission
+                            }}<span
+                              v-if="isHighRiskPermission(permission)"
+                              class="font-sans text-[10px] font-medium"
+                              >{{ t("plugins.permissions.highRiskBadge") }}</span
+                            ></span
+                          >
+                        </div>
+                        <p v-else class="text-sm text-muted-foreground">
+                          {{ t("plugins.detail.noPermissions") }}
+                        </p>
+                      </div>
+                      <div v-if="offerHttpScopes.length" class="sol-settings-block">
+                        <PluginHttpScopes :scopes="offerHttpScopes" />
+                      </div>
+                    </SettingsGroup>
                   </div>
                 </ScrollArea>
               </TabsContent>

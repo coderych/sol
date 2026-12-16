@@ -9,7 +9,6 @@ import type {
   UsageRecord,
   CommandPreference,
 } from "../contracts";
-import { isPluginCommandId } from "../schemas";
 import { matchPrepared, prepareApp, prepareQuery } from "./matching";
 import { commandNeedsInput, matchCommands } from "./commands";
 import { appToResult, commandToResult, fileToResult, recentResults } from "./projection";
@@ -85,9 +84,9 @@ export function createLocalSearchProviders(snapshot: LocalSearchSnapshot): Searc
         const records = snapshot.usage.filter((record) => {
           if (record.kind !== "command") return true;
           const command = commandById.get(record.target);
-          if (isPluginCommandId(record.target) && !command) return false;
-          if (command && commandNeedsInput(command)) return false;
-          return snapshot.showHostCommands !== false || Boolean(command?.pluginId);
+          if (!command) return false;
+          if (commandNeedsInput(command)) return false;
+          return snapshot.showHostCommands !== false || Boolean(command.pluginId);
         });
         for (const result of recentResults(records, Infinity, snapshot.apps, commands)) {
           if (request.signal.aborted) return;

@@ -10,7 +10,7 @@ pub fn root() -> PathBuf {
         return PathBuf::from(path);
     }
     dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
+        .unwrap_or_else(std::env::temp_dir)
         .join(".sol")
 }
 
@@ -41,4 +41,16 @@ pub fn clipboard_dir() -> PathBuf {
 
 pub fn ensure(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)
+}
+
+pub fn data_dir(root_dir: &Path) -> PathBuf {
+    root_dir.join("data")
+}
+
+pub fn plugin_data_dir(root_dir: &Path) -> PathBuf {
+    data_dir(root_dir).join("files")
+}
+
+pub fn plugin_settings_dir(root_dir: &Path) -> PathBuf {
+    data_dir(root_dir).join("settings")
 }

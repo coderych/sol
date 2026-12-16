@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-schedule-remove-host"
+description = "Enables the schedule_remove_host command without any pre-configured scope."
+commands.allow = ["schedule_remove_host"]
+
+[[permission]]
+identifier = "deny-schedule-remove-host"
+description = "Denies the schedule_remove_host command without any pre-configured scope."
+commands.deny = ["schedule_remove_host"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-toast-overlay-hide"
+description = "Enables the toast_overlay_hide command without any pre-configured scope."
+commands.allow = ["toast_overlay_hide"]
+
+[[permission]]
+identifier = "deny-toast-overlay-hide"
+description = "Denies the toast_overlay_hide command without any pre-configured scope."
+commands.deny = ["toast_overlay_hide"]

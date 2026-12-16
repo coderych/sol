@@ -27,22 +27,17 @@ fn formats(
     rtf: Option<&str>,
     image: Option<Value>,
     paths: Vec<Value>,
+    image_paths: bool,
 ) -> Value {
-    // 旧版本可能把“单张图片文件”保存为 paths + image；展示与筛选按图片处理。
-    let image_first = prefers_image(&image, &paths);
     let mut payloads = Vec::new();
-    if image_first {
-        if let Some(image) = image {
-            payloads.push(image);
-        }
+    if image_paths && let Some(image) = image.clone() {
+        payloads.push(image);
+    }
+    if !paths.is_empty() {
         payloads.push(json!({"kind":"paths","items":paths}));
-    } else {
-        if !paths.is_empty() {
-            payloads.push(json!({"kind":"paths","items":paths}));
-        }
-        if let Some(image) = image {
-            payloads.push(image);
-        }
+    }
+    if !image_paths && let Some(image) = image {
+        payloads.push(image);
     }
     if text.is_some() || html.is_some() || rtf.is_some() {
         let mut text_value = json!({"kind":"text","text":text.unwrap_or("")});
@@ -61,50 +56,13 @@ fn formats(
     json!({"primary":primary,"alternatives":payloads})
 }
 
-fn image_name(name: &str) -> bool {
-    let extension = name
-        .rsplit('.')
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    matches!(
-        extension.as_str(),
-        "jpg"
-            | "jpeg"
-            | "jfif"
-            | "jpe"
-            | "jf"
-            | "png"
-            | "gif"
-            | "webp"
-            | "bmp"
-            | "tif"
-            | "tiff"
-            | "ico"
-            | "avif"
-            | "heic"
-            | "heif"
-    )
-}
-
-fn prefers_image(image: &Option<Value>, paths: &[Value]) -> bool {
-    image.is_some()
-        && paths.len() == 1
-        && paths[0]["kind"] == "file"
-        && paths[0]["name"].as_str().is_some_and(image_name)
-}
-
 pub fn hydrate(
     app: &AppHandle,
     session: &sessions::Session,
     item: &history::Item,
 ) -> HostResult<Value> {
     let state = app.state::<AppState>();
-    let mut grants = state
-        .plugins
-        .assets
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let mut observe_asset_ids: Vec<String> = Vec::new();
     let mut paths = Vec::new();
     for path in &item.content.paths {
         let source = path
@@ -121,7 +79,7 @@ pub fn hydrate(
                 }
             });
         let token = if available {
-            state
+            match state
                 .plugins
                 .files
                 .lock()
@@ -131,7 +89,11 @@ pub fn hydrate(
                     &session.id,
                     &source,
                     path.kind == "folder",
-                )?
+                ) {
+                Ok(token) => token,
+                Err(error) if error.code == "QUOTA_EXCEEDED" => String::new(),
+                Err(error) => return Err(error),
+            }
         } else {
             String::new()
         };
@@ -143,7 +105,7 @@ pub fn hydrate(
             if byte_size.is_none() && path.kind == "file" {
                 byte_size = Some(info.byte_size);
             }
-            grants.observe_history(&session.plugin_id, &session.id, id)?;
+            observe_asset_ids.push(id.clone());
             value["snapshotAssetId"] = json!(id);
         }
         if byte_size.is_none() && path.kind == "file" {
@@ -170,7 +132,7 @@ pub fn hydrate(
     let image = if let Some(image) = &item.content.image {
         let info = history::with_store(app, |store| store.asset(&image.asset_id)).ok();
         if info.is_some() {
-            grants.observe_history(&session.plugin_id, &session.id, &image.asset_id)?;
+            observe_asset_ids.push(image.asset_id.clone());
         }
         let mut value = json!({"kind":"image","assetId":image.asset_id,"mimeType":image.mime_type,"width":image.width,"height":image.height});
         if let Some(name) = &image.name {
@@ -183,7 +145,17 @@ pub fn hydrate(
     } else {
         None
     };
-    let mut value = json!({"id":item.id,"content":formats(item.content.text.as_deref(),item.content.html.as_deref(),item.content.rtf.as_deref(),image,paths),"preview":item.preview,"createdAt":item.created_at,"pinned":item.pinned,"snapshotState":item.snapshot_state});
+    if !observe_asset_ids.is_empty() {
+        let mut grants = state
+            .plugins
+            .assets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for id in &observe_asset_ids {
+            grants.observe_history(&session.plugin_id, &session.id, id)?;
+        }
+    }
+    let mut value = json!({"id":item.id,"content":formats(item.content.text.as_deref(),item.content.html.as_deref(),item.content.rtf.as_deref(),image,paths,item.content.image_paths),"preview":item.preview,"createdAt":item.created_at,"pinned":item.pinned,"snapshotState":item.snapshot_state});
     if let Some(time) = item.last_used_at {
         value["lastUsedAt"] = json!(time);
     }
@@ -232,7 +204,8 @@ fn read(
     }
     let state = app.state::<AppState>();
     // 与历史入库一致：单文件图片按图片读取，不把临时文件路径当作粘贴内容。
-    let image_only = snapshot.image_path.is_some() && snapshot.file_image;
+    let image_only =
+        snapshot.image_path.is_some() && snapshot.file_image && snapshot.original_files.len() == 1;
     let files = if image_only {
         &[][..]
     } else {
@@ -276,6 +249,7 @@ fn read(
         snapshot.rtf.as_deref(),
         image,
         paths,
+        snapshot.file_image && snapshot.original_files.len() > 1,
     ))
 }
 
@@ -335,58 +309,24 @@ impl Drop for Prepared {
         }
     }
 }
-pub(crate) fn lease_root() -> PathBuf {
-    crate::paths::root().join(".clipboard-paste")
-}
-/// 判断路径是否属于宿主回贴时生成的租约目录。
-pub(crate) fn is_paste_lease(path: &Path) -> bool {
-    let root = lease_root();
-    if path.starts_with(&root) {
-        return true;
-    }
-    path.canonicalize()
-        .ok()
-        .zip(root.canonicalize().ok())
-        .is_some_and(|(path, root)| path.starts_with(root))
-}
-fn create_lease() -> HostResult<PathBuf> {
-    std::fs::create_dir_all(lease_root()).map_err(history::io)?;
-    files::checked(&lease_root())?;
-    let lease = lease_root().join(crate::plugins::id("lease"));
+fn create_lease(prefix: &str) -> HostResult<PathBuf> {
+    std::fs::create_dir_all(super::lease_root()).map_err(history::io)?;
+    files::checked(&super::lease_root())?;
+    let lease = super::lease_root().join(crate::plugins::id(prefix));
     std::fs::create_dir(&lease).map_err(history::io)?;
     Ok(lease)
-}
-pub(crate) fn safe_name(name: &str) -> HostResult<()> {
-    if name.is_empty()
-        || name.len() > 1024
-        || name.ends_with(['.', ' '])
-        || name.chars().any(|c| {
-            c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
-        })
-        || matches!(name, "." | "..")
-    {
-        return Err(invalid());
-    }
-    let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
-    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (stem.len() == 4
-            && (stem.starts_with("COM") || stem.starts_with("LPT"))
-            && stem.as_bytes()[3].is_ascii_digit())
-    {
-        return Err(invalid());
-    }
-    Ok(())
 }
 fn materialize(
     app: &AppHandle,
     id: &str,
     name: &str,
     index: usize,
+    prefix: &str,
     prepared: &mut Prepared,
 ) -> HostResult<String> {
-    safe_name(name)?;
+    super::safe_name(name)?;
     if prepared.lease.is_none() {
-        prepared.lease = Some(create_lease()?);
+        prepared.lease = Some(create_lease(prefix)?);
     }
     // 不同来源可有同名文件；独立子目录保持各自原名。
     let parent = prepared.lease.as_ref().unwrap().join(index.to_string());
@@ -481,6 +421,27 @@ fn prepare_write(
         "clipboard.writePaths" => vec![Payload::Paths {
             items: serde_json::from_value(params["items"].clone()).map_err(|_| invalid())?,
         }],
+        "clipboard.writeAsset" => {
+            let id = field(params, "assetId")?;
+            let name = params["fileName"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("Sol-asset")
+                .to_owned();
+            vec![Payload::Paths {
+                items: vec![PathInput {
+                    path_token: String::new(),
+                    display_path: String::new(),
+                    name,
+                    kind: "file".into(),
+                    availability: "available".into(),
+                    snapshot_asset_id: Some(id.into()),
+                    error: None,
+                    _byte_size: None,
+                    _modified_at: None,
+                }],
+            }]
+        }
         _ => {
             let input: ContentInput =
                 serde_json::from_value(params["content"].clone()).map_err(|_| invalid())?;
@@ -540,7 +501,14 @@ fn prepare_write(
                             return Err(invalid());
                         }
                         assets::info(app, session, &id)?;
-                        paths.push(materialize(app, &id, &item.name, index, &mut prepared)?);
+                        paths.push(materialize(
+                            app,
+                            &id,
+                            &item.name,
+                            index,
+                            "copy",
+                            &mut prepared,
+                        )?);
                     } else {
                         let state = app.state::<AppState>();
                         let path = state
@@ -561,6 +529,15 @@ fn prepare_write(
     }
     Ok(prepared)
 }
+fn original_path(path: &history::StoredPath) -> HostResult<String> {
+    let source = files::checked(Path::new(&path.path))
+        .map_err(|_| HostError::new("TARGET_UNAVAILABLE", "文件或目录引用已失效"))?;
+    if source.is_dir() != (path.kind == "folder") {
+        return Err(HostError::new("TARGET_UNAVAILABLE", "文件或目录引用已失效"));
+    }
+    Ok(path.path.clone())
+}
+
 fn prepare_history(app: &AppHandle, item: &history::Item) -> HostResult<Prepared> {
     if item.snapshot_state != "ready" {
         return Err(HostError::new("TARGET_UNAVAILABLE", "快照尚未完整保存"));
@@ -576,42 +553,25 @@ fn prepare_history(app: &AppHandle, item: &history::Item) -> HostResult<Prepared
         item.content.rtf.as_deref(),
         &mut prepared,
     )?;
-    // 旧记录把单张图片文件同时保存为 paths 与 image；回贴时优先图片并忽略该文件。
-    let prefer_image = item.content.image.is_some()
-        && item.content.paths.len() == 1
-        && item.content.paths[0].kind == "file"
-        && image_name(&item.content.paths[0].name);
-    let mut image_added = false;
     if let Some(image) = &item.content.image {
-        match add_image(app, &image.asset_id, &mut prepared) {
-            Ok(()) => image_added = true,
-            Err(error) if prefer_image => log::warn!("历史图片不可用，改回贴文件：{error}"),
-            Err(error) => return Err(error),
-        }
+        add_image(app, &image.asset_id, &mut prepared)?;
     }
     let mut paths = Vec::new();
     for (index, path) in item.content.paths.iter().enumerate() {
-        if prefer_image && image_added && path.kind == "file" {
-            continue;
-        }
         if path.availability != "available" {
             return Err(HostError::new("TARGET_UNAVAILABLE", "文件快照尚未完整保存"));
         }
-        if path.kind == "file" {
+        if path.kind == "file" && !history::references_original_file(path) {
             paths.push(materialize(
                 app,
                 path.snapshot_asset_id.as_deref().ok_or_else(invalid)?,
                 &path.name,
                 index,
+                "lease",
                 &mut prepared,
             )?);
         } else {
-            let source = files::checked(Path::new(&path.path))
-                .map_err(|_| HostError::new("TARGET_UNAVAILABLE", "目录引用已失效"))?;
-            if !source.is_dir() {
-                return Err(HostError::new("TARGET_UNAVAILABLE", "目录引用已失效"));
-            }
-            paths.push(source.to_string_lossy().into_owned());
+            paths.push(original_path(path)?);
         }
     }
     if !paths.is_empty() {
@@ -627,6 +587,7 @@ fn write(
     session: &sessions::Session,
     request: &bridge::Request,
     mut prepared: Prepared,
+    suppress_history: bool,
 ) -> HostResult<()> {
     let state = app.state::<AppState>();
     let _capture = state
@@ -636,18 +597,19 @@ fn write(
     let _mutation = state.plugins.mutation.blocking_lock();
     bridge::ensure_active(app, &session.id, request)?;
     native::write(app, &session.window, std::mem::take(&mut prepared.contents))?;
-    state
-        .clipboard_history
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .suppressed_sequence = Some(super::current_sequence());
+    if suppress_history {
+        state
+            .clipboard_history
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .suppressed_sequence = Some(super::current_sequence());
+    }
     // 系统剪贴板已引用物化文件，其租约不随页面或历史项销毁。
     prepared.lease.take();
     Ok(())
 }
 /// 回贴目标：收起窗口后的即时前台 → 后台跟踪的最近非 Sol 前台 → 唤起时会话快照。
-/// 跟踪目标存在但已失效时直接交给底层失败，避免退到更早的无关窗口造成误粘贴；
-/// 只有跟踪为空（如开机后的首次唤起）才使用会话快照。
+/// 失效目标会跳过，避免退到更早的无关窗口；没有可用目标时只写入剪贴板。
 fn preferred_target<T: Clone>(
     fresh: Option<T>,
     tracked: Option<T>,
@@ -658,29 +620,15 @@ fn preferred_target<T: Clone>(
         return Some(fresh);
     }
     match tracked {
-        Some(tracked) => Some(tracked),
-        None => snapshot
-            .clone()
-            .filter(|target| usable(target))
-            .or(snapshot),
+        Some(tracked) if usable(&tracked) => Some(tracked),
+        Some(_) => None,
+        None => snapshot.filter(|target| usable(target)),
     }
 }
 
 /// 固定（always-on-top）的分离窗口保持可见，其余窗口在粘贴前收起。
 fn hides_before_paste(is_main: bool, pinned: bool) -> bool {
     is_main || !pinned
-}
-
-/// 固定窗口粘贴期间临时取消置顶，离开作用域时恢复，保证失败路径也会还原。
-struct RestoreAlwaysOnTop<'a, R: tauri::Runtime> {
-    window: &'a tauri::Window<R>,
-}
-impl<R: tauri::Runtime> Drop for RestoreAlwaysOnTop<'_, R> {
-    fn drop(&mut self) {
-        if let Err(error) = self.window.set_always_on_top(true) {
-            log::warn!("剪贴板回贴：恢复窗口置顶失败：{error}");
-        }
-    }
 }
 
 /// 宿主收起了分离窗口：同步会话可见性，插件页面据此更新自己的状态。
@@ -749,6 +697,7 @@ fn call(
         "clipboard.write"
             | "clipboard.writeImage"
             | "clipboard.writePaths"
+            | "clipboard.writeAsset"
             | "clipboard.paste"
             | "clipboard.pasteText"
             | "clipboard.pasteImage"
@@ -808,10 +757,12 @@ fn call(
                         return Err(invalid());
                     }
                     for id in ids {
-                        transaction.execute(
-                            "INSERT OR IGNORE INTO workspace_clipboard_removal SELECT id FROM clipboard_item WHERE id=?1 AND primary_kind IN ('text','image')",
-                            [&id],
-                        ).map_err(history::io)?;
+                        transaction
+                            .execute(
+                                "INSERT OR IGNORE INTO workspace_clipboard_removal SELECT id FROM clipboard_item WHERE id=?1",
+                                [&id],
+                            )
+                            .map_err(history::io)?;
                         transaction
                             .execute("DELETE FROM clipboard_item WHERE id=?1", [id])
                             .map_err(history::io)?;
@@ -834,6 +785,7 @@ fn call(
             })?;
             drop(_mutation);
             history::changed(app);
+            crate::workspace::notify_local_change(app);
             history::maintain(app)?;
             Value::Null
         }
@@ -881,9 +833,10 @@ fn call(
         "clipboard.write"
         | "clipboard.writeText"
         | "clipboard.writeImage"
-        | "clipboard.writePaths" => {
+        | "clipboard.writePaths"
+        | "clipboard.writeAsset" => {
             let prepared = prepare_write(app, session, request)?;
-            write(app, session, request, prepared)?;
+            write(app, session, request, prepared, false)?;
             Value::Null
         }
         _ => return Err(HostError::new("UNSUPPORTED_FEATURE", "未知剪贴板操作")),
@@ -916,8 +869,8 @@ fn paste_prepared(
     let is_main = session.window == "main";
     let pinned = !is_main && owner.is_always_on_top().unwrap_or(false);
     let hide = hides_before_paste(is_main, pinned);
-    // 固定窗口保持可见，只在粘贴期间取消置顶；失败时由 guard 恢复。
-    let _pinned = if hide {
+    // 固定窗口保持可见和置顶；切换置顶层级会让分离窗口在回贴时闪动。
+    if hide {
         // 与 bridge/sessions 的隐藏路径一致：先记账屏幕捕获的窗口可见性，再收起。
         crate::plugins::screen::window_hidden(app, &session.window);
         if is_main {
@@ -927,12 +880,18 @@ fn paste_prepared(
             mark_owner_hidden(app, session);
         }
         wait_until_hidden(&owner);
-        None
-    } else {
-        owner.set_always_on_top(false).map_err(history::io)?;
-        Some(RestoreAlwaysOnTop { window: &owner })
-    };
-    write(app, session, request, prepared)?;
+    }
+    if let Err(error) = write(app, session, request, prepared, true) {
+        if hide {
+            if is_main {
+                crate::window::show_main(app);
+            } else {
+                let _ = owner.show();
+                let _ = owner.set_focus();
+            }
+        }
+        return Err(error);
+    }
     log::info!(
         "剪贴板回贴：窗口处理完成，内容写入 {} ms",
         started.elapsed().as_millis()
@@ -944,7 +903,7 @@ fn paste_prepared(
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .execute(
-                    "UPDATE clipboard_item SET last_used_at=?2 WHERE id=?1",
+                    "UPDATE clipboard_item SET created_at=?2,last_used_at=?2 WHERE id=?1",
                     params![item.id, crate::plugins::now() as i64],
                 )
                 .map_err(history::io)?;
@@ -952,16 +911,22 @@ fn paste_prepared(
         })?;
     }
     // 窗口收起后，操作系统通常已把前台还给用户原来的应用；即时读取最可靠。
-    // 跟踪目标已失效时直接失败，避免退到更早的无关窗口；跟踪为空才回退会话快照。
+    // 失效目标会被跳过；没有可用目标时保留为纯复制结果。
     let target = preferred_target(
         native::foreground_target(),
         native::live_target(app),
         session.paste_target.clone(),
         native::target_usable,
     );
+    let Some(target) = target else {
+        if item.is_some() {
+            history::changed(app);
+        }
+        return Ok(json!({"pasted":false,"clipboardRestored":true}));
+    };
     let state = app.state::<AppState>();
     let _mutation = state.plugins.mutation.blocking_lock();
-    let pasted = native::paste(target);
+    let pasted = native::paste(Some(target));
     drop(_mutation);
     log::info!(
         "剪贴板回贴：自动粘贴完成 {} ms",
@@ -983,7 +948,7 @@ fn paste_prepared(
 }
 
 pub fn cleanup_leases() -> HostResult<()> {
-    let root = lease_root();
+    let root = super::lease_root();
     if !root.exists() {
         return Ok(());
     }
@@ -999,6 +964,7 @@ pub fn cleanup_leases() -> HostResult<()> {
         let name = entry.file_name().to_string_lossy().into_owned();
         if !name
             .strip_prefix("lease-")
+            .or_else(|| name.strip_prefix("copy-"))
             .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
         {
             continue;
@@ -1033,18 +999,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn single_image_file_is_presented_as_image() {
-        let image = Some(json!({"kind":"image"}));
+    fn original_file_reference_requires_existing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("large.bin");
+        std::fs::write(&source, b"file").unwrap();
+        let path = history::StoredPath {
+            path: source.to_string_lossy().into_owned(),
+            name: "large.bin".into(),
+            kind: "file".into(),
+            availability: "available".into(),
+            snapshot_asset_id: None,
+            error: None,
+            byte_size: Some(history::FILE_SNAPSHOT_LIMIT + 1),
+            modified_at: None,
+        };
+        assert_eq!(PathBuf::from(original_path(&path).unwrap()), source);
+        std::fs::remove_file(&source).unwrap();
+        assert_eq!(original_path(&path).unwrap_err().code, "TARGET_UNAVAILABLE");
+    }
+
+    #[test]
+    fn file_extension_does_not_override_payload_order() {
+        let image = json!({"kind":"image"});
         let photo = json!({"kind":"file","name":"photo.JPG"});
-        let jfif = json!({"kind":"file","name":"photo.jfif"});
-        let document = json!({"kind":"file","name":"notes.txt"});
-        let folder = json!({"kind":"folder","name":"photo.png"});
-        assert!(prefers_image(&image, std::slice::from_ref(&photo)));
-        assert!(prefers_image(&image, std::slice::from_ref(&jfif)));
-        assert!(!prefers_image(&image, std::slice::from_ref(&document)));
-        assert!(!prefers_image(&image, std::slice::from_ref(&folder)));
-        assert!(!prefers_image(&image, &[]));
-        assert!(!prefers_image(&None, std::slice::from_ref(&photo)));
+        let payload = formats(
+            None,
+            None,
+            None,
+            Some(image.clone()),
+            vec![photo.clone()],
+            false,
+        );
+        assert_eq!(payload["primary"]["kind"], "paths");
+        assert_eq!(payload["alternatives"][0], image);
+        let payload = formats(None, None, None, Some(image), vec![photo], true);
+        assert_eq!(payload["primary"]["kind"], "image");
+        assert_eq!(payload["alternatives"][0]["kind"], "paths");
     }
 
     #[test]
@@ -1060,17 +1050,14 @@ mod tests {
             preferred_target(Some(3), Some(2), Some(1), |target| *target != 3),
             Some(2)
         );
-        // 跟踪目标已失效时直接失败，不回退到更早的会话快照造成误粘贴。
+        // 跟踪目标已失效时跳过，不回退到更早的会话快照造成误粘贴。
         assert_eq!(
             preferred_target(Some(3), Some(2), Some(1), |target| *target == 1),
-            Some(2)
+            None
         );
         // 跟踪为空（如开机后的首次唤起）才回退会话快照。
         assert_eq!(preferred_target(None, None, Some(1), |_| true), Some(1));
-        assert_eq!(
-            preferred_target::<u8>(None, None, Some(1), |_| false),
-            Some(1)
-        );
+        assert_eq!(preferred_target::<u8>(None, None, Some(1), |_| false), None);
         assert_eq!(preferred_target::<u8>(None, None, None, |_| true), None);
     }
 

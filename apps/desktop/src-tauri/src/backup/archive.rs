@@ -28,8 +28,9 @@ pub(super) struct File {
     pub sha256: String,
 }
 
-fn io(_: impl std::fmt::Display) -> HostError {
-    HostError::new("IO_ERROR", "备份文件读取或写入失败")
+fn io(error: impl std::fmt::Display) -> HostError {
+    log::warn!("备份归档 IO 错误：{error}");
+    HostError::with_detail("IO_ERROR", "备份文件读取或写入失败", error)
 }
 fn invalid() -> HostError {
     HostError::new("INVALID_ARGUMENT", "备份格式、路径、大小或摘要无效")
@@ -40,7 +41,7 @@ fn allowed(path: &str) -> HostResult<()> {
         return Ok(());
     }
     if let Some(id) = path
-        .strip_prefix("plugin-settings/")
+        .strip_prefix("data/settings/")
         .and_then(|path| path.strip_suffix(".json"))
         && crate::settings::is_plugin_command(&format!("{id}:check"))
     {
@@ -202,7 +203,8 @@ pub(super) fn unpack(archive: &Path, target: &Path) -> HostResult<Manifest> {
             return Err(invalid());
         }
         let output = target.join(crate::plugins::manifest::relative_path(&name)?);
-        std::fs::create_dir_all(output.parent().unwrap()).map_err(io)?;
+        let parent = output.parent().ok_or_else(invalid)?;
+        std::fs::create_dir_all(parent).map_err(io)?;
         let mut writer = std::fs::File::create_new(output).map_err(io)?;
         let (size, hash) = copy(&mut entry, &mut writer, file.size)?;
         if size != file.size || !hash.eq_ignore_ascii_case(&file.sha256) {
@@ -277,6 +279,12 @@ pub(super) fn verify(root: &Path, manifest: &Manifest) -> HostResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_current_plugin_settings_paths_are_allowed() {
+        assert!(allowed("data/settings/com.sol.test.json").is_ok());
+        assert!(allowed("plugin-settings/com.sol.test.json").is_err());
+    }
+
     #[test]
     fn archive_round_trip_checks_identity_paths_and_file_hashes() {
         let root = std::env::temp_dir().join(format!("sol-backup-{}", uuid::Uuid::new_v4()));

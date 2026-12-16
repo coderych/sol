@@ -1,5 +1,4 @@
-use std::sync::atomic::Ordering;
-use std::thread;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use tauri::{
@@ -40,7 +39,7 @@ fn transfer_settings<R: tauri::Runtime>(
     if !matches!(target, MAIN_LABEL | SETTINGS_LABEL)
         || !matches!(
             view.section.as_str(),
-            "general" | "shortcuts" | "plugins" | "sync" | "about"
+            "general" | "shortcuts" | "plugins" | "schedules" | "sync" | "about"
         )
     {
         return Err(HostError::new(WINDOW_FAILED, "设置迁移目标无效"));
@@ -98,7 +97,9 @@ pub fn settings_transfer_get(
 pub fn set_main_layer<R: tauri::Runtime>(app: &AppHandle<R>, pinned: bool) -> HostResult<()> {
     main_window(app)?
         .set_always_on_top(pinned)
-        .map_err(|error| HostError::with_detail(WINDOW_FAILED, "无法调整窗口层级", error))
+        .map_err(|error| HostError::with_detail(WINDOW_FAILED, "无法调整窗口层级", error))?;
+    crate::plugins::confirm::sync_owner_layer(app, MAIN_LABEL, pinned);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -311,7 +312,21 @@ fn scale_ratio<R: tauri::Runtime>(_window: &tauri::Window<R>, _target_scale: f64
     1.0
 }
 
-fn scaled_position<R: tauri::Runtime>(
+pub(crate) fn work_area_for_owner_or_cursor<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    owner_label: Option<&str>,
+    fallback: &tauri::Window<R>,
+) -> Option<WorkArea> {
+    let monitor = owner_label
+        .and_then(|label| app.get_window(label))
+        .filter(|owner| owner.is_visible().unwrap_or(false))
+        .and_then(|owner| owner.current_monitor().ok().flatten())
+        .or_else(|| cursor_monitor(fallback))
+        .or_else(|| fallback.primary_monitor().ok().flatten());
+    monitor.as_ref().map(WorkArea::from_monitor)
+}
+
+pub(crate) fn scaled_position<R: tauri::Runtime>(
     window: &tauri::Window<R>,
     position: PhysicalPosition<i32>,
     target_scale: f64,
@@ -326,7 +341,7 @@ fn scaled_position<R: tauri::Runtime>(
     )
 }
 
-fn scaled_size<R: tauri::Runtime>(
+pub(crate) fn scaled_size<R: tauri::Runtime>(
     window: &tauri::Window<R>,
     size: PhysicalSize<u32>,
     target_scale: f64,
@@ -359,6 +374,7 @@ fn join_all_spaces<R: tauri::Runtime>(window: &tauri::Window<R>) {
 pub(crate) fn hide_window_now<R: tauri::Runtime>(app: &AppHandle<R>, window: &tauri::Window<R>) {
     remember_main(app);
     let _ = window.hide();
+    crate::plugins::confirm::cancel_for_owner(app, window.label());
     let _ = app.emit("window:hidden", ());
     crate::hotkey::resume(app);
 }
@@ -450,10 +466,7 @@ pub(crate) fn refresh_default_positions(app: &AppHandle) {
             .unwrap_or_else(|error| error.into_inner())
             .entries
             .values()
-            .filter(|session| {
-                matches!(session.presentation.as_str(), "detached" | "settings")
-                    && session.context.get("imagePin").is_none()
-            })
+            .filter(|session| matches!(session.presentation.as_str(), "detached" | "settings"))
             .map(|session| session.window.clone()),
     );
     for label in labels {
@@ -499,6 +512,7 @@ pub fn show_main<R: tauri::Runtime>(app: &AppHandle<R>) {
 pub(crate) fn hide_main_silently<R: tauri::Runtime>(app: &AppHandle<R>) {
     if let Ok(window) = main_window(app) {
         let _ = window.hide();
+        crate::plugins::confirm::cancel_for_owner(app, MAIN_LABEL);
     }
 }
 
@@ -511,54 +525,380 @@ pub(crate) fn hide_settings_window<R: tauri::Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// 把窗口带回前台并聚焦。Windows 前台锁可能拒绝首次 set_focus，
-/// 短暂重试只在窗口仍未获得焦点时执行，避免长时间抢走用户焦点。
-pub(crate) fn focus_window<R: tauri::Runtime>(app: &AppHandle<R>, label: &str) {
-    let Some(window) = app.get_window(label) else {
+static FOCUS_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(windows)]
+const FOCUS_GUARD_SUBCLASS_ID: usize = 0x534F_4C46;
+
+#[cfg(windows)]
+struct FocusGuardState<R: tauri::Runtime> {
+    app: AppHandle<R>,
+    label: String,
+    block_alt_menu: bool,
+}
+
+#[cfg(windows)]
+fn has_visible_child_focus(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GA_ROOT, GUITHREADINFO, GetAncestor, GetForegroundWindow, GetGUIThreadInfo,
+        GetWindowThreadProcessId, IsWindowVisible,
+    };
+    unsafe {
+        if GetForegroundWindow() != hwnd {
+            return false;
+        }
+        let mut pid = 0;
+        let tid = GetWindowThreadProcessId(hwnd, &mut pid);
+        if tid == 0 {
+            return false;
+        }
+        let mut info: GUITHREADINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
+        if GetGUIThreadInfo(tid, &mut info) == 0 {
+            return false;
+        }
+        let focused = info.hwndFocus;
+        !focused.is_null()
+            && focused != hwnd
+            && GetAncestor(focused, GA_ROOT) == hwnd
+            && IsWindowVisible(focused) != 0
+    }
+}
+
+fn is_ready_for_input<R: tauri::Runtime>(window: &tauri::Window<R>) -> bool {
+    if !is_focused(window) {
+        return false;
+    }
+    #[cfg(windows)]
+    if let Ok(hwnd) = window.hwnd() {
+        return has_visible_child_focus(hwnd.0);
+    }
+    true
+}
+
+/// 计算目标窗口当前应该持有键盘焦点的 WebView 标签。
+///
+/// Windows 多 WebView 窗口存在两类上游焦点缺陷：
+/// 1. wry 在销毁子 WebView 时会误卸载父窗口的 `WM_SETFOCUS` 子类；
+/// 2. tauri-runtime-wry 的 `FocusState` 会在内嵌插件隐藏或 reparent 分离后指向已隐藏/已迁出的子 WebView。
+///
+/// 因此窗口激活与焦点重试必须按宿主权威视图显式聚焦对应 WebView。
+pub(crate) fn active_webview_label<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    window_label: &str,
+) -> Option<String> {
+    let state = app.state::<AppState>();
+    if window_label == MAIN_LABEL {
+        let plugin_id = {
+            let nav = state.nav.lock().unwrap_or_else(|error| error.into_inner());
+            nav.active_plugin_id().map(ToOwned::to_owned)
+        };
+        if let Some(session_id) = plugin_id {
+            let candidate = {
+                let sessions = state
+                    .plugins
+                    .sessions
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                sessions
+                    .entries
+                    .get(&session_id)
+                    .filter(|session| {
+                        !session.idle.disposing
+                            && session.window == MAIN_LABEL
+                            && session.visible
+                            && (session.header == "none"
+                                || session.sub_input.is_null()
+                                || session
+                                    .sub_input
+                                    .get("focus")
+                                    .and_then(serde_json::Value::as_bool)
+                                    == Some(true))
+                    })
+                    .and_then(|session| session.webview.clone())
+            };
+            if let Some(view) = candidate {
+                let dialog_open = state
+                    .plugins
+                    .preference_dialogs
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .contains_key(&session_id);
+                if !dialog_open {
+                    return Some(view);
+                }
+            }
+        }
+        return Some(MAIN_LABEL.to_owned());
+    }
+    if window_label == SETTINGS_LABEL || window_label == crate::plugins::confirm::WINDOW_LABEL {
+        return Some(window_label.to_owned());
+    }
+    let session = {
+        let sessions = state
+            .plugins
+            .sessions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        sessions
+            .entries
+            .values()
+            .find(|session| !session.idle.disposing && session.window == window_label)
+            .cloned()
+    };
+    if let Some(session) = session {
+        let dialog_open = state
+            .plugins
+            .preference_dialogs
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .contains_key(&session.id);
+        let content_focus = !dialog_open
+            && (session.header == "none"
+                || session.presentation == "overlay"
+                || session.sub_input.is_null()
+                || session
+                    .sub_input
+                    .get("focus")
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true));
+        if content_focus && let Some(view) = session.webview {
+            return Some(view);
+        }
+        return Some(format!("plugin-shell-{}", session.id));
+    }
+    Some(window_label.to_owned())
+}
+
+pub(crate) fn focus_active_webview<R: tauri::Runtime>(app: &AppHandle<R>, window_label: &str) {
+    let Some(window) = app.get_window(window_label) else {
         return;
     };
-    bring_to_front(&window);
+    if !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
+        return;
+    }
+    let Some(webview_label) = active_webview_label(app, window_label) else {
+        return;
+    };
+    if let Some(view) = app.get_webview(&webview_label) {
+        let _ = view.set_focus();
+    }
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn focus_guard_proc<R: tauri::Runtime + 'static>(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    msg: u32,
+    wparam: windows_sys::Win32::Foundation::WPARAM,
+    lparam: windows_sys::Win32::Foundation::LPARAM,
+    id: usize,
+    ref_data: usize,
+) -> windows_sys::Win32::Foundation::LRESULT {
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SC_KEYMENU, WM_NCDESTROY, WM_SETFOCUS, WM_SYSCOMMAND,
+    };
+
+    if msg == WM_NCDESTROY {
+        unsafe {
+            RemoveWindowSubclass(hwnd, Some(focus_guard_proc::<R>), id);
+            if ref_data != 0 {
+                drop(Box::from_raw(ref_data as *mut FocusGuardState<R>));
+            }
+            return DefSubclassProc(hwnd, msg, wparam, lparam);
+        }
+    }
+
+    // 无边框窗口没有系统菜单栏：全局快捷键（如 Alt+Space）切回窗口后，
+    // 迟到的裸 Alt 松开可能触发 SC_KEYMENU 菜单循环，导致后续按键被吞掉。
+    if msg == WM_SYSCOMMAND
+        && ref_data != 0
+        && (wparam as u32 & 0xfff0) == SC_KEYMENU
+        && lparam == 0
+    {
+        let guard = unsafe { &*(ref_data as *const FocusGuardState<R>) };
+        if guard.block_alt_menu {
+            return 0;
+        }
+    }
+
+    let result = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+
+    if msg == WM_SETFOCUS && ref_data != 0 {
+        let guard = unsafe { &*(ref_data as *const FocusGuardState<R>) };
+        let handle = guard.app.clone();
+        let label = guard.label.clone();
+        let _ = guard.app.run_on_main_thread(move || {
+            if let Some(window) = handle.get_window(&label)
+                && window.is_visible().unwrap_or(false)
+                && !window.is_minimized().unwrap_or(false)
+                && is_focused(&window)
+                && !is_ready_for_input(&window)
+            {
+                focus_active_webview(&handle, &label);
+            }
+        });
+    }
+
+    result
+}
+
+/// 为 Windows 交互窗口安装独立的 `WM_SETFOCUS` 兜底子类：
+/// 即使 wry 子类被卸载或 tauri-runtime-wry 的多 WebView 焦点状态失效，
+/// Alt+Tab / 任务栏点击 / 系统激活窗口时仍把焦点转交到正确的可见 WebView。
+pub(crate) fn install_focus_guard<R: tauri::Runtime + 'static>(
+    app: &AppHandle<R>,
+    window: &tauri::Window<R>,
+) {
+    #[cfg(windows)]
+    {
+        if window.hwnd().is_err() {
+            return;
+        }
+        let handle = app.clone();
+        let label = window.label().to_owned();
+        let _ = app.run_on_main_thread(move || {
+            use windows_sys::Win32::UI::Shell::{GetWindowSubclass, SetWindowSubclass};
+            let Some(window) = handle.get_window(&label) else {
+                return;
+            };
+            let Ok(raw) = window.hwnd() else {
+                return;
+            };
+            let mut existing = 0usize;
+            unsafe {
+                if GetWindowSubclass(
+                    raw.0,
+                    Some(focus_guard_proc::<R>),
+                    FOCUS_GUARD_SUBCLASS_ID,
+                    &mut existing,
+                ) != 0
+                {
+                    return;
+                }
+                let state = Box::new(FocusGuardState {
+                    app: handle.clone(),
+                    label,
+                    block_alt_menu: !window.is_decorated().unwrap_or(false),
+                });
+                let ptr = Box::into_raw(state) as usize;
+                if SetWindowSubclass(
+                    raw.0,
+                    Some(focus_guard_proc::<R>),
+                    FOCUS_GUARD_SUBCLASS_ID,
+                    ptr,
+                ) == 0
+                {
+                    drop(Box::from_raw(ptr as *mut FocusGuardState<R>));
+                }
+            }
+        });
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, window);
+    }
+}
+
+/// 把窗口带回前台并聚焦其当前活跃 WebView。Windows 前台锁可能拒绝首次激活，
+/// 或多 WebView 窗口在隐藏/分离后把焦点留在外层 HWND / 隐藏子 WebView 上；
+/// 短暂重试带代数保护，避免旧请求晚到抢回焦点，且所有原生操作均在主线程执行。
+pub(crate) fn focus_window<R: tauri::Runtime + 'static>(app: &AppHandle<R>, label: &str) {
+    let generation = FOCUS_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    let handle = app.clone();
+    let label_owned = label.to_owned();
+    let _ = app.run_on_main_thread(move || {
+        if FOCUS_GENERATION.load(Ordering::SeqCst) != generation {
+            return;
+        }
+        if let Some(window) = handle.get_window(&label_owned)
+            && window.is_visible().unwrap_or(false)
+            && !window.is_minimized().unwrap_or(false)
+        {
+            bring_to_front_on_main_thread(&window);
+            focus_active_webview(&handle, &label_owned);
+        }
+    });
     let handle = app.clone();
     let label = label.to_owned();
-    thread::spawn(move || {
+    tauri::async_runtime::spawn(async move {
         let mut delay = 40;
         for _ in 0..3 {
-            thread::sleep(Duration::from_millis(delay));
+            tokio::time::sleep(Duration::from_millis(delay)).await;
             delay *= 2;
+            if FOCUS_GENERATION.load(Ordering::SeqCst) != generation {
+                return;
+            }
             let Some(window) = handle.get_window(&label) else {
                 return;
             };
             if !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
                 return;
             }
-            if is_focused(&window) {
+            if is_ready_for_input(&window) {
                 return;
             }
-            bring_to_front(&window);
+            let inner = handle.clone();
+            let target = label.clone();
+            let _ = handle.run_on_main_thread(move || {
+                if FOCUS_GENERATION.load(Ordering::SeqCst) != generation {
+                    return;
+                }
+                if let Some(window) = inner.get_window(&target)
+                    && window.is_visible().unwrap_or(false)
+                    && !window.is_minimized().unwrap_or(false)
+                    && !is_ready_for_input(&window)
+                {
+                    bring_to_front_on_main_thread(&window);
+                    focus_active_webview(&inner, &target);
+                }
+            });
         }
     });
 }
 
-fn bring_to_front<R: tauri::Runtime>(window: &tauri::Window<R>) {
+pub(crate) fn bring_to_front_on_main_thread<R: tauri::Runtime>(window: &tauri::Window<R>) {
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
+            BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, HWND_TOPMOST,
+            IsIconic, IsWindow, IsWindowVisible, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow,
+            SetWindowPos,
         };
         if let Ok(raw) = window.hwnd() {
             let hwnd: windows_sys::Win32::Foundation::HWND = raw.0;
+            let topmost = window.is_always_on_top().unwrap_or(false);
             unsafe {
-                if GetForegroundWindow() != hwnd && SetForegroundWindow(hwnd) == 0 {
-                    // 系统拒绝前台切换时临时附加目标线程的输入队列，越过前台锁定限制。
+                if IsWindow(hwnd) == 0 || IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+                    return;
+                }
+                // 置顶窗口（如截图/录屏覆盖层）再次显示时显式重申 HWND_TOPMOST，
+                // 确保其 Z-order 压过同样置顶的主启动器窗口，避免启动器遮挡并吃掉鼠标/ESC。
+                if topmost {
+                    SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+                }
+                BringWindowToTop(hwnd);
+                let fg = GetForegroundWindow();
+                if fg != hwnd && SetForegroundWindow(hwnd) == 0 {
+                    // 仅在主线程附加当前前台窗口线程以越过前台锁，绝不从无消息队列的后台线程附加到主线程。
                     let mut process = 0;
-                    let thread = GetWindowThreadProcessId(hwnd, &mut process);
+                    let fg_thread = if !fg.is_null() {
+                        GetWindowThreadProcessId(fg, &mut process)
+                    } else {
+                        0
+                    };
                     let current = GetCurrentThreadId();
-                    let attached = AttachThreadInput(current, thread, 1) != 0;
+                    let attached = fg_thread != 0
+                        && fg_thread != current
+                        && AttachThreadInput(current, fg_thread, 1) != 0;
+                    if topmost {
+                        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+                    }
                     BringWindowToTop(hwnd);
                     SetForegroundWindow(hwnd);
                     if attached {
-                        AttachThreadInput(current, thread, 0);
+                        AttachThreadInput(current, fg_thread, 0);
                     }
                 }
             }
@@ -631,7 +971,7 @@ pub(crate) fn schedule_blur_hide<R: tauri::Runtime + 'static>(app: &AppHandle<R>
     }
     let handle = app.clone();
     let label = label.to_owned();
-    thread::spawn(move || {
+    tauri::async_runtime::spawn(async move {
         // 失焦回调在原生消息泵中执行，读取设置锁也必须放到后台。
         let (policy, delay) = {
             let state = handle.state::<AppState>();
@@ -647,7 +987,7 @@ pub(crate) fn schedule_blur_hide<R: tauri::Runtime + 'static>(app: &AppHandle<R>
         let Some(wait) = blur_delay(&policy, delay) else {
             return;
         };
-        thread::sleep(wait);
+        tokio::time::sleep(wait).await;
         let state = handle.state::<AppState>();
         // 焦点只在 Sol 窗口之间移动（主窗口、分离设置、分离插件窗口）时不隐藏也不最小化。
         let same_app_focused = same_app_window_focused(
@@ -678,6 +1018,7 @@ pub(crate) fn schedule_blur_hide<R: tauri::Runtime + 'static>(app: &AppHandle<R>
                 }
                 Some(BlurAction::Minimize) => {
                     let _ = window.minimize();
+                    crate::plugins::confirm::cancel_for_owner(&handle, &label);
                 }
                 None => {}
             }
@@ -698,21 +1039,19 @@ pub fn handle_window_event<R: tauri::Runtime + 'static>(window: &Window<R>, even
             // WebView 创建/销毁期间也会重入窗口事件，不能在回调里取 WebView 管理锁。
             // 读取客户区与应用 WebView 尺寸在同一主线程任务内完成，避免旧尺寸晚到覆盖。
             let label = window.label().to_string();
-            tauri::async_runtime::spawn_blocking(move || {
-                let handle = app.clone();
-                let _ = app.run_on_main_thread(move || {
-                    if let (Some(window), Some(webview)) =
-                        (handle.get_window(&label), handle.get_webview(&label))
-                        && let Ok(size) = window.inner_size()
-                    {
-                        let _ = webview.set_auto_resize(false);
-                        let _ = webview.set_bounds(tauri::Rect {
-                            position: tauri::Position::Physical(PhysicalPosition::new(0, 0)),
-                            size: tauri::Size::Physical(size),
-                        });
-                        let _ = window.emit_to(window.label(), "window:geometry-changed", ());
-                    }
-                });
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let (Some(window), Some(webview)) =
+                    (handle.get_window(&label), handle.get_webview(&label))
+                    && let Ok(size) = window.inner_size()
+                {
+                    let _ = webview.set_auto_resize(false);
+                    let _ = webview.set_bounds(tauri::Rect {
+                        position: tauri::Position::Physical(PhysicalPosition::new(0, 0)),
+                        size: tauri::Size::Physical(size),
+                    });
+                    let _ = window.emit_to(window.label(), "window:geometry-changed", ());
+                }
             });
         }
         WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. }
@@ -727,9 +1066,23 @@ pub fn handle_window_event<R: tauri::Runtime + 'static>(window: &Window<R>, even
         WindowEvent::CloseRequested { api, .. } if window.label() == SETTINGS_LABEL => {
             api.prevent_close();
             let _ = window.hide();
+            crate::plugins::confirm::cancel_for_owner(&app, SETTINGS_LABEL);
             crate::hotkey::resume(&app);
         }
+        WindowEvent::CloseRequested { api, .. }
+            if window.label() == crate::plugins::toast::WINDOW_LABEL =>
+        {
+            api.prevent_close();
+            let _ = window.hide();
+        }
+        WindowEvent::CloseRequested { api, .. }
+            if window.label() == crate::plugins::confirm::WINDOW_LABEL =>
+        {
+            api.prevent_close();
+            crate::plugins::confirm::cancel_active(&app);
+        }
         WindowEvent::Destroyed if window.label() == SETTINGS_LABEL => {
+            crate::plugins::confirm::cancel_for_owner(&app, SETTINGS_LABEL);
             app.state::<AppState>()
                 .settings_detached
                 .store(false, Ordering::SeqCst);
@@ -738,6 +1091,13 @@ pub fn handle_window_event<R: tauri::Runtime + 'static>(window: &Window<R>, even
         }
         WindowEvent::Focused(false) if matches!(window.label(), MAIN_LABEL | SETTINGS_LABEL) => {
             schedule_blur_hide(&app, window.label());
+        }
+        WindowEvent::Focused(false) if window.label() == crate::plugins::confirm::WINDOW_LABEL => {
+            if let Some(owner) = crate::plugins::confirm::active_owner(&app)
+                && matches!(owner.as_str(), MAIN_LABEL | SETTINGS_LABEL)
+            {
+                schedule_blur_hide(&app, &owner);
+            }
         }
         _ => {}
     }
@@ -758,6 +1118,14 @@ fn clamp_window_to_monitor<R: tauri::Runtime>(app: &AppHandle<R>, window: &tauri
     position_main(app, window);
 }
 
+struct CreatingGuard<'a>(&'a AtomicBool);
+
+impl Drop for CreatingGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 pub(crate) fn open_settings<R: tauri::Runtime>(app: &AppHandle<R>) -> HostResult<()> {
     crate::hotkey::resume(app);
     let state = app.state::<AppState>();
@@ -768,27 +1136,21 @@ pub(crate) fn open_settings<R: tauri::Runtime>(app: &AppHandle<R>) -> HostResult
         if state.settings_window_creating.swap(true, Ordering::SeqCst) {
             return Ok(());
         }
-        let created = (|| {
-            let config = app
-                .config()
-                .app
-                .windows
-                .iter()
-                .find(|config| config.label == SETTINGS_LABEL)
-                .ok_or_else(|| HostError::new(WINDOW_FAILED, "独立设置窗口配置不存在"))?;
-            tauri::WebviewWindowBuilder::from_config(app, config)
-                .and_then(|builder| builder.build())
-                .map(|window| window.as_ref().window())
-                .map_err(|error| {
-                    HostError::with_detail(WINDOW_FAILED, "无法创建独立设置窗口", error)
-                })
-        })();
-        state
-            .settings_window_creating
-            .store(false, Ordering::SeqCst);
-        created?
+        let _creating_guard = CreatingGuard(&state.settings_window_creating);
+        let config = app
+            .config()
+            .app
+            .windows
+            .iter()
+            .find(|config| config.label == SETTINGS_LABEL)
+            .ok_or_else(|| HostError::new(WINDOW_FAILED, "独立设置窗口配置不存在"))?;
+        tauri::WebviewWindowBuilder::from_config(app, config)
+            .and_then(|builder| builder.build())
+            .map(|window| window.as_ref().window())
+            .map_err(|error| HostError::with_detail(WINDOW_FAILED, "无法创建独立设置窗口", error))?
     };
     crate::plugins::record::protect_window(&window)?;
+    install_focus_guard(app, &window);
     let was_detached = state.settings_detached.swap(true, Ordering::SeqCst);
     let _ = app.emit("settings:window-state", ());
     state.blur_suppressed.store(false, Ordering::SeqCst);
@@ -879,6 +1241,7 @@ pub fn toggle_detached_settings<R: tauri::Runtime>(app: &AppHandle<R>) -> HostRe
 
 fn hide_detached_settings<R: tauri::Runtime>(app: &AppHandle<R>, window: &tauri::Window<R>) {
     let _ = window.hide();
+    crate::plugins::confirm::cancel_for_owner(app, SETTINGS_LABEL);
     crate::hotkey::resume(app);
 }
 
@@ -887,6 +1250,7 @@ pub fn setup<R: tauri::Runtime>(app: &AppHandle<R>) -> HostResult<()> {
     #[cfg(target_os = "macos")]
     join_all_spaces(&window);
     ensure_transparent(&window);
+    install_focus_guard(app, &window);
     let state = app.state::<AppState>();
     let pinned = state
         .settings
@@ -924,6 +1288,7 @@ pub async fn window_toggle(app: AppHandle) {
 /// 透明窗口仅改尺寸时 WebView2 可能不提交新帧（录制/点击强制重绘后才恢复）。
 /// wry 只在父窗口 WM_MOVE 时通知 WebView2 合成器位置变化，因此尺寸生效后做一次
 /// 1 像素往返移动，强制所有子 WebView 重新合成。
+#[cfg(windows)]
 fn nudge_composition<R: tauri::Runtime>(window: tauri::Window<R>) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(120)).await;
@@ -935,6 +1300,9 @@ fn nudge_composition<R: tauri::Runtime>(window: tauri::Window<R>) {
         let _ = window.set_position(position);
     });
 }
+
+#[cfg(not(windows))]
+fn nudge_composition<R: tauri::Runtime>(_window: tauri::Window<R>) {}
 
 #[tauri::command]
 pub async fn window_set_size(
@@ -1102,6 +1470,7 @@ fn control_window<R: tauri::Runtime + 'static>(
             main_window(app)?;
             let _ = window.set_always_on_top(false);
             let _ = window.hide();
+            crate::plugins::confirm::cancel_for_owner(app, SETTINGS_LABEL);
             app.state::<AppState>()
                 .settings_detached
                 .store(false, Ordering::SeqCst);
@@ -1115,14 +1484,17 @@ fn control_window<R: tauri::Runtime + 'static>(
             window.set_always_on_top(true).map_err(|error| {
                 HostError::with_detail(WINDOW_FAILED, "无法固定窗口", error.to_string())
             })?;
+            crate::plugins::confirm::sync_owner_layer(app, label, true);
         }
         "unpin" => {
             window.set_always_on_top(false).map_err(|error| {
                 HostError::with_detail(WINDOW_FAILED, "无法取消固定窗口", error.to_string())
             })?;
+            crate::plugins::confirm::sync_owner_layer(app, label, false);
         }
         "minimize" => {
             let _ = window.minimize();
+            crate::plugins::confirm::cancel_for_owner(app, label);
         }
         "maximize" => {
             let maximized = window.is_maximized().unwrap_or(false);

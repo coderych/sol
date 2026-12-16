@@ -3,6 +3,7 @@ export interface IconColors {
   bounds?: { left: number; top: number; width: number; height: number };
 }
 
+const MAX_CACHE_ENTRIES = 512;
 const cache = new Map<string, IconColors | null>();
 
 export function extractIconColors(
@@ -98,7 +99,12 @@ export function extractIconColors(
 
 export function imageIconColors(image: HTMLImageElement): IconColors | null {
   const source = image.currentSrc || image.src;
-  if (cache.has(source)) return cache.get(source) ?? null;
+  if (cache.has(source)) {
+    const hit = cache.get(source) ?? null;
+    cache.delete(source);
+    cache.set(source, hit);
+    return hit;
+  }
 
   let colors: IconColors | null = null;
   try {
@@ -117,6 +123,10 @@ export function imageIconColors(image: HTMLImageElement): IconColors | null {
     }
   } catch {
     // 不允许读取像素的图片继续使用中性底板。
+  }
+  if (cache.size >= MAX_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
   }
   cache.set(source, colors);
   return colors;

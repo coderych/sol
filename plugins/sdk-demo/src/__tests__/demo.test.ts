@@ -2,13 +2,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { createApp, type App } from "vue";
 import { sol } from "@sol/sdk";
-import { eventMethods, scriptMethods, useDemo } from "../demo";
+import {
+  EVENT_METHODS,
+  SCENARIO_ACTIONS,
+  SCRIPT_METHODS,
+  useLabRuntime,
+} from "../composables/use-lab-runtime";
 import manifest from "../../sol.plugin.json";
 
 let app: App;
 let root: HTMLDivElement;
-let demo: ReturnType<typeof useDemo>;
+let runtime: ReturnType<typeof useLabRuntime>;
 const invoke = vi.fn();
+
 beforeEach(() => {
   invoke
     .mockReset()
@@ -17,62 +23,66 @@ beforeEach(() => {
   root = document.createElement("div");
   app = createApp({
     setup() {
-      demo = useDemo();
+      runtime = useLabRuntime();
       return () => null;
     },
   });
   app.mount(root);
 });
+
 afterEach(() => {
   app.unmount();
   vi.unstubAllGlobals();
 });
 
-describe("SDK 全能力演示", () => {
-  it("公开 SDK 每个方法都有演示或事件入口", () => {
+describe("SDK 场景实验室", () => {
+  it("公开 SDK 每个方法都有场景演示或事件/脚本入口", () => {
     function methods(object: object, prefix = ""): string[] {
       return Object.entries(object).flatMap(([key, value]) =>
         typeof value === "function" ? [prefix + key] : methods(value, prefix + key + "."),
       );
     }
     expect(
-      [...demo.actions.map((action) => action.id), ...eventMethods, ...scriptMethods].sort(),
+      [...SCENARIO_ACTIONS.map((action) => action.id), ...EVENT_METHODS, ...SCRIPT_METHODS].sort(),
     ).toEqual(methods(sol).sort());
   });
+
   it("页面初始化只握手，不执行系统、文件、网络或剪贴板操作", () => {
     expect(invoke.mock.calls.map(([request]) => request.method)).toEqual(["commands.ready"]);
   });
-  it("取消确认后不触发系统操作", async () => {
-    invoke.mockImplementation((request) => ({
-      requestId: request.requestId,
-      ok: true,
-      result: false,
-    }));
-    await demo.run(demo.actions.find((action) => action.id === "system.run")!);
-    expect(invoke.mock.calls.map(([request]) => request.method)).not.toContain("system.run");
-    expect(demo.output.value).toBe("已取消");
-  });
-  it("读取密钥只返回是否存在和长度", async () => {
-    invoke.mockImplementation((request) => ({
-      requestId: request.requestId,
-      ok: true,
-      result: "private-demo-secret",
-    }));
-    await demo.run(demo.actions.find((action) => action.id === "settings.getSecret")!);
-    expect(JSON.parse(demo.output.value)).toEqual({ exists: true, length: 19 });
-    expect(demo.output.value + demo.events.value.join(" ")).not.toContain("private-demo-secret");
-  });
+
   it("权限拒绝保留 SDK 错误码，并释放忙碌状态", async () => {
     invoke.mockImplementation((request) => ({
       requestId: request.requestId,
       ok: false,
       error: { code: "PERMISSION_DENIED", message: "需要授权" },
     }));
-    await demo.run(demo.actions.find((action) => action.id === "files.readText")!);
-    expect(demo.error.value).toContain("INVALID_ARGUMENT");
-    await demo.run(demo.actions.find((action) => action.id === "network.interfaces")!);
-    expect(demo.error.value).toBe("PERMISSION_DENIED: 需要授权");
-    expect(demo.busy.value).toBe("");
+    await runtime.runStep("network.interfaces", "列出网卡", () => sol.network.interfaces());
+    expect(runtime.error.value).toBe("PERMISSION_DENIED: 需要授权");
+    expect(runtime.busy.value).toBe("");
+  });
+
+  it("manifest 声明了多场景指令与完整权限", () => {
+    const codes = manifest.commands.map((cmd) => cmd.code);
+    expect(codes).toEqual(
+      expect.arrayContaining([
+        "demo",
+        "files-lab",
+        "media-lab",
+        "automation-lab",
+        "clipboard-lab",
+        "net-sys-lab",
+        "dev-lab",
+        "echo",
+        "child",
+        "window-host",
+        "window-system",
+        "window-custom",
+        "window-float",
+      ]),
+    );
+    expect(manifest.permissions).toContain("process:exec");
+    expect(manifest.permissions).not.toContain("developer:manage");
   });
 
   it("settingsSchema 覆盖全部组件类型、布局与嵌套用法", () => {

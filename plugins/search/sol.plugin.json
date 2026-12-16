@@ -7,7 +7,7 @@
   },
   "description": "t:description",
   "changelog": "t:changelog",
-  "icon": "public/icon.svg",
+  "icon": "public/icon.png",
   "languages": {
     "zh-CN": {
       "name": "网页搜索",
@@ -16,12 +16,7 @@
       "command.google": "使用 Google 搜索",
       "command.bing": "使用 必应 搜索",
       "command.baidu": "使用 百度 搜索",
-      "command.duckduckgo": "使用 DuckDuckGo 搜索",
-      "settings.engine": "搜索引擎面板默认引擎",
-      "engine.google": "Google",
-      "engine.bing": "Bing",
-      "engine.baidu": "百度",
-      "engine.duckduckgo": "DuckDuckGo"
+      "command.duckduckgo": "使用 DuckDuckGo 搜索"
     },
     "en-US": {
       "name": "Web Search",
@@ -30,49 +25,15 @@
       "command.google": "Search with Google",
       "command.bing": "Search with Bing",
       "command.baidu": "Search with Baidu",
-      "command.duckduckgo": "Search with DuckDuckGo",
-      "settings.engine": "Default engine for the search panel",
-      "engine.google": "Google",
-      "engine.bing": "Bing",
-      "engine.baidu": "Baidu",
-      "engine.duckduckgo": "DuckDuckGo"
+      "command.duckduckgo": "Search with DuckDuckGo"
     }
-  },
-  "settingsSchema": {
-    "fields": [
-      {
-        "key": "engine",
-        "type": "select",
-        "label": "t:settings.engine",
-        "hidden": true,
-        "value": "google",
-        "options": [
-          {
-            "label": "t:engine.google",
-            "value": "google"
-          },
-          {
-            "label": "t:engine.bing",
-            "value": "bing"
-          },
-          {
-            "label": "t:engine.baidu",
-            "value": "baidu"
-          },
-          {
-            "label": "t:engine.duckduckgo",
-            "value": "duckduckgo"
-          }
-        ]
-      }
-    ]
   },
   "commands": [
     {
       "code": "google",
       "name": "t:command.google",
       "type": "script",
-      "icon": "public/google.svg",
+      "icon": "public/google.png",
       "runtime": "dist/actions.js",
       "handler": "searchGoogle",
       "afterSuccess": "hide",
@@ -107,7 +68,7 @@
       "code": "bing",
       "name": "t:command.bing",
       "type": "script",
-      "icon": "public/bing.svg",
+      "icon": "public/bing.png",
       "runtime": "dist/actions.js",
       "handler": "searchBing",
       "afterSuccess": "hide",
@@ -142,7 +103,7 @@
       "code": "baidu",
       "name": "t:command.baidu",
       "type": "script",
-      "icon": "public/baidu.svg",
+      "icon": "public/baidu.png",
       "runtime": "dist/actions.js",
       "handler": "searchBaidu",
       "afterSuccess": "hide",
@@ -177,7 +138,7 @@
       "code": "duckduckgo",
       "name": "t:command.duckduckgo",
       "type": "script",
-      "icon": "public/duckduckgo.svg",
+      "icon": "public/duckduckgo.png",
       "runtime": "dist/actions.js",
       "handler": "searchDuckDuckGo",
       "afterSuccess": "hide",
@@ -214,5 +175,5 @@
       ]
     }
   ],
-  "permissions": ["system:open-url", "notifications:show"]
+  "permissions": ["system:open-url"]
 }

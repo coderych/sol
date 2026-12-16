@@ -41,7 +41,6 @@ pub mod audio;
 #[path = "record/mix.rs"]
 pub mod mix;
 
-pub(crate) mod control;
 pub(crate) mod worker;
 
 #[path = "record/timeline.rs"]
@@ -51,48 +50,15 @@ mod timeline;
 mod runtime;
 #[path = "record/store.rs"]
 mod store;
-pub(crate) use control::close_session;
 pub(crate) use runtime::{
     Tasks, ensure_quiescent, execute, exported, recover_startup, remove_data,
 };
 pub(crate) use store::validate;
-pub(crate) fn has_recording_session(
-    app: &tauri::AppHandle,
-    session: &super::sessions::Session,
-) -> bool {
-    runtime::recording_for_session(app, session).is_some()
-}
 
-pub(crate) fn controller_labels(tasks: &Tasks) -> Vec<String> {
-    tasks
-        .entries
-        .values()
-        .filter_map(|task| {
-            task.controller
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .clone()
-        })
-        .collect()
+pub(crate) async fn force_remove_plugin(app: &tauri::AppHandle, owner: &str) {
+    runtime::force_clear_plugin(app, owner).await;
 }
-pub(crate) fn remove_plugin(app: &tauri::AppHandle, owner: &str) {
-    use tauri::Manager;
-    let tasks: Vec<_> = app
-        .state::<crate::state::AppState>()
-        .plugins
-        .record
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .entries
-        .values()
-        .filter(|task| task.owner == owner)
-        .cloned()
-        .collect();
-    for task in tasks {
-        control::close(app, &task);
-    }
-}
-pub(crate) fn tray_entries(app: &tauri::AppHandle) -> Vec<(String, String, bool)> {
+pub(crate) fn tray_entries(app: &tauri::AppHandle) -> Vec<(String, String)> {
     use tauri::Manager;
     let tasks: Vec<_> = app
         .state::<crate::state::AppState>()
@@ -109,15 +75,7 @@ pub(crate) fn tray_entries(app: &tauri::AppHandle) -> Vec<(String, String, bool)
         .filter_map(|task| {
             let snapshot = runtime::snapshot(&task);
             let plugin = crate::plugins::installed(app, &task.owner).ok()?;
-            if !plugin.enabled
-                || !matches!(
-                    snapshot.state.as_str(),
-                    "starting" | "recording" | "paused" | "finalizing" | "completed"
-                )
-            {
-                return None;
-            }
-            if snapshot.state == "completed" && runtime::is_saved(&task) {
+            if !plugin.enabled || !matches!(snapshot.state.as_str(), "recording" | "paused") {
                 return None;
             }
             Some((
@@ -127,12 +85,11 @@ pub(crate) fn tray_entries(app: &tauri::AppHandle) -> Vec<(String, String, bool)
                     &super::active_locale(app),
                     &plugin.package.manifest.languages,
                 ),
-                matches!(snapshot.state.as_str(), "recording" | "paused"),
             ))
         })
         .collect()
 }
-pub(crate) async fn tray_action(app: &tauri::AppHandle, id: &str, stop: bool) -> HostResult<()> {
+pub(crate) async fn tray_stop(app: &tauri::AppHandle, id: &str) -> HostResult<()> {
     use tauri::Manager;
     let state = app.state::<crate::state::AppState>();
     let _mutation = state.plugins.mutation.lock().await;
@@ -147,10 +104,8 @@ pub(crate) async fn tray_action(app: &tauri::AppHandle, id: &str, stop: bool) ->
         .cloned()
         .ok_or_else(|| HostError::new("NOT_FOUND", "录制任务不存在"))?;
     runtime::active(app, &task)?;
-    if stop {
-        runtime::native_stop(app, &task).await?;
-    }
-    control::create(app, &task).await
+    runtime::native_stop(app, &task).await?;
+    Ok(())
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize, Debug, PartialEq, Eq)]
@@ -162,12 +117,11 @@ pub enum Format {
 
 pub enum Encoder {
     Gif {
-        encoder: gif::Encoder<File>,
+        encoder: gif::Encoder<std::io::BufWriter<File>>,
         size: (u32, u32),
         frames: u64,
         byte_limit: u64,
     },
-    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     Mp4(native::Mp4),
 }
 fn io(_: impl std::fmt::Display) -> HostError {
@@ -178,7 +132,6 @@ fn invalid() -> HostError {
 }
 
 pub(super) fn probe(format: Format) -> HostResult<()> {
-    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     if format == Format::Mp4 {
         return native::probe();
     }
@@ -243,30 +196,22 @@ impl Encoder {
                 }
                 let width = u16::try_from(size.0).map_err(|_| invalid())?;
                 let height = u16::try_from(size.1).map_err(|_| invalid())?;
-                let mut encoder =
-                    gif::Encoder::new(File::create(path).map_err(io)?, width, height, &[])
-                        .map_err(io)?;
+                let mut encoder = gif::Encoder::new(
+                    std::io::BufWriter::new(File::create(path).map_err(io)?),
+                    width,
+                    height,
+                    &[],
+                )
+                .map_err(io)?;
                 encoder.set_repeat(gif::Repeat::Infinite).map_err(io)?;
                 Ok(Self::Gif {
                     encoder,
                     size,
                     frames: 0,
-                    byte_limit: 128 * 1024 * 1024,
+                    byte_limit: crate::plugins::assets::ASSET_LIMIT,
                 })
             }
-            Format::Mp4 => {
-                #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-                {
-                    Ok(Self::Mp4(native::Mp4::new(path, size, fps, audio)?))
-                }
-                #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-                {
-                    Err(HostError::new(
-                        "UNSUPPORTED_PLATFORM",
-                        "此平台尚未接入 MP4 编码器",
-                    ))
-                }
-            }
+            Format::Mp4 => Ok(Self::Mp4(native::Mp4::new(path, size, fps, audio)?)),
         }
     }
     // 时间戳与时长统一使用 100 ns；由 worker 排除暂停时间后传入。
@@ -303,29 +248,25 @@ impl Encoder {
                 let bytes = frame.buffer.len() as u64;
                 // 控制块、帧头、本地调色板、数据分块和末尾 trailer 均计入预算。
                 let required = bytes + bytes.div_ceil(255) + 768 + 32;
-                if encoder
+                let written = encoder
+                    .get_ref()
                     .get_ref()
                     .metadata()
                     .map_err(io)?
                     .len()
-                    .saturating_add(required)
-                    > *byte_limit
-                {
+                    .saturating_add(encoder.get_ref().buffer().len() as u64);
+                if written.saturating_add(required) > *byte_limit {
                     return Ok(false);
                 }
                 encoder.write_lzw_pre_encoded_frame(&frame).map_err(io)?;
                 *frames += 1;
                 Ok(true)
             }
-            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             Self::Mp4(encoder) => encoder.video(&image, timestamp, duration),
         }
     }
     pub fn audio(&mut self, samples: &[f32], timestamp: u64) -> HostResult<()> {
-        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-        let _ = (samples, timestamp);
         match self {
-            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             Self::Mp4(encoder) => encoder.audio(samples, timestamp),
             _ => Err(HostError::new(
                 "UNSUPPORTED_FEATURE",
@@ -350,7 +291,10 @@ impl Encoder {
                 if frames == 0 {
                     return Err(HostError::new("NOT_FOUND", "录制没有可保存帧"));
                 }
-                let file = encoder.into_inner().map_err(io)?;
+                use std::io::Write;
+                let mut writer = encoder.into_inner().map_err(io)?;
+                writer.flush().map_err(io)?;
+                let file = writer.into_inner().map_err(io)?;
                 file.sync_all().map_err(io)?;
                 drop(file);
                 let frame = GifDecoder::new(BufReader::new(File::open(path).map_err(io)?))
@@ -364,7 +308,6 @@ impl Encoder {
                 }
                 Ok(None)
             }
-            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             Self::Mp4(encoder) => encoder.finish(path, active),
         }
     }
@@ -389,12 +332,24 @@ mod tests {
                     )
                     .unwrap()
             );
-            let previous = std::fs::metadata(&path).unwrap().len();
-            match &mut encoder {
-                Encoder::Gif { byte_limit, .. } => *byte_limit = previous + 1,
-                #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+            let previous = match &mut encoder {
+                Encoder::Gif {
+                    encoder,
+                    byte_limit,
+                    ..
+                } => {
+                    let written = encoder
+                        .get_ref()
+                        .get_ref()
+                        .metadata()
+                        .unwrap()
+                        .len()
+                        .saturating_add(encoder.get_ref().buffer().len() as u64);
+                    *byte_limit = written + 1;
+                    written
+                }
                 Encoder::Mp4(_) => unreachable!(),
-            }
+            };
             assert!(
                 !encoder
                     .video(
@@ -404,7 +359,6 @@ mod tests {
                     )
                     .unwrap()
             );
-            assert_eq!(std::fs::metadata(&path).unwrap().len(), previous);
             encoder.finish(&path, &|| Ok(())).unwrap();
             assert_eq!(std::fs::metadata(&path).unwrap().len(), previous + 1);
             let frames = GifDecoder::new(BufReader::new(File::open(&path).unwrap()))

@@ -14,7 +14,7 @@ sol.commands.register("calculate", async (context) => {
     signal: context.signal,
   });
   const precision = typeof snapshot.values.precision === "number" ? snapshot.values.precision : 4;
-  const thousands = snapshot.values.thousands === true;
+  const thousands = snapshot.values.thousands !== false;
   const text = formatNumber(result.value, precision, thousands);
   await sol.clipboard.writeText(text, {
     invocationId: context.invocationId,

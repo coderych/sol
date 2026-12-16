@@ -13,7 +13,7 @@ vp -C plugins/sdk-demo run typecheck
 vp -C plugins/sdk-demo test
 ```
 
-构建同时生成 UI、设置入口、自包含脚本、ZIP 和 SHA-256。全部 ui 指令共享 `dist/index.html` 单一入口：`src/App.vue` 按进入指令的 commandCode 用 `v-if` 路由视图——`src/views/DemoView.vue` 展示输入、结果和事件（`src/demo.ts` 汇集各能力操作和订阅），`src/views/WindowsView.vue` 展示窗口状态与操作；`src/actions.ts` 演示 script 注册与握手。覆盖检查把所有演示入口与 SDK 实际导出比较，新增 SDK 方法时会提示补齐。
+构建同时生成 UI、设置入口、自包含脚本、ZIP 和 SHA-256。全部 ui 指令共享 `dist/index.html` 单一入口：`src/App.vue` 按进入指令的 `commandCode` 用 `v-if` 路由到各场景实验室视图（`src/views/OverviewView.vue`、`FilesLabView.vue`、`MediaLabView.vue`、`AutomationLabView.vue`、`ClipboardLabView.vue`、`NetSysLabView.vue`、`DevLabView.vue`、`ChildView.vue`、`WindowsView.vue`），共享运行态与 SDK 覆盖清单由 `src/composables/use-lab-runtime.ts` 提供；`settings.html`（`src/settings.ts` / `src/views/SettingsView.vue`）提供独立自定义设置入口；`src/actions.ts` 演示 script 注册与握手。覆盖检查把所有演示入口与 SDK 实际导出比较，新增 SDK 方法时会提示补齐。
 
 页面按分类展示参数和能力。宽窗口中执行结果位于右侧，窄窗口中依次排列；“返回值”“事件”“状态”分别查看调用结果、订阅记录与上下文及窗口状态。内容和结果区均使用组件滚动条。
 

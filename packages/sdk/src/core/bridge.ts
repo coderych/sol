@@ -5,10 +5,18 @@ import { asSolError, SolError } from "./errors.js";
 let nextRequest = 0;
 const DEFAULT_TIMEOUT_MS = 30000;
 const DEFAULT_MAX_TIMEOUT_MS = 120000;
+const PROCESS_EXEC_MAX_TIMEOUT_MS = 600000;
 const STREAM_TIMEOUT_MS = 120000;
 const STREAM_MIN_TIMEOUT_MS = 1000;
 const STREAM_MAX_TIMEOUT_MS = 300000;
-const USER_WAIT_METHODS = ["ui.confirm", "files.select", "assets.export", "http.authorize"];
+const USER_WAIT_METHODS = [
+  "ui.confirm",
+  "files.select",
+  "files.selectSave",
+  "assets.export",
+  "http.authorize",
+  "schedule.request",
+];
 
 export async function call<T>(
   method: string,
@@ -31,11 +39,15 @@ export async function callBinary<T>(
  * 流式调用的有效总超时：`request.timeoutMs ?? options.timeoutMs ?? 120000`，夹在 1000..300000。
  * 该值同时作为 SDK 本地期限和桥 request 的 `timeoutMs`，宿主按同一期限执行。
  */
+function finiteTimeout(value: number | undefined, fallback: number): number {
+  return value !== undefined && Number.isFinite(value) ? value : fallback;
+}
+
 export function streamingTimeoutMs(
   request: Pick<HttpRequest, "timeoutMs"> | undefined,
   options: CallOptions,
 ): number {
-  const ms = request?.timeoutMs ?? options.timeoutMs ?? STREAM_TIMEOUT_MS;
+  const ms = finiteTimeout(request?.timeoutMs ?? options.timeoutMs, STREAM_TIMEOUT_MS);
   return Math.max(STREAM_MIN_TIMEOUT_MS, Math.min(Math.floor(ms), STREAM_MAX_TIMEOUT_MS));
 }
 
@@ -74,8 +86,9 @@ export async function performStreaming<T>(
   }
 }
 
-function clampTimeout(value: number, cap: number): number {
-  return Math.max(0, Math.min(Math.floor(value), cap));
+function clampTimeout(value: number | undefined, fallback: number, cap: number): number {
+  const ms = finiteTimeout(value, fallback);
+  return Math.max(0, Math.min(Math.floor(ms), cap));
 }
 
 function requestOf(params: unknown): Partial<HttpRequest> | undefined {
@@ -84,7 +97,7 @@ function requestOf(params: unknown): Partial<HttpRequest> | undefined {
 
 /**
  * 按方法推断期限。`http.request` 携带 `stream:true` 时同样使用流式期限，
- * 避免直接调用 `http.request` 流式请求被 30s 非流式默认值提前取消。
+ * `process.exec` 允许最高 600s 期限，与宿主 exec 限制保持一致。
  */
 function deadlines(
   method: string,
@@ -92,8 +105,17 @@ function deadlines(
   options: CallOptions,
 ): { timerMs?: number; forwardMs?: number } {
   if (method === "commands.open" || method === "commands.call") {
-    const ms = clampTimeout(options.timeoutMs ?? DEFAULT_TIMEOUT_MS, DEFAULT_MAX_TIMEOUT_MS);
+    const ms = clampTimeout(options.timeoutMs, DEFAULT_TIMEOUT_MS, DEFAULT_MAX_TIMEOUT_MS);
     return { timerMs: ms, forwardMs: ms };
+  }
+  if (method === "process.exec") {
+    const paramTimeout = (params as { timeoutMs?: number } | null | undefined)?.timeoutMs;
+    const ms = clampTimeout(
+      options.timeoutMs ?? paramTimeout,
+      DEFAULT_MAX_TIMEOUT_MS,
+      PROCESS_EXEC_MAX_TIMEOUT_MS,
+    );
+    return { timerMs: ms };
   }
   if (method === "http.request") {
     const request = requestOf(params);
@@ -104,7 +126,7 @@ function deadlines(
   }
   if (options.timeoutMs !== undefined || !USER_WAIT_METHODS.includes(method))
     return {
-      timerMs: clampTimeout(options.timeoutMs ?? DEFAULT_TIMEOUT_MS, DEFAULT_MAX_TIMEOUT_MS),
+      timerMs: clampTimeout(options.timeoutMs, DEFAULT_TIMEOUT_MS, DEFAULT_MAX_TIMEOUT_MS),
     };
   return {};
 }

@@ -218,6 +218,13 @@ function children(native: NativeSession) {
   );
 }
 
+test("重新加载页面后恢复当前调用上下文", async ({ page, native }) => {
+  await install(page, native.root);
+  const source = await open(page, native);
+  await source.view.reload();
+  await expect(source.view.locator("pre")).toContainText(source.invocationId);
+});
+
 test("UI 与 QuickJS 真实程序调用 script，不应用目标隐藏策略且不计目标使用", async ({
   page,
   native,

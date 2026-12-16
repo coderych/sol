@@ -13,6 +13,7 @@ import type {
   DiagnosticsExportResult,
   FileIndexSnapshot,
   HostErrorPayload,
+  HostScheduleTask,
   InputCapsule,
   MaintenanceAction,
   MaintenanceResult,
@@ -43,6 +44,24 @@ import type {
 
 export { convertFileSrc };
 
+export interface HostToastPayload {
+  id: number;
+  title?: string;
+  message: string;
+  tone: "info" | "success" | "warning" | "error";
+  duration: number;
+}
+
+export interface HostConfirmPayload {
+  id: number;
+  title: string;
+  message: string;
+  tone: "default" | "destructive";
+  code?: string;
+  confirmLabel: string;
+  cancelLabel: string;
+}
+
 export const host = {
   backupsPick: (exporting = false) => invoke<string | null>("backups_pick", { export: exporting }),
   backupsExport: (path: string) => invoke<BackupExportResult>("backups_export", { path }),
@@ -51,8 +70,19 @@ export const host = {
   backupsSchedule: (token: string) => invoke<BackupStatus>("backups_schedule", { token }),
   backupsStatus: (cancel = false) => invoke<BackupStatus>("backups_status", { cancel }),
   pluginsCommands: () => invoke<PluginCommand[]>("plugins_commands"),
+  searchPluginSuggestions: (commandId: string, query: string) =>
+    invoke<
+      {
+        id: string;
+        title: string;
+        subtitle?: string;
+        icon?: string;
+        data?: unknown;
+      }[]
+    >("search_plugin_suggestions", { commandId, query }),
+  selectPluginSuggestion: (commandId: string, query: string, suggestion: unknown) =>
+    invoke<boolean>("select_plugin_suggestion", { commandId, query, suggestion }),
   pluginsList: () => invoke<PluginSummary[]>("plugins_list"),
-  pluginSettingsOpen: (pluginId: string) => invoke<void>("plugins_settings_open", { pluginId }),
   pluginHttpAuthorize: (pluginId: string) => invoke<void>("plugins_http_authorize", { pluginId }),
   pluginSecretHas: (pluginId: string, field: string) =>
     invoke<boolean>("plugins_secret", { pluginId, field, action: "has" }),
@@ -95,6 +125,15 @@ export const host = {
     sessionId: string,
     bounds: { x: number; y: number; width: number; height: number },
   ) => invoke<void>("plugin_bounds", { sessionId, ...bounds }),
+  toastOverlayReady: () => invoke<HostToastPayload[]>("toast_overlay_ready"),
+  toastOverlayResize: (width: number, height: number) =>
+    invoke<void>("toast_overlay_resize", { width, height }),
+  toastOverlayHide: () => invoke<void>("toast_overlay_hide"),
+  confirmDialogReady: () => invoke<HostConfirmPayload | null>("confirm_dialog_ready"),
+  confirmDialogShow: (id: number, width: number, height: number) =>
+    invoke<void>("confirm_dialog_show", { id, width, height }),
+  confirmDialogResolve: (id: number, confirmed: boolean) =>
+    invoke<void>("confirm_dialog_resolve", { id, confirmed }),
   pluginSettingsSave: (pluginId: string, values: JsonObject, expectedRevision: number) =>
     invoke<{ revision: number; values: JsonObject }>("plugins_settings_save", {
       pluginId,
@@ -124,7 +163,6 @@ export const host = {
   filesRescan: () => invoke<FileIndexSnapshot>("files_rescan"),
   filesIcon: (path: string, size: number) => invoke<string | null>("files_icon", { path, size }),
   filesOpen: (path: string) => invoke<void>("files_open", { path }),
-  filesReveal: (path: string) => invoke<void>("files_reveal", { path }),
   revealTarget: (path: string) => invoke<void>("reveal_target", { path }),
   openUrl: (url: string) => invoke<void>("open_url", { url }),
 
@@ -149,7 +187,9 @@ export const host = {
   performanceMetrics: () => invoke<PerformanceMetrics>("performance_metrics"),
 
   settingsSectionGet: () =>
-    invoke<"general" | "shortcuts" | "plugins" | "sync" | "about" | null>("settings_section_get"),
+    invoke<"general" | "shortcuts" | "plugins" | "schedules" | "sync" | "about" | null>(
+      "settings_section_get",
+    ),
   settingsGet: () => invoke<HostSettingsSnapshot>("settings_get"),
   settingsTransfer: (target: "main" | "settings", view: SettingsViewState) =>
     invoke<void>("settings_transfer", { target, view }),
@@ -165,9 +205,7 @@ export const host = {
   clipboardWriteText: (text: string) => invoke<void>("clipboard_write_text", { text }),
   releaseCachedAsset: (path: string) => invoke<void>("release_cached_asset", { path }),
 
-  windowShow: () => invoke<void>("window_show"),
   windowHide: () => invoke<void>("window_hide"),
-  windowToggle: () => invoke<void>("window_toggle"),
   windowSetSize: (width: number, height: number, search = false, center = false) =>
     invoke<void>("window_set_size", { width, height, search, center }),
   windowSearchGeometry: () => invoke<number>("window_search_geometry"),
@@ -175,7 +213,6 @@ export const host = {
   windowSearch: () => invoke<void>("window_search"),
   windowSetBlurSuppressed: (active: boolean) =>
     invoke<void>("window_set_blur_suppressed", { active }),
-  windowOpenSettings: () => invoke<void>("window_open_settings"),
   windowShowSettings: () => invoke<void>("window_show_settings"),
   windowControl: (
     target: "main" | "settings",
@@ -197,8 +234,17 @@ export const host = {
     invoke<WorkspaceStatus>("workspace_run", { decision }),
 
   appInfo: () => invoke<AppInfo>("app_info"),
-  appQuit: () => invoke<void>("app_quit"),
   diagnosticsExport: () => invoke<DiagnosticsExportResult>("diagnostics_export"),
+
+  schedulesList: () => invoke<HostScheduleTask[]>("schedules_list"),
+  scheduleSetEnabled: (pluginId: string, code: string, enabled: boolean) =>
+    invoke<boolean>("schedule_set_enabled", { pluginId, code, enabled }),
+  scheduleRunNow: (pluginId: string, code: string) =>
+    invoke<boolean>("schedule_run_now", { pluginId, code }),
+  scheduleRemove: (pluginId: string, code: string) =>
+    invoke<boolean>("schedule_remove_host", { pluginId, code }),
+  scheduleClearRuns: (pluginId: string, code: string) =>
+    invoke<boolean>("schedule_clear_runs", { pluginId, code }),
 };
 
 export function listenHost<T>(event: string, handler: (payload: T) => void): Promise<UnlistenFn> {

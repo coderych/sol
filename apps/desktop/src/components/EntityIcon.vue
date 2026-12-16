@@ -2,6 +2,7 @@
 import { useTheme } from "@/composables/use-theme";
 import {
   PhAppWindow as AppWindow,
+  PhCommand as Command,
   PhFileText as FileText,
   PhImage as ImageIcon,
 } from "@phosphor-icons/vue";
@@ -27,15 +28,17 @@ const props = withDefaults(
 );
 
 const { dark } = useTheme();
-const icon = computed(() => (props.kind === "command" ? commandIcon(props.commandId) : null));
 function isPluginAsset(src: string | null | undefined): boolean {
   return Boolean(
     src?.startsWith("http://sol-plugin.localhost/") || src?.startsWith("sol-plugin://"),
   );
 }
+const systemSetting = computed(
+  () => props.kind === "command" && props.commandId?.startsWith("sol:system:"),
+);
 const pluginAsset = computed(() => {
+  if (props.kind === "command") return !systemSetting.value && props.commandId !== "sol:about";
   if (!props.src) return false;
-  if (props.kind === "command") return !props.commandId?.startsWith("sol:system:");
   if (props.kind === "asset") return props.src.startsWith("data:") || isPluginAsset(props.src);
   return false;
 });
@@ -46,10 +49,6 @@ const fallback = computed(() =>
 const resolved = ref<string | null>(null);
 const failed = ref(false);
 const colors = ref<IconColors | null>(null);
-const commandBackground = computed(() => (icon.value ? icon.value.color : undefined));
-const commandGradient = computed(() =>
-  icon.value && !resolved.value ? icon.value.gradient : null,
-);
 const imageStyle = computed(() => {
   const bounds = colors.value?.bounds;
   return bounds
@@ -84,9 +83,8 @@ async function resolve(): Promise<void> {
   const requestSize = 96;
 
   try {
-    if (props.kind === "command" && !props.commandId?.startsWith("sol:system:")) {
-      resolved.value = props.src ?? null;
-      failed.value = !props.src;
+    if (props.kind === "command" && !systemSetting.value) {
+      resolved.value = commandIcon(props.commandId) ?? props.src ?? null;
       return;
     }
     if (props.kind === "host") {
@@ -103,7 +101,7 @@ async function resolve(): Promise<void> {
       return;
     }
     let cached: string | null = null;
-    if (props.kind === "command") {
+    if (systemSetting.value) {
       cached = await host.systemSettingsIcon(requestSize, dark.value);
     } else if (props.kind === "app" && props.appId) {
       cached = await host.appsIcon(props.appId, requestSize, dark.value);
@@ -155,33 +153,19 @@ watch(
       width: `${size}px`,
       height: `${size}px`,
       '--icon-size': `${size}px`,
-      '--icon-background': colors?.background ?? commandBackground,
-      '--icon-bg-from': commandGradient?.[0],
-      '--icon-bg-to': commandGradient?.[1],
+      '--icon-background': colors?.background,
     }"
   >
     <span
       class="sol-entity-icon__surface inline-flex h-full w-full items-center justify-center overflow-hidden"
       :class="{
         'sol-entity-icon--tile': !thumbnail && !pluginAsset,
-        'sol-entity-icon--command': Boolean(commandGradient),
         'sol-entity-icon--plugin': pluginAsset,
         'sol-entity-icon--square': colors?.bounds,
       }"
     >
-      <component
-        :is="icon.component"
-        v-if="icon && !resolved"
-        :size="size * 0.62"
-        color="#ffffff"
-        weight="duotone"
-        class="sol-entity-icon__glyph"
-        :role="alt ? 'img' : undefined"
-        :aria-label="alt || undefined"
-        :aria-hidden="alt ? undefined : true"
-      />
       <img
-        v-else-if="resolved && !failed"
+        v-if="resolved && !failed"
         :src="resolved"
         :alt="alt"
         :crossorigin="thumbnail || pluginAsset ? undefined : 'anonymous'"
@@ -192,7 +176,7 @@ watch(
         @error="fail"
       />
       <component
-        :is="fallback"
+        :is="kind === 'command' ? Command : fallback"
         v-else
         :size="size * 0.6"
         weight="regular"
@@ -238,22 +222,6 @@ watch(
 .sol-entity-icon--tile {
   border-radius: 23%;
   background: var(--icon-background, #f2f2f2);
-}
-
-.sol-entity-icon--command {
-  background:
-    radial-gradient(circle at 28% 16%, rgb(255 255 255 / 0.34) 0%, rgb(255 255 255 / 0) 72%),
-    linear-gradient(135deg, var(--icon-bg-from), var(--icon-bg-to));
-}
-
-.sol-entity-icon--command::after {
-  border-color: rgb(255 255 255 / 0.24);
-}
-
-.sol-entity-icon__glyph {
-  position: relative;
-  z-index: 1;
-  filter: drop-shadow(0 1px 1.5px rgb(0 0 0 / 0.22));
 }
 
 .sol-entity-icon--plugin {

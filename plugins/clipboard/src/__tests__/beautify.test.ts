@@ -1,57 +1,61 @@
 import { describe, expect, it } from "vite-plus/test";
-import { beautifyText, detectTextFormat, formatSql, formatXml } from "../lib/beautify.js";
+import { analyzeText, formatSql, formatXml } from "../lib/beautify.js";
 
-describe("detectTextFormat", () => {
+describe("analyzeText format detection", () => {
   it("detects JSON objects and arrays", () => {
-    expect(detectTextFormat('{"name":"sol"}')).toBe("json");
-    expect(detectTextFormat("[1, 2, 3]")).toBe("json");
-    expect(detectTextFormat('"plain json string"')).toBeNull();
+    expect(analyzeText('{"name":"sol"}')?.format).toBe("json");
+    expect(analyzeText("[1, 2, 3]")?.format).toBe("json");
+    expect(analyzeText('"plain json string"')).toBeNull();
   });
 
   it("detects XML documents", () => {
-    expect(detectTextFormat('<root><item id="1">x</item></root>')).toBe("xml");
-    expect(detectTextFormat("<root/>")).toBe("xml");
-    expect(detectTextFormat("<https://example.com>")).toBeNull();
+    expect(analyzeText('<root><item id="1">x</item></root>')?.format).toBe("xml");
+    expect(analyzeText("<root/>")?.format).toBe("xml");
+    expect(analyzeText("<https://example.com>")).toBeNull();
   });
 
   it("detects SQL queries but not prose that starts with a keyword", () => {
-    expect(detectTextFormat("select id, name from users where id = 1")).toBe("sql");
-    expect(detectTextFormat("UPDATE users SET name = 'sol'")).toBe("sql");
-    expect(detectTextFormat("select the file")).toBeNull();
+    expect(analyzeText("select id, name from users where id = 1")?.format).toBe("sql");
+    expect(analyzeText("UPDATE users SET name = 'sol'")?.format).toBe("sql");
+    expect(analyzeText("select the file")).toBeNull();
   });
 
   it("detects YAML maps and mapped lists", () => {
-    expect(detectTextFormat("name: sol\nversion: 2")).toBe("yaml");
-    expect(detectTextFormat("---\nname: sol")).toBe("yaml");
-    expect(detectTextFormat("- name: sol\n  version: 2")).toBe("yaml");
+    expect(analyzeText("name: sol\nversion: 2")?.format).toBe("yaml");
+    expect(analyzeText("---\nname: sol")?.format).toBe("yaml");
+    expect(analyzeText("- name: sol\n  version: 2")?.format).toBe("yaml");
   });
 
   it("detects Markdown markers", () => {
-    expect(detectTextFormat("# Title\n\nSome text")).toBe("markdown");
-    expect(detectTextFormat("- one\n- two")).toBe("markdown");
-    expect(detectTextFormat("**bold**")).toBe("markdown");
+    expect(analyzeText("# Title\n\nSome text")?.format).toBe("markdown");
+    expect(analyzeText("- one\n- two")?.format).toBe("markdown");
+    expect(analyzeText("**bold**")?.format).toBe("markdown");
   });
 
   it("returns null for plain text", () => {
-    expect(detectTextFormat("hello world")).toBeNull();
-    expect(detectTextFormat("https://example.com/path")).toBeNull();
-    expect(detectTextFormat("")).toBeNull();
+    expect(analyzeText("hello world")).toBeNull();
+    expect(analyzeText("https://example.com/path")).toBeNull();
+    expect(analyzeText("")).toBeNull();
   });
 });
 
-describe("beautifyText", () => {
+describe("analyzeText beautification", () => {
   it("pretty prints JSON", () => {
-    expect(beautifyText('{"name":"sol","count":2}', "json")).toEqual({
+    expect(analyzeText('{"name":"sol","count":2}')?.beautified).toEqual({
       code: '{\n  "name": "sol",\n  "count": 2\n}',
     });
-    expect(beautifyText('{"name":}', "json")).toBeNull();
+    expect(analyzeText('{"name":}')).toBeNull();
   });
 
-  it("renders Markdown without raw HTML", () => {
-    const result = beautifyText("# Title\n\n- one\n\n<script>alert(1)</script>", "markdown");
-    expect(result?.html).toContain("<h1>Title</h1>");
-    expect(result?.html).toContain("<li>one</li>");
-    expect(result?.html).not.toContain("<script>");
+  it("renders Markdown without raw HTML or remote images", () => {
+    const result = analyzeText(
+      "# Title\n\n- one\n\n![tracker](https://evil.example/pixel.png)\n\n<script>alert(1)</script>",
+    );
+    expect(result?.format).toBe("markdown");
+    expect(result?.beautified?.html).toContain("<h1>Title</h1>");
+    expect(result?.beautified?.html).toContain("<li>one</li>");
+    expect(result?.beautified?.html).not.toContain("<script>");
+    expect(result?.beautified?.html).not.toContain("<img");
   });
 
   it("formats XML with indentation", () => {
@@ -67,8 +71,9 @@ describe("beautifyText", () => {
   });
 
   it("normalizes YAML", () => {
-    const result = beautifyText("# note\nname: sol\nlist:\n    - one", "yaml");
-    expect(result?.code).toContain("# note");
-    expect(result?.code).toContain("list:\n  - one");
+    const result = analyzeText("# note\nname: sol\nlist:\n    - one");
+    expect(result?.format).toBe("yaml");
+    expect(result?.beautified?.code).toContain("# note");
+    expect(result?.beautified?.code).toContain("list:\n  - one");
   });
 });

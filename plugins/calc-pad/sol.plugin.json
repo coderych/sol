@@ -7,12 +7,12 @@
   },
   "description": "t:description",
   "changelog": "t:changelog",
-  "icon": "public/icon.svg",
+  "icon": "public/icon.png",
   "languages": {
     "zh-CN": {
       "name": "计算稿纸",
       "description": "参考 uTools 计算稿纸：左写算式右出结果，支持变量、百分比、函数、注释、汇总与多页稿纸",
-      "changelog": "- 升级为自由文本分栏稿纸：左侧自由书写算式与注释，右侧逐行对齐显示实时结果，点击即复制。\n- 支持中英文变量赋值、百分比（100 + 10%）、幂运算、常用数学函数、中文数量单位（1.5万）与行首接力运算。\n- 支持合计/平均汇总、中文大写金额一键复制、多页稿纸切换与自动保存。\n- 支持 Ctrl/Cmd+Enter 带入结果到下一行、Ctrl/Cmd+/ 切换注释、Ctrl/Cmd+C 复制当前行结果。\n- 在主搜索框输入 = 1+2*3 可直接计算并复制结果。",
+      "changelog": "- 升级为自由文本分栏稿纸：左侧自由书写算式与注释，右侧逐行对齐显示实时结果，点击即复制。\n- 支持中英文变量赋值、百分比（100 + 10%）、幂运算、常用数学函数、中文数量单位（1.5万）与行首接力运算。\n- 支持合计/平均汇总、中文大写金额一键复制、多页稿纸切换与自动保存。\n- 支持 Ctrl/Cmd+Enter 带入结果到下一行、Ctrl/Cmd+B 切换备注、Ctrl/Cmd+C 复制当前行结果。\n- 在主搜索框输入 = 1+2*3 可直接计算并复制结果。",
       "command.pad": "计算稿纸",
       "command.calculate": "计算并复制",
       "settings.precision": "小数位数",
@@ -21,7 +21,7 @@
     "en-US": {
       "name": "Calc Pad",
       "description": "Free-form scratchpad calculator with live right-hand results, variables, percentages, functions, totals, and multiple sheets",
-      "changelog": "- Free-form split scratchpad: type expressions and notes on the left with aligned live results on the right.\n- Supports variables, percentages (100 + 10%), powers, math functions, Chinese units, and leading-operator continuation.\n- Includes block sum/average, Chinese RMB uppercase conversion, and multi-sheet autosave.\n- Shortcuts: Ctrl/Cmd+Enter carries result to next line, Ctrl/Cmd+/ toggles comments, Ctrl/Cmd+C copies current result.\n- Type = 1+2*3 in the main search to calculate and copy instantly.",
+      "changelog": "- Free-form split scratchpad: type expressions and notes on the left with aligned live results on the right.\n- Supports variables, percentages (100 + 10%), powers, math functions, Chinese units, and leading-operator continuation.\n- Includes block sum/average, Chinese RMB uppercase conversion, and multi-sheet autosave.\n- Shortcuts: Ctrl/Cmd+Enter carries result to next line, Ctrl/Cmd+B toggles notes, Ctrl/Cmd+C copies current result.\n- Type = 1+2*3 in the main search to calculate and copy instantly.",
       "command.pad": "Calc Pad",
       "command.calculate": "Calculate and Copy",
       "settings.precision": "Decimal places",
@@ -105,11 +105,12 @@
     },
     {
       "code": "calculate",
+      "icon": "public/calculate.png",
       "name": "t:command.calculate",
       "type": "script",
       "runtime": "dist/actions.js",
       "handler": "calculate",
-      "afterSuccess": "keep",
+      "afterSuccess": "hide",
       "matches": [
         {
           "type": "keyword",

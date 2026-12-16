@@ -26,7 +26,7 @@ fn directory_size(path: &std::path::Path) -> u64 {
 }
 
 /// 只清理可再生的图标与预览缓存；剪贴板原始资产和用户设置保持不动。
-pub(crate) fn clear_cache() -> HostResult<(u64, String)> {
+pub(crate) fn clear_cache(english: bool) -> HostResult<(u64, String)> {
     let cache = crate::paths::cache_dir();
     let mut freed = 0;
     let mut removed = Vec::new();
@@ -37,29 +37,72 @@ pub(crate) fn clear_cache() -> HostResult<(u64, String)> {
         }
         freed += directory_size(&target);
         std::fs::remove_dir_all(&target).map_err(|error| {
-            HostError::io("cache_clear_failed", format!("无法清理 {name} 缓存"), error)
+            let msg = if english {
+                format!("Failed to clear {name} cache")
+            } else {
+                format!("无法清理 {name} 缓存")
+            };
+            HostError::io("cache_clear_failed", msg, error)
         })?;
         removed.push(name);
     }
+    crate::apps::clear_icon_index();
     let message = if removed.is_empty() {
-        "没有可清理的缓存".to_string()
+        if english {
+            "No cache to clear".to_string()
+        } else {
+            "没有可清理的缓存".to_string()
+        }
+    } else if english {
+        format!("Cleared {}", removed.join(", "))
     } else {
         format!("已清理 {}", removed.join("、"))
     };
     Ok((freed, message))
 }
 
+struct DirectoryDialogGuard<'a> {
+    app: &'a AppHandle,
+    previous_blur: bool,
+    parent_label: Option<String>,
+    was_on_top: bool,
+}
+
+impl Drop for DirectoryDialogGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(label) = self.parent_label.as_deref()
+            && let Some(window) = self.app.get_webview_window(label)
+        {
+            if self.was_on_top {
+                let _ = window.set_always_on_top(true);
+            }
+            crate::window::focus_window(self.app, label);
+        }
+        let state = self.app.state::<AppState>();
+        state.active_dialogs.fetch_sub(1, Ordering::SeqCst);
+        state
+            .blur_suppressed
+            .store(self.previous_blur, Ordering::SeqCst);
+    }
+}
+
 #[tauri::command]
 pub async fn pick_directory(app: AppHandle, title: Option<String>) -> Option<String> {
     // 原生目录对话框会短暂抢走焦点，期间禁止失焦隐藏主窗口。
-    let previous = app
-        .state::<AppState>()
-        .blur_suppressed
-        .swap(true, Ordering::SeqCst);
+    let state = app.state::<AppState>();
+    let previous_blur = state.blur_suppressed.swap(true, Ordering::SeqCst);
+    state.active_dialogs.fetch_add(1, Ordering::SeqCst);
+    let english = state
+        .settings
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .value
+        .language
+        .starts_with("en");
     let parent_label = app
         .webview_windows()
         .iter()
-        .find(|(_, window)| window.is_focused().unwrap_or(false))
+        .find(|(_, window)| crate::window::is_focused(&window.as_ref().window()))
         .map(|(label, _)| label.clone())
         .or_else(|| {
             app.get_webview_window(crate::window::MAIN_LABEL)
@@ -79,14 +122,23 @@ pub async fn pick_directory(app: AppHandle, title: Option<String>) -> Option<Str
         }
         was_on_top
     };
+    let _guard = DirectoryDialogGuard {
+        app: &app,
+        previous_blur,
+        parent_label: parent_label.clone(),
+        was_on_top,
+    };
     let handle = app.clone();
-    let dialog_parent = parent_label.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || {
+    let dialog_parent = parent_label;
+    tauri::async_runtime::spawn_blocking(move || {
         use tauri_plugin_dialog::DialogExt;
-        let mut dialog = handle
-            .dialog()
-            .file()
-            .set_title(title.unwrap_or_else(|| "选择目录".into()));
+        let mut dialog = handle.dialog().file().set_title(title.unwrap_or_else(|| {
+            if english {
+                "Select Folder".into()
+            } else {
+                "选择目录".into()
+            }
+        }));
         if let Some(label) = dialog_parent.as_ref()
             && let Some(window) = handle.get_webview_window(label)
         {
@@ -99,20 +151,7 @@ pub async fn pick_directory(app: AppHandle, title: Option<String>) -> Option<Str
     })
     .await
     .ok()
-    .flatten();
-    if let Some(window) = parent_label
-        .as_ref()
-        .and_then(|label| app.get_webview_window(label))
-    {
-        if was_on_top {
-            let _ = window.set_always_on_top(true);
-        }
-        let _ = window.set_focus();
-    }
-    app.state::<AppState>()
-        .blur_suppressed
-        .store(previous, Ordering::SeqCst);
-    result
+    .flatten()
 }
 
 #[tauri::command]
@@ -121,13 +160,24 @@ pub async fn maintenance_run(
     state: State<'_, AppState>,
     action: String,
 ) -> HostResult<MaintenanceResult> {
+    let english = state
+        .settings
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .value
+        .language
+        .starts_with("en");
     match action.as_str() {
         "rebuild-apps" => {
             crate::apps::start_scan(&app);
             Ok(MaintenanceResult {
                 action,
                 ok: true,
-                message: "已开始重建应用索引".into(),
+                message: if english {
+                    "Rebuilding application index".into()
+                } else {
+                    "已开始重建应用索引".into()
+                },
                 freed_bytes: 0,
             })
         }
@@ -137,7 +187,13 @@ pub async fn maintenance_run(
                 action,
                 ok: true,
                 message: if snapshot.indexing {
-                    format!("已开始重建 {} 个数据源", snapshot.roots.len())
+                    if english {
+                        format!("Rebuilding {} file sources", snapshot.roots.len())
+                    } else {
+                        format!("已开始重建 {} 个数据源", snapshot.roots.len())
+                    }
+                } else if english {
+                    "File search is disabled; indexing was not started".into()
                 } else {
                     "文件搜索已关闭，未启动索引".into()
                 },
@@ -145,8 +201,7 @@ pub async fn maintenance_run(
             })
         }
         "clear-cache" => {
-            let _ = &state;
-            let (freed, message) = clear_cache()?;
+            let (freed, message) = clear_cache(english)?;
             Ok(MaintenanceResult {
                 action,
                 ok: true,
@@ -154,7 +209,14 @@ pub async fn maintenance_run(
                 freed_bytes: freed,
             })
         }
-        _ => Err(HostError::new(SETTINGS_INVALID, "未知的维护操作")),
+        _ => Err(HostError::new(
+            SETTINGS_INVALID,
+            if english {
+                "Unknown maintenance action"
+            } else {
+                "未知的维护操作"
+            },
+        )),
     }
 }
 

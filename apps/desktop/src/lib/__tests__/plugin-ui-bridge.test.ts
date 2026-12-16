@@ -151,3 +151,30 @@ it("插件禁用宿主 ESC 后可自行处理，输入法组合和重复按键�
   expect(escape()).toHaveBeenCalledOnce();
   expect(invoke).not.toHaveBeenCalled();
 });
+
+it("宿主主题通过 :where(:root) 注入 <head> 首位，不写内联变量且可被插件样式覆盖", () => {
+  const pluginStyle = window.document.createElement("style");
+  pluginStyle.textContent = ":root { --focus-border: #111111; }";
+  window.document.head.append(pluginStyle);
+
+  window.eval(
+    'globalThis.__SOL_APPLY_THEME__({snapshot:{appearance:"light",reducedMotion:false,fontScale:1},tokens:{"--background":"#fbfcfc","--focus-border":"#a3a3a3"}})',
+  );
+
+  const root = window.document.documentElement;
+  expect(root.style.getPropertyValue("--focus-border")).toBe("");
+  expect(root.style.getPropertyValue("--background")).toBe("");
+  const hostStyle = window.document.querySelector("style[data-sol-host-theme]");
+  expect(hostStyle).not.toBeNull();
+  expect(window.document.head.firstChild).toBe(hostStyle);
+  expect(hostStyle?.textContent).toContain(":where(:root){");
+  expect(hostStyle?.textContent).toContain("--focus-border:#a3a3a3;");
+  expect(root.classList.contains("dark")).toBe(false);
+
+  window.eval(
+    'globalThis.__SOL_APPLY_THEME__({snapshot:{appearance:"dark",reducedMotion:true,fontScale:1},tokens:{"--background":"#434444","--focus-border":"#8a8a8a"}})',
+  );
+  expect(root.classList.contains("dark")).toBe(true);
+  expect(root.dataset.solReducedMotion).toBe("true");
+  expect(hostStyle?.textContent).toContain("--focus-border:#8a8a8a;");
+});

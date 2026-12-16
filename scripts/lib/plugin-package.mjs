@@ -1,24 +1,13 @@
-import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { zipSync } from "fflate";
 
-export const officialPlugins = [
-  "developer-tools",
-  "sdk-demo",
-  "ip",
-  "clipboard",
-  "search",
-  "kill",
-  "translate",
-  "web-launcher",
-  "snippets",
-  "dev-utils",
-  "json-editor",
-  "calc-pad",
-  "projects",
-  "markdown-editor",
-];
+const config = new URL("../../apps/desktop/src-tauri/tauri.conf.json", import.meta.url);
+const { bundle } = JSON.parse(await readFile(config, "utf8"));
+export const officialPlugins = Object.keys(bundle.resources)
+  .map((path) => /^\.\.\/\.\.\/\.\.\/plugins\/([^/]+)\/releases\/$/.exec(path)?.[1])
+  .filter(Boolean);
 
 export async function ensureDeveloperTemplates(pluginsRoot) {
   const output = join(pluginsRoot, "dev-templates.json");
@@ -28,12 +17,7 @@ export async function ensureDeveloperTemplates(pluginsRoot) {
     stdio: "inherit",
   });
   if (result.error) throw result.error;
-  if (result.status !== 0) {
-    // 构建环境可能尚未编译 SDK/Core；已有产物时沿用，避免阻断市场打包。
-    await stat(output).catch(() => {
-      throw new Error("生成 dev-templates.json 失败");
-    });
-  }
+  if (result.status !== 0) throw new Error("生成 dev-templates.json 失败");
   return output;
 }
 
@@ -59,22 +43,35 @@ export async function packagePlugin(pluginsRoot, directory) {
   const files = {};
   await collect(join(root, "dist"), "dist/", files);
   // 静态资源目录与 Vite 约定对齐：public/ 内文件原样进入安装包，manifest.icon 相对包根解析。
-  await collect(join(root, "public"), "public/", files);
+  await collect(join(root, "public"), "public/", files).catch((error) => {
+    if (error?.code !== "ENOENT") throw error;
+  });
   files["sol.plugin.json"] = new Uint8Array(await readFile(join(root, "sol.plugin.json")));
   const archive = zipSync(files, { level: 6 });
-  await mkdir(join(root, "releases"), { recursive: true });
-  const file = join(root, "releases", `${manifest.version}.zip`);
+  const releasesDir = join(root, "releases");
+  await mkdir(releasesDir, { recursive: true });
+  const currentArchive = `${manifest.version}.zip`;
+  const existingArchives = await readdir(releasesDir).catch(() => []);
+  await Promise.all(
+    existingArchives
+      .filter((name) => name.endsWith(".zip") && name !== currentArchive)
+      .map((name) => rm(join(releasesDir, name), { force: true })),
+  );
+  const file = join(releasesDir, currentArchive);
   await writeFile(file, archive);
   return { manifest, file };
 }
 
-export async function writeOfficialIndex(pluginsRoot) {
+export async function writeOfficialIndex(pluginsRoot, options = {}) {
+  const { preserveMissing = false } = options;
   const indexPath = join(pluginsRoot, "index.json");
   // 保留既有上架时间，避免每次打包把“可安装”排序刷新成构建顺序。
   const previousPublished = new Map();
+  const previousEntries = new Map();
   try {
     const previous = JSON.parse(await readFile(indexPath, "utf8"));
     for (const entry of previous.directories ?? []) {
+      if (typeof entry.id === "string") previousEntries.set(entry.id, entry);
       if (typeof entry.publishedAt === "number" && entry.publishedAt > 0)
         previousPublished.set(entry.id, entry.publishedAt);
     }
@@ -83,19 +80,26 @@ export async function writeOfficialIndex(pluginsRoot) {
   }
   const directories = [];
   for (const directory of officialPlugins) {
-    const releases = join(pluginsRoot, directory, "releases");
-    let archives;
-    try {
-      archives = await readdir(releases);
-    } catch {
+    const manifest = await readManifest(pluginsRoot, directory);
+    const archives = await readdir(join(pluginsRoot, directory, "releases")).catch((error) => {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    });
+    if (!archives.includes(`${manifest.version}.zip`)) {
+      if (preserveMissing && previousEntries.has(manifest.id)) {
+        directories.push(previousEntries.get(manifest.id));
+      }
       continue;
     }
-    if (!archives.some((name) => name.endsWith(".zip"))) continue;
-    const manifest = await readManifest(pluginsRoot, directory);
     const publishedAt =
       previousPublished.get(manifest.id) ??
       Math.round((await stat(join(pluginsRoot, directory, "sol.plugin.json"))).mtimeMs);
-    directories.push({ id: manifest.id, path: `${directory}/releases`, publishedAt });
+    directories.push({
+      id: manifest.id,
+      version: manifest.version,
+      path: `${directory}/releases`,
+      publishedAt,
+    });
   }
   await writeFile(indexPath, JSON.stringify({ directories }, null, 2) + "\n");
 }

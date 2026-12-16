@@ -22,7 +22,6 @@ import {
   type WorkspaceScope,
 } from "./lib/projects.js";
 
-const MAX_ROWS = 10;
 /** 内容区高度的合理边界；下限必须低于单行结果项，否则只剩 1 项时会多出留白。 */
 const MIN_CONTENT_HEIGHT = 32;
 const MAX_CONTENT_HEIGHT = 840;
@@ -48,7 +47,6 @@ const unsubscribers: Array<() => void> = [];
 let subInputEnabled = false;
 let contentObserver: ResizeObserver | null = null;
 let lastReportedHeight = 0;
-let reportGeneration = 0;
 
 const filtered = computed(() =>
   filterWorkspaces(items.value, preferences.value, search.value, scope.value),
@@ -111,24 +109,7 @@ async function reportContentHeight(force = false): Promise<void> {
   )
     return;
   lastReportedHeight = height;
-  const generation = ++reportGeneration;
-  try {
-    await sol.ui.setWindowSize({ contentHeight: height });
-  } catch {
-    if (generation !== reportGeneration) return;
-    // 旧宿主不支持 contentHeight：回退到读取窗口状态估算 Header 高度的写法。
-    let chrome = 58;
-    try {
-      const state = await sol.window.getState();
-      chrome = Math.max(0, state.bounds.height - window.innerHeight);
-    } catch {
-      // 拿不到窗口状态时按常见 Header 高度估算。
-    }
-    // 旧宿主不支持 contentHeight：下限与宿主 min_window_height 保持一致，
-    // 避免把紧凑列表二次夹成大片留白（旧宿主仍会自行夹到 240，需重编译解决）。
-    const fallback = Math.min(900, Math.max(90, Math.round(chrome + height)));
-    await sol.ui.setWindowSize({ height: fallback }).catch(() => {});
-  }
+  await sol.ui.setWindowSize({ contentHeight: height }).catch(() => {});
 }
 
 async function syncSubInput(focus: boolean): Promise<void> {
@@ -136,7 +117,7 @@ async function syncSubInput(focus: boolean): Promise<void> {
     await sol.ui.setSubInput({
       value: search.value,
       placeholder: placeholder.value,
-      focus,
+      focus: false,
       focusHeader: focus,
     });
     subInputEnabled = true;
@@ -204,20 +185,7 @@ function retryOpen(): void {
 
 async function copyText(value: string, label: string): Promise<void> {
   try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(value);
-    } else {
-      const input = document.createElement("textarea");
-      input.value = value;
-      input.setAttribute("readonly", "");
-      input.style.position = "fixed";
-      input.style.opacity = "0";
-      document.body.appendChild(input);
-      input.select();
-      const copied = document.execCommand("copy");
-      input.remove();
-      if (!copied) throw new Error("copy failed");
-    }
+    await sol.clipboard.writeText(value, callOptions());
     copyNotice.value = `已复制${label}`;
   } catch {
     copyNotice.value = "复制失败，请手动选中文本复制";
@@ -454,7 +422,7 @@ onBeforeUnmount(() => {
 
         <template v-else>
           <button
-            v-for="(item, index) in filtered.slice(0, MAX_ROWS)"
+            v-for="(item, index) in filtered"
             :key="`${item.source}-${item.path}`"
             type="button"
             :data-workspace-index="index"

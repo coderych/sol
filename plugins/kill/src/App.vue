@@ -2,14 +2,6 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { sol, type InvocationContext, type ProcessEntry } from "@sol/sdk";
 import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
   Button,
   Dialog,
   DialogClose,
@@ -50,7 +42,6 @@ import {
   portSummary,
   processKey,
   terminationHint,
-  toServerQuery,
 } from "./lib/process";
 
 type TerminationMode = "graceful" | "force";
@@ -73,19 +64,18 @@ interface InvocationBinding {
 const context = ref<InvocationContext | null>(null);
 const entries = ref<ProcessEntry[]>([]);
 const queryText = ref("");
-const debouncedQuery = ref("");
 const loading = ref(true);
 const refreshing = ref(false);
 const lastRefreshedAt = ref<Date | null>(null);
 const selectedKey = ref<string | null>(null);
 const busyKey = ref<string | null>(null);
-const killTarget = ref<ProcessEntry | null>(null);
 const killOpen = ref(false);
 const iconUrls = ref<Record<string, string>>({});
 const ICON_LIMIT = 200;
 const ICON_CONCURRENCY = 6;
 const iconLeases = new Map<string, { release: () => void }>();
 const pendingIcons = new Set<string>();
+const failedIcons = new Set<string>();
 const failure = ref<TerminationFailure | null>(null);
 const autoRefreshSeconds = ref(5);
 const visible = ref(true);
@@ -173,28 +163,19 @@ const copyLabel = computed(() => {
 });
 
 let refreshTimer: ReturnType<typeof setInterval> | undefined;
-let debounceTimer: ReturnType<typeof setTimeout> | undefined;
 let copyTimer: ReturnType<typeof setTimeout> | undefined;
 let pendingRefresh = false;
 let sessionReady = false;
 let disposed = false;
-let skipDebounce = false;
 
 function errorMessage(cause: unknown): string {
   if (cause instanceof Error) return cause.message || cause.name;
   return String(cause);
 }
 
-function notify(message: string): void {
+function notify(message: string, tone: "info" | "success" | "error" = "error"): void {
   if (disposed) return;
-  const current = context.value;
-  if (!current) return;
-  void sol.notification
-    .show(
-      { title: "进程管理", body: message },
-      { invocationId: current.invocationId, signal: current.signal },
-    )
-    .catch(() => {});
+  void sol.ui.toast({ message, tone }).catch(() => {});
 }
 
 function applyAutoRefresh(value: unknown): void {
@@ -227,7 +208,7 @@ async function refresh(): Promise<void> {
   }
   refreshing.value = true;
   try {
-    const list = await sol.process.list(toServerQuery(debouncedQuery.value));
+    const list = await sol.process.list({});
     if (disposed) return;
     entries.value = list;
     reconcileIcons();
@@ -249,17 +230,8 @@ async function refresh(): Promise<void> {
 
 function clearFilter(): void {
   if (!queryText.value) return;
-  skipDebounce = true;
   queryText.value = "";
   applySubInput("");
-  if (debounceTimer) {
-    clearTimeout(debounceTimer);
-    debounceTimer = undefined;
-  }
-  if (debouncedQuery.value !== "") {
-    debouncedQuery.value = "";
-    void refresh();
-  }
 }
 
 function isSelected(entry: ProcessEntry): boolean {
@@ -319,6 +291,7 @@ async function resolveProcessIcon(key: string, entry: ProcessEntry): Promise<voi
       }
     }
   }
+  if (!disposed) failedIcons.add(key);
 }
 
 function reconcileIcons(): void {
@@ -326,6 +299,9 @@ function reconcileIcons(): void {
   const wanted = new Map(
     entries.value.slice(0, ICON_LIMIT).map((entry) => [processKey(entry), entry]),
   );
+  for (const key of failedIcons) {
+    if (!wanted.has(key)) failedIcons.delete(key);
+  }
   for (const [key, lease] of iconLeases) {
     if (wanted.has(key)) continue;
     lease.release();
@@ -336,14 +312,25 @@ function reconcileIcons(): void {
   }
   const queue: [string, ProcessEntry][] = [];
   for (const [key, entry] of wanted) {
-    if (iconLeases.has(key) || pendingIcons.has(key) || iconUrls.value[key]) continue;
+    if (
+      iconLeases.has(key) ||
+      pendingIcons.has(key) ||
+      failedIcons.has(key) ||
+      iconUrls.value[key]
+    ) {
+      continue;
+    }
     pendingIcons.add(key);
     queue.push([key, entry]);
   }
-  for (let index = 0; index < queue.length; index += ICON_CONCURRENCY) {
-    const chunk = queue.slice(index, index + ICON_CONCURRENCY);
+  let cursor = 0;
+  const workerCount = Math.min(ICON_CONCURRENCY, queue.length);
+  for (let worker = 0; worker < workerCount; worker += 1) {
     void (async () => {
-      for (const [key, entry] of chunk) {
+      while (!disposed && cursor < queue.length) {
+        const item = queue[cursor++];
+        if (!item) break;
+        const [key, entry] = item;
         try {
           await resolveProcessIcon(key, entry);
         } finally {
@@ -354,8 +341,8 @@ function reconcileIcons(): void {
   }
 }
 
-function promptTerminate(entry: ProcessEntry): void {
-  if (failure.value) return;
+async function promptTerminate(entry: ProcessEntry): Promise<void> {
+  if (failure.value || killOpen.value) return;
   selectedKey.value = processKey(entry);
   if (!context.value) {
     notify("尚未获得调用上下文，请稍候再试");
@@ -368,21 +355,27 @@ function promptTerminate(entry: ProcessEntry): void {
     focusHeaderInput();
     return;
   }
-  killTarget.value = entry;
   killOpen.value = true;
-}
-
-function closeKillPrompt(open: boolean): void {
-  if (open) return;
-  killOpen.value = false;
-  focusHeaderInput();
-}
-
-async function confirmKill(): Promise<void> {
-  const entry = killTarget.value;
-  killOpen.value = false;
+  let confirmed = false;
+  try {
+    confirmed = await sol.ui
+      .confirm({
+        title: "结束进程",
+        message: `确定结束 ${entry.name}（PID ${entry.pid}）吗？会先尝试正常关闭。`,
+        tone: "destructive",
+        confirmLabel: "结束进程",
+        cancelLabel: "取消",
+      })
+      .catch(() => false);
+  } finally {
+    killOpen.value = false;
+  }
+  if (!confirmed) {
+    focusHeaderInput();
+    return;
+  }
   const latest = context.value;
-  if (!entry || !latest || disposed) {
+  if (!latest || disposed) {
     focusHeaderInput();
     return;
   }
@@ -408,7 +401,7 @@ async function runTerminate(
     if (disposed) return;
     if (result.terminated) {
       if (failure.value?.key === processKey(entry)) dismissFailure();
-      notify(`已结束 ${entry.name}`);
+      notify(`已结束 ${entry.name}`, "success");
       void refresh();
     } else {
       failure.value = {
@@ -508,14 +501,8 @@ function portsTitle(entry: ProcessEntry): string {
 const unsubscribeEnter = sol.lifecycle.onEnter((ctx) => {
   context.value = ctx;
   const next = extractFilterQuery(ctx.input?.kind === "text" ? ctx.input.text : ctx.query);
-  skipDebounce = next !== queryText.value;
   queryText.value = next;
   void nextTick(focusHeaderInput);
-  if (debounceTimer) {
-    clearTimeout(debounceTimer);
-    debounceTimer = undefined;
-  }
-  debouncedQuery.value = next;
   if (sessionReady) void refresh();
 });
 
@@ -568,25 +555,6 @@ const unsubscribeHeaderKey = sol.ui.onHeaderKey((event) => {
   }
 });
 
-watch(queryText, (value) => {
-  if (skipDebounce) {
-    skipDebounce = false;
-    if (debounceTimer) {
-      clearTimeout(debounceTimer);
-      debounceTimer = undefined;
-    }
-    return;
-  }
-  if (debounceTimer) clearTimeout(debounceTimer);
-  debounceTimer = setTimeout(() => {
-    debounceTimer = undefined;
-    const next = value.trim();
-    if (next === debouncedQuery.value) return;
-    debouncedQuery.value = next;
-    void refresh();
-  }, 250);
-});
-
 watch(
   displayedRows,
   (list) => {
@@ -631,8 +599,8 @@ onBeforeUnmount(() => {
   for (const lease of iconLeases.values()) lease.release();
   iconLeases.clear();
   pendingIcons.clear();
+  failedIcons.clear();
   if (refreshTimer) clearInterval(refreshTimer);
-  if (debounceTimer) clearTimeout(debounceTimer);
   if (copyTimer) clearTimeout(copyTimer);
 });
 </script>
@@ -848,21 +816,6 @@ onBeforeUnmount(() => {
         </Button>
       </div>
     </footer>
-
-    <AlertDialog :open="killOpen" @update:open="closeKillPrompt">
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>结束进程</AlertDialogTitle>
-          <AlertDialogDescription>
-            确定结束 {{ killTarget?.name }}（PID {{ killTarget?.pid }}）吗？会先尝试正常关闭。
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel>取消</AlertDialogCancel>
-          <AlertDialogAction variant="destructive" @click="confirmKill">结束进程</AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
 
     <Dialog :open="failure !== null" @update:open="closeFailurePrompt">
       <DialogContent v-if="failure" class="sm:max-w-lg">

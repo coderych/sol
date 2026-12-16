@@ -6,7 +6,13 @@
       "en-US": "Proxy"
     },
     "keywords": ["代理配置", "系统代理", "代理服务器", "proxy settings"],
-    "uri": "ms-settings:network-proxy"
+    "uri": "ms-settings:network-proxy",
+    "platforms": ["windows", "macos", "linux"],
+    "uris": {
+      "windows": "ms-settings:network-proxy",
+      "macos": "x-apple.systempreferences:com.apple.Network-Settings.extension",
+      "linux": "gnome-control-center:network"
+    }
   },
   {
     "id": "sol:system:background",
@@ -15,7 +21,13 @@
       "en-US": "Background"
     },
     "keywords": ["桌面背景", "壁纸", "wallpaper", "desktop background"],
-    "uri": "ms-settings:personalization-background"
+    "uri": "ms-settings:personalization-background",
+    "platforms": ["windows", "macos", "linux"],
+    "uris": {
+      "windows": "ms-settings:personalization-background",
+      "macos": "x-apple.systempreferences:com.apple.Wallpaper-Settings.extension",
+      "linux": "gnome-control-center:background"
+    }
   },
   {
     "id": "sol:system:colors",
@@ -23,8 +35,23 @@
       "zh-CN": "颜色",
       "en-US": "Colors"
     },
-    "keywords": ["主题色", "强调色", "深色模式", "color", "accent color", "dark mode"],
-    "uri": "ms-settings:personalization-colors"
+    "keywords": [
+      "主题色",
+      "强调色",
+      "深色模式",
+      "外观",
+      "color",
+      "accent color",
+      "dark mode",
+      "appearance"
+    ],
+    "uri": "ms-settings:personalization-colors",
+    "platforms": ["windows", "macos", "linux"],
+    "uris": {
+      "windows": "ms-settings:personalization-colors",
+      "macos": "x-apple.systempreferences:com.apple.Appearance-Settings.extension",
+      "linux": "gnome-control-center:appearance"
+    }
   },
   {
     "id": "sol:system:themes",
@@ -33,7 +60,11 @@
       "en-US": "Themes"
     },
     "keywords": ["系统主题", "Windows 主题", "theme"],
-    "uri": "ms-settings:themes"
+    "uri": "ms-settings:themes",
+    "platforms": ["windows"],
+    "uris": {
+      "windows": "ms-settings:themes"
+    }
   },
   {
     "id": "sol:system:lock-screen",
@@ -42,7 +73,13 @@
       "en-US": "Lock screen"
     },
     "keywords": ["锁屏背景", "锁定屏幕", "lock screen"],
-    "uri": "ms-settings:lockscreen"
+    "uri": "ms-settings:lockscreen",
+    "platforms": ["windows", "macos", "linux"],
+    "uris": {
+      "windows": "ms-settings:lockscreen",
+      "macos": "x-apple.systempreferences:com.apple.Lock-Screen-Settings.extension",
+      "linux": "gnome-control-center:lock"
+    }
   },
   {
     "id": "sol:system:taskbar",
@@ -51,7 +88,11 @@
       "en-US": "Taskbar"
     },
     "keywords": ["任务栏设置", "taskbar settings"],
-    "uri": "ms-settings:taskbar"
+    "uri": "ms-settings:taskbar",
+    "platforms": ["windows"],
+    "uris": {
+      "windows": "ms-settings:taskbar"
+    }
   },
   {
     "id": "sol:system:start",
@@ -60,7 +101,11 @@
       "en-US": "Start menu"
     },
     "keywords": ["开始设置", "start settings"],
-    "uri": "ms-settings:personalization-start"
+    "uri": "ms-settings:personalization-start",
+    "platforms": ["windows"],
+    "uris": {
+      "windows": "ms-settings:personalization-start"
+    }
   },
   {
     "id": "sol:system:display",
@@ -78,7 +123,13 @@
       "scaling",
       "brightness"
     ],
-    "uri": "ms-settings:display"
+    "uri": "ms-settings:display",
+    "platforms": ["windows", "macos", "linux"],
+    "uris": {
+      "windows": "ms-settings:display",
+      "macos": "x-apple.systempreferences:com.apple.Displays-Settings.extension",
+      "linux": "gnome-control-center:display"
+    }
   },
   {
     "id": "sol:system:night-light",
@@ -86,8 +137,14 @@
       "zh-CN": "夜间模式",
       "en-US": "Night light"
     },
-    "keywords": ["护眼", "蓝光", "night light"],
-    "uri": "ms-settings:nightlight"
+    "keywords": ["护眼", "蓝光", "夜览", "night light", "night shift"],
+    "uri": "ms-settings:nightlight",
+    "platforms": ["windows", "macos", "linux"],
+    "uris": {
+      "windows": "ms-settings:nightlight",
+      "macos": "x-apple.systempreferences:com.apple.Displays-Settings.extension",
+      "linux": "gnome-control-center:display"
+    }
   },
   {
     "id": "sol:system:sound",
@@ -96,7 +153,13 @@
       "en-US": "Sound"
     },
     "keywords": ["音量", "音频", "扬声器", "麦克风", "volume", "audio", "speaker", "microphone"],
-    "uri": "ms-settings:sound"
+    "uri": "ms-settings:sound",
+    "platforms": ["windows", "macos", "linux"],
+    "uris": {
+      "windows": "ms-settings:sound",
+      "macos": "x-apple.systempreferences:com.apple.Sound-Settings.extension",
+      "linux": "gnome-control-center:sound"
+    }
   },
   {
     "id": "sol:system:notifications",
@@ -105,7 +168,13 @@
       "en-US": "Notifications"
     },
     "keywords": ["系统通知", "通知设置", "notification settings"],
-    "uri": "ms-settings:notifications"
+    "uri": "ms-settings:notifications",
+    "platforms": ["windows", "macos", "linux"],
+    "uris": {
+      "windows": "ms-settings:notifications",
+      "macos": "x-apple.systempreferences:com.apple.Notifications-Settings.extension",
+      "linux": "gnome-control-center:notifications"
+    }
   },
   {
     "id": "sol:system:power",
@@ -114,7 +183,13 @@
       "en-US": "Power & battery"
     },
     "keywords": ["睡眠", "电池", "电源", "节能", "power", "battery", "sleep"],
-    "uri": "ms-settings:powersleep"
+    "uri": "ms-settings:powersleep",
+    "platforms": ["windows", "macos", "linux"],
+    "uris": {
+      "windows": "ms-settings:powersleep",
+      "macos": "x-apple.systempreferences:com.apple.Battery-Settings.extension",
+      "linux": "gnome-control-center:power"
+    }
   },
   {
     "id": "sol:system:storage",
@@ -123,7 +198,12 @@
       "en-US": "Storage"
     },
     "keywords": ["磁盘空间", "存储空间", "存储感知", "disk space", "storage sense"],
-    "uri": "ms-settings:storagesense"
+    "uri": "ms-settings:storagesense",
+    "platforms": ["windows", "macos"],
+    "uris": {
+      "windows": "ms-settings:storagesense",
+      "macos": "x-apple.systempreferences:com.apple.settings.Storage"
+    }
   },
   {
     "id": "sol:system:about",
@@ -131,8 +211,22 @@
       "zh-CN": "系统信息",
       "en-US": "System information"
     },
-    "keywords": ["系统版本", "设备规格", "关于电脑", "system info", "device specifications"],
-    "uri": "ms-settings:about"
+    "keywords": [
+      "系统版本",
+      "设备规格",
+      "关于电脑",
+      "关于本机",
+      "system info",
+      "device specifications",
+      "about this mac"
+    ],
+    "uri": "ms-settings:about",
+    "platforms": ["windows", "macos", "linux"],
+    "uris": {
+      "windows": "ms-settings:about",
+      "macos": "x-apple.systempreferences:com.apple.SystemProfiler.AboutExtension",
+      "linux": "gnome-control-center:info-overview"
+    }
   },
   {
     "id": "sol:system:bluetooth",
@@ -141,7 +235,13 @@
       "en-US": "Bluetooth & devices"
     },
     "keywords": ["蓝牙", "蓝牙设备", "bluetooth devices"],
-    "uri": "ms-settings:bluetooth"
+    "uri": "ms-settings:bluetooth",
+    "platforms": ["windows", "macos", "linux"],
+    "uris": {
+      "windows": "ms-settings:bluetooth",
+      "macos": "x-apple.systempreferences:com.apple.BluetoothSettings",
+      "linux": "gnome-control-center:bluetooth"
+    }
   },
   {
     "id": "sol:system:printers",
@@ -150,7 +250,13 @@
       "en-US": "Printers & scanners"
     },
     "keywords": ["打印机", "扫描仪", "printer", "scanner"],
-    "uri": "ms-settings:printers"
+    "uri": "ms-settings:printers",
+    "platforms": ["windows", "macos", "linux"],
+    "uris": {
+      "windows": "ms-settings:printers",
+      "macos": "x-apple.systempreferences:com.apple.Print-Scan-Settings.extension",
+      "linux": "gnome-control-center:printers"
+    }
   },
   {
     "id": "sol:system:mouse",
@@ -159,7 +265,13 @@
       "en-US": "Mouse"
     },
     "keywords": ["鼠标指针", "鼠标速度", "mouse pointer", "mouse speed"],
-    "uri": "ms-settings:mousetouchpad"
+    "uri": "ms-settings:mousetouchpad",
+    "platforms": ["windows", "macos", "linux"],
+    "uris": {
+      "windows": "ms-settings:mousetouchpad",
+      "macos": "x-apple.systempreferences:com.apple.Mouse-Settings.extension",
+      "linux": "gnome-control-center:mouse"
+    }
   },
   {
     "id": "sol:system:touchpad",
@@ -167,8 +279,14 @@
       "zh-CN": "触摸板",
       "en-US": "Touchpad"
     },
-    "keywords": ["触控板", "手势", "touchpad gestures"],
-    "uri": "ms-settings:devices-touchpad"
+    "keywords": ["触控板", "手势", "touchpad gestures", "trackpad"],
+    "uri": "ms-settings:devices-touchpad",
+    "platforms": ["windows", "macos", "linux"],
+    "uris": {
+      "windows": "ms-settings:devices-touchpad",
+      "macos": "x-apple.systempreferences:com.apple.Trackpad-Settings.extension",
+      "linux": "gnome-control-center:mouse"
+    }
   },
   {
     "id": "sol:system:network",
@@ -177,7 +295,13 @@
       "en-US": "Network & Internet"
     },
     "keywords": ["网络设置", "网络状态", "network settings", "internet"],
-    "uri": "ms-settings:network-status"
+    "uri": "ms-settings:network-status",
+    "platforms": ["windows", "macos", "linux"],
+    "uris": {
+      "windows": "ms-settings:network-status",
+      "macos": "x-apple.systempreferences:com.apple.Network-Settings.extension",
+      "linux": "gnome-control-center:network"
+    }
   },
   {
     "id": "sol:system:wifi",
@@ -186,7 +310,13 @@
       "en-US": "Wi-Fi"
     },
     "keywords": ["无线网络", "WiFi", "无线网", "wifi settings"],
-    "uri": "ms-settings:network-wifi"
+    "uri": "ms-settings:network-wifi",
+    "platforms": ["windows", "macos", "linux"],
+    "uris": {
+      "windows": "ms-settings:network-wifi",
+      "macos": "x-apple.systempreferences:com.apple.wifi-settings-extension",
+      "linux": "gnome-control-center:wifi"
+    }
   },
   {
     "id": "sol:system:ethernet",
@@ -195,7 +325,12 @@
       "en-US": "Ethernet"
     },
     "keywords": ["有线网络", "网卡", "wired network"],
-    "uri": "ms-settings:network-ethernet"
+    "uri": "ms-settings:network-ethernet",
+    "platforms": ["windows", "linux"],
+    "uris": {
+      "windows": "ms-settings:network-ethernet",
+      "linux": "gnome-control-center:network"
+    }
   },
   {
     "id": "sol:system:vpn",
@@ -204,7 +339,13 @@
       "en-US": "VPN"
     },
     "keywords": ["虚拟专用网络", "vpn settings"],
-    "uri": "ms-settings:network-vpn"
+    "uri": "ms-settings:network-vpn",
+    "platforms": ["windows", "macos", "linux"],
+    "uris": {
+      "windows": "ms-settings:network-vpn",
+      "macos": "x-apple.systempreferences:com.apple.NetworkExtensionSettingsUI.NESettingsUIExtension",
+      "linux": "gnome-control-center:network"
+    }
   },
   {
     "id": "sol:system:hotspot",
@@ -213,7 +354,11 @@
       "en-US": "Mobile hotspot"
     },
     "keywords": ["网络共享", "热点", "hotspot", "tethering"],
-    "uri": "ms-settings:network-mobilehotspot"
+    "uri": "ms-settings:network-mobilehotspot",
+    "platforms": ["windows"],
+    "uris": {
+      "windows": "ms-settings:network-mobilehotspot"
+    }
   },
   {
     "id": "sol:system:airplane",
@@ -222,7 +367,11 @@
       "en-US": "Airplane mode"
     },
     "keywords": ["飞行模式设置", "airplane mode"],
-    "uri": "ms-settings:network-airplanemode"
+    "uri": "ms-settings:network-airplanemode",
+    "platforms": ["windows"],
+    "uris": {
+      "windows": "ms-settings:network-airplanemode"
+    }
   },
   {
     "id": "sol:system:apps",
@@ -231,7 +380,12 @@
       "en-US": "Installed apps"
     },
     "keywords": ["应用卸载", "卸载软件", "应用和功能", "installed apps", "uninstall"],
-    "uri": "ms-settings:appsfeatures"
+    "uri": "ms-settings:appsfeatures",
+    "platforms": ["windows", "linux"],
+    "uris": {
+      "windows": "ms-settings:appsfeatures",
+      "linux": "gnome-control-center:applications"
+    }
   },
   {
     "id": "sol:system:default-apps",
@@ -240,7 +394,12 @@
       "en-US": "Default apps"
     },
     "keywords": ["默认浏览器", "文件关联", "default browser", "file associations"],
-    "uri": "ms-settings:defaultapps"
+    "uri": "ms-settings:defaultapps",
+    "platforms": ["windows", "linux"],
+    "uris": {
+      "windows": "ms-settings:defaultapps",
+      "linux": "gnome-control-center:default-apps"
+    }
   },
   {
     "id": "sol:system:startup",
@@ -248,8 +407,13 @@
       "zh-CN": "启动应用",
       "en-US": "Startup apps"
     },
-    "keywords": ["开机启动", "启动项", "自启动", "startup apps"],
-    "uri": "ms-settings:startupapps"
+    "keywords": ["开机启动", "启动项", "自启动", "登录项", "startup apps", "login items"],
+    "uri": "ms-settings:startupapps",
+    "platforms": ["windows", "macos"],
+    "uris": {
+      "windows": "ms-settings:startupapps",
+      "macos": "x-apple.systempreferences:com.apple.LoginItems-Settings.extension"
+    }
   },
   {
     "id": "sol:system:accounts",
@@ -257,8 +421,14 @@
       "zh-CN": "账户信息",
       "en-US": "Account info"
     },
-    "keywords": ["账户", "用户信息", "account", "user info"],
-    "uri": "ms-settings:yourinfo"
+    "keywords": ["账户", "用户信息", "用户与群组", "account", "user info", "users"],
+    "uri": "ms-settings:yourinfo",
+    "platforms": ["windows", "macos", "linux"],
+    "uris": {
+      "windows": "ms-settings:yourinfo",
+      "macos": "x-apple.systempreferences:com.apple.Users-Groups-Settings.extension",
+      "linux": "gnome-control-center:users"
+    }
   },
   {
     "id": "sol:system:sign-in",
@@ -266,8 +436,13 @@
       "zh-CN": "登录选项",
       "en-US": "Sign-in options"
     },
-    "keywords": ["密码", "PIN", "Windows Hello", "password", "sign in"],
-    "uri": "ms-settings:signinoptions"
+    "keywords": ["密码", "PIN", "Windows Hello", "Touch ID", "password", "sign in"],
+    "uri": "ms-settings:signinoptions",
+    "platforms": ["windows", "macos"],
+    "uris": {
+      "windows": "ms-settings:signinoptions",
+      "macos": "x-apple.systempreferences:com.apple.Touch-ID-Settings.extension"
+    }
   },
   {
     "id": "sol:system:date-time",
@@ -276,7 +451,13 @@
       "en-US": "Date & time"
     },
     "keywords": ["时间", "时区", "日期", "time zone", "date time"],
-    "uri": "ms-settings:dateandtime"
+    "uri": "ms-settings:dateandtime",
+    "platforms": ["windows", "macos", "linux"],
+    "uris": {
+      "windows": "ms-settings:dateandtime",
+      "macos": "x-apple.systempreferences:com.apple.Date-Time-Settings.extension",
+      "linux": "gnome-control-center:datetime"
+    }
   },
   {
     "id": "sol:system:language",
@@ -285,7 +466,13 @@
       "en-US": "Language & region"
     },
     "keywords": ["语言", "区域", "输入法", "language", "region", "keyboard language"],
-    "uri": "ms-settings:regionlanguage"
+    "uri": "ms-settings:regionlanguage",
+    "platforms": ["windows", "macos", "linux"],
+    "uris": {
+      "windows": "ms-settings:regionlanguage",
+      "macos": "x-apple.systempreferences:com.apple.Localization-Settings.extension",
+      "linux": "gnome-control-center:region"
+    }
   },
   {
     "id": "sol:system:keyboard",
@@ -293,8 +480,22 @@
       "zh-CN": "键盘",
       "en-US": "Keyboard"
     },
-    "keywords": ["粘滞键", "筛选键", "屏幕键盘", "sticky keys", "on screen keyboard"],
-    "uri": "ms-settings:easeofaccess-keyboard"
+    "keywords": [
+      "粘滞键",
+      "筛选键",
+      "屏幕键盘",
+      "键盘快捷键",
+      "sticky keys",
+      "on screen keyboard",
+      "keyboard"
+    ],
+    "uri": "ms-settings:easeofaccess-keyboard",
+    "platforms": ["windows", "macos", "linux"],
+    "uris": {
+      "windows": "ms-settings:easeofaccess-keyboard",
+      "macos": "x-apple.systempreferences:com.apple.Keyboard-Settings.extension",
+      "linux": "gnome-control-center:keyboard"
+    }
   },
   {
     "id": "sol:system:accessibility",
@@ -303,7 +504,13 @@
       "en-US": "Accessibility"
     },
     "keywords": ["无障碍", "轻松使用", "accessibility settings"],
-    "uri": "ms-settings:easeofaccess"
+    "uri": "ms-settings:easeofaccess",
+    "platforms": ["windows", "macos", "linux"],
+    "uris": {
+      "windows": "ms-settings:easeofaccess",
+      "macos": "x-apple.systempreferences:com.apple.Accessibility-Settings.extension",
+      "linux": "gnome-control-center:universal-access"
+    }
   },
   {
     "id": "sol:system:privacy",
@@ -311,8 +518,14 @@
       "zh-CN": "隐私",
       "en-US": "Privacy"
     },
-    "keywords": ["隐私设置", "权限", "privacy settings", "permissions"],
-    "uri": "ms-settings:privacy"
+    "keywords": ["隐私设置", "权限", "隐私与安全性", "privacy settings", "permissions"],
+    "uri": "ms-settings:privacy",
+    "platforms": ["windows", "macos", "linux"],
+    "uris": {
+      "windows": "ms-settings:privacy",
+      "macos": "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension",
+      "linux": "gnome-control-center:privacy"
+    }
   },
   {
     "id": "sol:system:camera",
@@ -321,7 +534,12 @@
       "en-US": "Camera permissions"
     },
     "keywords": ["摄像头权限", "相机隐私", "camera privacy", "webcam"],
-    "uri": "ms-settings:privacy-webcam"
+    "uri": "ms-settings:privacy-webcam",
+    "platforms": ["windows", "macos"],
+    "uris": {
+      "windows": "ms-settings:privacy-webcam",
+      "macos": "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera"
+    }
   },
   {
     "id": "sol:system:microphone",
@@ -330,7 +548,12 @@
       "en-US": "Microphone permissions"
     },
     "keywords": ["麦克风隐私", "录音权限", "microphone privacy"],
-    "uri": "ms-settings:privacy-microphone"
+    "uri": "ms-settings:privacy-microphone",
+    "platforms": ["windows", "macos"],
+    "uris": {
+      "windows": "ms-settings:privacy-microphone",
+      "macos": "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+    }
   },
   {
     "id": "sol:system:update",
@@ -338,8 +561,27 @@
       "zh-CN": "Windows 更新",
       "en-US": "Windows Update"
     },
-    "keywords": ["更新", "系统更新", "检查更新", "update", "check for updates"],
-    "uri": "ms-settings:windowsupdate"
+    "platformName": {
+      "macos": {
+        "zh-CN": "软件更新",
+        "en-US": "Software Update"
+      }
+    },
+    "keywords": [
+      "更新",
+      "系统更新",
+      "检查更新",
+      "软件更新",
+      "update",
+      "check for updates",
+      "software update"
+    ],
+    "uri": "ms-settings:windowsupdate",
+    "platforms": ["windows", "macos"],
+    "uris": {
+      "windows": "ms-settings:windowsupdate",
+      "macos": "x-apple.systempreferences:com.apple.Software-Update-Settings.extension"
+    }
   },
   {
     "id": "sol:system:security",
@@ -347,8 +589,19 @@
       "zh-CN": "Windows 安全中心",
       "en-US": "Windows Security"
     },
+    "platformName": {
+      "macos": {
+        "zh-CN": "隐私与安全性",
+        "en-US": "Privacy & Security"
+      }
+    },
     "keywords": ["安全", "防病毒", "病毒防护", "security", "antivirus"],
-    "uri": "ms-settings:windowsdefender"
+    "uri": "ms-settings:windowsdefender",
+    "platforms": ["windows", "macos"],
+    "uris": {
+      "windows": "ms-settings:windowsdefender",
+      "macos": "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension"
+    }
   },
   {
     "id": "sol:system:recovery",
@@ -357,7 +610,11 @@
       "en-US": "Recovery"
     },
     "keywords": ["重置电脑", "恢复系统", "reset PC", "system recovery"],
-    "uri": "ms-settings:recovery"
+    "uri": "ms-settings:recovery",
+    "platforms": ["windows"],
+    "uris": {
+      "windows": "ms-settings:recovery"
+    }
   },
   {
     "id": "sol:system:developers",
@@ -366,6 +623,10 @@
       "en-US": "For developers"
     },
     "keywords": ["开发者模式", "开发人员", "developer mode"],
-    "uri": "ms-settings:developers"
+    "uri": "ms-settings:developers",
+    "platforms": ["windows"],
+    "uris": {
+      "windows": "ms-settings:developers"
+    }
   }
 ]

@@ -2,7 +2,12 @@ import { spawnSync } from "node:child_process";
 import { stat } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { officialPlugins, packagePlugin, writeOfficialIndex } from "./lib/plugin-package.mjs";
+import {
+  ensureDeveloperTemplates,
+  officialPlugins,
+  packagePlugin,
+  writeOfficialIndex,
+} from "./lib/plugin-package.mjs";
 
 const workspace = fileURLToPath(new URL("../", import.meta.url));
 const pluginsRoot = join(workspace, "plugins");
@@ -30,7 +35,14 @@ async function main() {
       ? [...officialPlugins]
       : [...new Set(await Promise.all(arguments_.map(resolveDirectory)))];
 
-  const filters = directories.flatMap((directory) => ["--filter", `./plugins/${directory}`]);
+  const isPartial = arguments_.length > 0;
+  const filters = [
+    "--filter",
+    "./packages/core",
+    "--filter",
+    "./packages/sdk",
+    ...directories.flatMap((directory) => ["--filter", `./plugins/${directory}`]),
+  ];
   const vp = join(workspace, "node_modules/vite-plus/bin/vp");
   try {
     await stat(vp);
@@ -48,13 +60,17 @@ async function main() {
     return;
   }
 
+  if (directories.includes("developer-tools")) {
+    await ensureDeveloperTemplates(pluginsRoot);
+  }
+
   for (const directory of directories) {
     const { manifest, file } = await packagePlugin(pluginsRoot, directory);
     console.log(`Packaged ${manifest.id} ${manifest.version} -> ${relative(workspace, file)}`);
   }
 
   if (directories.some((directory) => officialPlugins.includes(directory))) {
-    await writeOfficialIndex(pluginsRoot);
+    await writeOfficialIndex(pluginsRoot, { preserveMissing: isPartial });
     console.log("Updated plugins/index.json");
   }
 }

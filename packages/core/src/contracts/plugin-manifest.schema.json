@@ -32,7 +32,7 @@
       "$ref": "#/$defs/localizedDescriptionText"
     },
     "changelog": {
-      "$ref": "#/$defs/localizedChangelogText"
+      "$ref": "#/$defs/localizedText"
     },
     "icon": {
       "type": "string",
@@ -67,6 +67,7 @@
           "network:interfaces",
           "http",
           "process:list",
+          "process:exec",
           "process:terminate",
           "system:lock",
           "system:sleep",
@@ -77,7 +78,13 @@
           "screen:capture",
           "screen:record",
           "ocr:recognize",
-          "commands:call"
+          "commands:call",
+          "commands:dynamic",
+          "search:suggest",
+          "schedule:manage",
+          "system:window",
+          "input:simulate",
+          "input:listen"
         ]
       }
     },
@@ -141,28 +148,6 @@
   },
   "$defs": {
     "localizedText": {
-      "oneOf": [
-        {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 20000
-        },
-        {
-          "type": "object",
-          "minProperties": 1,
-          "maxProperties": 16,
-          "propertyNames": {
-            "pattern": "^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$"
-          },
-          "additionalProperties": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 20000
-          }
-        }
-      ]
-    },
-    "localizedChangelogText": {
       "oneOf": [
         {
           "type": "string",
@@ -540,6 +525,26 @@
             }
           },
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type"],
+          "properties": {
+            "type": {
+              "const": "window"
+            },
+            "app": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "titleRegexp": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          "additionalProperties": false
         }
       ]
     },
@@ -549,22 +554,22 @@
       "properties": {
         "width": {
           "type": "integer",
-          "minimum": 320,
+          "minimum": 48,
           "maximum": 4096
         },
         "height": {
           "type": "integer",
-          "minimum": 240,
+          "minimum": 48,
           "maximum": 4096
         },
         "minWidth": {
           "type": "integer",
-          "minimum": 160,
+          "minimum": 48,
           "maximum": 4096
         },
         "minHeight": {
           "type": "integer",
-          "minimum": 120,
+          "minimum": 48,
           "maximum": 4096
         },
         "center": {
@@ -575,6 +580,22 @@
         },
         "alwaysOnTop": {
           "type": "boolean"
+        },
+        "transparent": {
+          "type": "boolean"
+        },
+        "ignoreCursorEvents": {
+          "type": "boolean"
+        },
+        "minimizeTo": {
+          "enum": ["taskbar", "tray"]
+        },
+        "contextMenu": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/$defs/windowContextMenuItem"
+          }
         },
         "header": {
           "enum": ["host", "none"]
@@ -587,10 +608,39 @@
         }
       }
     },
-    "command": {
+    "windowContextMenuItem": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["type", "id", "label"],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "item"
+            },
+            "id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$"
+            },
+            "label": {
+              "$ref": "#/$defs/localizedLabelText"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["type"],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "separator"
+            }
+          }
+        }
+      ]
+    },
+    "commandBase": {
       "type": "object",
-      "required": ["code", "name", "type"],
-      "additionalProperties": false,
       "properties": {
         "code": {
           "type": "string",
@@ -633,8 +683,8 @@
         "afterSuccess": {
           "enum": ["hide", "keep"]
         },
-        "role": {
-          "const": "text-search"
+        "suggest": {
+          "type": "boolean"
         },
         "matches": {
           "type": "array",
@@ -651,68 +701,15 @@
         }
       }
     },
+    "command": {
+      "allOf": [{ "$ref": "#/$defs/commandBase" }],
+      "required": ["code", "name", "type"],
+      "unevaluatedProperties": false
+    },
     "template": {
-      "type": "object",
+      "allOf": [{ "$ref": "#/$defs/commandBase" }],
       "required": ["code", "type", "itemsSetting"],
-      "additionalProperties": false,
       "properties": {
-        "code": {
-          "type": "string",
-          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$"
-        },
-        "name": {
-          "$ref": "#/$defs/localizedText"
-        },
-        "type": {
-          "enum": ["script", "ui"]
-        },
-        "icon": {
-          "type": "string",
-          "minLength": 1
-        },
-        "runtime": {
-          "type": "string",
-          "minLength": 1
-        },
-        "handler": {
-          "type": "string",
-          "minLength": 1
-        },
-        "entry": {
-          "type": "string",
-          "minLength": 1
-        },
-        "presentation": {
-          "enum": ["embedded", "detached", "overlay"]
-        },
-        "window": {
-          "$ref": "#/$defs/window"
-        },
-        "instance": {
-          "enum": ["single", "multiple"]
-        },
-        "detachable": {
-          "type": "boolean"
-        },
-        "afterSuccess": {
-          "enum": ["hide", "keep"]
-        },
-        "role": {
-          "const": "text-search"
-        },
-        "matches": {
-          "type": "array",
-          "maxItems": 32,
-          "items": {
-            "$ref": "#/$defs/match"
-          }
-        },
-        "argsSchema": {
-          "type": "object"
-        },
-        "resultSchema": {
-          "type": "object"
-        },
         "itemsSetting": {
           "type": "string",
           "minLength": 1
@@ -720,7 +717,8 @@
         "iconFrom": {
           "enum": ["url"]
         }
-      }
+      },
+      "unevaluatedProperties": false
     }
   }
 }

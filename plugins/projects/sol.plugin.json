@@ -7,7 +7,7 @@
   },
   "description": "t:description",
   "changelog": "t:changelog",
-  "icon": "public/icon.svg",
+  "icon": "public/icon.png",
   "languages": {
     "zh-CN": {
       "name": "项目管理",
@@ -97,7 +97,7 @@
           "mode": "fuzzy"
         }
       ],
-      "icon": "public/vscode.svg"
+      "icon": "public/vscode.png"
     },
     {
       "code": "idea",
@@ -133,8 +133,8 @@
           "mode": "fuzzy"
         }
       ],
-      "icon": "public/idea.svg"
+      "icon": "public/idea.png"
     }
   ],
-  "permissions": ["workspace:read", "workspace:open"]
+  "permissions": ["workspace:read", "workspace:open", "clipboard:write"]
 }

@@ -13,7 +13,6 @@ import {
   Switch,
   Tooltip,
   TooltipContent,
-  TooltipProvider,
   TooltipTrigger,
 } from "@sol/ui";
 import type {
@@ -112,6 +111,7 @@ function addItem(field: SettingsField): void {
   set(field, [...listItems(field), newListItem(field.item?.fields ?? [])]);
 }
 async function removeItem(field: SettingsField, index: number): Promise<void> {
+  if (removing.value) return;
   const base = pathOf(field);
   const id = itemId(field, index);
   const remove = () =>
@@ -119,7 +119,7 @@ async function removeItem(field: SettingsField, index: number): Promise<void> {
       field,
       listItems(field).filter((_, position) => position !== index),
     );
-  if (!props.pluginId || !id || removing.value) {
+  if (!props.pluginId || !id) {
     remove();
     return;
   }
@@ -138,8 +138,34 @@ async function removeItem(field: SettingsField, index: number): Promise<void> {
     removing.value = "";
   }
 }
+function parseNumberInput(field: SettingsField, value: string | number): number | null {
+  const text = typeof value === "number" ? String(value) : value.trim();
+  if (!text) return null;
+  const parsed = Number(text);
+  if (!Number.isFinite(parsed)) return null;
+  if (field.type === "integer" && !Number.isInteger(parsed)) return null;
+  return parsed;
+}
 function setValue(field: SettingsField, value: string | number): void {
-  set(field, field.type === "input" ? String(value) : Number(value));
+  if (field.type === "input") {
+    set(field, String(value));
+    return;
+  }
+  const parsed = parseNumberInput(field, value);
+  if (parsed !== null) set(field, parsed);
+}
+function setListNumberOrTextField(
+  field: SettingsField,
+  index: number,
+  sub: SettingsField,
+  value: string | number,
+): void {
+  if (sub.type === "input") {
+    setListItemField(field, index, sub, String(value));
+    return;
+  }
+  const parsed = parseNumberInput(sub, value);
+  if (parsed !== null) setListItemField(field, index, sub, parsed);
 }
 function textValue(field: SettingsField): string {
   const value = fieldValue(field);
@@ -218,22 +244,56 @@ function listItemControlId(field: SettingsField, index: number, sub: SettingsFie
 </script>
 
 <template>
-  <TooltipProvider :delay-duration="150">
-    <div class="@container min-w-0">
-      <div class="grid grid-cols-12 gap-x-4 gap-y-2.5">
-        <template v-for="field in fields" :key="field.key">
-          <div
-            v-if="field.type === 'object' && !field.hidden"
-            :class="spanClass(field.span)"
-            class="space-y-3 rounded-lg border border-border p-3"
-          >
-            <div class="flex items-center gap-1.5">
-              <span class="text-sm leading-5 font-medium">{{ label(field) }}</span>
+  <div class="@container min-w-0">
+    <div class="grid grid-cols-12 gap-x-4 gap-y-2.5">
+      <template v-for="field in fields" :key="field.key">
+        <div
+          v-if="field.type === 'object' && !field.hidden"
+          :class="spanClass(field.span)"
+          class="space-y-3 rounded-lg border border-border p-3"
+        >
+          <div class="flex items-center gap-1.5">
+            <span class="text-sm leading-5 font-medium">{{ label(field) }}</span>
+            <Tooltip v-if="description(field)">
+              <TooltipTrigger as-child>
+                <span
+                  tabindex="0"
+                  class="inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-transparent text-muted-foreground outline-none hover:text-foreground focus-visible:border-focus-border focus-visible:bg-focus-background"
+                  :aria-label="description(field)"
+                >
+                  <PhInfo class="size-3.5" aria-hidden="true" />
+                  <span class="sr-only">{{ description(field) }}</span>
+                </span>
+              </TooltipTrigger>
+              <TooltipContent
+                side="top"
+                align="start"
+                :collision-padding="12"
+                class="max-w-64 leading-relaxed"
+              >
+                {{ description(field) }}
+              </TooltipContent>
+            </Tooltip>
+          </div>
+          <PluginSettingsForm
+            :form="{ fields: field.fields ?? [], languages: form.languages }"
+            :model-value="objectValue(field)"
+            :plugin-id="pluginId"
+            :path="pathOf(field)"
+            @update:model-value="set(field, $event)"
+            @secret-change="emit('secret-change', $event)"
+          />
+        </div>
+
+        <div v-else-if="field.type === 'list'" :class="spanClass(field.span)" class="space-y-2.5">
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex min-w-0 items-center gap-2">
+              <Label class="text-sm leading-5 font-medium">{{ label(field) }}</Label>
               <Tooltip v-if="description(field)">
                 <TooltipTrigger as-child>
                   <span
                     tabindex="0"
-                    class="inline-flex size-4 shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+                    class="inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-transparent text-muted-foreground outline-none hover:text-foreground focus-visible:border-focus-border focus-visible:bg-focus-background"
                     :aria-label="description(field)"
                   >
                     <PhInfo class="size-3.5" aria-hidden="true" />
@@ -249,374 +309,331 @@ function listItemControlId(field: SettingsField, index: number, sub: SettingsFie
                   {{ description(field) }}
                 </TooltipContent>
               </Tooltip>
+              <span class="text-xs tabular-nums text-muted-foreground">{{
+                t("plugins.detail.itemCount", { count: listItems(field).length })
+              }}</span>
             </div>
-            <PluginSettingsForm
-              :form="{ fields: field.fields ?? [], languages: form.languages }"
-              :model-value="objectValue(field)"
-              :plugin-id="pluginId"
-              :path="pathOf(field)"
-              @update:model-value="set(field, $event)"
-              @secret-change="emit('secret-change', $event)"
-            />
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              :disabled="listItems(field).length >= itemLimit(field)"
+              @click="addItem(field)"
+            >
+              <Plus class="size-3.5" aria-hidden="true" />{{ addLabel(field) }}
+            </Button>
           </div>
 
-          <div v-else-if="field.type === 'list'" :class="spanClass(field.span)" class="space-y-2.5">
-            <div class="flex items-center justify-between gap-3">
-              <div class="flex min-w-0 items-center gap-2">
-                <Label class="text-sm leading-5 font-medium">{{ label(field) }}</Label>
-                <Tooltip v-if="description(field)">
-                  <TooltipTrigger as-child>
-                    <span
-                      tabindex="0"
-                      class="inline-flex size-4 shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
-                      :aria-label="description(field)"
-                    >
-                      <PhInfo class="size-3.5" aria-hidden="true" />
-                      <span class="sr-only">{{ description(field) }}</span>
-                    </span>
-                  </TooltipTrigger>
-                  <TooltipContent
-                    side="top"
-                    align="start"
-                    :collision-padding="12"
-                    class="max-w-64 leading-relaxed"
-                  >
-                    {{ description(field) }}
-                  </TooltipContent>
-                </Tooltip>
-                <span class="text-xs tabular-nums text-muted-foreground">{{
-                  t("plugins.detail.itemCount", { count: listItems(field).length })
-                }}</span>
-              </div>
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                :disabled="listItems(field).length >= itemLimit(field)"
-                @click="addItem(field)"
-              >
-                <Plus class="size-3.5" aria-hidden="true" />{{ addLabel(field) }}
-              </Button>
-            </div>
+          <p
+            v-if="listItems(field).length === 0"
+            class="border-t border-border py-3 text-xs leading-5 text-muted-foreground"
+          >
+            {{ t("plugins.detail.emptyArray") }}
+          </p>
 
-            <p
-              v-if="listItems(field).length === 0"
-              class="border-t border-border py-3 text-xs leading-5 text-muted-foreground"
+          <div v-else-if="isCompactList(field)" class="border-t border-border">
+            <div
+              class="hidden items-center gap-2 border-b border-border py-2 text-xs font-medium text-muted-foreground @min-[360px]:grid @min-[360px]:[grid-template-columns:var(--list-cols)]"
+              :style="compactGridStyle(itemVisibleFields(field))"
             >
-              {{ t("plugins.detail.emptyArray") }}
-            </p>
-
-            <div v-else-if="isCompactList(field)" class="border-t border-border">
-              <div
-                class="hidden items-center gap-2 border-b border-border py-2 text-xs font-medium text-muted-foreground @min-[360px]:grid @min-[360px]:[grid-template-columns:var(--list-cols)]"
-                :style="compactGridStyle(itemVisibleFields(field))"
-              >
-                <span v-for="sub in itemVisibleFields(field)" :key="sub.key" class="truncate">{{
-                  label(sub)
-                }}</span>
-                <span aria-hidden="true" />
-              </div>
-              <div class="divide-y divide-border">
-                <div
-                  v-for="(_, index) in listItems(field)"
-                  :key="itemId(field, index) || index"
-                  class="grid grid-cols-1 items-center gap-2 py-2 @min-[360px]:[grid-template-columns:var(--list-cols)]"
-                  :style="compactGridStyle(itemVisibleFields(field))"
-                >
-                  <span class="sr-only">{{ itemTitle(field, index) }}</span>
-                  <div v-for="sub in itemVisibleFields(field)" :key="sub.key" class="min-w-0">
-                    <Switch
-                      v-if="sub.type === 'boolean'"
-                      :id="listItemControlId(field, index, sub)"
-                      :aria-label="label(sub)"
-                      :model-value="listItemFieldValue(field, index, sub) === true"
-                      @update:model-value="setListItemField(field, index, sub, $event)"
-                    />
-                    <PluginSecretField
-                      v-else-if="sub.type === 'password' && pluginId"
-                      :input-id="listItemControlId(field, index, sub)"
-                      :required="sub.required === true"
-                      :plugin-id="pluginId"
-                      :field="`${itemPath(field, index)}.${sub.key}`"
-                      :label="label(sub)"
-                      @change="emit('secret-change', $event)"
-                    />
-                    <Select
-                      v-else-if="sub.type === 'select'"
-                      :model-value="listItemTextValue(field, index, sub)"
-                      @update:model-value="
-                        setListItemField(field, index, sub, String($event ?? ''))
-                      "
-                    >
-                      <SelectTrigger
-                        :id="listItemControlId(field, index, sub)"
-                        :aria-label="label(sub)"
-                        class="h-8 w-full"
-                      >
-                        <SelectValue :placeholder="t('plugins.selectPlaceholder')" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem
-                          v-for="option in sub.options ?? []"
-                          :key="option.value"
-                          :value="option.value"
-                          >{{ optionLabel(option) }}</SelectItem
-                        >
-                      </SelectContent>
-                    </Select>
-                    <Input
-                      v-else
-                      :id="listItemControlId(field, index, sub)"
-                      class="h-8 w-full"
-                      :type="sub.type === 'input' ? 'text' : 'number'"
-                      :min="sub.min"
-                      :max="sub.max"
-                      :step="sub.type === 'integer' ? 1 : sub.step"
-                      :maxlength="sub.maxLength"
-                      :aria-label="label(sub)"
-                      :aria-required="sub.required || undefined"
-                      :placeholder="label(sub)"
-                      :model-value="listItemTextValue(field, index, sub)"
-                      @update:model-value="
-                        setListItemField(
-                          field,
-                          index,
-                          sub,
-                          sub.type === 'input' ? String($event) : Number($event),
-                        )
-                      "
-                    />
-                  </div>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-sm"
-                    class="justify-self-end text-muted-foreground hover:text-foreground"
-                    :aria-label="t('plugins.detail.removeItem')"
-                    :title="t('plugins.detail.removeItem')"
-                    :disabled="!!itemId(field, index) && removing === itemPath(field, index)"
-                    @click="removeItem(field, index)"
-                  >
-                    <Trash2 class="size-3.5" aria-hidden="true" />
-                  </Button>
-                </div>
-              </div>
+              <span v-for="sub in itemVisibleFields(field)" :key="sub.key" class="truncate">{{
+                label(sub)
+              }}</span>
+              <span aria-hidden="true" />
             </div>
-
-            <div v-else class="divide-y divide-border border-t border-border">
+            <div class="divide-y divide-border">
               <div
                 v-for="(_, index) in listItems(field)"
                 :key="itemId(field, index) || index"
-                class="space-y-2.5 py-3 first:pt-2.5 last:pb-0"
+                data-list-item
+                class="grid grid-cols-1 items-center gap-2 py-2 @min-[360px]:[grid-template-columns:var(--list-cols)]"
+                :style="compactGridStyle(itemVisibleFields(field))"
               >
-                <div class="flex items-center justify-between gap-2">
-                  <span class="min-w-0 flex-1 truncate text-sm font-medium">{{
-                    itemTitle(field, index)
-                  }}</span>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-sm"
-                    class="text-muted-foreground hover:text-foreground"
-                    :aria-label="t('plugins.detail.removeItem')"
-                    :title="t('plugins.detail.removeItem')"
-                    :disabled="!!itemId(field, index) && removing === itemPath(field, index)"
-                    @click="removeItem(field, index)"
+                <span class="sr-only">{{ itemTitle(field, index) }}</span>
+                <div v-for="sub in itemVisibleFields(field)" :key="sub.key" class="min-w-0">
+                  <Switch
+                    v-if="sub.type === 'boolean'"
+                    :id="listItemControlId(field, index, sub)"
+                    :aria-label="label(sub)"
+                    :model-value="listItemFieldValue(field, index, sub) === true"
+                    @update:model-value="setListItemField(field, index, sub, $event)"
+                  />
+                  <PluginSecretField
+                    v-else-if="sub.type === 'password' && pluginId"
+                    :input-id="listItemControlId(field, index, sub)"
+                    :required="sub.required === true"
+                    :plugin-id="pluginId"
+                    :field="`${itemPath(field, index)}.${sub.key}`"
+                    :label="label(sub)"
+                    @change="emit('secret-change', $event)"
+                  />
+                  <Select
+                    v-else-if="sub.type === 'select'"
+                    :model-value="listItemTextValue(field, index, sub)"
+                    @update:model-value="setListItemField(field, index, sub, String($event ?? ''))"
                   >
-                    <Trash2 class="size-3.5" aria-hidden="true" />
-                  </Button>
+                    <SelectTrigger
+                      :id="listItemControlId(field, index, sub)"
+                      :aria-label="label(sub)"
+                      class="h-8 w-full"
+                    >
+                      <SelectValue :placeholder="t('plugins.selectPlaceholder')" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem
+                        v-for="option in sub.options ?? []"
+                        :key="option.value"
+                        :value="option.value"
+                        >{{ optionLabel(option) }}</SelectItem
+                      >
+                    </SelectContent>
+                  </Select>
+                  <Input
+                    v-else
+                    :id="listItemControlId(field, index, sub)"
+                    class="h-8 w-full"
+                    :type="sub.type === 'input' ? 'text' : 'number'"
+                    :min="sub.min"
+                    :max="sub.max"
+                    :step="sub.type === 'integer' ? 1 : sub.step"
+                    :maxlength="sub.maxLength"
+                    :aria-label="label(sub)"
+                    :aria-required="sub.required || undefined"
+                    :placeholder="label(sub)"
+                    :model-value="listItemTextValue(field, index, sub)"
+                    @update:model-value="setListNumberOrTextField(field, index, sub, $event)"
+                  />
                 </div>
-                <PluginSettingsForm
-                  :form="{ fields: field.item?.fields ?? [], languages: form.languages }"
-                  :model-value="listItem(field, index)"
-                  :plugin-id="pluginId"
-                  :path="itemPath(field, index)"
-                  @update:model-value="setItem(field, index, $event)"
-                  @secret-change="emit('secret-change', $event)"
-                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  class="justify-self-end text-muted-foreground hover:text-foreground"
+                  :aria-label="t('plugins.detail.removeItem')"
+                  :title="t('plugins.detail.removeItem')"
+                  :disabled="!!itemId(field, index) && removing === itemPath(field, index)"
+                  @click="removeItem(field, index)"
+                >
+                  <Trash2 class="size-3.5" aria-hidden="true" />
+                </Button>
               </div>
             </div>
-            <p v-if="error" role="alert" class="text-xs leading-5 text-destructive">{{ error }}</p>
           </div>
 
-          <div
-            v-else-if="field.type === 'boolean'"
-            :class="spanClass(field.span)"
-            class="flex min-h-7 items-center justify-between gap-4"
-          >
-            <div class="flex min-w-0 items-center gap-1.5">
-              <Label :for="controlId(field)" class="text-sm leading-5 font-medium">{{
-                label(field)
-              }}</Label>
-              <Tooltip v-if="description(field)">
-                <TooltipTrigger as-child>
-                  <span
-                    tabindex="0"
-                    class="inline-flex size-4 shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
-                    :aria-label="description(field)"
-                  >
-                    <PhInfo class="size-3.5" aria-hidden="true" />
-                    <span class="sr-only">{{ description(field) }}</span>
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent
-                  side="top"
-                  align="start"
-                  :collision-padding="12"
-                  class="max-w-64 leading-relaxed"
-                >
-                  {{ description(field) }}
-                </TooltipContent>
-              </Tooltip>
-            </div>
-            <Switch
-              :id="controlId(field)"
-              :model-value="fieldValue(field) === true"
-              @update:model-value="set(field, $event)"
-            />
-          </div>
-
-          <div
-            v-else-if="field.type === 'password'"
-            :class="[
-              spanClass(field.span),
-              isInline(field) ? 'flex items-center justify-between gap-4' : 'space-y-1.5',
-            ]"
-          >
-            <div class="flex min-w-0 items-center gap-1.5">
-              <Label :for="controlId(field)" class="text-sm leading-5 font-medium">{{
-                label(field)
-              }}</Label>
-              <Tooltip v-if="description(field)">
-                <TooltipTrigger as-child>
-                  <span
-                    tabindex="0"
-                    class="inline-flex size-4 shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
-                    :aria-label="description(field)"
-                  >
-                    <PhInfo class="size-3.5" aria-hidden="true" />
-                    <span class="sr-only">{{ description(field) }}</span>
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent
-                  side="top"
-                  align="start"
-                  :collision-padding="12"
-                  class="max-w-64 leading-relaxed"
-                >
-                  {{ description(field) }}
-                </TooltipContent>
-              </Tooltip>
-            </div>
-            <PluginSecretField
-              v-if="pluginId"
-              :class="inlineControlClass(field)"
-              :input-id="controlId(field)"
-              :required="field.required === true"
-              :plugin-id="pluginId"
-              :field="pathOf(field)"
-              :label="label(field)"
-              @change="emit('secret-change', $event)"
-            />
-          </div>
-
-          <div
-            v-else-if="field.type === 'select'"
-            :class="[
-              spanClass(field.span),
-              isInline(field) ? 'flex items-center justify-between gap-4' : 'space-y-1.5',
-            ]"
-          >
-            <div class="flex min-w-0 items-center gap-1.5">
-              <Label :for="controlId(field)" class="text-sm leading-5 font-medium">{{
-                label(field)
-              }}</Label>
-              <Tooltip v-if="description(field)">
-                <TooltipTrigger as-child>
-                  <span
-                    tabindex="0"
-                    class="inline-flex size-4 shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
-                    :aria-label="description(field)"
-                  >
-                    <PhInfo class="size-3.5" aria-hidden="true" />
-                    <span class="sr-only">{{ description(field) }}</span>
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent
-                  side="top"
-                  align="start"
-                  :collision-padding="12"
-                  class="max-w-64 leading-relaxed"
-                >
-                  {{ description(field) }}
-                </TooltipContent>
-              </Tooltip>
-            </div>
-            <Select
-              :model-value="selectValue(field)"
-              @update:model-value="set(field, String($event ?? ''))"
+          <div v-else class="divide-y divide-border border-t border-border">
+            <div
+              v-for="(_, index) in listItems(field)"
+              :key="itemId(field, index) || index"
+              data-list-item
+              class="space-y-2.5 py-3 first:pt-2.5 last:pb-0"
             >
-              <SelectTrigger :id="controlId(field)" :class="['h-8', inlineControlClass(field)]">
-                <SelectValue :placeholder="t('plugins.selectPlaceholder')" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem
-                  v-for="option in field.options ?? []"
-                  :key="option.value"
-                  :value="option.value"
-                  >{{ optionLabel(option) }}</SelectItem
+              <div class="flex items-center justify-between gap-2">
+                <span class="min-w-0 flex-1 truncate text-sm font-medium">{{
+                  itemTitle(field, index)
+                }}</span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  class="text-muted-foreground hover:text-foreground"
+                  :aria-label="t('plugins.detail.removeItem')"
+                  :title="t('plugins.detail.removeItem')"
+                  :disabled="!!itemId(field, index) && removing === itemPath(field, index)"
+                  @click="removeItem(field, index)"
                 >
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div
-            v-else
-            :class="[
-              spanClass(field.span),
-              isInline(field) ? 'flex items-center justify-between gap-4' : 'space-y-1.5',
-            ]"
-          >
-            <div class="flex min-w-0 items-center gap-1.5">
-              <Label :for="controlId(field)" class="text-sm leading-5 font-medium">{{
-                label(field)
-              }}</Label>
-              <Tooltip v-if="description(field)">
-                <TooltipTrigger as-child>
-                  <span
-                    tabindex="0"
-                    class="inline-flex size-4 shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
-                    :aria-label="description(field)"
-                  >
-                    <PhInfo class="size-3.5" aria-hidden="true" />
-                    <span class="sr-only">{{ description(field) }}</span>
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent
-                  side="top"
-                  align="start"
-                  :collision-padding="12"
-                  class="max-w-64 leading-relaxed"
-                >
-                  {{ description(field) }}
-                </TooltipContent>
-              </Tooltip>
+                  <Trash2 class="size-3.5" aria-hidden="true" />
+                </Button>
+              </div>
+              <PluginSettingsForm
+                :form="{ fields: field.item?.fields ?? [], languages: form.languages }"
+                :model-value="listItem(field, index)"
+                :plugin-id="pluginId"
+                :path="itemPath(field, index)"
+                @update:model-value="setItem(field, index, $event)"
+                @secret-change="emit('secret-change', $event)"
+              />
             </div>
-            <Input
-              :id="controlId(field)"
-              :class="['h-8', inlineControlClass(field)]"
-              :type="field.type === 'input' ? 'text' : 'number'"
-              :min="field.min"
-              :max="field.max"
-              :step="field.type === 'integer' ? 1 : field.step"
-              :maxlength="field.maxLength"
-              :aria-required="field.required || undefined"
-              :model-value="textValue(field)"
-              @update:model-value="setValue(field, $event)"
-            />
           </div>
-        </template>
-      </div>
+          <p v-if="error" role="alert" class="text-xs leading-5 text-destructive">{{ error }}</p>
+        </div>
+
+        <div
+          v-else-if="field.type === 'boolean'"
+          :class="spanClass(field.span)"
+          class="flex min-h-7 items-center justify-between gap-4"
+        >
+          <div class="flex min-w-0 items-center gap-1.5">
+            <Label :for="controlId(field)" class="text-sm leading-5 font-medium">{{
+              label(field)
+            }}</Label>
+            <Tooltip v-if="description(field)">
+              <TooltipTrigger as-child>
+                <span
+                  tabindex="0"
+                  class="inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-transparent text-muted-foreground outline-none hover:text-foreground focus-visible:border-focus-border focus-visible:bg-focus-background"
+                  :aria-label="description(field)"
+                >
+                  <PhInfo class="size-3.5" aria-hidden="true" />
+                  <span class="sr-only">{{ description(field) }}</span>
+                </span>
+              </TooltipTrigger>
+              <TooltipContent
+                side="top"
+                align="start"
+                :collision-padding="12"
+                class="max-w-64 leading-relaxed"
+              >
+                {{ description(field) }}
+              </TooltipContent>
+            </Tooltip>
+          </div>
+          <Switch
+            :id="controlId(field)"
+            :model-value="fieldValue(field) === true"
+            @update:model-value="set(field, $event)"
+          />
+        </div>
+
+        <div
+          v-else-if="field.type === 'password'"
+          :class="[
+            spanClass(field.span),
+            isInline(field) ? 'flex items-center justify-between gap-4' : 'space-y-1.5',
+          ]"
+        >
+          <div class="flex min-w-0 items-center gap-1.5">
+            <Label :for="controlId(field)" class="text-sm leading-5 font-medium">{{
+              label(field)
+            }}</Label>
+            <Tooltip v-if="description(field)">
+              <TooltipTrigger as-child>
+                <span
+                  tabindex="0"
+                  class="inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-transparent text-muted-foreground outline-none hover:text-foreground focus-visible:border-focus-border focus-visible:bg-focus-background"
+                  :aria-label="description(field)"
+                >
+                  <PhInfo class="size-3.5" aria-hidden="true" />
+                  <span class="sr-only">{{ description(field) }}</span>
+                </span>
+              </TooltipTrigger>
+              <TooltipContent
+                side="top"
+                align="start"
+                :collision-padding="12"
+                class="max-w-64 leading-relaxed"
+              >
+                {{ description(field) }}
+              </TooltipContent>
+            </Tooltip>
+          </div>
+          <PluginSecretField
+            v-if="pluginId"
+            :class="inlineControlClass(field)"
+            :input-id="controlId(field)"
+            :required="field.required === true"
+            :plugin-id="pluginId"
+            :field="pathOf(field)"
+            :label="label(field)"
+            @change="emit('secret-change', $event)"
+          />
+        </div>
+
+        <div
+          v-else-if="field.type === 'select'"
+          :class="[
+            spanClass(field.span),
+            isInline(field) ? 'flex items-center justify-between gap-4' : 'space-y-1.5',
+          ]"
+        >
+          <div class="flex min-w-0 items-center gap-1.5">
+            <Label :for="controlId(field)" class="text-sm leading-5 font-medium">{{
+              label(field)
+            }}</Label>
+            <Tooltip v-if="description(field)">
+              <TooltipTrigger as-child>
+                <span
+                  tabindex="0"
+                  class="inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-transparent text-muted-foreground outline-none hover:text-foreground focus-visible:border-focus-border focus-visible:bg-focus-background"
+                  :aria-label="description(field)"
+                >
+                  <PhInfo class="size-3.5" aria-hidden="true" />
+                  <span class="sr-only">{{ description(field) }}</span>
+                </span>
+              </TooltipTrigger>
+              <TooltipContent
+                side="top"
+                align="start"
+                :collision-padding="12"
+                class="max-w-64 leading-relaxed"
+              >
+                {{ description(field) }}
+              </TooltipContent>
+            </Tooltip>
+          </div>
+          <Select
+            :model-value="selectValue(field)"
+            @update:model-value="set(field, String($event ?? ''))"
+          >
+            <SelectTrigger :id="controlId(field)" :class="['h-8', inlineControlClass(field)]">
+              <SelectValue :placeholder="t('plugins.selectPlaceholder')" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem
+                v-for="option in field.options ?? []"
+                :key="option.value"
+                :value="option.value"
+                >{{ optionLabel(option) }}</SelectItem
+              >
+            </SelectContent>
+          </Select>
+        </div>
+
+        <div
+          v-else
+          :class="[
+            spanClass(field.span),
+            isInline(field) ? 'flex items-center justify-between gap-4' : 'space-y-1.5',
+          ]"
+        >
+          <div class="flex min-w-0 items-center gap-1.5">
+            <Label :for="controlId(field)" class="text-sm leading-5 font-medium">{{
+              label(field)
+            }}</Label>
+            <Tooltip v-if="description(field)">
+              <TooltipTrigger as-child>
+                <span
+                  tabindex="0"
+                  class="inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-transparent text-muted-foreground outline-none hover:text-foreground focus-visible:border-focus-border focus-visible:bg-focus-background"
+                  :aria-label="description(field)"
+                >
+                  <PhInfo class="size-3.5" aria-hidden="true" />
+                  <span class="sr-only">{{ description(field) }}</span>
+                </span>
+              </TooltipTrigger>
+              <TooltipContent
+                side="top"
+                align="start"
+                :collision-padding="12"
+                class="max-w-64 leading-relaxed"
+              >
+                {{ description(field) }}
+              </TooltipContent>
+            </Tooltip>
+          </div>
+          <Input
+            :id="controlId(field)"
+            :class="['h-8', inlineControlClass(field)]"
+            :type="field.type === 'input' ? 'text' : 'number'"
+            :min="field.min"
+            :max="field.max"
+            :step="field.type === 'integer' ? 1 : field.step"
+            :maxlength="field.maxLength"
+            :aria-required="field.required || undefined"
+            :model-value="textValue(field)"
+            @update:model-value="setValue(field, $event)"
+          />
+        </div>
+      </template>
     </div>
-  </TooltipProvider>
+  </div>
 </template>

@@ -22,17 +22,7 @@ mod native;
 mod native;
 
 pub(super) fn devices() -> HostResult<Vec<Device>> {
-    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-    {
-        native::devices()
-    }
-    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-    {
-        Err(HostError::new(
-            "UNSUPPORTED_PLATFORM",
-            "此平台尚未接入录制音源",
-        ))
-    }
+    native::devices()
 }
 
 pub(super) async fn execute(

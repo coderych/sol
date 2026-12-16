@@ -18,6 +18,7 @@ import SettingsGroup from "@/components/settings/SettingsGroup.vue";
 import SettingsRow from "@/components/settings/SettingsRow.vue";
 import { useI18n } from "@/composables/use-i18n";
 import { useHotkeyRecording } from "@/composables/use-hotkey-recording";
+import { formatAcceleratorDisplay } from "@/lib/hotkey-recorder";
 
 const props = defineProps<{ active: boolean; draft: SolSettings; status: HotkeyStatus | null }>();
 const emit = defineEmits<{ reset: []; commit: [] }>();
@@ -76,7 +77,11 @@ const mainConflict = computed(() =>
           @blur="stopRecording"
         >
           <span class="truncate">
-            {{ recording ? preview || t("shortcuts.recording") : draft.hotkey }}
+            {{
+              recording
+                ? preview || t("shortcuts.recording")
+                : formatAcceleratorDisplay(draft.hotkey)
+            }}
           </span>
         </button>
       </SettingsRow>

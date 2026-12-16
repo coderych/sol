@@ -20,11 +20,13 @@ export type SolErrorCode =
   | "TIMEOUT"
   | "INCOMPATIBLE_SDK"
   | "UNSUPPORTED_PLATFORM"
+  | "UNSUPPORTED_FEATURE"
   | "UNSUPPORTED_FORMAT"
   | "NETWORK_ERROR"
   | "PROVIDER_ERROR"
   | "QUOTA_EXCEEDED"
   | "IO_ERROR"
+  | "OS_ERROR"
   | "TARGET_CHANGED"
   | "CONFIRM_REQUIRED"
   | "EDITOR_NOT_FOUND"
@@ -79,10 +81,19 @@ export interface PathItem {
   /** 抓取时的原文件修改时间，Unix 毫秒。 */
   modifiedAt?: number;
 }
+export interface WindowTarget {
+  id: number;
+  title: string;
+  appName: string;
+  appPath: string;
+  pid: number;
+  bounds: Rect;
+}
 export type InputPayload =
   | { kind: "text"; text: string; html?: string; rtf?: string }
   | ImageInput
-  | { kind: "paths"; items: PathItem[] };
+  | { kind: "paths"; items: PathItem[] }
+  | { kind: "window"; window: WindowTarget };
 export interface InvocationContext {
   invocationId: string;
   sessionId: string;
@@ -92,7 +103,7 @@ export interface InvocationContext {
   query: string; // 未裁剪的原始查询。
   input?: InputPayload;
   args?: JsonValue; // 仅用于声明了参数 schema 的命令调用。
-  trigger: "launcher" | "shortcut" | "plugin";
+  trigger: "launcher" | "shortcut" | "plugin" | "window";
   locale: string; // 调用时宿主语言，如 "zh-CN"。
   signal: AbortSignal; // SDK 本地对象，不跨 IPC 序列化。
 }
@@ -115,9 +126,22 @@ export interface WindowOptions {
   center?: boolean;
   resizable?: boolean;
   alwaysOnTop?: boolean;
+  transparent?: boolean;
+  ignoreCursorEvents?: boolean;
+  /** 最小化后的宿主位置；省略时由宿主使用任务栏。 */
+  minimizeTo?: "taskbar" | "tray";
+  /** 系统托盘图标右键菜单；省略时使用显示、关闭默认菜单。 */
+  contextMenu?: WindowContextMenuItem[];
   header?: HeaderMode;
   chrome?: ChromeMode;
   title?: string;
+}
+export type WindowContextMenuItem =
+  | { type: "item"; id: string; label: string }
+  | { type: "separator" };
+export interface PluginContextMenuEvent {
+  id: string;
+  event: "click";
 }
 export interface WindowInsets {
   top: number;
@@ -136,6 +160,8 @@ export interface PluginWindowState {
   maximized: boolean;
   fullscreen: boolean;
   alwaysOnTop: boolean;
+  transparent: boolean;
+  ignoreCursorEvents: boolean;
   resizable: boolean;
   escapeEnabled: boolean;
   bounds: Rect; // 逻辑像素；跨屏 DPI 以 scaleFactor 换算。
@@ -213,13 +239,26 @@ export interface DefaultActionEvent {
   /** 只取消本次宿主默认动作；必须在回调内同步调用。 */
   preventDefault(): void;
 }
+export type ToastTone = "info" | "success" | "warning" | "error";
+
 export interface ToastOptions {
+  /** 可选标题；短提示只传 message 即可。 */
+  title?: string;
   message: string;
-  tone?: "info" | "success" | "error";
+  tone?: ToastTone;
+  /** 自动消失时长（毫秒）；0 表示需手动关闭，省略则按 tone 使用默认值。 */
+  duration?: number;
 }
+
+export type ConfirmTone = "default" | "destructive";
+
 export interface ConfirmOptions {
   title: string;
   message: string;
+  /** 危险操作使用 destructive，高亮危险确认按钮并默认聚焦取消按钮防误触。 */
+  tone?: ConfirmTone;
+  /** 可选等宽代码块/命令预览。 */
+  code?: string;
   confirmLabel?: string;
   cancelLabel?: string;
 }
@@ -394,6 +433,7 @@ export interface CaptureSource {
   kind: "display" | "window";
   name: string;
   bounds: Rect; // 物理像素；默认桌面坐标，门户来源使用图像自身坐标。
+  contentBounds?: Rect; // 浏览器等应用的主内容区物理矩形（不含标题栏、标签栏、地址栏等）。
   scaleFactor: number;
   coordinateSpace?: "source";
   cursorIncluded?: boolean;
@@ -423,6 +463,7 @@ export interface ScrollCaptureState {
   state: "capturing" | "stitching" | "completed" | "failed" | "cancelled";
   capturedFrames: number;
   height: number;
+  previewDataUrl?: string;
   error?: SolErrorCode;
 }
 export interface AudioDevice {
@@ -484,7 +525,7 @@ export interface FileSelectOptions {
 
 export type PluginProjectKind = "ui" | "script" | "mixed";
 export type PluginProjectLanguage = "ts" | "js";
-export type PluginProjectFramework = "vue" | "react" | "preact" | "svelte" | "solid" | "vanilla";
+export type PluginProjectFramework = "vue" | "react" | "vanilla";
 
 export interface PluginProjectOptions {
   /** 保存位置（父目录）：工程创建在 `<parent>/<id>`，父目录无需为空。 */
@@ -549,4 +590,196 @@ export interface ManifestDiagnostic {
 export interface PluginPackageResult {
   path: string;
   name: string;
+}
+
+export interface DisplayInfo {
+  id: string;
+  name: string;
+  primary: boolean;
+  bounds: Rect;
+  workArea: Rect;
+  scaleFactor: number;
+}
+
+export interface DynamicCommandMatch {
+  type: "keyword" | "text" | "image" | "file" | "folder" | "paths" | "window";
+  value?: string;
+  mode?: "exact" | "prefix" | "fuzzy" | "regexp";
+  minLength?: number;
+  maxLength?: number;
+  regexp?: string;
+  regexpFlags?: string;
+  format?: "url" | "path" | "email" | "number" | "ip";
+  extensions?: string[];
+  minCount?: number;
+  maxCount?: number;
+  app?: string;
+  titleRegexp?: string;
+}
+
+export interface DynamicCommandInput {
+  code: string;
+  name: string;
+  icon?: string;
+  handler?: string;
+  entry?: string;
+  presentation?: "embedded" | "detached" | "overlay";
+  suggest?: boolean;
+  matches?: DynamicCommandMatch[];
+}
+
+export interface DynamicCommand extends DynamicCommandInput {
+  commandId: string;
+}
+
+export interface SearchQueryContext {
+  commandId: string;
+  commandCode: string;
+  query: string;
+  input?: InputPayload;
+}
+
+export interface SearchSuggestion {
+  id: string;
+  title: string;
+  subtitle?: string;
+  icon?: string;
+  data?: JsonValue;
+}
+
+export interface SearchSelectionContext extends SearchQueryContext {
+  suggestion: SearchSuggestion;
+}
+
+export type CommandDispatchTarget = { commandId: string } | { keyword: string; pluginId?: string };
+
+export type ScheduleTrigger =
+  | { kind: "once"; at: number }
+  | { kind: "cron"; cron: string; startAt?: number; endAt?: number };
+
+export type ScheduleTaskStatus = "active" | "paused" | "completed" | "expired";
+export type ScheduleRunStatus = "delivered" | "no_active_session" | "error";
+export type ScheduleTriggerSource = "scheduled" | "manual";
+
+export interface ScheduleRequest {
+  code: string;
+  label: string;
+  description?: string;
+  trigger: ScheduleTrigger;
+}
+
+export interface ScheduleTask {
+  code: string;
+  label: string;
+  description?: string | null;
+  trigger: ScheduleTrigger;
+  status?: ScheduleTaskStatus;
+  enabled?: boolean;
+  createdAt: number;
+  updatedAt?: number;
+  lastRunAt?: number | null;
+  nextRunAt?: number | null;
+  runCount?: number;
+}
+
+export interface ScheduleTriggerEvent {
+  code: string;
+  triggeredAt: number;
+}
+
+export interface ScheduleRunRecord {
+  id: string;
+  triggeredAt: number;
+  scheduledFor?: number | null;
+  triggerSource: ScheduleTriggerSource;
+  status: ScheduleRunStatus;
+  deliveredSessions: number;
+  durationMs: number;
+  message?: string | null;
+}
+
+export interface HostScheduleTask {
+  pluginId: string;
+  pluginName: string;
+  pluginInstalled: boolean;
+  commandId?: string | null;
+  commandName?: string | null;
+  code: string;
+  label: string;
+  description?: string | null;
+  trigger: ScheduleTrigger;
+  timezone: string;
+  status: ScheduleTaskStatus;
+  enabled: boolean;
+  createdAt: number;
+  updatedAt: number;
+  lastRunAt?: number | null;
+  nextRunAt?: number | null;
+  runCount: number;
+  successCount: number;
+  missedCount: number;
+  lastStatus?: ScheduleRunStatus | null;
+  lastError?: string | null;
+  runs: ScheduleRunRecord[];
+}
+
+export type SystemPathName =
+  | "home"
+  | "desktop"
+  | "documents"
+  | "downloads"
+  | "music"
+  | "pictures"
+  | "videos"
+  | "temp"
+  | "appData";
+
+export interface BrowserTabInfo {
+  url: string;
+  title?: string;
+}
+
+export interface FileSaveOptions {
+  suggestedName?: string;
+  filters?: { name: string; extensions: string[] }[];
+}
+
+export type KeyModifier = "ctrl" | "alt" | "shift" | "meta";
+export type MouseButton = "left" | "right" | "middle";
+export type MouseActivityButton = MouseButton | "back" | "forward";
+export type MouseActivityKind = "down" | "up" | "wheel" | "move";
+
+export interface MouseListenerOptions {
+  /** 是否推送鼠标移动事件（默认 false；开启后宿主自动节流）。 */
+  includeMove?: boolean;
+}
+
+export interface KeyActivityEvent {
+  /** 归一化键名（如 "A"-"Z"、"0"-"9"、"Space"、"Enter"、"Backspace" 等）。 */
+  key: string;
+  /** 原生虚拟键码，便于虚拟键盘高亮对应键位。 */
+  vk: number;
+  /** 当前按下的修饰键。 */
+  modifiers: KeyModifier[];
+  /** 若包含修饰键组合（如 Ctrl+C / Ctrl+V / Ctrl+B），返回组合名。 */
+  combo?: string;
+  /** 事件发生时间戳（Unix 毫秒）。 */
+  timestamp: number;
+}
+
+export interface MouseActivityEvent {
+  /** 鼠标事件类型：按下、抬起、滚轮或移动。 */
+  kind: MouseActivityKind;
+  /** 按下或抬起时的按键（仅 down / up；包含侧键 back / forward）。 */
+  button?: MouseActivityButton;
+  /** 屏幕物理像素横坐标。 */
+  x: number;
+  /** 屏幕物理像素纵坐标。 */
+  y: number;
+  /** 水平滚轮增量（仅 wheel）。 */
+  deltaX?: number;
+  /** 垂直滚轮增量（仅 wheel）。 */
+  deltaY?: number;
+  /** 事件发生时间戳（Unix 毫秒）。 */
+  timestamp: number;
 }
