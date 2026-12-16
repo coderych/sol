@@ -1,0 +1,104 @@
+{
+  "id": "com.sol.screenshot",
+  "name": "t:name",
+  "version": "0.1.0",
+  "engines": {
+    "sol": "^0.1.0"
+  },
+  "description": "t:description",
+  "changelog": "t:changelog",
+  "icon": "public/icon.png",
+  "languages": {
+    "zh-CN": {
+      "name": "截图",
+      "description": "快捷区域截图与窗口吸附，支持丰富标注、马赛克、序号、OCR 文字提取、贴图与一键复制到剪贴板",
+      "changelog": "- 打开即进入屏幕冻结选区，支持智能窗口吸附、放大镜取色与像素级微调。\n- 选区操作栏支持矩形、椭圆、箭头、直线、画笔、荧光笔高亮、马赛克/模糊、文字与一键数字序号标注，支持撤销/重做。\n- 支持 OCR 文字提取、置顶贴图、导出保存，以及确认后一键复制到剪贴板。",
+      "command.capture": "截图",
+      "command.history": "截图历史"
+    },
+    "en-US": {
+      "name": "Screenshot",
+      "description": "Fast region capture with window snapping, rich annotations, mosaic, step numbers, OCR, pin-to-screen, and clipboard copy",
+      "changelog": "- Instant frozen-screen selection with smart window snapping, pixel magnifier, and color picker.\n- Floating toolbar with rectangle, ellipse, arrow, line, pen, highlighter, mosaic/blur, text, numbered steps, undo/redo.\n- Built-in OCR text extraction, pin-to-screen floating preview, file export, and one-click copy to clipboard.",
+      "command.capture": "Screenshot",
+      "command.history": "Screenshot History"
+    }
+  },
+  "commands": [
+    {
+      "code": "capture",
+      "name": "t:command.capture",
+      "type": "ui",
+      "entry": "dist/index.html",
+      "presentation": "overlay",
+      "instance": "single",
+      "window": {
+        "header": "none",
+        "chrome": "none",
+        "transparent": true,
+        "alwaysOnTop": true,
+        "resizable": false
+      },
+      "matches": [
+        {
+          "type": "keyword",
+          "value": "截图",
+          "mode": "fuzzy"
+        },
+        {
+          "type": "keyword",
+          "value": "screenshot",
+          "mode": "prefix"
+        },
+        {
+          "type": "keyword",
+          "value": "jietu",
+          "mode": "prefix"
+        },
+        {
+          "type": "keyword",
+          "value": "snip",
+          "mode": "prefix"
+        },
+        {
+          "type": "keyword",
+          "value": "capture",
+          "mode": "prefix"
+        }
+      ]
+    },
+    {
+      "code": "history",
+      "icon": "public/history.png",
+      "name": "t:command.history",
+      "type": "ui",
+      "entry": "dist/index.html",
+      "presentation": "embedded",
+      "instance": "single",
+      "detachable": true,
+      "matches": [
+        {
+          "type": "keyword",
+          "value": "截图历史",
+          "mode": "fuzzy"
+        },
+        {
+          "type": "keyword",
+          "value": "历史截屏",
+          "mode": "fuzzy"
+        },
+        {
+          "type": "keyword",
+          "value": "screenshot-history",
+          "mode": "prefix"
+        },
+        {
+          "type": "keyword",
+          "value": "jietulishi",
+          "mode": "prefix"
+        }
+      ]
+    }
+  ],
+  "permissions": ["screen:capture", "clipboard:write", "assets:export", "ocr:recognize"]
+}

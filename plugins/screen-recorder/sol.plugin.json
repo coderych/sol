@@ -1,0 +1,99 @@
+{
+  "id": "com.sol.screen-recorder",
+  "name": "t:name",
+  "version": "0.1.0",
+  "engines": {
+    "sol": "^0.1.0"
+  },
+  "description": "t:description",
+  "changelog": "t:changelog",
+  "icon": "public/icon.png",
+  "languages": {
+    "zh-CN": {
+      "name": "录屏",
+      "description": "支持选区、窗口与全屏录制，支持 MP4/GIF 导出与系统声音/麦克风采集",
+      "changelog": "- 支持区域框选、指定窗口与全屏三种录制模式。\n- 支持 MP4 (H.264) 与 GIF 动图格式，支持系统声音与麦克风独立开关。\n- 录制完成后支持即时回放与一键导出保存。",
+      "command.record": "屏幕录制",
+      "command.history": "录屏历史"
+    },
+    "en-US": {
+      "name": "Screen Recorder",
+      "description": "Record screen regions, windows, or displays to MP4/GIF with system audio and microphone support",
+      "changelog": "- Supports interactive region, window, and display recording modes.\n- Supports MP4 (H.264) and GIF formats with system audio and microphone toggles.\n- Instant playback preview and one-click export after recording.",
+      "command.record": "Screen Recorder",
+      "command.history": "Recording History"
+    }
+  },
+  "commands": [
+    {
+      "code": "record",
+      "name": "t:command.record",
+      "type": "ui",
+      "entry": "dist/index.html",
+      "presentation": "overlay",
+      "instance": "single",
+      "window": {
+        "header": "none",
+        "chrome": "none",
+        "transparent": true,
+        "alwaysOnTop": true,
+        "resizable": false
+      },
+      "matches": [
+        {
+          "type": "keyword",
+          "value": "录屏",
+          "mode": "fuzzy"
+        },
+        {
+          "type": "keyword",
+          "value": "screen-record",
+          "mode": "prefix"
+        },
+        {
+          "type": "keyword",
+          "value": "luping",
+          "mode": "prefix"
+        },
+        {
+          "type": "keyword",
+          "value": "gif",
+          "mode": "exact"
+        }
+      ]
+    },
+    {
+      "code": "history",
+      "icon": "public/history.png",
+      "name": "t:command.history",
+      "type": "ui",
+      "entry": "dist/index.html",
+      "presentation": "embedded",
+      "instance": "single",
+      "detachable": true,
+      "matches": [
+        {
+          "type": "keyword",
+          "value": "录屏历史",
+          "mode": "fuzzy"
+        },
+        {
+          "type": "keyword",
+          "value": "历史录屏",
+          "mode": "fuzzy"
+        },
+        {
+          "type": "keyword",
+          "value": "screen-record-history",
+          "mode": "prefix"
+        },
+        {
+          "type": "keyword",
+          "value": "lupinglishi",
+          "mode": "prefix"
+        }
+      ]
+    }
+  ],
+  "permissions": ["screen:record", "screen:capture", "assets:export", "clipboard:write"]
+}
