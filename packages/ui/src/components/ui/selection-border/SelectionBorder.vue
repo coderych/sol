@@ -13,7 +13,7 @@ const props = withDefaults(
   },
 );
 
-const STROKE_WIDTH = 2;
+const STROKE_WIDTH = 1;
 const HALF_STROKE = STROKE_WIDTH / 2;
 
 const svgWidth = computed(() => Math.max(0, props.width + props.outset.left + props.outset.right));
