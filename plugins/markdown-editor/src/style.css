@@ -657,18 +657,26 @@ body.sol-is-dragging {
   min-height: 100%;
 }
 
-/* Milkdown 在宿主容器内挂 .editor（contenteditable）；排版复用 .sol-markdown。 */
+/* Milkdown 在宿主容器内挂 .milkdown > .editor（contenteditable）；排版复用 .sol-markdown。 */
 .sol-edit-host {
   cursor: text;
 }
 
-.sol-edit-host > .editor {
-  min-height: 100%;
+.sol-edit-host .milkdown,
+.sol-edit-host .editor,
+.sol-edit-host .ProseMirror {
   outline: none;
 }
 
-.sol-edit-host > .editor:focus,
-.sol-edit-host > .editor:focus-visible {
+.sol-edit-host .editor,
+.sol-edit-host .ProseMirror {
+  min-height: 100%;
+}
+
+.sol-edit-host .editor:focus,
+.sol-edit-host .editor:focus-visible,
+.sol-edit-host .ProseMirror:focus,
+.sol-edit-host .ProseMirror:focus-visible {
   outline: none;
 }
 

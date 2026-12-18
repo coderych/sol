@@ -682,6 +682,39 @@ const typoraLivePlugin = $prose(
     }),
 );
 
+/* ---------- 任务列表快捷输入（兼容 `- [] ` 无空格写法与 IME 整段提交） ---------- */
+
+const taskListInputRule = $inputRule(
+  () =>
+    new InputRule(/^(?:-\s*)?\[(?<checked>x|X|\s*)\]\s$/, (state, match, start, end) => {
+      const pos = state.doc.resolve(start);
+      let depth = pos.depth;
+      while (depth > 0 && pos.node(depth).type.name !== "list_item") {
+        depth -= 1;
+      }
+      const listItem = depth > 0 ? pos.node(depth) : null;
+      const checked = (match.groups?.checked ?? "").toLowerCase() === "x";
+      if (listItem) {
+        if (listItem.attrs.checked != null || match[0].startsWith("-")) return null;
+        return state.tr.deleteRange(start, end).setNodeMarkup(pos.before(depth), undefined, {
+          ...listItem.attrs,
+          checked,
+        });
+      }
+      if (!match[0].startsWith("-")) return null;
+      const paragraph = pos.parent;
+      if (paragraph.type.name !== "paragraph" || start !== pos.start(pos.depth)) return null;
+      const bulletListType = state.schema.nodes.bullet_list;
+      const listItemType = state.schema.nodes.list_item;
+      if (!bulletListType || !listItemType) return null;
+      const tr = state.tr.deleteRange(start, end);
+      const mapped = tr.doc.resolve(tr.mapping.map(start));
+      const range = mapped.blockRange(mapped);
+      if (!range) return null;
+      return tr.wrap(range, [{ type: bulletListType }, { type: listItemType, attrs: { checked } }]);
+    }),
+);
+
 /* ---------- Typora 行内链接快捷输入 `[文字](url)` ---------- */
 
 const linkInputRule = $inputRule((ctx) => {
@@ -1130,6 +1163,7 @@ async function build(markdown: string): Promise<void> {
       .use(codeBlockView)
       .use(codeHighlightPlugin)
       .use(searchHighlightPlugin)
+      .use(taskListInputRule)
       .use(linkInputRule)
       .use(typoraKeymap)
       .use(typoraLivePlugin)

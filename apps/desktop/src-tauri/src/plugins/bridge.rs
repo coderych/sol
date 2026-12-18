@@ -899,6 +899,24 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
                 timeout_ms: None,
             };
             let _ = super::logging::write(app, &session, &forwarded);
+            // 全屏置顶覆盖层一旦发生未捕获异常或开发态编译错误，立即退出并给出非阻塞提示，避免锁死桌面点击。
+            if session.presentation == "overlay" {
+                sessions::remove(app, &session.id, "error");
+                let title: String = format!("{} 异常已退出", session.title)
+                    .chars()
+                    .take(80)
+                    .collect();
+                let summary: String = raw_message.trim().chars().take(120).collect();
+                let _ = super::toast::push(
+                    app,
+                    &json!({
+                        "title": title,
+                        "message": if summary.is_empty() { "插件页面发生未捕获异常".to_string() } else { summary },
+                        "tone": "error",
+                    }),
+                    None,
+                );
+            }
             Ok(Value::Null)
         }
         "host.getInfo" => {
@@ -1690,13 +1708,13 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
             {
                 entry.skip_taskbar = value;
             }
-            if session.presentation == "overlay" {
-                sessions::sync_overlay_tool_window(&window, value);
-                super::overlay_keys::sync(app);
-            }
             window
                 .set_skip_taskbar(value)
                 .map_err(|_| HostError::new("IO_ERROR", "窗口任务栏设置失败"))?;
+            if session.presentation == "overlay" {
+                sessions::sync_overlay_window_after_tao(app, session_id);
+                super::overlay_keys::sync(app);
+            }
             if window.is_minimized().unwrap_or(false)
                 && let Ok(updated) = sessions::get(app, session_id)
             {

@@ -1498,6 +1498,84 @@ pub(super) fn set_overlay_ignore_cursor_events(
     }
 }
 
+/// 为非抢焦 overlay 窗口及其 WebView2 子窗口安装鼠标点击不激活子类：
+/// `WS_EX_NOACTIVATE` 仅对顶层 HWND 的 `DefWindowProc` 生效，WebView2 子窗口
+/// （`Chrome_WidgetWin_0` / `Chrome_RenderWidgetHostHWND`）默认仍会在 `WM_MOUSEACTIVATE`
+/// 返回 `MA_ACTIVATE`，导致拖拽选区或点击工具栏时抢占下方软件焦点。
+#[cfg(windows)]
+const OVERLAY_NO_ACTIVATE_SUBCLASS_ID: usize = 0x534f_4c4f;
+
+#[cfg(windows)]
+unsafe extern "system" fn overlay_no_activate_proc(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    msg: u32,
+    wparam: windows_sys::Win32::Foundation::WPARAM,
+    lparam: windows_sys::Win32::Foundation::LPARAM,
+    id: usize,
+    _ref_data: usize,
+) -> windows_sys::Win32::Foundation::LRESULT {
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GA_ROOT, GWL_EXSTYLE, GetAncestor, GetWindowLongPtrW, MA_NOACTIVATE, WM_MOUSEACTIVATE,
+        WM_NCDESTROY,
+    };
+    if msg == WM_NCDESTROY {
+        unsafe {
+            RemoveWindowSubclass(hwnd, Some(overlay_no_activate_proc), id);
+            return DefSubclassProc(hwnd, msg, wparam, lparam);
+        }
+    }
+    if msg == WM_MOUSEACTIVATE {
+        unsafe {
+            let root = GetAncestor(hwnd, GA_ROOT);
+            let target = if root.is_null() { hwnd } else { root };
+            if (GetWindowLongPtrW(target, GWL_EXSTYLE) & WS_EX_NOACTIVATE_FLAG) != 0 {
+                return MA_NOACTIVATE as windows_sys::Win32::Foundation::LRESULT;
+            }
+        }
+    }
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
+#[cfg(windows)]
+const WS_EX_NOACTIVATE_FLAG: isize =
+    windows_sys::Win32::UI::WindowsAndMessaging::WS_EX_NOACTIVATE as isize;
+
+#[cfg(windows)]
+unsafe extern "system" fn install_overlay_child_subclass(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    _lparam: windows_sys::Win32::Foundation::LPARAM,
+) -> windows_sys::core::BOOL {
+    use windows_sys::Win32::UI::Shell::{GetWindowSubclass, SetWindowSubclass};
+    let mut existing = 0usize;
+    unsafe {
+        if GetWindowSubclass(
+            hwnd,
+            Some(overlay_no_activate_proc),
+            OVERLAY_NO_ACTIVATE_SUBCLASS_ID,
+            &mut existing,
+        ) == 0
+        {
+            let _ = SetWindowSubclass(
+                hwnd,
+                Some(overlay_no_activate_proc),
+                OVERLAY_NO_ACTIVATE_SUBCLASS_ID,
+                0,
+            );
+        }
+    }
+    1
+}
+
+#[cfg(windows)]
+pub(super) fn sync_overlay_no_activate_children(hwnd: windows_sys::Win32::Foundation::HWND) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::EnumChildWindows;
+    unsafe {
+        let _ = install_overlay_child_subclass(hwnd, 0);
+        let _ = EnumChildWindows(hwnd, Some(install_overlay_child_subclass), 0);
+    }
+}
+
 /// 在向 tao 派发窗口状态变更（set_resizable / set_always_on_top 等）后排队到同一主线程队列执行，
 /// 恢复 overlay 的工具窗扩展样式，并在窗口本应可见时补救 tao 因 WindowFlags::VISIBLE=false 触发的 SW_HIDE。
 pub(super) fn sync_overlay_window_after_tao(app: &AppHandle, session_id: &str) {
@@ -1540,6 +1618,7 @@ pub(super) fn sync_overlay_window_after_tao(app: &AppHandle, session_id: &str) {
                     );
                 }
                 if current.visible && current.skip_taskbar {
+                    sync_overlay_no_activate_children(hwnd.0);
                     if IsWindowVisible(hwnd.0) == 0 {
                         ShowWindow(hwnd.0, SW_SHOWNOACTIVATE);
                     }
@@ -2351,6 +2430,7 @@ fn show_shell_now(app: &AppHandle, session: &Session) {
             sync_overlay_tool_window(&window, true);
             super::overlay_keys::sync(&handle);
             if let Ok(hwnd) = window.hwnd() {
+                sync_overlay_no_activate_children(hwnd.0);
                 unsafe {
                     ShowWindow(hwnd.0, SW_SHOWNOACTIVATE);
                     SetWindowPos(

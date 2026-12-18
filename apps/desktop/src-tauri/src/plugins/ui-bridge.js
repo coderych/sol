@@ -87,6 +87,24 @@
       reason && reason.stack ? reason.stack : "",
     );
   });
+  // Vite 开发态编译错误会直接挂载 <vite-error-overlay>，未必触发 window.error；
+  // 转发给宿主以便覆盖层异常时及时退出，避免全屏透明窗口锁死桌面点击。
+  const reportedViteOverlays = new WeakSet();
+  const inspectViteOverlay = (node) => {
+    if (!node || node.nodeType !== 1 || node.tagName !== "VITE-ERROR-OVERLAY") return;
+    if (reportedViteOverlays.has(node)) return;
+    reportedViteOverlays.add(node);
+    const root = node.shadowRoot;
+    const messageEl = root && root.querySelector(".message-body");
+    const text =
+      (messageEl && messageEl.textContent) || (root && root.textContent) || "Vite 编译错误";
+    reportPageError(text.trim(), "");
+  };
+  new MutationObserver((mutations) => {
+    for (const mutation of mutations) {
+      for (const node of mutation.addedNodes) inspectViteOverlay(node);
+    }
+  }).observe(document, { childList: true, subtree: true });
   const dispatchDefaultAction = ({ action, source }) => {
     if (action === "escape" && !escapeEnabled) return;
     const method =
