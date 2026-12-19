@@ -2,7 +2,6 @@ use super::{Kind, Rect, unavailable};
 use crate::error::{HostError, HostResult};
 use image::RgbaImage;
 use std::{
-    collections::VecDeque,
     path::Path,
     ptr,
     sync::{
@@ -30,6 +29,7 @@ use windows::{
         System::{
             Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
             Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
+            Variant::VARIANT,
             WinRT::{
                 Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess},
                 Graphics::Capture::IGraphicsCaptureItemInterop,
@@ -37,9 +37,8 @@ use windows::{
             },
         },
         UI::Accessibility::{
-            CUIAutomation, IUIAutomation, IUIAutomationElement, UIA_CustomControlTypeId,
-            UIA_DocumentControlTypeId, UIA_GroupControlTypeId, UIA_PaneControlTypeId,
-            UIA_WindowControlTypeId,
+            CUIAutomation, IUIAutomation, TreeScope_Descendants, UIA_ControlTypePropertyId,
+            UIA_DocumentControlTypeId,
         },
     },
     core::{IInspectable, Interface, factory},
@@ -1121,59 +1120,27 @@ fn browser_content_rect(
     window_bounds: Rect,
 ) -> Option<Rect> {
     let root = unsafe { automation.ElementFromHandle(HWND(hwnd as _)) }.ok()?;
-    let walker = unsafe { automation.ControlViewWalker() }.ok()?;
-    let mut queue: VecDeque<(IUIAutomationElement, u8)> = VecDeque::new();
-    queue.push_back((root, 0));
-    let mut visited = 0usize;
-    let mut best: Option<Rect> = None;
-    let mut best_area = 0u64;
-
-    while let Some((element, depth)) = queue.pop_front() {
-        visited += 1;
-        if visited > 128 {
-            break;
-        }
-        let Ok(control_type) = (unsafe { element.CurrentControlType() }) else {
-            continue;
-        };
-        if control_type == UIA_DocumentControlTypeId {
-            if let Ok(bounds) = (unsafe { element.CurrentBoundingRectangle() })
-                && let Ok(doc_rect) = rect(RECT {
-                    left: bounds.left,
-                    top: bounds.top,
-                    right: bounds.right,
-                    bottom: bounds.bottom,
-                })
-                && let Some(candidate) = intersect_content_rect(window_bounds, doc_rect)
-            {
-                let area = u64::from(candidate.width) * u64::from(candidate.height);
-                if area > best_area {
-                    best_area = area;
-                    best = Some(candidate);
-                }
-            }
-            // 不进入 Document 内部 DOM 树，确保枚举耗时控制在毫秒级。
-            continue;
-        }
-        if depth >= 12 {
-            continue;
-        }
-        if depth > 0
-            && control_type != UIA_WindowControlTypeId
-            && control_type != UIA_PaneControlTypeId
-            && control_type != UIA_CustomControlTypeId
-            && control_type != UIA_GroupControlTypeId
-        {
-            continue;
-        }
-        let mut child = unsafe { walker.GetFirstChildElement(&element) }.ok();
-        while let Some(current) = child {
-            let next = unsafe { walker.GetNextSiblingElement(&current) }.ok();
-            queue.push_back((current, depth + 1));
-            child = next;
-        }
-    }
-    best
+    // 让浏览器的 UIA 提供程序直接定位页面，避免逐个跨进程读取工具栏和 DOM 节点。
+    let bounds = unsafe {
+        let document = automation
+            .CreatePropertyCondition(
+                UIA_ControlTypePropertyId,
+                &VARIANT::from(UIA_DocumentControlTypeId.0),
+            )
+            .ok()?;
+        root.FindFirst(TreeScope_Descendants, &document)
+            .ok()?
+            .CurrentBoundingRectangle()
+            .ok()?
+    };
+    let doc = rect(RECT {
+        left: bounds.left,
+        top: bounds.top,
+        right: bounds.right,
+        bottom: bounds.bottom,
+    })
+    .ok()?;
+    intersect_content_rect(window_bounds, doc)
 }
 
 #[cfg(test)]

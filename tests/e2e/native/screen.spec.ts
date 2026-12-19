@@ -105,6 +105,95 @@ async function target(native: NativeSession) {
     },
   };
 }
+for (const [directory, command] of [
+  ["screenshot", "capture"],
+  ["screen-recorder", "record"],
+] as const) {
+  test(`${directory} 拖动选区时保持进入时的显示器画面`, async ({ page, native }) => {
+    const source = fileURLToPath(new URL(`../../../plugins/${directory}/`, import.meta.url));
+    const path = join(native.root, directory);
+    await mkdir(path);
+    for (const name of ["sol.plugin.json", "dist", "public"])
+      await cp(join(source, name), join(path, name), { recursive: true });
+    const manifest = JSON.parse(await readFile(join(path, "sol.plugin.json"), "utf8"));
+    const { token } = await invoke<{ token: string }>(page, "plugins_prepare", { path });
+    await invoke(page, "plugins_install", { token, permissions: manifest.permissions });
+    const window = await target(native);
+    try {
+      await invoke(page, "plugins_run", {
+        request: { commandId: `${manifest.id}:${command}`, query: "" },
+      });
+      const view = () =>
+        native.browser
+          .contexts()[0]!
+          .pages()
+          .find((p) => p.url().includes(`${manifest.id}/dist/`));
+      await expect.poll(() => !!view()).toBe(true);
+      const overlay = view()!;
+      const frame = overlay.locator("div.pointer-events-none > canvas").first();
+      await expect(frame).toBeVisible();
+      const sample = () =>
+        frame.evaluate((el: HTMLCanvasElement) => {
+          const rect = el.getBoundingClientRect();
+          return {
+            full: Math.round(rect.width) === innerWidth && Math.round(rect.height) === innerHeight,
+            rgb: Array.from(el.getContext("2d")!.getImageData(480, 200, 1, 1).data.slice(0, 3)),
+          };
+        });
+      const before = await sample();
+      expect(before).toEqual({ full: true, rgb: [16, 192, 64] });
+      await window.move();
+      const scale = await overlay.evaluate(() => devicePixelRatio);
+      const selectTarget = async () => {
+        await overlay.mouse.move(220 / scale, 140 / scale);
+        await overlay.mouse.down();
+        await overlay.mouse.move(720 / scale, 540 / scale, { steps: 5 });
+        await overlay.mouse.up();
+      };
+      await selectTarget();
+      expect(await sample()).toEqual(before);
+      const toolbar = overlay.locator(".fixed.z-30").filter({ has: overlay.getByTitle(/^取消/) });
+      await expect(toolbar).toBeVisible();
+      const box = await toolbar.boundingBox();
+      expect(box!.x).toBeGreaterThanOrEqual(9);
+      expect(box!.x + box!.width).toBeLessThanOrEqual(await overlay.evaluate(() => innerWidth));
+      if (command === "capture") {
+        await overlay.getByTitle("贴图置顶到屏幕").click();
+        const pinned = overlay.getByAltText("贴图");
+        await expect(pinned).toBeVisible();
+        const pixel = await pinned.evaluate(async (img: HTMLImageElement) => {
+          await img.decode();
+          const ctx = document.createElement("canvas").getContext("2d")!;
+          ctx.drawImage(img, 260, 60, 1, 1, 0, 0, 1, 1);
+          return Array.from(ctx.getImageData(0, 0, 1, 1).data.slice(0, 3));
+        });
+        expect(pixel).toEqual(before.rgb);
+      } else {
+        await overlay.getByText("开始录制", { exact: true }).click();
+        expect(await sample()).toEqual(before);
+        await overlay.keyboard.press("Escape");
+      }
+      await overlay.keyboard.press("Escape");
+      await expect(frame).toBeHidden();
+      await invoke(page, "plugins_run", {
+        request: { commandId: `${manifest.id}:${command}`, query: "" },
+      });
+      await expect(frame).toBeVisible();
+      expect((await sample()).rgb).toEqual([240, 32, 16]);
+      if (command === "record") {
+        await selectTarget();
+        await overlay.getByText("开始录制", { exact: true }).click();
+        const stop = overlay.getByText("结束录制", { exact: true });
+        await expect(stop).toBeVisible();
+        await expect(frame).toHaveCount(0);
+        await stop.click();
+      }
+    } finally {
+      await window.stop();
+    }
+  });
+}
+
 async function pixelSamples(view: Page, invocationId: string, image: ImageInput) {
   const resource = await ok<{ url: string; token: string }>(view, invocationId, "assets.getUrl", {
     assetId: image.assetId,

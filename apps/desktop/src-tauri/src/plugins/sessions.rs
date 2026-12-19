@@ -63,6 +63,7 @@ pub struct Session {
     pub parent: Option<super::command_calls::Parent>,
     pub call_chain: Vec<String>,
     pub paste_target: Option<crate::clipboard::native::Target>,
+    pub overlay_return_window: Option<String>,
     /// 开发预览页面直接加载本机开发服务器，恢复 Vite HMR。
     pub origin: Option<String>,
 }
@@ -988,6 +989,7 @@ async fn start_inner(
         sub_input: Value::Null,
         input_resources,
         paste_target,
+        overlay_return_window: None,
         parent: origin.as_ref().map(|origin| origin.parent.clone()),
         call_chain: origin
             .as_ref()
@@ -1655,7 +1657,7 @@ fn hide_window_inner(app: &AppHandle, session: &Session, minimized: bool) -> Hos
         crate::navigation::hide_main(app, crate::navigation::HideKind::Dismissed);
         return Ok(());
     }
-    // 非抢焦选区没有接管焦点，恢复旧回贴目标会让前台的 Sol 失焦隐藏。
+    // WebView2 拖拽可能激活非抢焦窗口。仅在覆盖层确实接管了焦点时归还。
     let restore_focus = if session.presentation == "overlay" {
         let focused = crate::window::is_focused(&owner);
         hide_overlay_window(&owner) && focused
@@ -1684,6 +1686,10 @@ fn hide_window_inner(app: &AppHandle, session: &Session, minimized: bool) -> Hos
         super::overlay_keys::sync(app);
     }
     if restore_focus {
+        if let Some(label) = &session.overlay_return_window {
+            crate::window::focus_window(app, label);
+            return Ok(());
+        }
         let target = session.paste_target.clone();
         let _ = app.run_on_main_thread(move || {
             crate::clipboard::native::restore_focus(target);
@@ -2478,6 +2484,14 @@ fn show_shell_now(app: &AppHandle, session: &Session) {
 /// 显示会话窗口并同步回贴目标、焦点与可见性；不修改主窗口导航状态。
 pub(crate) fn present(app: &AppHandle, session: &Session) -> HostResult<()> {
     let current = get(app, &session.id)?;
+    let overlay_return_window = if session.presentation == "overlay" && session.skip_taskbar {
+        app.windows()
+            .into_iter()
+            .find(|(_, window)| crate::window::is_focused(window))
+            .map(|(label, _)| label)
+    } else {
+        None
+    };
     // 复用窗口（如快捷键切换显隐）时同步最新回贴目标，避免会话停留在上次唤起时的快照。
     // 先取 clipboard_target 快照再单独锁 sessions，不嵌套持锁。
     let paste_target = app
@@ -2519,6 +2533,9 @@ pub(crate) fn present(app: &AppHandle, session: &Session) -> HostResult<()> {
         current.minimized = false;
         current.shown = true;
         current.idle.reset();
+        if overlay_return_window.as_ref() != Some(&current.window) {
+            current.overlay_return_window = overlay_return_window;
+        }
         if let Some(target) = paste_target {
             current.paste_target = Some(target);
         }
@@ -3095,6 +3112,7 @@ async fn open_settings(app: &AppHandle, plugin_id: String) -> HostResult<()> {
                 parent: None,
                 call_chain: Vec::new(),
                 paste_target: None,
+                overlay_return_window: None,
                 origin: plugin
                     .development
                     .as_ref()

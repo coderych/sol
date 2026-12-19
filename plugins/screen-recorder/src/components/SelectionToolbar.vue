@@ -24,7 +24,7 @@ const props = defineProps<{
   microphoneDeviceId: string | null;
   includeCursor: boolean;
   micDevices: AudioDevice[];
-  stylePos: { left: string; top: string };
+  stylePos: { transform: string; top: string };
   openUpward?: boolean;
 }>();
 
@@ -110,7 +110,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div
-    class="fixed z-30 flex items-center gap-1.5 rounded-xl border border-border bg-popover/95 px-2.5 py-1.5 text-xs text-popover-foreground shadow-2xl backdrop-blur-md select-none"
+    class="fixed left-3 z-30 flex w-max items-center gap-1.5 rounded-xl border border-border bg-popover/95 px-2.5 py-1.5 text-xs text-popover-foreground shadow-2xl backdrop-blur-md select-none"
     :style="stylePos"
     @pointerdown.stop
   >

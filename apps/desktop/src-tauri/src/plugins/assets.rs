@@ -700,6 +700,19 @@ pub async fn plugin_binary(
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
         return Err(HostError::new("INVALID_ARGUMENT", "需要二进制请求体"));
     };
+    if metadata.method == "screen.freezeDisplay" && bytes.is_empty() {
+        #[cfg(windows)]
+        let request_id = metadata.request_id.clone();
+        let frame = tauri::async_runtime::spawn_blocking(move || {
+            super::screen::freeze_display(&app, &session, &metadata)
+        })
+        .await
+        .map_err(io)??;
+        #[cfg(windows)]
+        return super::screen::send_frame(webview, request_id, frame).await;
+        #[cfg(not(windows))]
+        return Ok(tauri::ipc::Response::new(frame));
+    }
     binary(&app, &session.id, &metadata, bytes).map(tauri::ipc::Response::new)
 }
 

@@ -731,6 +731,65 @@ pub(super) fn selected(
     })
 }
 
+// 整屏 RGBA 可达数十 MiB，通过 WebView2 只读共享内存传递，避免走网络响应管道。
+#[cfg(windows)]
+pub(super) async fn send_frame(
+    view: tauri::Webview,
+    request_id: String,
+    frame: Vec<u8>,
+) -> HostResult<tauri::ipc::Response> {
+    use webview_core::{HSTRING, Interface};
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_SHARED_BUFFER_ACCESS_READ_ONLY, ICoreWebView2_17, ICoreWebView2Environment12,
+    };
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let tag = HSTRING::from(json!({"frame": request_id}).to_string());
+    view.with_webview(move |webview| {
+        let post = || unsafe {
+            let env = webview.environment().cast::<ICoreWebView2Environment12>()?;
+            let core = webview
+                .controller()
+                .CoreWebView2()?
+                .cast::<ICoreWebView2_17>()?;
+            let buffer = env.CreateSharedBuffer(frame.len() as u64)?;
+            let mut dest = std::ptr::null_mut();
+            buffer.Buffer(&mut dest)?;
+            // Buffer 返回同等大小的可写区域，生命周期由 buffer 持有。
+            std::ptr::copy_nonoverlapping(frame.as_ptr(), dest, frame.len());
+            core.PostSharedBufferToScript(
+                &buffer,
+                COREWEBVIEW2_SHARED_BUFFER_ACCESS_READ_ONLY,
+                &tag,
+            )
+        };
+        let _ = tx.send(post());
+    })
+    .map_err(io)?;
+    rx.await.map_err(io)?.map_err(io)?;
+    Ok(tauri::ipc::Response::new(Vec::new()))
+}
+
+pub(super) fn freeze_display(
+    app: &AppHandle,
+    session: &Session,
+    request: &bridge::Request,
+) -> HostResult<Vec<u8>> {
+    let _pending = bridge::track(app, &session.id, &request.request_id)?;
+    let selection: Selection =
+        serde_json::from_value(request.params["selection"].clone()).map_err(|_| invalid())?;
+    if session.presentation != "overlay" || selection.mode != Mode::Display {
+        return Err(invalid());
+    }
+    let _job = images::job()?;
+    let target = selected(app, session, request, &selection)?;
+    let active = || bridge::ensure_active(app, &session.id, request);
+    let image = target.capture(active)?;
+    target.source.verify()?;
+    active()?;
+    Ok(image.into_raw())
+}
+
 pub async fn execute(
     app: &AppHandle,
     session: &Session,

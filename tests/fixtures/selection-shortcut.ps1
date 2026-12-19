@@ -1,9 +1,12 @@
-param([int]$ProcessId)
+param([int]$ProcessId, [int]$DragRight = 0, [int]$DragBottom = 0)
 $ErrorActionPreference = 'Stop'
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
 public static class SelectionShortcut {
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
   [StructLayout(LayoutKind.Sequential)]
   struct GuiThreadInfo {
     public int size, flags;
@@ -27,6 +30,19 @@ public static class SelectionShortcut {
 }
 '@
 if ([SelectionShortcut]::InSystemMenu($ProcessId)) { throw "Unexpected initial menu" }
+if ($DragRight -gt 0) {
+  [void][SelectionShortcut]::SetProcessDPIAware()
+  [void][SelectionShortcut]::SetCursorPos(120, 100)
+  [SelectionShortcut]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+  try {
+    Start-Sleep -Milliseconds 40
+    [void][SelectionShortcut]::SetCursorPos($DragRight, $DragBottom)
+    Start-Sleep -Milliseconds 40
+  } finally {
+    [SelectionShortcut]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+  }
+  return
+}
 # Release Alt before J. SendKeys releases J first and misses the system menu case.
 [SelectionShortcut]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero)
 [SelectionShortcut]::keybd_event(0x4a, 0, 0, [UIntPtr]::Zero)

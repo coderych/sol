@@ -20,6 +20,7 @@ import {
   Switch,
 } from "@sol/ui";
 import type { PluginMarketSource, PluginMarketSnapshot } from "@sol/core";
+import SettingsGroup from "@/components/settings/SettingsGroup.vue";
 import { useSettings } from "@/composables/use-settings";
 import { useI18n } from "@/composables/use-i18n";
 import { asHostError } from "@/lib/host";
@@ -180,12 +181,13 @@ async function reload(): Promise<void> {
 </script>
 
 <template>
-  <section class="@container space-y-5" :aria-label="t('plugins.sources.title')">
-    <div class="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-3">
-      <div>
-        <h2 class="text-base font-semibold">{{ t("plugins.sources.title") }}</h2>
-        <p class="mt-1 text-xs text-muted-foreground">{{ draft.length }} / 16</p>
-      </div>
+  <SettingsGroup
+    class="@container"
+    :title="t('plugins.sources.title')"
+    :description="`${draft.length} / 16`"
+    :aria-label="t('plugins.sources.title')"
+  >
+    <template #actions>
       <div class="flex items-center gap-2">
         <Button
           variant="ghost"
@@ -193,7 +195,7 @@ async function reload(): Promise<void> {
           :disabled="loading"
           :aria-label="t('plugins.market.refresh')"
           @click="emit('refresh')"
-          ><RefreshCw class="size-4" :class="{ 'animate-spin': loading }"
+          ><RefreshCw class="size-4" :class="{ 'motion-safe:animate-spin': loading }"
         /></Button>
         <Button
           variant="outline"
@@ -203,11 +205,11 @@ async function reload(): Promise<void> {
           ><Plus class="size-3.5" />{{ t("plugins.market.addSource") }}</Button
         >
       </div>
-    </div>
+    </template>
     <div
       v-if="error"
       role="alert"
-      class="flex flex-wrap items-center justify-between gap-2 py-3 text-sm text-destructive"
+      class="sol-settings-block flex flex-wrap items-center justify-between gap-2 text-sm text-destructive"
     >
       <p>{{ error }}</p>
       <Button
@@ -220,73 +222,84 @@ async function reload(): Promise<void> {
         }}</Button
       >
     </div>
-    <p v-if="!draft.length" class="py-10 text-center text-sm text-muted-foreground">
+    <p v-if="!draft.length" class="sol-settings-block text-sm text-muted-foreground">
       {{ t("plugins.sources.empty") }}
     </p>
-    <div>
+    <div class="sol-settings-rows">
       <fieldset
         v-for="source in draft"
         :key="source.id"
         :disabled="busy || conflict || !store.snapshot.value"
         class="min-w-0"
       >
-        <div class="flex items-center gap-3 py-4">
-          <component
-            :is="
-              source.kind === 'git' ? GitBranch : source.kind === 'directory' ? FolderOpen : Globe
-            "
-            class="size-4 shrink-0 text-muted-foreground"
-          />
+        <div class="sol-settings-block flex flex-wrap items-center justify-between gap-2">
           <button
             type="button"
-            class="min-w-0 flex-1 text-left focus-visible:bg-focus-background"
+            class="flex min-w-0 flex-1 basis-40 items-center gap-3 rounded-md text-left focus-visible:bg-focus-background"
             :aria-expanded="expanded === source.id"
             @click="expanded = expanded === source.id ? null : source.id"
           >
-            <span class="block truncate text-sm font-medium">{{
-              source.name || t("plugins.market.newSource")
-            }}</span>
-            <span class="mt-1 flex gap-2 text-xs text-muted-foreground">
-              <span class="shrink-0">{{ t("plugins.market." + source.kind) }}</span>
-              <span class="truncate" :title="source.url">{{
-                source.url || t("plugins.sources.enterAddress")
+            <component
+              :is="
+                source.kind === 'git' ? GitBranch : source.kind === 'directory' ? FolderOpen : Globe
+              "
+              class="size-4 shrink-0 text-muted-foreground"
+            />
+            <span class="min-w-0">
+              <span class="block truncate text-sm font-medium">{{
+                source.name || t("plugins.market.newSource")
               }}</span>
+              <span class="mt-0.5 flex gap-2 text-xs text-muted-foreground">
+                <span class="shrink-0">{{ t("plugins.market." + source.kind) }}</span>
+                <span class="truncate" :title="source.url">{{
+                  source.url || t("plugins.sources.enterAddress")
+                }}</span>
+              </span>
             </span>
           </button>
-          <span class="shrink-0 text-xs text-muted-foreground">{{ status(source) }}</span>
-          <Switch
-            v-model="source.enabled"
-            :aria-label="t('plugins.market.enabled')"
-            @update:model-value="save"
-          />
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            :aria-label="t('plugins.market.remove')"
-            :title="t('plugins.market.remove')"
-            @click="remove(source.id)"
-            ><Trash2 class="size-3.5 text-muted-foreground"
-          /></Button>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            :aria-label="t('plugins.sources.edit', { name: source.name })"
-            :aria-expanded="expanded === source.id"
-            @click="expanded = expanded === source.id ? null : source.id"
-            ><ChevronDown class="size-3.5" :class="{ 'rotate-180': expanded === source.id }"
-          /></Button>
+          <div class="ml-auto flex shrink-0 items-center gap-2">
+            <span class="text-xs text-muted-foreground">{{ status(source) }}</span>
+            <Switch
+              v-model="source.enabled"
+              :aria-label="t('plugins.market.enabled')"
+              @update:model-value="save"
+            />
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              :aria-label="t('plugins.market.remove')"
+              :title="t('plugins.market.remove')"
+              @click="remove(source.id)"
+              ><Trash2 class="size-3.5 text-muted-foreground"
+            /></Button>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              :aria-label="t('plugins.sources.edit', { name: source.name })"
+              :aria-expanded="expanded === source.id"
+              @click="expanded = expanded === source.id ? null : source.id"
+            >
+              <ChevronDown
+                class="size-3.5 text-muted-foreground"
+                :class="{ 'rotate-180': expanded === source.id }"
+              />
+            </Button>
+          </div>
         </div>
         <p
           v-if="statuses?.find((status) => status.sourceId === source.id)?.error"
           role="alert"
-          class="break-words pb-4 pl-7 text-xs text-destructive"
+          class="break-words px-[14px] pb-3 text-xs text-destructive"
         >
           {{ statuses?.find((status) => status.sourceId === source.id)?.error?.message }}
         </p>
-        <p v-if="incompatible(source)" class="pb-4 pl-7 text-xs text-muted-foreground">
+        <p v-if="incompatible(source)" class="px-[14px] pb-3 text-xs text-muted-foreground">
           {{ t("plugins.market.incompatible", { count: incompatible(source) }) }}
         </p>
-        <div v-show="expanded === source.id" class="space-y-4 pb-4 pl-7">
+        <div
+          v-show="expanded === source.id"
+          class="sol-settings-block space-y-3 border-t border-border-subtle"
+        >
           <div class="space-y-4">
             <label
               class="grid min-w-0 items-center gap-2 text-xs @min-[420px]:grid-cols-[6rem_minmax(0,1fr)]"
@@ -353,5 +366,5 @@ async function reload(): Promise<void> {
         </div>
       </fieldset>
     </div>
-  </section>
+  </SettingsGroup>
 </template>

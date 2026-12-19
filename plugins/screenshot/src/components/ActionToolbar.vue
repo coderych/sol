@@ -42,7 +42,7 @@ const props = defineProps<{
   continuous: boolean;
   ocrBusy: boolean;
   ocrActive: boolean;
-  stylePos: { left: string; top: string };
+  stylePos: { transform: string; top: string };
   subBarAbove: boolean;
 }>();
 
@@ -110,7 +110,12 @@ function toggleTool(id: AnnotationTool) {
 </script>
 
 <template>
-  <div class="fixed z-30 select-none" :style="stylePos" @pointerdown.stop @dblclick.stop>
+  <div
+    class="fixed left-2.5 z-30 w-max select-none"
+    :style="stylePos"
+    @pointerdown.stop
+    @dblclick.stop
+  >
     <!-- 主操作栏（Sol 主题令牌） -->
     <div
       class="flex items-center gap-0.5 rounded-xl border border-border bg-popover/95 px-2 py-1.5 text-popover-foreground shadow-2xl backdrop-blur-md"
@@ -251,7 +256,7 @@ function toggleTool(id: AnnotationTool) {
     <!-- 次级属性栏（绝对定位悬浮于主栏上方或下方，绝不挤压主操作栏位置） -->
     <div
       v-if="showSubBar"
-      class="absolute left-0 flex w-max items-center gap-2 rounded-xl border border-border bg-popover/95 px-2.5 py-1.5 text-xs text-popover-foreground shadow-xl backdrop-blur-md"
+      class="absolute right-0 flex w-max items-center gap-2 rounded-xl border border-border bg-popover/95 px-2.5 py-1.5 text-xs text-popover-foreground shadow-xl backdrop-blur-md"
       :class="subBarAbove ? 'bottom-[calc(100%+6px)]' : 'top-[calc(100%+6px)]'"
     >
       <!-- 线条粗细 -->

@@ -428,7 +428,8 @@ test("市场页面即时保存来源、搜索和安装预览，插件页面不�
   const entry = await packageEntry(root, "1.0.0");
   await index(root, [entry]);
   await invoke(page, "commands_run", { commandId: "sol:plugins" });
-  await page.getByRole("button", { name: "管理插件源", exact: true }).click();
+  await page.getByRole("button", { name: "插件配置", exact: true }).click();
+  await page.getByRole("menuitem", { name: "插件源", exact: true }).click();
   await page.getByRole("button", { name: "添加来源", exact: true }).click();
   await page.getByRole("textbox", { name: "来源地址", exact: true }).fill(join(root, "index.json"));
   await page.getByRole("textbox", { name: "来源地址", exact: true }).press("Tab");

@@ -124,6 +124,7 @@ export type {
   WorkspaceWarning,
 } from "@sol/core";
 export { SolError } from "./core/errors.js";
+export { freezeDisplay } from "./api/screen.js";
 export { encodeBase64, decodeBase64 } from "./utils/base64.js";
 export type * from "./api/host.js";
 export type * from "./api/commands.js";

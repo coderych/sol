@@ -18,7 +18,7 @@ import type {
   ScrollCaptureOptions,
   ScrollCaptureState,
 } from "@sol/core";
-import { call } from "../core/bridge.js";
+import { call, callBinary } from "../core/bridge.js";
 import { uiCall } from "../core/call.js";
 
 export interface RecordingHistoryItem {
@@ -83,6 +83,30 @@ export interface ScreenAPI {
     history(options?: CallOptions): Promise<{ items: RecordingHistoryItem[] }>;
     deleteHistory(taskId: string, options?: CallOptions): Promise<void>;
   };
+}
+
+/** 仅供选区覆盖层使用，按显示器原始分辨率冻结一帧，不包含光标。 */
+export async function freezeDisplay(
+  { id, bounds }: Pick<CaptureSource, "id" | "bounds">,
+  options?: CallOptions,
+): Promise<HTMLCanvasElement> {
+  const selection = await screen.createSelection(
+    { sourceId: id, mode: "display", rect: bounds },
+    options,
+  );
+  const bytes = await callBinary<Uint8Array<ArrayBuffer>>(
+    "screen.freezeDisplay",
+    { selection },
+    new Uint8Array(),
+    options,
+  );
+  const canvas = document.createElement("canvas");
+  canvas.width = bounds.width;
+  canvas.height = bounds.height;
+  const ctx = canvas.getContext("2d", { alpha: false })!;
+  const pixels = new Uint8ClampedArray(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  ctx.putImageData(new ImageData(pixels, canvas.width, canvas.height), 0, 0);
+  return canvas;
 }
 
 export const screen: ScreenAPI = {

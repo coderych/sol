@@ -163,10 +163,37 @@ for (const [id, code] of [
       const selection = overlay()!.locator(".cursor-crosshair").first();
       await expect(selection).toBeVisible();
       expect(await owner.evaluate(() => document.hasFocus())).toBe(true);
+      const view = overlay()!;
+      const { x, y, right } = await view.evaluate(() => {
+        const right = innerWidth - 56;
+        return {
+          x: Math.round(right * devicePixelRatio),
+          y: Math.round((innerHeight / 2) * devicePixelRatio),
+          right,
+        };
+      });
+      // CDP 的鼠标事件不会触发 Windows 的窗口激活流程。
+      powershell(`& '${shortcut}' ${native.pid} ${x} ${y}`);
+      const toolbar = view
+        .locator(".fixed.z-30")
+        .filter({ has: view.getByTitle(/^取消/) })
+        .first();
+      await expect(toolbar).toBeVisible();
+      expect(await toolbar.evaluate((el) => el.getBoundingClientRect().right)).toBeCloseTo(
+        right,
+        0,
+      );
       press("{ESC}");
-      await expect(selection).toBeHidden();
-      expect(await owner.evaluate(() => document.hasFocus())).toBe(true);
-      if (!detached) continue;
+      await expect(toolbar).toBeHidden();
+      await expect(view.locator("canvas")).toHaveCount(0);
+      if (!detached) {
+        const input = owner.getByRole("combobox", { name: "搜索应用", exact: true });
+        // 即使隐藏窗口持有系统焦点，document.hasFocus() 也可能仍返回 true。
+        press("7");
+        await expect(input).toHaveValue("7");
+        press("{BACKSPACE}");
+        continue;
+      }
       const region = fileURLToPath(
         new URL("../../fixtures/plugin-window-region.ps1", import.meta.url),
       );

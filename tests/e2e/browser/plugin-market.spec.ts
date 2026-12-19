@@ -747,7 +747,7 @@ test("添加菜单保留两种导入方式，分组无需切换页面", async ({
   await expect(page.getByRole("button", { name: "安装插件包", exact: true })).toHaveCount(0);
   const add = page.getByRole("button", { name: "插件配置", exact: true });
   await add.click();
-  await expect(page.getByRole("menuitem")).toHaveCount(6);
+  await expect(page.getByRole("menuitem")).toHaveCount(7);
   await page.evaluate(() => {
     window.__SOL_E2E__.state.settings.value.theme = "light";
     window.__SOL_E2E__.emit("settings:changed", window.__SOL_E2E__.state.settings);
@@ -796,7 +796,7 @@ test("已安装插件显示目标版本并展开版本面板", async ({ page }) 
 test("设置菜单提供刷新、批量启停与更新入口", async ({ page }) => {
   const settings = page.getByRole("button", { name: "插件配置", exact: true });
   await settings.click();
-  for (const name of ["刷新市场", "禁用全部", "启用全部", "更新全部"]) {
+  for (const name of ["插件源", "刷新市场", "禁用全部", "启用全部", "更新全部"]) {
     await expect(page.getByRole("menuitem", { name, exact: true })).toBeVisible();
   }
   await page.getByRole("menuitem", { name: "禁用全部", exact: true }).click();
@@ -811,7 +811,8 @@ test("设置菜单提供刷新、批量启停与更新入口", async ({ page }) 
 });
 
 test("新增来源在填写地址前保持草稿，不触发校验错误", async ({ page }) => {
-  await page.getByRole("button", { name: "管理插件源", exact: true }).click();
+  await page.getByRole("button", { name: "插件配置", exact: true }).click();
+  await page.getByRole("menuitem", { name: "插件源", exact: true }).click();
   await page.getByRole("button", { name: "添加来源", exact: true }).click();
   await page.getByRole("combobox", { name: "来源类型", exact: true }).click();
   await page.getByRole("option", { name: "Git 仓库", exact: true }).click();
@@ -835,7 +836,9 @@ test("新增来源在填写地址前保持草稿，不触发校验错误", async
 });
 
 test("来源卡片显示状态，展开编辑、停用和移除即时保存", async ({ page }) => {
-  await page.getByRole("button", { name: "管理插件源", exact: true }).click();
+  await expect(page.getByRole("button", { name: "管理插件源", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "插件配置", exact: true }).click();
+  await page.getByRole("menuitem", { name: "插件源", exact: true }).click();
   await expect(page.getByRole("heading", { name: "插件源", exact: true })).toBeVisible();
   await expect(page.getByText("已读取", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "编辑 本地市场", exact: true }).click();

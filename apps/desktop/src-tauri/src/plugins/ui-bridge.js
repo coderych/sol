@@ -37,6 +37,22 @@
     kind: "ui",
     invoke: (request) => window.__TAURI_INTERNALS__.invoke("plugin_bridge", { request }),
     async invokeBinary(request, bytes) {
+      const channel = request.method === "screen.freezeDisplay" && window.chrome?.webview;
+      let receive;
+      const frame =
+        channel &&
+        new Promise((resolve) => {
+          receive = (event) => {
+            if (event.additionalData?.frame !== request.requestId) return;
+            const buffer = event.getBuffer();
+            try {
+              resolve(buffer.slice(0));
+            } finally {
+              channel.releaseBuffer(buffer);
+            }
+          };
+          channel.addEventListener("sharedbufferreceived", receive);
+        });
       try {
         const result = await window.__TAURI_INTERNALS__.invoke("plugin_binary", bytes, {
           headers: { "x-sol-request": encodeURIComponent(JSON.stringify(request)) },
@@ -45,12 +61,14 @@
           requestId: request.requestId,
           ok: true,
           result:
-            request.method === "assets.read"
-              ? new Uint8Array(result)
+            request.method === "assets.read" || request.method === "screen.freezeDisplay"
+              ? new Uint8Array(frame ? await frame : result)
               : JSON.parse(new TextDecoder().decode(result)),
         };
       } catch (error) {
         return { requestId: request.requestId, ok: false, error };
+      } finally {
+        if (channel) channel.removeEventListener("sharedbufferreceived", receive);
       }
     },
     subscribe(callback) {

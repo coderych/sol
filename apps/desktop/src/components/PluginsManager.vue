@@ -11,6 +11,7 @@ import {
   PhPackage as PackageOpen,
   PhMagnifyingGlass as Search,
   PhPlay as Play,
+  PhSlidersHorizontal,
   PhTerminalWindow as Terminal,
 } from "@phosphor-icons/vue";
 import {
@@ -452,7 +453,7 @@ onBeforeUnmount(() => {
       @stop-running="requestStop"
       @choose-version="openVersions"
     >
-      <template #actions>
+      <template #actions="{ openSources }">
         <DropdownMenu>
           <DropdownMenuTrigger as-child>
             <Button
@@ -466,6 +467,11 @@ onBeforeUnmount(() => {
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" class="min-w-52 border border-border">
+            <DropdownMenuItem @select="openSources">
+              <PhSlidersHorizontal class="size-4 text-muted-foreground" />{{
+                t("plugins.sources.title")
+              }}
+            </DropdownMenuItem>
             <DropdownMenuItem :disabled="busy" @select="refreshMarket">
               <PhArrowClockwise class="size-4 text-muted-foreground" />{{
                 t("plugins.market.refresh")

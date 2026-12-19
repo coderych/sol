@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import {
+  freezeDisplay,
   sol,
   SolError,
   type AssetUrl,
@@ -68,16 +69,13 @@ const historyRefreshKey = ref(0);
 
 interface CapturedRegion {
   rect: DipRect;
-  assetId: string;
-  assetUrl: AssetUrl;
-  image: HTMLImageElement;
+  image: HTMLCanvasElement;
   scaleX: number;
   scaleY: number;
   ocrOffsetX: number;
   ocrOffsetY: number;
   ocrScaleX: number;
   ocrScaleY: number;
-  overlayHidden: boolean;
 }
 
 const context = shallowRef<InvocationContext | null>(null);
@@ -85,7 +83,12 @@ const phase = ref<Phase>("selecting");
 const error = ref("");
 const busy = ref(false);
 const suppressOverlay = ref(true);
-const hideCanvasForCapture = ref(false);
+let frozenFrame: HTMLCanvasElement | null = null;
+const vFrozenFrame = {
+  mounted(el: HTMLElement) {
+    if (frozenFrame) el.append(frozenFrame);
+  },
+};
 
 // Display & capture source
 const display = ref<DisplayInfo | null>(null);
@@ -94,9 +97,7 @@ const viewportW = ref(window.innerWidth);
 const viewportH = ref(window.innerHeight);
 let lastOverlayBounds: { x: number; y: number; width: number; height: number } | null = null;
 
-// Fast lazy per-region capture cache (0ms launch, ~10ms zero-flash region capture on demand)
 const capturedRegion = shallowRef<CapturedRegion | null>(null);
-let captureInFlight: Promise<CapturedRegion> | null = null;
 let captureSeq = 0;
 let exiting = false;
 let ignoreCursorActive = false;
@@ -264,10 +265,14 @@ const toolbarLayout = computed(() => {
   return computeToolbarLayout(r, viewportW.value, viewportH.value, 572, 44, 42);
 });
 
-const toolbarStyle = computed(() => ({
-  left: `${toolbarLayout.value.left}px`,
-  top: `${toolbarLayout.value.top}px`,
-}));
+const toolbarStyle = computed(() => {
+  const rect = activeRect.value;
+  const right = rect ? Math.min(rect.left + rect.width, viewportW.value - 10) : 10;
+  return {
+    transform: `translateX(max(0px, ${right - 10}px - 100%))`,
+    top: `${toolbarLayout.value.top}px`,
+  };
+});
 
 const scrollToolbarLayout = computed(() => {
   const r = activeRect.value;
@@ -324,12 +329,7 @@ const resizeHandles: { dir: ResizeDir; cls: string }[] = [
 ];
 
 function rectsEqual(a: DipRect, b: DipRect): boolean {
-  return (
-    Math.abs(a.left - b.left) < 0.5 &&
-    Math.abs(a.top - b.top) < 0.5 &&
-    Math.abs(a.width - b.width) < 0.5 &&
-    Math.abs(a.height - b.height) < 0.5
-  );
+  return a.left === b.left && a.top === b.top && a.width === b.width && a.height === b.height;
 }
 
 function snapshotHistory() {
@@ -338,13 +338,7 @@ function snapshotHistory() {
 }
 
 function releaseCapturedRegion() {
-  const current = capturedRegion.value;
-  if (current) {
-    current.assetUrl.release();
-    void sol.assets.release(current.assetId).catch(() => {});
-  }
   capturedRegion.value = null;
-  captureInFlight = null;
   mosaicCache = createMosaicCache();
 }
 
@@ -396,7 +390,7 @@ watch(activeTool, (tool) => {
     closeOcr();
   }
   if (tool === "mosaic" && activeRect.value && !capturedRegion.value) {
-    void ensureRegionCaptured().catch(() => {});
+    captureRegion();
   }
 });
 
@@ -577,6 +571,7 @@ async function exitPlugin() {
     hoveredSnap.value = null;
     snapWindows.value = [];
     displaySource.value = null;
+    frozenFrame = null;
     drawBox.value = null;
     pinnedDataUrl.value = "";
     pinnedBytes.value = null;
@@ -676,6 +671,8 @@ async function initCapture() {
       srcList.find((item) => item.kind === "display") ??
       null;
 
+    if (!displaySource.value) throw new Error("未找到可捕获的显示器");
+    const frame = freezeDisplay(displaySource.value, callOpts());
     const wins: SnapWindow[] = [];
     for (const item of srcList) {
       if (item.kind !== "window") continue;
@@ -737,110 +734,50 @@ async function initCapture() {
       lastOverlayBounds.height === disp.bounds.height &&
       Math.abs(window.innerWidth - disp.bounds.width) <= 2 &&
       Math.abs(window.innerHeight - disp.bounds.height) <= 2;
-    if (!sameBounds) {
-      await Promise.all([
-        sol.window.setAlwaysOnTop(true).catch(() => {}),
-        sol.window.setBounds(disp.bounds).catch(() => {}),
-      ]);
-      lastOverlayBounds = { ...disp.bounds };
-    } else {
-      await sol.window.setAlwaysOnTop(true).catch(() => {});
-    }
+    const [canvas] = await Promise.all([
+      frame,
+      sol.window.setAlwaysOnTop(true).catch(() => {}),
+      !sameBounds && sol.window.setBounds(disp.bounds).catch(() => {}),
+    ]);
     if (seq !== captureSeq) return;
+    lastOverlayBounds = { ...disp.bounds };
+    frozenFrame = canvas;
     viewportW.value = window.innerWidth || disp.bounds.width;
     viewportH.value = window.innerHeight || disp.bounds.height;
     suppressOverlay.value = false;
     await nextTick();
   } catch (cause) {
     if (seq !== captureSeq) return;
-    suppressOverlay.value = false;
-    error.value = cause instanceof SolError ? `${cause.code}: ${cause.message}` : String(cause);
+    const message = cause instanceof Error ? cause.message : String(cause);
+    await sol.ui.toast({ message, tone: "error" }).catch(() => {});
+    if (seq === captureSeq) await cancelSelection();
   }
 }
 
-/**
- * Fast zero-flash region capture (~10ms via GDI BitBlt + Hidden::main_only).
- * Insets by 6px when overlay is visible so the 1.5px selection border and 10px resize handles are never captured.
- */
-async function ensureRegionCaptured(overlayHidden = false): Promise<CapturedRegion> {
+function captureRegion(): CapturedRegion {
   const rect = activeRect.value;
-  if (!rect) throw new Error("未选择截图区域");
+  if (!rect || !frozenFrame) throw new Error("未选择截图区域");
   const existing = capturedRegion.value;
-  if (existing && rectsEqual(existing.rect, rect) && (!overlayHidden || existing.overlayHidden)) {
-    return existing;
-  }
-  if (captureInFlight) {
-    return captureInFlight;
-  }
+  if (existing && rectsEqual(existing.rect, rect)) return existing;
 
-  const task = (async (): Promise<CapturedRegion> => {
-    const src = displaySource.value;
-    if (!src) throw new Error("未找到可捕获的显示器");
-
-    const s = displayScale.value;
-    const localPhys = toPhysicalRect(rect, s, s, src.bounds.width, src.bounds.height);
-    const inset = overlayHidden
-      ? 0
-      : Math.min(Math.ceil(6 * s), Math.floor(Math.min(localPhys.width, localPhys.height) / 6));
-    const physRect = {
-      x: src.bounds.x + localPhys.x + inset,
-      y: src.bounds.y + localPhys.y + inset,
-      width: Math.max(4, localPhys.width - inset * 2),
-      height: Math.max(4, localPhys.height - inset * 2),
-    };
-
-    const hadAnnotations = !overlayHidden && annotations.value.length > 0;
-    if (hadAnnotations) {
-      hideCanvasForCapture.value = true;
-      await nextTick();
-      await new Promise((r) => {
-        const timer = setTimeout(() => r(null), 32);
-        requestAnimationFrame(() => {
-          clearTimeout(timer);
-          r(null);
-        });
-      });
-    }
-    try {
-      const selection = await sol.screen.createSelection(
-        { sourceId: src.id, mode: "region", rect: physRect },
-        callOpts(),
-      );
-      const captured = await sol.screen.capture({ selection, includeCursor: false }, callOpts());
-      const assetUrl = await sol.assets.getUrl(captured.assetId, callOpts());
-      const image = await loadHtmlImage(assetUrl.url);
-
-      releaseCapturedRegion();
-      const result: CapturedRegion = {
-        rect: { ...rect },
-        assetId: captured.assetId,
-        assetUrl,
-        image,
-        scaleX: image.naturalWidth / Math.max(1, rect.width),
-        scaleY: image.naturalHeight / Math.max(1, rect.height),
-        ocrOffsetX: (localPhys.x + inset) / s - rect.left,
-        ocrOffsetY: (localPhys.y + inset) / s - rect.top,
-        ocrScaleX: (image.naturalWidth * s) / Math.max(1, physRect.width),
-        ocrScaleY: (image.naturalHeight * s) / Math.max(1, physRect.height),
-        overlayHidden,
-      };
-      capturedRegion.value = result;
-      return result;
-    } finally {
-      if (hadAnnotations) {
-        hideCanvasForCapture.value = false;
-      }
-    }
-  })();
-
-  captureInFlight = task;
-  try {
-    return await task;
-  } finally {
-    if (captureInFlight === task) {
-      captureInFlight = null;
-    }
-  }
+  const s = displayScale.value;
+  const { x, y, width, height } = toPhysicalRect(rect, s, s, frozenFrame.width, frozenFrame.height);
+  const image = document.createElement("canvas");
+  image.width = width;
+  image.height = height;
+  image.getContext("2d")!.drawImage(frozenFrame, x, y, width, height, 0, 0, width, height);
+  releaseCapturedRegion();
+  capturedRegion.value = {
+    rect: { ...rect },
+    image,
+    scaleX: width / Math.max(1, rect.width),
+    scaleY: height / Math.max(1, rect.height),
+    ocrOffsetX: x / s - rect.left,
+    ocrOffsetY: y / s - rect.top,
+    ocrScaleX: s,
+    ocrScaleY: s,
+  };
+  return capturedRegion.value;
 }
 
 function commitAnnotation(item: CanvasAnnotation) {
@@ -1327,10 +1264,7 @@ function onSelectionDoubleClick(e: MouseEvent) {
   }
 }
 
-async function renderSelectionPng(
-  includeAnnotations = true,
-  overlayHidden = false,
-): Promise<{
+async function renderSelectionPng(includeAnnotations = true): Promise<{
   bytes: Uint8Array;
   width: number;
   height: number;
@@ -1341,7 +1275,7 @@ async function renderSelectionPng(
   if (!activeRect.value) {
     throw new Error("未选择截图区域");
   }
-  const region = await ensureRegionCaptured(overlayHidden);
+  const region = captureRegion();
   return composeRegionPng(
     region.image,
     activeRect.value,
@@ -1364,12 +1298,6 @@ async function clearOverlaySurfaceForCapture(): Promise<void> {
     });
   });
   await new Promise((r) => setTimeout(r, 16));
-}
-
-async function hideOverlayForCleanCapture(): Promise<void> {
-  await clearOverlaySurfaceForCapture();
-  await sol.window.hide().catch(() => {});
-  await new Promise((r) => setTimeout(r, 24));
 }
 
 async function restoreOverlayAfterCapture(): Promise<void> {
@@ -1400,6 +1328,7 @@ async function pauseBatch(seq: number) {
   dragMode.value = "";
   drawBox.value = null;
   activeRect.value = null;
+  frozenFrame = null;
   phase.value = "paused";
   suppressOverlay.value = false;
 }
@@ -1435,8 +1364,7 @@ async function confirmAndCopy() {
     }
     textEditorOpening = false;
     commitTextEditor();
-    await clearOverlaySurfaceForCapture();
-    const rendered = await renderSelectionPng(true, true);
+    const rendered = await renderSelectionPng();
     const asset = await sol.assets.createImage(
       { mimeType: "image/png", bytes: rendered.bytes },
       opts,
@@ -1498,8 +1426,8 @@ async function saveScreenshot() {
   try {
     textEditorOpening = false;
     commitTextEditor();
-    await hideOverlayForCleanCapture();
-    const rendered = await renderSelectionPng(true, true);
+    const rendered = await renderSelectionPng();
+    await sol.window.hide();
     const asset = await sol.assets.createImage(
       { mimeType: "image/png", bytes: rendered.bytes },
       opts,
@@ -1561,11 +1489,15 @@ async function toggleOcr() {
   ocrBlocks.value = [];
 
   try {
-    // Region capture uses Hidden::main_only -> ZERO overlay hide/flash!
-    const region = await ensureRegionCaptured(false);
-    const result = await sol.ocr.recognize(region.assetId, {}, callOpts());
-    ocrText.value = result.text || "";
-    ocrBlocks.value = result.blocks || [];
+    const { bytes } = await renderSelectionPng(false);
+    const asset = await sol.assets.createImage({ mimeType: "image/png", bytes }, callOpts());
+    try {
+      const result = await sol.ocr.recognize(asset.assetId, {}, callOpts());
+      ocrText.value = result.text || "";
+      ocrBlocks.value = result.blocks || [];
+    } finally {
+      void sol.assets.release(asset.assetId).catch(() => {});
+    }
   } catch (cause) {
     ocrError.value = cause instanceof SolError ? `${cause.code}: ${cause.message}` : String(cause);
   } finally {
@@ -1877,8 +1809,7 @@ async function pinScreenshot() {
   busy.value = true;
   selectedAnnotationId.value = null;
   try {
-    await hideOverlayForCleanCapture();
-    const rendered = await renderSelectionPng(true, true);
+    const rendered = await renderSelectionPng();
     const rect = activeRect.value;
     pinnedDataUrl.value = rendered.dataUrl;
     pinnedBytes.value = rendered.bytes;
@@ -1904,15 +1835,19 @@ async function pinScreenshot() {
       width: Math.max(48, Math.round(rect.width)),
       height: Math.max(48, Math.round(rect.height)),
     };
+    const image = new Image();
+    image.src = rendered.dataUrl;
+    await image.decode();
     pinnedBaseRect.value = base;
+    await clearOverlaySurfaceForCapture();
+    await sol.window.setBounds(base);
     closeOcr();
+    releaseCapturedRegion();
+    frozenFrame = null;
     phase.value = "pinned";
     suppressOverlay.value = false;
-    await sol.window.setAlwaysOnTop(true).catch(() => {});
-    await sol.window.setBounds(base).catch(() => {});
-    await sol.window.show().catch(() => {});
   } catch (cause) {
-    await restoreOverlayAfterCapture();
+    suppressOverlay.value = false;
     error.value = cause instanceof SolError ? `${cause.code}: ${cause.message}` : String(cause);
   } finally {
     busy.value = false;
@@ -2185,6 +2120,7 @@ const unsubs = [
     activeRect.value = null;
     hoveredSnap.value = null;
     drawBox.value = null;
+    frozenFrame = null;
     suppressOverlay.value = true;
   }),
   sol.ui.onDefaultAction((event) => {
@@ -2270,7 +2206,11 @@ onBeforeUnmount(() => {
     @pointermove="onPointerMove"
     @pointerup="onPointerUp"
   >
-    <!-- 无选区时的整屏暗色蒙版 -->
+    <div
+      v-if="scrollPhase === 'idle'"
+      v-frozen-frame
+      class="pointer-events-none fixed inset-0 [&>canvas]:size-full"
+    />
     <div v-if="!shownRect" class="pointer-events-none fixed inset-0 bg-black/42" />
 
     <!-- 选区外四面半透明蒙版 -->
@@ -2303,7 +2243,7 @@ onBeforeUnmount(() => {
 
     <!-- 标注绘制层（长截图模式或按需抓帧期间隐藏） -->
     <canvas
-      v-show="scrollPhase === 'idle' && !hideCanvasForCapture"
+      v-show="scrollPhase === 'idle'"
       ref="annotationCanvas"
       class="pointer-events-none fixed inset-0 z-10 h-full w-full"
     />

@@ -143,7 +143,18 @@ mod imp {
         escape: true,
     };
 
+    #[test]
+    fn escape_during_shortcut_release_stays_in_selection() {
+        for (ctrl, alt) in [(false, false), (true, false), (false, true)] {
+            assert!(map_key(u32::from(VK_ESCAPE), ctrl, false, alt).is_some_and(|key| key.escape));
+        }
+    }
+
     fn map_key(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<ForwardedKey> {
+        // 快捷键的修饰键可能尚未松开，此时 Alt+Esc 会让前台 Sol 窗口失焦。
+        if vk == u32::from(VK_ESCAPE) {
+            return Some(ESCAPE);
+        }
         if alt {
             return None;
         }
@@ -174,7 +185,6 @@ mod imp {
             };
         }
         match vk as u16 {
-            VK_ESCAPE => Some(ESCAPE),
             VK_RETURN if !shift => Some(ForwardedKey {
                 key: "Enter",
                 code: "Enter",
@@ -261,9 +271,10 @@ mod imp {
     unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         if code >= 0 && matches!(wparam as u32, WM_KEYDOWN | WM_SYSKEYDOWN) {
             let info = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
-            if (info.flags & LLKHF_INJECTED) == 0
-                && let Some(target) = current_target()
-                && unsafe { GetForegroundWindow() } as usize != target.window_hwnd
+            if let Some(target) = current_target()
+                && (info.vkCode == u32::from(VK_ESCAPE)
+                    || ((info.flags & LLKHF_INJECTED) == 0
+                        && unsafe { GetForegroundWindow() } as usize != target.window_hwnd))
             {
                 let ctrl = unsafe { GetAsyncKeyState(i32::from(VK_CONTROL)) } < 0;
                 let shift = unsafe { GetAsyncKeyState(i32::from(VK_SHIFT)) } < 0;

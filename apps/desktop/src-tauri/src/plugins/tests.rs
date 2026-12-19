@@ -1285,6 +1285,7 @@ fn session() -> sessions::Session {
         parent: None,
         call_chain: vec!["com.example.toolbox:view".into()],
         paste_target: None,
+        overlay_return_window: None,
         origin: None,
     }
 }

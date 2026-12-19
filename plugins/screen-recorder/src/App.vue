@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
 import {
+  freezeDisplay,
   sol,
   SolError,
   type AssetUrl,
@@ -36,6 +37,13 @@ const historyRefreshKey = ref(0);
 const context = shallowRef<InvocationContext | null>(null);
 const phase = ref<Phase>("selecting");
 const suppressOverlay = ref(true);
+let selectionSeq = 0;
+let frozenFrame: HTMLCanvasElement | null = null;
+const vFrozenFrame = {
+  mounted(el: HTMLElement) {
+    if (frozenFrame) el.append(frozenFrame);
+  },
+};
 const error = ref("");
 const busy = ref(false);
 
@@ -154,18 +162,16 @@ const badgeStyle = computed(() => {
 
 const toolbarStyle = computed(() => {
   const r = activeRect.value;
-  if (!r) return { left: "12px", top: "12px" };
-  const estW = Math.min(720, window.innerWidth - 24);
+  if (!r) return { transform: "none", top: "12px" };
   const estH = 44;
   const gap = 10;
-  const vw = window.innerWidth;
   const vh = window.innerHeight;
-  const left = Math.max(12, Math.min(vw - estW - 12, r.left));
+  const right = Math.min(r.left + r.width, viewportW.value - 12);
   let top = r.top + r.height + gap;
   if (top + estH > vh - 12) {
     top = r.top - estH - gap >= 12 ? r.top - estH - gap : Math.max(12, vh - estH - 12);
   }
-  return { left: `${left}px`, top: `${top}px` };
+  return { transform: `translateX(max(0px, ${right - 12}px - 100%))`, top: `${top}px` };
 });
 
 const toolbarOpenUpward = computed(() => {
@@ -222,7 +228,20 @@ async function discardAndExit() {
   await exitPlugin();
 }
 
+async function restoreSelectionWindow() {
+  if (phase.value === "preview") {
+    await Promise.all([
+      sol.window.setResizable(false).catch(() => {}),
+      sol.window.setSkipTaskbar(true).catch(() => {}),
+    ]);
+  } else if (phase.value === "recording") {
+    await sol.window.setIgnoreCursorEvents(false).catch(() => {});
+  }
+}
+
 async function exitPlugin() {
+  selectionSeq++;
+  frozenFrame = null;
   stopCountdown();
   stopPolling();
   releasePreview();
@@ -230,24 +249,23 @@ async function exitPlugin() {
   hoveredSnap.value = null;
   drawBox.value = null;
   suppressOverlay.value = true;
+  await restoreSelectionWindow();
   phase.value = "selecting";
-  void sol.window.setResizable(false).catch(() => {});
-  void sol.window.setSkipTaskbar(true).catch(() => {});
-  void sol.window.setIgnoreCursorEvents(false).catch(() => {});
-  // Keep overlay WebView warm via hide() instead of close() for instant 0ms re-trigger
   await sol.window.hide().catch(async () => {
     await sol.window.close().catch(() => {});
   });
 }
 
 async function initOverlaySelection() {
+  const seq = ++selectionSeq;
+  const wasVisible = !suppressOverlay.value;
+  frozenFrame = null;
   error.value = "";
   releasePreview();
   // 保持覆盖层透明直到吸附窗口与显示器边界就绪，一次性渲染到位，避免先全屏变暗再切出吸附框的闪屏
   suppressOverlay.value = true;
-  await sol.window.setResizable(false).catch(() => {});
-  await sol.window.setSkipTaskbar(true).catch(() => {});
-  void sol.window.setIgnoreCursorEvents(false).catch(() => {});
+  await Promise.all([restoreSelectionWindow(), wasVisible && waitPaintFrames()]);
+  if (seq !== selectionSeq) return;
   phase.value = "selecting";
   activeRect.value = null;
   hoveredSnap.value = null;
@@ -280,14 +298,8 @@ async function initOverlaySelection() {
       displays.find((d) => d.primary) ??
       displays[0] ??
       (await sol.screen.getPrimaryDisplay(callOpts()));
+    if (seq !== selectionSeq) return;
     display.value = disp;
-
-    await Promise.all([
-      sol.window.setAlwaysOnTop(true).catch(() => {}),
-      sol.window.setBounds(disp.bounds).catch(() => {}),
-    ]);
-    viewportW.value = window.innerWidth || disp.bounds.width;
-    viewportH.value = window.innerHeight || disp.bounds.height;
 
     const s = disp.scaleFactor || 1;
     const dispPhysX = Math.round(disp.bounds.x * s);
@@ -304,6 +316,17 @@ async function initOverlaySelection() {
       ) ??
       srcList.find((item) => item.kind === "display") ??
       null;
+
+    if (!displaySource.value) throw new Error("未找到可捕获的显示器");
+    const [canvas] = await Promise.all([
+      freezeDisplay(displaySource.value, callOpts()),
+      sol.window.setAlwaysOnTop(true).catch(() => {}),
+      sol.window.setBounds(disp.bounds).catch(() => {}),
+    ]);
+    if (seq !== selectionSeq) return;
+    frozenFrame = canvas;
+    viewportW.value = window.innerWidth || disp.bounds.width;
+    viewportH.value = window.innerHeight || disp.bounds.height;
 
     const wins: SnapWindow[] = [];
     for (const item of srcList) {
@@ -347,8 +370,10 @@ async function initOverlaySelection() {
     }
     suppressOverlay.value = false;
   } catch (cause) {
-    suppressOverlay.value = false;
-    error.value = cause instanceof SolError ? `${cause.code}: ${cause.message}` : String(cause);
+    if (seq !== selectionSeq) return;
+    const message = cause instanceof Error ? cause.message : String(cause);
+    await sol.ui.toast({ message, tone: "error" }).catch(() => {});
+    if (seq === selectionSeq) await exitPlugin();
   }
 }
 
@@ -744,6 +769,7 @@ async function beginRecording() {
       },
       callOpts(),
     );
+    frozenFrame = null;
     snapshot.value = next;
     await syncHudInteractiveRect();
     startPolling();
@@ -801,12 +827,9 @@ function startPolling() {
           error.value = `${current.error.code}: ${current.error.message}`;
         }
         snapshot.value = null;
-        await sol.window.setIgnoreCursorEvents(false).catch(() => {});
-        if (display.value) {
-          await sol.window.setAlwaysOnTop(true).catch(() => {});
-          await sol.window.setBounds(display.value.bounds).catch(() => {});
-        }
-        phase.value = activeRect.value ? "locked" : "selecting";
+        const message = error.value;
+        await initOverlaySelection();
+        error.value ||= message;
       }
     } catch {
       // Ignore transient poll errors
@@ -1004,6 +1027,8 @@ const unsubs = [
       });
   }),
   sol.lifecycle.onLeave(() => {
+    selectionSeq++;
+    frozenFrame = null;
     stopCountdown();
     stopPolling();
     if (phase.value === "selecting" || phase.value === "locked") {
@@ -1075,6 +1100,11 @@ onBeforeUnmount(() => {
     @pointerup="(phase !== 'recording' || isPausedRecording()) && onOverlayPointerUp($event)"
     @pointercancel="(phase !== 'recording' || isPausedRecording()) && onOverlayPointerUp($event)"
   >
+    <div
+      v-if="phase !== 'recording'"
+      v-frozen-frame
+      class="pointer-events-none fixed inset-0 [&>canvas]:size-full"
+    />
     <div v-if="!shownRect" class="pointer-events-none fixed inset-0 bg-black/45" />
 
     <!-- 选区外四面半透明蒙版 -->

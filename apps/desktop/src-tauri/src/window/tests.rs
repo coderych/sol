@@ -578,6 +578,7 @@ fn active_webview_label_tracks_authoritative_view_for_main_detached_and_confirm_
             parent: None,
             call_chain: Vec::new(),
             paste_target: None,
+            overlay_return_window: None,
             origin: None,
         }
     };

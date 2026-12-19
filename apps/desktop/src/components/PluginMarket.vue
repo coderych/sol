@@ -3,11 +3,9 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   PhAppWindow as AppWindow,
   PhCaretDown as ChevronDown,
-  PhCaretRight as ChevronRight,
   PhDownloadSimple as Download,
   PhPackage as Package,
   PhMagnifyingGlass as Search,
-  PhSlidersHorizontal as SlidersHorizontal,
   PhTerminalWindow as Terminal,
 } from "@phosphor-icons/vue";
 import { Button, Input, ScrollArea, Tabs, TabsContent, TabsList, TabsTrigger } from "@sol/ui";
@@ -50,7 +48,7 @@ const emit = defineEmits<{
   ];
 }>();
 defineSlots<{
-  actions(): unknown;
+  actions(props: { openSources: () => void }): unknown;
   notices(): unknown;
   installed(props: { plugin: PluginSummary; offers: PluginMarketOffer[] }): unknown;
 }>();
@@ -62,6 +60,9 @@ const busy = ref(false);
 const query = ref("");
 const selectedId = ref<string | null>(props.initialPluginId ?? null);
 const showSources = ref(false);
+function openSources(): void {
+  showSources.value = true;
+}
 type DetailTab = "description" | "changelog" | "commands" | "permissions";
 const detailTab = ref<DetailTab>("description");
 function setDetailTab(value: string | number): void {
@@ -217,7 +218,7 @@ onBeforeUnmount(() => {
               :aria-label="t('plugins.searchAll')"
             />
           </div>
-          <slot name="actions" />
+          <slot name="actions" :open-sources="openSources" />
         </div>
         <div
           class="min-h-0 flex-1 overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
@@ -364,30 +365,6 @@ onBeforeUnmount(() => {
             </section>
           </div>
         </div>
-        <button
-          type="button"
-          class="flex shrink-0 items-center gap-3 border-t border-border px-4 py-2 text-left focus-visible:bg-focus-background"
-          :class="showSources ? 'bg-accent' : 'hover:bg-hover-background'"
-          :aria-label="t('plugins.sources.manage')"
-          :aria-current="showSources ? 'true' : undefined"
-          @click="showSources = true"
-        >
-          <SlidersHorizontal class="size-4 shrink-0 text-muted-foreground" />
-          <span class="min-w-0 flex-1">
-            <span class="block text-xs font-medium">{{ t("plugins.sources.title") }}</span>
-            <span class="mt-1 block text-xs text-muted-foreground">{{
-              t("plugins.sources.summary", {
-                enabled: sources.filter((source) => source.enabled).length,
-                count: sources.length,
-              })
-            }}</span>
-          </span>
-          <span
-            v-if="market.sources.some((source) => source.error)"
-            class="size-1.5 rounded-full bg-destructive"
-          />
-          <ChevronRight class="size-3.5 text-muted-foreground" />
-        </button>
       </aside>
       <div class="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
         <ScrollArea v-show="showSources" class="min-h-0 flex-1">

@@ -203,6 +203,7 @@ pub fn authorize(session: &Session, permissions: &[String], request: &Request) -
                 | "ocr.recognize"
                 | "screen.createSelection"
                 | "screen.capture"
+                | "screen.freezeDisplay"
                 | "screen.pickColor"
                 | "screen.scroll.start"
                 | "screen.record.start"
