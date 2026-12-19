@@ -168,9 +168,9 @@ onBeforeUnmount(() => {
 }
 
 .confirm-frame {
-  display: inline-block;
-  padding: 14px;
-  width: 428px;
+  width: max-content;
+  /* 原生窗口按外框测量，垂直两侧都预留下投影空间以保持卡片居中。 */
+  padding: 70px 52px;
 }
 
 .confirm-card {
