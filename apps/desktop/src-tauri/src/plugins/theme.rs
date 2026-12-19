@@ -161,13 +161,13 @@ mod tests {
     fn shared_tokens_keep_all_colors_fonts_and_geometry() {
         let light = resolve("light", Appearance::Dark, true);
         let dark = resolve("system", Appearance::Dark, false);
-        assert_eq!(light.background, Color(251, 252, 252, 255));
-        assert_eq!(dark.background, Color(67, 68, 68, 255));
+        assert_eq!(light.background, Color(255, 255, 255, 255));
+        assert_eq!(dark.background, Color(10, 10, 10, 255));
         assert_eq!(
             light.tokens.keys().collect::<Vec<_>>(),
             dark.tokens.keys().collect::<Vec<_>>()
         );
-        assert_eq!(dark.tokens["--border"], "rgb(255 255 255 / 12%)");
+        assert_eq!(dark.tokens["--border"], "rgb(255 255 255 / 10%)");
         assert_eq!(dark.tokens["--color-background"], "var(--background)");
         assert_eq!(dark.tokens["--card-radius"], "10px");
         assert!(dark.tokens["--font-sans"].contains("Microsoft YaHei UI"));

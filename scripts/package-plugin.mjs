@@ -49,7 +49,7 @@ async function main() {
   } catch {
     throw new Error("未找到 vite-plus，请先运行 vp install");
   }
-  const build = spawnSync(process.execPath, [vp, "run", ...filters, "build"], {
+  const build = spawnSync(process.execPath, [vp, "run", "--no-cache", ...filters, "build"], {
     cwd: workspace,
     stdio: "inherit",
   });

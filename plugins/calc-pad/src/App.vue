@@ -685,8 +685,12 @@ onBeforeUnmount(() => {
           <div
             v-for="(row, index) in activeSheet.rows"
             :key="row.id"
-            class="group/row border-b border-border/70 px-5 py-3.5 transition-colors"
-            :class="row.id === selectedRowId ? 'bg-muted/75' : 'bg-card/45 hover:bg-muted/30'"
+            class="group/row relative border-b border-border-subtle px-5 py-3.5 transition-[background-color,box-shadow] duration-[110ms]"
+            :class="
+              row.id === selectedRowId
+                ? 'bg-card shadow-[var(--shadow-xs)]'
+                : 'bg-background hover:bg-hover-background/60'
+            "
             @click="focusRow(row.id, false)"
           >
             <!-- 上方：大字号自由换行公式输入框 -->
@@ -712,7 +716,7 @@ onBeforeUnmount(() => {
                   v-if="editingNoteId === row.id"
                   :ref="(el) => setNoteInputRef(row.id, el)"
                   v-model="row.note"
-                  class="h-6 w-52 max-w-full rounded bg-foreground/75 px-2 py-0 text-xs leading-6 text-background outline-none placeholder:text-background/60"
+                  class="h-6 w-52 max-w-full rounded-md border border-border bg-secondary px-2 py-0 text-xs leading-6 text-foreground outline-none placeholder:text-muted-foreground"
                   placeholder="输入备注，Enter 确认"
                   @click.stop
                   @keydown="handleNoteKeydown($event, row.id)"
@@ -721,7 +725,7 @@ onBeforeUnmount(() => {
                 <button
                   v-else-if="row.note.trim()"
                   type="button"
-                  class="inline-flex h-6 max-w-[18rem] items-center rounded bg-foreground/65 px-2 text-xs leading-none text-background transition-colors hover:bg-foreground/80"
+                  class="inline-flex h-6 max-w-[18rem] items-center rounded-md border border-border bg-secondary px-2 text-xs font-medium leading-none text-secondary-foreground transition-colors hover:bg-accent"
                   title="点击编辑备注（Ctrl/Cmd+B）"
                   @click.stop="focusNote(row.id)"
                 >
@@ -741,14 +745,17 @@ onBeforeUnmount(() => {
 
               <div class="flex shrink-0 items-baseline gap-2">
                 <span
-                  class="select-none text-[26px] font-light leading-none text-muted-foreground/75"
+                  class="select-none text-[26px] font-light leading-none transition-colors"
+                  :class="
+                    row.id === selectedRowId ? 'text-foreground/70' : 'text-muted-foreground/55'
+                  "
                 >
                   =
                 </span>
                 <button
                   v-if="evaluation.lines[index]?.kind === 'value'"
                   type="button"
-                  class="calc-result-number group inline-flex items-baseline gap-1.5 rounded px-1 -mr-1 text-right text-[28px] leading-none text-foreground transition-colors hover:bg-hover-background"
+                  class="calc-result-number group inline-flex items-baseline gap-1.5 rounded-md px-1.5 -mr-1.5 text-right text-[28px] font-medium tracking-[-0.02em] leading-none text-foreground transition-colors hover:bg-hover-background"
                   :title="
                     evaluation.lines[index]?.rmb
                       ? `${evaluation.lines[index]?.text}（${evaluation.lines[index]?.rmb}），点击复制`
@@ -781,7 +788,7 @@ onBeforeUnmount(() => {
 
       <!-- 底部居中图标工具栏（贴合 uTools 计算稿纸底部风格） -->
       <div
-        class="relative flex h-11 shrink-0 items-center justify-center border-t border-border/60 bg-background px-4"
+        class="relative flex h-11 shrink-0 items-center justify-center border-t border-border-subtle bg-sidebar/75 px-4"
       >
         <div class="flex items-center gap-1">
           <!-- 格式、汇总与语法说明 -->
@@ -944,19 +951,19 @@ onBeforeUnmount(() => {
     <!-- 右侧历史稿纸栏 -->
     <aside
       v-if="sidebarOpen"
-      class="flex w-36 shrink-0 flex-col border-l border-border bg-card sm:w-40"
+      class="flex w-36 shrink-0 flex-col border-l border-sidebar-border bg-sidebar sm:w-40"
       aria-label="历史稿纸列表"
     >
       <ScrollArea type="hover" :horizontal="false" class="min-h-0 flex-1">
-        <div class="space-y-1 p-2">
+        <div class="space-y-0.5 p-2">
           <div
             v-for="sheet in sheets"
             :key="sheet.id"
-            class="group flex items-center gap-1 rounded-md px-2 py-1.5 transition-colors"
+            class="group relative flex items-center gap-1 rounded-lg border px-2 py-1.5 transition-[background-color,border-color,box-shadow] duration-[110ms]"
             :class="
               sheet.id === activeId
-                ? 'bg-accent font-medium text-accent-foreground'
-                : 'text-foreground/80 hover:bg-hover-background'
+                ? 'border-border bg-card font-medium text-foreground shadow-[var(--shadow-xs)]'
+                : 'border-transparent text-foreground/80 hover:bg-sidebar-accent'
             "
             :title="sheetPreview(sheet)"
           >

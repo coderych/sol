@@ -867,7 +867,7 @@ onBeforeUnmount(() => {
     />
     <div
       v-if="versionPicker"
-      class="fixed top-[12%] left-1/2 z-[70] w-[min(640px,calc(100vw-2rem))] -translate-x-1/2 overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground"
+      class="fixed top-[12%] left-1/2 z-[70] w-[min(640px,calc(100vw-2rem))] -translate-x-1/2 overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-[var(--shadow-dialog)]"
       @keydown.esc.stop.prevent="closeVersions"
     >
       <div class="flex items-center gap-2 border-b border-border px-4 py-2">

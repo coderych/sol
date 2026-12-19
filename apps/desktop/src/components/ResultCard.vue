@@ -26,11 +26,11 @@ const tooltip = computed(() => {
     type="button"
     role="option"
     :aria-selected="props.selected"
-    class="flex aspect-square w-full min-h-0 min-w-0 cursor-default flex-col items-center justify-center gap-2 rounded-[var(--result-radius)] px-1.5 pb-1 pt-2 text-center"
+    class="relative flex aspect-square w-full min-h-0 min-w-0 cursor-default flex-col items-center justify-center gap-2 rounded-[var(--card-radius)] border px-1.5 pb-1.5 pt-2 text-center transition-[background-color,border-color,transform,box-shadow] duration-[110ms] active:scale-[0.97]"
     :class="
       props.selected
-        ? 'sol-result-selected font-medium text-foreground'
-        : 'hover:bg-hover-background'
+        ? 'sol-result-selected font-medium text-foreground shadow-[var(--shadow-xs)]'
+        : 'border-transparent hover:bg-hover-background'
     "
     :title="tooltip"
     @mousemove="$emit('hover')"
@@ -53,7 +53,7 @@ const tooltip = computed(() => {
       :alt="props.result.title"
       :dev="Boolean(props.result.development)"
     />
-    <span class="line-clamp-2 h-8 w-full shrink-0 break-words text-xs leading-4">
+    <span class="line-clamp-2 h-8 w-full shrink-0 break-words text-[12px] leading-4">
       <span
         v-for="(part, partIndex) in highlightParts(
           props.result.title,
@@ -71,7 +71,7 @@ const tooltip = computed(() => {
 <style scoped>
 .sol-result-selected,
 .sol-result-selected:focus-visible {
-  border-color: transparent;
+  border-color: var(--result-selected-border);
   background-color: var(--result-selected-background);
 }
 </style>

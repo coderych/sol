@@ -6,8 +6,11 @@
 
 @theme inline {
   --font-sans:
-    system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", sans-serif;
+    "Inter", "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui,
+    -apple-system, BlinkMacSystemFont, sans-serif;
   --font-heading: var(--font-sans);
+  --font-mono:
+    "JetBrains Mono", "Cascadia Mono", "SF Mono", Menlo, Consolas, ui-monospace, monospace;
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -24,6 +27,7 @@
   --color-ring: var(--ring);
   --color-input: var(--input);
   --color-border: var(--border);
+  --color-border-subtle: var(--border-subtle);
   --color-destructive: var(--destructive);
   --color-accent-foreground: var(--accent-foreground);
   --color-accent: var(--accent);
@@ -39,6 +43,9 @@
   --color-card: var(--card);
   --color-foreground: var(--foreground);
   --color-background: var(--background);
+  --color-focus-border: var(--focus-border);
+  --color-hover-background: var(--hover-background);
+  --color-focus-background: var(--focus-background);
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
@@ -46,74 +53,133 @@
 }
 
 :root {
-  /* 浅色主题：页面 #FBFCFC，内容 #FAFAFA。 */
-  --background: #fbfcfc;
-  --foreground: #1f1f1f;
-  --card: #fafafa;
-  --card-foreground: #1f1f1f;
-  --popover: #fafafa;
-  --popover-foreground: #1f1f1f;
-  --primary: #2f3033;
+  /* shadcn 默认 Neutral 浅色主题 */
+  --background: #ffffff;
+  --foreground: #0a0a0a;
+  --card: #ffffff;
+  --card-foreground: #0a0a0a;
+  --popover: #ffffff;
+  --popover-foreground: #0a0a0a;
+  --primary: #171717;
   --primary-foreground: #fafafa;
-  --secondary: #ececec;
-  --secondary-foreground: #2f3033;
-  --muted: #ececec;
-  --muted-foreground: #6b6b6b;
-  --accent: #e8e8e8;
-  --accent-foreground: #1f1f1f;
+  --secondary: #f5f5f5;
+  --secondary-foreground: #171717;
+  --muted: #f5f5f5;
+  --muted-foreground: #737373;
+  --accent: #f5f5f5;
+  --accent-foreground: #171717;
   --destructive: oklch(0.577 0.245 27.325);
-  --border: #e3e3e3;
-  --input: #e3e3e3;
-  --ring: #a3a3a3;
+  --border: #e5e5e5;
+  --border-subtle: #efefef;
+  --input: #e5e5e5;
+  --ring: #a1a1a1;
+
   --chart-1: #d4d4d4;
-  --chart-2: #8a8a8a;
-  --chart-3: #6b6b6b;
+  --chart-2: #a3a3a3;
+  --chart-3: #737373;
   --chart-4: #525252;
-  --chart-5: #3d3d3d;
+  --chart-5: #404040;
   --radius: 0.625rem;
-  --sidebar: #f0f0f0;
-  --sidebar-foreground: #1f1f1f;
-  --sidebar-primary: #2f3033;
+  --sidebar: #fafafa;
+  --sidebar-foreground: #0a0a0a;
+  --sidebar-primary: #171717;
   --sidebar-primary-foreground: #fafafa;
-  --sidebar-accent: #e8e8e8;
-  --sidebar-accent-foreground: #1f1f1f;
-  --sidebar-border: #e3e3e3;
-  --sidebar-ring: #a3a3a3;
+  --sidebar-accent: #f5f5f5;
+  --sidebar-accent-foreground: #171717;
+  --sidebar-border: #e5e5e5;
+  --sidebar-ring: #a1a1a1;
+
+  /* 交互表面与景深物理层 */
+  --border-width: 1px;
+  --search-height: 56px;
+  --search-radius-full: 28px;
+  --search-radius-expand: 14px;
+  --header-height: 56px;
+  --footer-height: 34px;
+  --card-radius: 10px;
+  --result-radius: 8px;
+  --motion-fast: 110ms;
+  --motion-duration: 160ms;
+  --motion-easing: cubic-bezier(0.16, 1, 0.3, 1);
+
+  --result-selected-background: #ededed;
+  --result-selected-border: #e0e0e0;
+  --hover-background: #f5f5f5;
+  --focus-border: #a1a1a1;
+  --focus-background: rgb(0 0 0 / 4%);
+  --switch-unchecked: #d4d4d4;
+
+  --chip: #f5f5f5;
+  --chip-edge: #e5e5e5;
+  --chip-hover: #ededed;
+  --chip-strong: #e5e5e5;
+
+  --window-border: rgb(0 0 0 / 13%);
+  --specular-top: inset 0 1px 0 rgb(255 255 255 / 90%);
+  --shadow-xs: 0 1px 2px rgb(0 0 0 / 5%);
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 4%);
+  --shadow-popover: 0 12px 32px -8px rgb(0 0 0 / 14%), 0 4px 10px -2px rgb(0 0 0 / 6%);
+  --shadow-dialog: 0 24px 56px -12px rgb(0 0 0 / 22%), 0 8px 18px -4px rgb(0 0 0 / 8%);
 }
 
 .dark {
-  /* 深色主题：页面 #434444，内容 #3A3B3D。 */
-  --background: #434444;
-  --foreground: #e6e6e6;
-  --card: #3a3b3d;
-  --card-foreground: #e6e6e6;
-  --popover: #3a3b3d;
-  --popover-foreground: #e6e6e6;
-  --primary: #e6e6e6;
-  --primary-foreground: #303133;
-  --secondary: #3a3b3d;
-  --secondary-foreground: #e6e6e6;
-  --muted: #3a3b3d;
-  --muted-foreground: #b0b0b0;
-  --accent: #3e3f41;
-  --accent-foreground: #e6e6e6;
+  /* shadcn 默认 Neutral 深色主题 */
+  --background: #0a0a0a;
+  --foreground: #fafafa;
+  --card: #171717;
+  --card-foreground: #fafafa;
+  --popover: #171717;
+  --popover-foreground: #fafafa;
+  --primary: #e5e5e5;
+  --primary-foreground: #171717;
+  --secondary: #262626;
+  --secondary-foreground: #fafafa;
+  --muted: #262626;
+  --muted-foreground: #a1a1a1;
+  --accent: #262626;
+  --accent-foreground: #fafafa;
   --destructive: oklch(0.704 0.191 22.216);
-  --border: rgb(255 255 255 / 12%);
+  --border: rgb(255 255 255 / 10%);
+  --border-subtle: rgb(255 255 255 / 7%);
   --input: rgb(255 255 255 / 15%);
-  --ring: #8a8a8a;
+  --ring: #737373;
+
   --chart-1: #d4d4d4;
-  --chart-2: #8a8a8a;
-  --chart-3: #6b6b6b;
+  --chart-2: #a3a3a3;
+  --chart-3: #737373;
   --chart-4: #525252;
-  --chart-5: #3d3d3d;
-  --sidebar: #2b2c2e;
-  --sidebar-foreground: #e6e6e6;
-  --sidebar-primary: #e6e6e6;
-  --sidebar-primary-foreground: #303133;
-  --sidebar-accent: #3e3f41;
-  --sidebar-accent-foreground: #e6e6e6;
-  --sidebar-border: rgb(255 255 255 / 12%);
-  --sidebar-ring: #8a8a8a;
+  --chart-5: #404040;
+  --sidebar: #141414;
+  --sidebar-foreground: #fafafa;
+  --sidebar-primary: #e5e5e5;
+  --sidebar-primary-foreground: #171717;
+  --sidebar-accent: #262626;
+  --sidebar-accent-foreground: #fafafa;
+  --sidebar-border: rgb(255 255 255 / 10%);
+  --sidebar-ring: #737373;
+
+  --result-selected-background: #262626;
+  --result-selected-border: rgb(255 255 255 / 12%);
+  --hover-background: rgb(255 255 255 / 6%);
+  --focus-border: #737373;
+  --focus-background: rgb(255 255 255 / 8%);
+  --switch-unchecked: #3f3f46;
+
+  --chip: rgb(255 255 255 / 7%);
+  --chip-edge: rgb(255 255 255 / 13%);
+  --chip-hover: rgb(255 255 255 / 11%);
+  --chip-strong: rgb(255 255 255 / 15%);
+
+  --window-border: rgb(255 255 255 / 14%);
+  --specular-top: inset 0 1px 0 rgb(255 255 255 / 8%), inset 0 0 0 1px rgb(0 0 0 / 30%);
+  --shadow-xs: 0 1px 2px rgb(0 0 0 / 32%);
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 26%), inset 0 1px 0 rgb(255 255 255 / 4%);
+  --shadow-popover:
+    0 18px 40px -8px rgb(0 0 0 / 56%), 0 4px 12px -2px rgb(0 0 0 / 34%),
+    inset 0 1px 0 rgb(255 255 255 / 6%);
+  --shadow-dialog:
+    0 28px 64px -12px rgb(0 0 0 / 72%), 0 10px 22px -4px rgb(0 0 0 / 42%),
+    inset 0 1px 0 rgb(255 255 255 / 7%);
 }
 
 @layer base {
@@ -121,50 +187,11 @@
     @apply border-border;
   }
   body {
-    @apply text-foreground;
-    @apply font-sans;
+    @apply text-foreground font-sans;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
   }
-}
-/* Sol 设计令牌：1px 边界、实色面板、键盘焦点使用边框与底色。 */
-@theme inline {
-  --color-focus-border: var(--focus-border);
-  --color-hover-background: var(--hover-background);
-  --color-focus-background: var(--focus-background);
-}
-
-:root {
-  --border-width: 1px;
-  --search-height: 56px;
-  --search-radius-full: 28px;
-  --search-radius-expand: 14px;
-  --header-height: 56px;
-  --card-radius: 10px;
-  --result-radius: 8px;
-  --motion-duration: 250ms;
-  --motion-easing: ease-out;
-  --result-selected-background: #dddddd;
-  --hover-background: #f0f0f0;
-  --focus-border: var(--ring);
-  --focus-background: var(--accent);
-  --chip: oklch(0.3 0.02 265 / 6%);
-  --chip-edge: oklch(0.3 0.02 265 / 12%);
-  --chip-hover: oklch(0.3 0.02 265 / 11%);
-  --chip-strong: oklch(0.3 0.02 265 / 9%);
-}
-
-.dark {
-  --result-selected-background: #505153;
-  --hover-background: #47484a;
-  --chip: oklch(1 0 0 / 7%);
-  --chip-edge: oklch(1 0 0 / 12%);
-  --chip-hover: oklch(1 0 0 / 12%);
-  --chip-strong: oklch(1 0 0 / 10%);
-}
-
-*:not([data-elevated]),
-*::before,
-*::after {
-  box-shadow: none !important;
 }
 
 :focus:not(:focus-visible) {
@@ -172,15 +199,15 @@
 }
 
 :focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: -2px;
+  outline: none;
 }
 
-/* 宿主外边框使用真实 1px 边框，原生子 WebView 留在内容矩形内。 */
+/* 宿主外边框使用高清晰度 1px 外边界 + 内缘微高光，在无系统阴影下依然与桌面背景清晰分离。 */
 .sol-surface {
   position: relative;
   background-color: var(--background);
-  border: 1px solid var(--border);
+  border: 1px solid var(--window-border);
+  box-shadow: var(--specular-top);
 }
 
 .sol-search-surface {
@@ -214,15 +241,47 @@
   clip-path: polygon(0 0, 100% 0, calc(100% - 9px) 100%, 0 100%);
 }
 
-/* 输入胶囊按专用令牌软填充，不影响实色面板。 */
+/* 输入胶囊：克制实线微浮起胶囊。 */
 .sol-chip {
   background-color: var(--chip);
-  border: var(--border-width) dashed var(--chip-edge);
-  border-radius: var(--card-radius);
+  border: 1px solid var(--chip-edge);
+  border-radius: 9px;
+  transition:
+    background-color var(--motion-fast) var(--motion-easing),
+    border-color var(--motion-fast) var(--motion-easing);
 }
 
 .sol-chip:hover {
   background-color: var(--chip-hover);
+  border-color: var(--input);
+}
+
+/* 物理按键帽原语样式 */
+.sol-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding-inline: 5px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background-color: var(--card);
+  box-shadow: inset 0 -1px 0 var(--border);
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.dark .sol-kbd {
+  background-color: rgb(255 255 255 / 6%);
+  border-color: rgb(255 255 255 / 11%);
+  box-shadow: inset 0 -1px 0 rgb(0 0 0 / 35%);
 }
 
 /* 关闭动画只保留状态切换，不暂停加载指示器之外的过渡。 */
@@ -238,13 +297,15 @@ html[data-animations="off"] *::after {
 [data-slot="select-trigger"]:focus-visible {
   outline: none;
   border-color: var(--focus-border);
+  box-shadow: 0 0 0 2px var(--focus-background);
 }
 
-/* 输入框聚焦只提示边框，不改变底色；插件标题、搜索框依赖这一行为保持透明。 */
+/* 输入框聚焦提示边框与克制微晕，不改变底色；嵌入式搜索框除外。 */
 input:focus-visible,
 textarea:focus-visible {
   outline: none;
   border-color: var(--focus-border);
+  box-shadow: 0 0 0 2px var(--focus-background);
 }
 
 /* 启动器与 Header 的搜索输入是嵌入式表面，焦点不增加边框或底色。 */
@@ -253,14 +314,25 @@ textarea:focus-visible {
   outline: none;
   border-color: transparent;
   background-color: transparent;
+  box-shadow: none;
 }
 
 [data-slot="dropdown-menu-content"],
 [data-slot="select-content"],
+[data-slot="popover-content"] {
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-popover);
+}
+
 [data-slot="dialog-content"],
-[data-slot="alert-dialog-content"],
+[data-slot="alert-dialog-content"] {
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-dialog);
+}
+
 [data-slot="tooltip-content"] {
-  border: 1px solid var(--border) !important;
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-popover);
 }
 
 [role="option"]:focus-visible,
@@ -281,11 +353,20 @@ textarea:focus-visible {
   justify-content: center;
   border: 1px solid transparent;
   color: var(--muted-foreground);
+  transition:
+    background-color var(--motion-fast) var(--motion-easing),
+    border-color var(--motion-fast) var(--motion-easing),
+    color var(--motion-fast) var(--motion-easing),
+    transform var(--motion-fast) var(--motion-easing);
 }
 
 .sol-icon-button:hover {
   background-color: var(--hover-background);
   color: var(--foreground);
+}
+
+.sol-icon-button:active {
+  transform: scale(0.96);
 }
 
 .sol-icon-button:focus-visible {
@@ -304,6 +385,7 @@ textarea:focus-visible {
 .sol-header-search:focus-visible {
   border: 0;
   background: transparent;
+  box-shadow: none;
 }
 
 .sol-result-row,
@@ -326,31 +408,31 @@ textarea:focus-visible {
   font-style: italic;
 }
 .c-string {
-  color: oklch(0.5 0.12 150);
+  color: oklch(0.48 0.13 152);
 }
 .c-number {
-  color: oklch(0.58 0.16 55);
+  color: oklch(0.56 0.16 55);
 }
 .c-literal {
   color: oklch(0.52 0.17 25);
 }
 .c-keyword {
-  color: oklch(0.52 0.16 285);
+  color: oklch(0.5 0.16 285);
 }
 .c-func {
-  color: oklch(0.52 0.13 235);
+  color: oklch(0.5 0.14 235);
 }
 .c-op {
   color: var(--muted-foreground);
 }
 .c-attr {
-  color: oklch(0.52 0.13 200);
+  color: oklch(0.5 0.13 200);
 }
 .c-tag {
   color: oklch(0.52 0.16 15);
 }
 .dark .c-string {
-  color: oklch(0.8 0.12 150);
+  color: oklch(0.79 0.12 152);
 }
 .dark .c-number {
   color: oklch(0.82 0.14 70);

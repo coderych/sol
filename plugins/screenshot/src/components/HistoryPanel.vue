@@ -11,7 +11,7 @@ import {
   PhTrash as Trash,
   PhX as X,
 } from "@phosphor-icons/vue";
-import { Button } from "@sol/ui";
+import { Button, EmptyState } from "@sol/ui";
 import {
   clearScreenshotHistory,
   dataUrlToBytes,
@@ -308,18 +308,16 @@ watch(
       正在加载历史截屏...
     </div>
 
-    <div
+    <EmptyState
       v-else-if="items.length === 0"
-      class="flex flex-1 flex-col items-center justify-center gap-3 text-muted-foreground"
+      class="flex-1"
+      title="暂无历史截屏"
+      description="完成截图并复制、导出或贴图后会自动保存在这里"
     >
-      <div class="flex size-14 items-center justify-center rounded-2xl bg-muted/60">
-        <ImageIcon class="size-7 opacity-45" />
-      </div>
-      <div class="text-center">
-        <p class="text-xs font-medium text-foreground/80">暂无历史截屏</p>
-        <p class="mt-0.5 text-xs">完成截图并复制、导出或贴图后会自动保存在这里</p>
-      </div>
-    </div>
+      <template #icon>
+        <ImageIcon class="size-5" />
+      </template>
+    </EmptyState>
 
     <!-- 画廊网格 -->
     <div v-else ref="gridEl" class="flex-1 overflow-y-auto p-3.5">
@@ -328,7 +326,7 @@ watch(
           v-for="item in items"
           :key="item.id"
           :data-history-id="item.id"
-          class="group relative flex flex-col overflow-hidden rounded-xl border border-border/70 bg-card/60 transition-all hover:border-primary/60 hover:shadow-md"
+          class="group relative flex flex-col overflow-hidden rounded-xl border border-border bg-card shadow-[var(--shadow-card)] transition-[border-color,box-shadow,transform] duration-[140ms] hover:border-foreground/25 hover:shadow-[var(--shadow-popover)]"
         >
           <button
             type="button"

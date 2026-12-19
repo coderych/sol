@@ -14,7 +14,7 @@ const props = withDefaults(
       vertical?: boolean;
     }
   >(),
-  { horizontal: true, vertical: true },
+  { horizontal: false, vertical: true },
 );
 
 const delegatedProps = reactiveOmit(props, "class", "horizontal", "vertical");

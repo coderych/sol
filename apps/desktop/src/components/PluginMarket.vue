@@ -203,16 +203,16 @@ onBeforeUnmount(() => {
     <div class="flex min-h-0 flex-1 flex-col @min-[560px]:flex-row">
       <aside
         :aria-label="t('plugins.list')"
-        class="flex max-h-[40%] min-h-0 shrink-0 flex-col border-b border-border @min-[560px]:max-h-none @min-[560px]:w-52 @min-[560px]:border-r @min-[560px]:border-b-0"
+        class="flex max-h-[40%] min-h-0 shrink-0 flex-col border-b border-border-subtle bg-sidebar/45 @min-[560px]:max-h-none @min-[560px]:w-52 @min-[560px]:border-r @min-[560px]:border-b-0"
       >
-        <div class="flex items-center gap-1 border-b border-border px-3 py-2">
+        <div class="flex items-center gap-1.5 border-b border-border-subtle px-2.5 py-2">
           <div class="relative min-w-0 flex-1">
             <Search
-              class="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground"
+              class="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
             />
             <Input
               v-model="query"
-              class="h-7 rounded-md pl-7 text-xs"
+              class="h-7 rounded-lg pl-7.5 text-xs"
               :placeholder="t('plugins.searchAll')"
               :aria-label="t('plugins.searchAll')"
             />
@@ -222,84 +222,93 @@ onBeforeUnmount(() => {
         <div
           class="min-h-0 flex-1 overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
-          <div class="space-y-4 px-2 py-2">
+          <div class="space-y-4 px-2 py-2.5">
             <section :aria-label="t('plugins.market.installed')">
               <div
-                class="mb-1 flex items-center justify-between px-2 py-1 text-xs font-medium text-muted-foreground"
+                class="mb-1 flex items-center justify-between px-2 py-0.5 text-[11px] font-semibold tracking-[0.04em] uppercase text-muted-foreground/80"
               >
                 <h3>{{ t("plugins.market.installed") }}</h3>
-                <span>{{ filteredInstalled.length }}</span>
+                <span class="font-mono text-[10.5px] font-normal tabular-nums">{{
+                  filteredInstalled.length
+                }}</span>
               </div>
-              <div
-                v-for="plugin in filteredInstalled"
-                :key="plugin.id"
-                class="flex w-full items-center gap-2 rounded-md border border-transparent px-2 py-1.5"
-                :class="
-                  !showSources && selectedPlugin?.id === plugin.id
-                    ? 'bg-accent text-foreground'
-                    : 'hover:bg-hover-background'
-                "
-              >
-                <button
-                  type="button"
-                  class="flex min-w-0 flex-1 items-center gap-2 text-left outline-none"
-                  :aria-current="
-                    !showSources && selectedPlugin?.id === plugin.id ? 'true' : undefined
+              <div class="space-y-0.5">
+                <div
+                  v-for="plugin in filteredInstalled"
+                  :key="plugin.id"
+                  class="relative flex w-full items-center gap-2 rounded-lg border px-2 py-1.5 transition-[background-color,border-color,box-shadow] duration-[110ms]"
+                  :class="
+                    !showSources && selectedPlugin?.id === plugin.id
+                      ? 'border-border bg-card text-foreground shadow-[var(--shadow-xs)]'
+                      : 'border-transparent hover:bg-hover-background'
                   "
-                  :aria-label="plugin.name"
-                  @click="inspect(plugin.id)"
                 >
-                  <EntityIcon kind="asset" :src="plugin.iconUrl" :size="24" />
-                  <span class="min-w-0 flex-1">
-                    <span class="flex min-w-0 items-center gap-1.5">
-                      <span class="min-w-0 truncate text-xs leading-4 font-medium">{{
-                        plugin.name
-                      }}</span>
-                      <span
-                        v-if="plugin.development"
-                        class="shrink-0 rounded bg-amber-500/15 px-1 text-xs font-medium text-amber-600 dark:text-amber-400"
-                        :title="t('plugins.dev')"
-                        >DEV</span
-                      >
-                    </span>
-                    <span class="mt-0.5 block truncate text-xs text-muted-foreground">{{
-                      plugin.version
-                    }}</span>
-                  </span>
-                  <span
-                    v-if="hasUpdate(plugin)"
-                    class="shrink-0 rounded-full bg-primary/10 px-1.5 py-0.5 text-xs leading-none font-medium text-primary"
-                    :title="t('plugins.market.updateAvailable')"
-                    :aria-label="t('plugins.market.updateAvailable')"
-                    >{{ t("plugins.market.updateBadge") }}</span
+                  <button
+                    type="button"
+                    class="flex min-w-0 flex-1 items-center gap-2 text-left outline-none"
+                    :aria-current="
+                      !showSources && selectedPlugin?.id === plugin.id ? 'true' : undefined
+                    "
+                    :aria-label="plugin.name"
+                    @click="inspect(plugin.id)"
                   >
-                  <span
-                    v-if="!plugin.enabled"
-                    class="size-1.5 shrink-0 rounded-full bg-muted-foreground"
-                    :title="t('plugins.disable')"
-                  />
-                </button>
-                <button
-                  v-if="plugin.running"
-                  type="button"
-                  class="flex size-5 shrink-0 items-center justify-center rounded-full outline-none"
-                  :title="t('plugins.stop')"
-                  :aria-label="t('plugins.running')"
-                  @click="emit('stopRunning', plugin)"
-                >
-                  <span class="size-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
-                </button>
+                    <EntityIcon kind="asset" :src="plugin.iconUrl" :size="24" />
+                    <span class="min-w-0 flex-1">
+                      <span class="flex min-w-0 items-center gap-1.5">
+                        <span class="min-w-0 truncate text-xs leading-4 font-medium">{{
+                          plugin.name
+                        }}</span>
+                        <span
+                          v-if="plugin.development"
+                          class="shrink-0 rounded bg-amber-500/15 px-1 text-xs font-medium text-amber-600 dark:text-amber-400"
+                          :title="t('plugins.dev')"
+                          >DEV</span
+                        >
+                      </span>
+                      <span class="mt-0.5 block truncate text-xs text-muted-foreground">{{
+                        plugin.version
+                      }}</span>
+                    </span>
+                    <span
+                      v-if="hasUpdate(plugin)"
+                      class="shrink-0 rounded-full bg-primary/10 px-1.5 py-0.5 text-xs leading-none font-medium text-primary"
+                      :title="t('plugins.market.updateAvailable')"
+                      :aria-label="t('plugins.market.updateAvailable')"
+                      >{{ t("plugins.market.updateBadge") }}</span
+                    >
+                    <span
+                      v-if="!plugin.enabled"
+                      class="size-1.5 shrink-0 rounded-full bg-muted-foreground"
+                      :title="t('plugins.disable')"
+                    />
+                  </button>
+                  <button
+                    v-if="plugin.running"
+                    type="button"
+                    class="flex size-5 shrink-0 items-center justify-center rounded-full outline-none"
+                    :title="t('plugins.stop')"
+                    :aria-label="t('plugins.running')"
+                    @click="emit('stopRunning', plugin)"
+                  >
+                    <span class="size-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+                  </button>
+                </div>
               </div>
               <p v-if="!filteredInstalled.length" class="px-2 py-2 text-xs text-muted-foreground">
                 {{ t("plugins.noneInstalled") }}
               </p>
             </section>
-            <section :aria-label="t('plugins.available')" class="border-t border-border pt-3">
+            <section
+              :aria-label="t('plugins.available')"
+              class="border-t border-border-subtle pt-3"
+            >
               <div
-                class="mb-1 flex items-center justify-between px-2 py-1 text-xs font-medium text-muted-foreground"
+                class="mb-1 flex items-center justify-between px-2 py-0.5 text-[11px] font-semibold tracking-[0.04em] uppercase text-muted-foreground/80"
               >
                 <h3>{{ t("plugins.available") }}</h3>
-                <span>{{ filteredMarket.length }}</span>
+                <span class="font-mono text-[10.5px] font-normal tabular-nums">{{
+                  filteredMarket.length
+                }}</span>
               </div>
               <p
                 v-if="incompatible"
@@ -308,32 +317,35 @@ onBeforeUnmount(() => {
               >
                 {{ t("plugins.market.incompatible", { count: incompatible }) }}
               </p>
-              <button
-                v-for="plugin in filteredMarket"
-                :key="plugin.id"
-                type="button"
-                class="flex w-full items-center gap-2 rounded-md border border-transparent px-2 py-1.5 text-left focus-visible:border-focus-border"
-                :class="
-                  !showSources && selectedPlugin?.id === plugin.id
-                    ? 'bg-accent text-foreground'
-                    : 'hover:bg-hover-background'
-                "
-                :aria-current="
-                  !showSources && selectedPlugin?.id === plugin.id ? 'true' : undefined
-                "
-                :aria-label="plugin.name"
-                @click="inspect(plugin.id)"
-              >
-                <EntityIcon kind="asset" :src="plugin.icon" :size="24" />
-                <span class="min-w-0 flex-1">
-                  <span class="block truncate text-xs leading-4 font-medium">{{
-                    plugin.name
-                  }}</span>
-                  <span class="mt-0.5 block truncate text-xs text-muted-foreground">{{
-                    plugin.version
-                  }}</span>
-                </span>
-              </button>
+              <div class="space-y-0.5">
+                <button
+                  v-for="plugin in filteredMarket"
+                  :key="plugin.id"
+                  type="button"
+                  class="relative flex w-full items-center gap-2 rounded-lg border px-2 py-1.5 text-left transition-[background-color,border-color,box-shadow] duration-[110ms] focus-visible:border-focus-border"
+                  :class="
+                    !showSources && selectedPlugin?.id === plugin.id
+                      ? 'border-border bg-card text-foreground shadow-[var(--shadow-xs)]'
+                      : 'border-transparent hover:bg-hover-background'
+                  "
+                  :aria-current="
+                    !showSources && selectedPlugin?.id === plugin.id ? 'true' : undefined
+                  "
+                  :aria-label="plugin.name"
+                  @click="inspect(plugin.id)"
+                >
+                  <EntityIcon kind="asset" :src="plugin.icon" :size="24" />
+                  <span class="min-w-0 flex-1">
+                    <span class="block truncate text-xs leading-4 font-medium">{{
+                      plugin.name
+                    }}</span>
+                    <span
+                      class="mt-0.5 block truncate font-mono text-[11px] text-muted-foreground"
+                      >{{ plugin.version }}</span
+                    >
+                  </span>
+                </button>
+              </div>
               <p
                 v-if="!filteredMarket.length"
                 role="status"
@@ -377,7 +389,7 @@ onBeforeUnmount(() => {
           <ChevronRight class="size-3.5 text-muted-foreground" />
         </button>
       </aside>
-      <div class="flex min-h-0 min-w-0 flex-1 flex-col bg-card">
+      <div class="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
         <ScrollArea v-show="showSources" class="min-h-0 flex-1">
           <div class="mx-auto max-w-5xl space-y-5 px-5 py-5 @min-[760px]:px-6">
             <slot name="notices" />

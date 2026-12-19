@@ -70,11 +70,11 @@ defineEmits<{
           :key="project.root"
           role="button"
           tabindex="0"
-          class="group flex h-9 w-full min-w-0 cursor-default items-center gap-2 overflow-hidden rounded-lg px-1.5 text-left transition-colors"
+          class="group relative flex h-10 w-full min-w-0 cursor-default items-center gap-2 overflow-hidden rounded-lg border px-2 text-left transition-[background-color,border-color,box-shadow] duration-[110ms]"
           :class="
             selected === project.root
-              ? 'bg-[var(--result-selected-background)]'
-              : 'hover:bg-sidebar-accent'
+              ? 'border-border bg-card shadow-[var(--shadow-xs)]'
+              : 'border-transparent hover:bg-sidebar-accent'
           "
           @click="$emit('select', project.root)"
           @keydown.enter.prevent="$emit('select', project.root)"

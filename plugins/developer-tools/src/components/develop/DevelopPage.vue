@@ -7,6 +7,7 @@ import {
   type PluginProjectOptions,
   type PluginProjectPatch,
 } from "@sol/sdk";
+import { EmptyState } from "@sol/ui";
 import { computed, onMounted, ref } from "vue";
 import NewProjectForm from "./NewProjectForm.vue";
 import ProjectDetail from "./ProjectDetail.vue";
@@ -427,22 +428,23 @@ async function copyCommand(text: string): Promise<void> {
         @reveal="revealProject"
         @update-dev-url="updateDevUrl"
       />
-      <div v-else class="flex h-full flex-col items-center justify-center px-8 text-center">
-        <span
-          class="flex size-12 items-center justify-center rounded-2xl bg-muted text-muted-foreground"
-        >
-          <PhWrench class="size-6" weight="fill" />
-        </span>
-        <p class="mt-3 text-sm font-medium">{{ t("app.emptyTitle") }}</p>
-        <p class="mt-1 max-w-sm text-xs text-muted-foreground">{{ t("app.emptyHint") }}</p>
+      <EmptyState
+        v-else
+        class="h-full"
+        :title="t('app.emptyTitle')"
+        :description="t('app.emptyHint')"
+      >
+        <template #icon>
+          <PhWrench class="size-5 text-muted-foreground" weight="fill" />
+        </template>
         <button
           type="button"
-          class="mt-4 text-xs font-medium text-primary hover:underline"
+          class="rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground shadow-[var(--shadow-xs)] transition-colors hover:bg-hover-background"
           @click="newProject"
         >
           {{ t("app.new") }}
         </button>
-      </div>
+      </EmptyState>
     </main>
   </div>
 </template>

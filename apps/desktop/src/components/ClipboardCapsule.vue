@@ -38,7 +38,7 @@ function detail(item: CapsuleItem): string {
     <div
       v-for="(item, index) in props.items"
       :key="item.kind + item.id"
-      class="sol-chip flex h-9 max-w-[180px] shrink-0 items-center gap-1 overflow-hidden text-xs"
+      class="sol-chip flex h-8 max-w-[180px] shrink-0 items-center gap-1 overflow-hidden text-xs"
       :title="detail(item)"
     >
       <button

@@ -3,6 +3,8 @@ import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { sol, SolError, type InvocationContext, type JsonObject } from "@sol/sdk";
 import {
   Button,
+  EmptyState,
+  Kbd,
   ScrollArea,
   Select,
   SelectContent,
@@ -450,19 +452,19 @@ void sol.commands.ready();
     <div
       class="relative grid min-h-0 flex-1 grid-rows-2 @min-[640px]/translate:grid-cols-2 @min-[640px]/translate:grid-rows-1"
     >
-      <section class="flex min-h-0 flex-col overflow-hidden bg-muted" aria-label="原文">
-        <header class="flex h-11 shrink-0 items-center gap-1.5 px-2.5">
+      <section class="flex min-h-0 flex-col overflow-hidden bg-sidebar/75" aria-label="原文">
+        <header class="flex h-11 shrink-0 items-center gap-1.5 border-b border-border-subtle px-3">
           <span
-            class="flex items-center gap-1.5 rounded-full bg-background px-2.5 py-1 text-xs text-muted-foreground"
+            class="flex items-center gap-1.5 rounded-md border border-border-subtle bg-card px-2 py-1 text-xs font-medium text-muted-foreground shadow-[var(--shadow-xs)]"
           >
-            <PhGlobe class="size-3.5" aria-hidden="true" />
+            <PhGlobe class="size-3.5 text-muted-foreground" aria-hidden="true" />
             {{ mode === "explain" ? "报错/日志" : "自动检测" }}
           </span>
-          <PhArrowsLeftRight class="size-3.5 text-muted-foreground/60" aria-hidden="true" />
+          <PhArrowsLeftRight class="size-3.5 text-muted-foreground/55" aria-hidden="true" />
           <Select :model-value="target" :disabled="busy" @update:model-value="selectTarget">
             <SelectTrigger
               size="sm"
-              class="h-7 min-w-24 gap-1 rounded-full border-0 bg-transparent px-1.5 text-xs shadow-none"
+              class="h-7 min-w-24 gap-1 rounded-md border-transparent bg-transparent px-2 text-xs font-medium shadow-none hover:bg-hover-background"
               aria-label="目标语言"
             >
               <SelectValue />
@@ -473,11 +475,16 @@ void sol.commands.ready();
               </SelectItem>
             </SelectContent>
           </Select>
+          <span
+            class="ml-auto hidden items-center gap-1 text-[11px] text-muted-foreground/75 @min-[640px]/translate:inline-flex"
+          >
+            <Kbd size="xs">↵</Kbd>
+          </span>
           <Button
             v-if="source || result"
             variant="ghost"
             size="icon-xs"
-            class="ml-auto"
+            :class="source || result ? '' : 'ml-auto'"
             aria-label="清空"
             title="清空"
             :disabled="busy"
@@ -489,7 +496,7 @@ void sol.commands.ready();
         <textarea
           ref="sourceInput"
           v-model="source"
-          class="min-h-0 w-full flex-1 resize-none bg-transparent px-4 pb-4 pt-3 text-base leading-relaxed outline-none placeholder:text-muted-foreground"
+          class="min-h-0 w-full flex-1 resize-none bg-transparent px-4 pb-4 pt-3.5 text-[15px] leading-relaxed outline-none placeholder:text-muted-foreground/65"
           :placeholder="
             mode === 'explain'
               ? '粘贴报错信息或日志，按回车确认解释'
@@ -505,24 +512,29 @@ void sol.commands.ready();
         class="pointer-events-none absolute inset-0 hidden items-center justify-center @min-[640px]/translate:flex"
       >
         <Button
+          variant="outline"
           size="icon"
-          class="pointer-events-auto rounded-full shadow-sm"
+          class="pointer-events-auto size-9 rounded-full border-border bg-card text-foreground shadow-[var(--shadow-popover)] hover:bg-accent"
           :disabled="busy"
           :aria-label="`当前${modeLabel}，点击切换为${MODE_LABELS[otherMode]}`"
           :title="`当前：${modeLabel}，点击切换`"
           @click="toggleMode"
         >
-          <PhCircleNotch v-if="busy" class="size-3 animate-spin" aria-hidden="true" />
-          <PhTranslate v-else-if="mode === 'translate'" class="size-3.5" aria-hidden="true" />
-          <PhLightbulb v-else class="size-3.5" aria-hidden="true" />
+          <PhCircleNotch
+            v-if="busy"
+            class="size-3.5 animate-spin text-muted-foreground"
+            aria-hidden="true"
+          />
+          <PhTranslate v-else-if="mode === 'translate'" class="size-4" aria-hidden="true" />
+          <PhLightbulb v-else class="size-4" aria-hidden="true" />
         </Button>
       </div>
 
       <section
-        class="flex min-h-0 flex-col overflow-hidden border-t border-border bg-background @min-[640px]/translate:border-t-0 @min-[640px]/translate:border-l"
+        class="flex min-h-0 flex-col overflow-hidden border-t border-border-subtle bg-background @min-[640px]/translate:border-t-0 @min-[640px]/translate:border-l"
         :aria-label="mode === 'explain' ? '解释结果' : '译文'"
       >
-        <header class="flex h-11 shrink-0 items-center gap-1.5 px-2.5">
+        <header class="flex h-11 shrink-0 items-center gap-1.5 border-b border-border-subtle px-3">
           <Select
             v-if="options.length"
             :model-value="providerId ?? undefined"
@@ -531,7 +543,7 @@ void sol.commands.ready();
           >
             <SelectTrigger
               size="sm"
-              class="h-8 min-w-32 gap-1.5 rounded-full border-0! bg-muted/60 px-2.5 text-xs shadow-none hover:bg-muted"
+              class="h-7 min-w-32 gap-1.5 rounded-md border-border-subtle bg-card px-2 text-xs shadow-[var(--shadow-xs)] hover:bg-hover-background"
               :class="stateLoaded && !currentAvailable ? 'bg-destructive/10' : ''"
               :title="
                 stateLoaded && currentProvider && !currentAvailable
@@ -620,25 +632,23 @@ void sol.commands.ready();
             <p v-if="busy && !result" class="text-sm text-muted-foreground">正在{{ modeLabel }}…</p>
           </div>
         </ScrollArea>
-        <div v-else class="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
-          <span class="flex size-14 items-center justify-center rounded-2xl bg-muted/60">
-            <PhTranslate
-              v-if="mode === 'translate'"
-              class="size-7 text-muted-foreground/50"
-              aria-hidden="true"
-            />
-            <PhLightbulb v-else class="size-7 text-muted-foreground/50" aria-hidden="true" />
-          </span>
-          <template v-if="options.length">
-            <span class="text-sm text-muted-foreground">{{ modeLabel }}结果在此展示</span>
+        <EmptyState
+          v-else
+          class="flex-1"
+          :title="
+            options.length ? `${modeLabel}结果在此展示` : stateLoaded ? '还没有可用的供应商' : ''
+          "
+          :description="
+            !options.length && stateLoaded
+              ? '请到插件设置中添加供应商，保存 BaseURL、模型与 API Key 后即可使用。'
+              : undefined
+          "
+        >
+          <template #icon>
+            <PhTranslate v-if="mode === 'translate'" class="size-5" aria-hidden="true" />
+            <PhLightbulb v-else class="size-5" aria-hidden="true" />
           </template>
-          <template v-else-if="stateLoaded">
-            <span class="text-sm text-muted-foreground">还没有可用的供应商</span>
-            <span class="text-xs text-muted-foreground">
-              请到插件设置中添加供应商，保存 BaseURL、模型与 API Key 后即可使用。
-            </span>
-          </template>
-        </div>
+        </EmptyState>
       </section>
     </div>
 

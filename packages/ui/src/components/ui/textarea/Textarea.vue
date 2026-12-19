@@ -35,7 +35,7 @@ defineExpose({
     data-slot="textarea"
     :class="
       cn(
-        'border-input focus-visible:border-focus-border aria-invalid:border-destructive dark:aria-invalid:border-destructive/50 disabled:bg-muted field-sizing-content flex min-h-16 w-full resize-none rounded-lg border bg-background px-2.5 py-1.5 text-sm transition-colors outline-none placeholder:text-muted-foreground disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50',
+        'border-input focus-visible:border-focus-border aria-invalid:border-destructive dark:aria-invalid:border-destructive/50 disabled:bg-muted field-sizing-content flex min-h-16 w-full resize-none rounded-lg border bg-card px-2.5 py-1.5 text-sm shadow-[var(--shadow-xs)] transition-[border-color,box-shadow,background-color] duration-[110ms] outline-none placeholder:text-muted-foreground/75 disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50',
         props.class,
       )
     "

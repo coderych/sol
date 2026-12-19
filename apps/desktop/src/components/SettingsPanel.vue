@@ -688,7 +688,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="flex h-full w-full">
     <section
-      class="sol-surface settings-panel flex min-h-0 w-full flex-col overflow-hidden rounded-xl"
+      class="sol-surface sol-window-frame settings-panel flex min-h-0 w-full flex-col overflow-hidden"
       :inert="migrating"
     >
       <AppHeader ref="header" />
@@ -696,16 +696,16 @@ onBeforeUnmount(() => {
       <div class="flex min-h-0 flex-1">
         <aside class="flex w-44 shrink-0 flex-col border-r border-sidebar-border bg-sidebar">
           <ScrollArea class="min-h-0 flex-1">
-            <nav class="flex flex-col gap-1 p-1.5" :aria-label="t('nav.settingsTitle')">
+            <nav class="flex flex-col gap-0.5 p-2" :aria-label="t('nav.settingsTitle')">
               <button
                 v-for="item in visibleNav"
                 :key="item.id"
                 type="button"
-                class="flex items-center gap-2.5 rounded-md px-3 py-2 text-left text-sm"
+                class="relative flex items-center gap-2.5 rounded-lg border px-2.5 py-1.5 text-left text-[13px] transition-[background-color,border-color,color,box-shadow] duration-[110ms]"
                 :class="
                   section === item.id
-                    ? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground'
-                    : 'text-muted-foreground hover:bg-sidebar-accent/70 hover:text-foreground'
+                    ? 'border-border bg-card font-medium text-foreground shadow-[var(--shadow-xs)]'
+                    : 'border-transparent text-muted-foreground hover:bg-sidebar-accent hover:text-foreground'
                 "
                 :aria-current="section === item.id ? 'page' : undefined"
                 @click="section = item.id"
@@ -723,11 +723,11 @@ onBeforeUnmount(() => {
               </p>
             </nav>
           </ScrollArea>
-          <div class="border-t border-sidebar-border p-1.5">
+          <div class="border-t border-sidebar-border p-2">
             <button
               ref="accountButton"
               type="button"
-              class="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-xs hover:bg-sidebar-accent/70"
+              class="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-xs transition-colors hover:bg-sidebar-accent"
               :class="{ 'text-muted-foreground hover:text-foreground': !workspace?.account }"
               :aria-haspopup="canSignIn ? 'dialog' : undefined"
               :aria-expanded="canSignIn ? loginOpen : undefined"
@@ -755,7 +755,7 @@ onBeforeUnmount(() => {
           </div>
         </aside>
 
-        <div class="flex min-w-0 flex-1 flex-col bg-card">
+        <div class="flex min-w-0 flex-1 flex-col bg-background">
           <div ref="contentRoot" class="min-h-0 flex-1">
             <PluginsManager
               v-if="section === 'plugins'"
@@ -765,7 +765,7 @@ onBeforeUnmount(() => {
               :settings-plugin-id="pluginSettingsId"
             />
             <ScrollArea v-else class="sol-settings-content h-full">
-              <div class="p-4">
+              <div class="mx-auto max-w-[680px] px-6 py-5">
                 <div
                   v-if="conflict || saveError"
                   class="mb-4 flex items-center justify-between gap-3 py-2 text-xs"

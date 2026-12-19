@@ -14,7 +14,7 @@ const delegatedProps = reactiveOmit(props, "class");
     v-bind="delegatedProps"
     :class="
       cn(
-        'flex h-10 w-full items-center justify-start gap-5 border-b border-border text-muted-foreground',
+        'flex h-9 w-full items-center justify-start gap-5 border-b border-border text-muted-foreground',
         props.class,
       )
     "

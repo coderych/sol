@@ -8,7 +8,7 @@ import {
   type InvocationContext,
   type PathItem,
 } from "@sol/sdk";
-import { Button, ScrollArea } from "@sol/ui";
+import { Button, EmptyState, ScrollArea } from "@sol/ui";
 import {
   PhArrowSquareOut,
   PhCircleNotch,
@@ -1353,18 +1353,22 @@ onBeforeUnmount(() => {
       @keydown="onProxyKeydown"
     />
     <header
-      class="flex h-10 shrink-0 items-center gap-1.5 border-b border-border bg-background px-2.5"
+      class="flex h-10 shrink-0 items-center gap-1.5 border-b border-border-subtle bg-background/95 px-2.5"
     >
-      <div class="flex shrink-0 items-center gap-0.5" role="group" aria-label="筛选剪贴板类型">
+      <div
+        class="flex shrink-0 items-center gap-0.5 rounded-lg bg-sidebar p-0.5 border border-border-subtle"
+        role="group"
+        aria-label="筛选剪贴板类型"
+      >
         <button
           v-for="chip in filterChips"
           :key="chip.id"
           type="button"
-          class="inline-flex h-7 items-center justify-center rounded-md px-2 text-xs leading-none font-medium transition-colors duration-100 focus-visible:bg-hover-background"
+          class="inline-flex h-6 items-center justify-center rounded-md px-2 text-xs leading-none font-medium transition-[background-color,color,box-shadow] duration-[110ms] focus-visible:bg-hover-background"
           :class="
             activeCustomTabId === null && filter === chip.id
-              ? 'bg-primary font-medium text-primary-foreground'
-              : 'text-muted-foreground hover:bg-hover-background hover:text-foreground'
+              ? 'bg-card font-medium text-foreground shadow-[var(--shadow-xs)]'
+              : 'text-muted-foreground hover:text-foreground'
           "
           :aria-pressed="activeCustomTabId === null && filter === chip.id"
           @click="selectBuiltInFilter(chip.id)"
@@ -1458,10 +1462,10 @@ onBeforeUnmount(() => {
         />
         <button
           type="button"
-          class="inline-flex size-7 shrink-0 items-center justify-center rounded-md transition-colors duration-100 focus-visible:bg-hover-background"
+          class="inline-flex size-7 shrink-0 items-center justify-center rounded-md border border-transparent transition-[background-color,border-color,color] duration-[110ms] focus-visible:bg-hover-background"
           :class="
             pinnedOnly
-              ? 'bg-muted text-foreground'
+              ? 'border-border bg-accent text-accent-foreground'
               : 'text-muted-foreground hover:bg-hover-background hover:text-foreground'
           "
           :title="pinnedOnly ? '显示全部记录' : '仅看收藏'"
@@ -1507,23 +1511,21 @@ onBeforeUnmount(() => {
             </div>
             <span class="sr-only">正在读取…</span>
           </div>
-          <div
+          <EmptyState
             v-else-if="!filteredItems.length"
-            class="flex min-h-full flex-col items-center justify-center gap-3 p-6 text-center"
+            class="min-h-full"
+            :title="
+              activeCustomTab
+                ? `拖入剪贴板记录即可添加到「${activeCustomTab.name}」`
+                : hasFilters
+                  ? '没有匹配的记录'
+                  : '暂无剪贴板历史'
+            "
           >
-            <span class="flex size-12 items-center justify-center rounded-xl bg-muted/50">
-              <PhClipboardText class="size-6 text-muted-foreground" aria-hidden="true" />
-            </span>
-            <p class="text-sm font-medium">
-              {{
-                activeCustomTab
-                  ? `拖入剪贴板记录即可添加到「${activeCustomTab.name}」`
-                  : hasFilters
-                    ? "没有匹配的记录"
-                    : "暂无剪贴板历史"
-              }}
-            </p>
-          </div>
+            <template #icon>
+              <PhClipboardText class="size-5" aria-hidden="true" />
+            </template>
+          </EmptyState>
           <div v-else>
             <ul
               ref="listEl"
@@ -1536,11 +1538,11 @@ onBeforeUnmount(() => {
               <li
                 v-for="item in filteredItems"
                 :key="item.id"
-                class="scroll-my-2 rounded-md select-none"
+                class="relative scroll-my-2 rounded-lg border transition-[background-color,border-color,box-shadow] duration-[100ms] select-none"
                 :class="[
                   selectedId === item.id
-                    ? 'bg-[var(--result-selected-background)]'
-                    : 'hover:bg-sidebar-accent',
+                    ? 'border-border bg-card shadow-[var(--shadow-xs)]'
+                    : 'border-transparent hover:bg-sidebar-accent',
                   draggingItemId === item.id ? 'opacity-50' : '',
                 ]"
                 :data-selected="selectedId === item.id ? 'true' : undefined"
@@ -1632,9 +1634,11 @@ onBeforeUnmount(() => {
       ></div>
       <div class="hidden min-h-0 min-w-0 flex-1 flex-col bg-background @min-[600px]/clipboard:flex">
         <template v-if="previewItem">
-          <div class="flex shrink-0 items-center gap-3 border-b border-border/70 px-4 py-3">
+          <div
+            class="flex shrink-0 items-center gap-3 border-b border-border-subtle bg-card/55 px-4 py-3"
+          >
             <span
-              class="flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-muted text-muted-foreground"
+              class="flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-border-subtle bg-card text-muted-foreground shadow-[var(--shadow-xs)]"
             >
               <img
                 v-if="kindOf(previewItem) === 'image' && imageUrls[previewItem.id]"

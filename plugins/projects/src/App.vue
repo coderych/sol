@@ -8,7 +8,7 @@ import {
   type RecentWorkspace,
   type WorkspaceWarning,
 } from "@sol/sdk";
-import { Button, ScrollArea } from "@sol/ui";
+import { Button, EmptyState, Kbd, ScrollArea } from "@sol/ui";
 import { PhArrowClockwise, PhCopy, PhFolder, PhWarningCircle, PhX } from "@phosphor-icons/vue";
 import {
   editorHelpText,
@@ -397,59 +397,54 @@ onBeforeUnmount(() => {
           正在读取编辑器最近项目…
         </div>
 
-        <div
+        <EmptyState
           v-else-if="!filtered.length"
-          class="flex flex-col items-center gap-2 px-6 py-10 text-center text-muted-foreground"
+          :title="search ? '没有匹配的最近项目' : '还没有最近项目'"
+          :description="
+            visibleWarnings.length
+              ? visibleWarnings.map((w) => w.message).join(' ')
+              : '在 VS Code 或 IntelliJ IDEA 中打开一个项目后刷新；已删除的路径不会显示。'
+          "
         >
-          <PhFolder class="size-9" weight="duotone" aria-hidden="true" />
-          <p class="text-sm">{{ search ? "没有匹配的最近项目" : "还没有最近项目" }}</p>
-          <p v-for="warning in visibleWarnings" :key="warning.source" class="text-[11px]">
-            {{ warning.message }}
-          </p>
-          <p v-if="!visibleWarnings.length" class="max-w-[44ch] text-[11px] leading-5">
-            在 VS Code 或 IntelliJ IDEA 中打开一个项目后刷新；已删除的路径不会显示。
-          </p>
-          <Button
-            variant="outline"
-            size="sm"
-            class="mt-1 gap-1.5"
-            :disabled="loading"
-            @click="load"
-          >
+          <template #icon>
+            <PhFolder class="size-5 text-muted-foreground" weight="duotone" aria-hidden="true" />
+          </template>
+          <Button variant="outline" size="sm" class="gap-1.5" :disabled="loading" @click="load">
             <PhArrowClockwise class="size-3.5" /> 重新扫描
           </Button>
-        </div>
+        </EmptyState>
 
-        <template v-else>
+        <div v-else class="space-y-0.5 p-2">
           <button
             v-for="(item, index) in filtered"
             :key="`${item.source}-${item.path}`"
             type="button"
             :data-workspace-index="index"
-            class="group flex h-12 w-full cursor-default items-center gap-3 px-3 text-left transition-colors"
-            :class="index === selectedIndex ? 'bg-muted' : 'hover:bg-muted/60'"
+            class="group relative flex h-12 w-full cursor-default items-center gap-3 rounded-lg border px-3 text-left transition-[background-color,border-color] duration-[100ms]"
+            :class="
+              index === selectedIndex
+                ? 'border-[var(--result-selected-border)] bg-[var(--result-selected-background)]'
+                : 'border-transparent hover:bg-hover-background'
+            "
             :disabled="openingPath !== null"
             :title="item.path"
             @click="openWorkspace(item)"
             @mouseenter="selectedIndex = index"
           >
-            <PhFolder class="size-6 shrink-0 text-amber-400" weight="fill" aria-hidden="true" />
+            <PhFolder class="size-5 shrink-0 text-amber-500" weight="fill" aria-hidden="true" />
             <span class="min-w-0 flex-1">
-              <span class="block truncate text-[15px] font-medium leading-5">
+              <span class="block truncate text-[14px] font-medium leading-5 text-foreground">
                 {{ item.name }}
               </span>
-              <span class="block truncate font-mono text-xs leading-4 text-muted-foreground">
+              <span class="block truncate font-mono text-[11.5px] leading-4 text-muted-foreground">
                 {{ openingPath === item.path ? "正在打开…" : shortPath(item.path) }}
               </span>
             </span>
-            <span
-              v-if="index < 10"
-              class="shrink-0 font-mono text-xs tabular-nums text-muted-foreground"
-            >
+            <Kbd v-if="index < 10" size="xs" class="shrink-0">
               {{ shortcutLabel(index) }}
-            </span>
+            </Kbd>
           </button>
-        </template>
+        </div>
       </div>
     </ScrollArea>
   </div>

@@ -200,8 +200,9 @@ async function syncBounds(): Promise<void> {
   const bounds = content.value.getBoundingClientRect();
   const frame = parent.getBoundingClientRect();
   if (!bounds.width || !bounds.height) return;
-  /** 插件页面贴齐宿主边框内缘，不留可见间距；圆角由页面裁剪对齐内缘弧线。 */
-  const inset = state.value.chrome === "host" ? 1 : 0;
+  /** 插件页面贴齐宿主边框内缘，不留可见间距；Windows 原生 DWM 外框时内距为 0。 */
+  const inset =
+    state.value.chrome === "host" ? parseFloat(getComputedStyle(parent).borderLeftWidth) || 0 : 0;
   try {
     await host.pluginBounds(state.value.sessionId, {
       x: frame.x + inset,
@@ -339,10 +340,9 @@ onBeforeUnmount(() => {
   <section
     class="relative flex h-full flex-col overflow-hidden"
     :class="[
-      state.chrome === 'host' ? 'sol-surface rounded-xl' : 'rounded-none',
+      state.chrome === 'host' ? 'sol-surface sol-window-frame' : 'rounded-none',
       state.transparent ? 'bg-transparent' : 'bg-background',
     ]"
-    style="--header-height: 56px"
   >
     <AppHeader v-if="state.header !== 'none' && state.presentation !== 'overlay'" ref="header" />
     <div ref="content" data-slot="plugin-content" class="min-h-0 flex-1" />

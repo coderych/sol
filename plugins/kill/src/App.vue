@@ -621,7 +621,7 @@ onBeforeUnmount(() => {
           <col class="w-44" />
           <col class="w-16" />
         </colgroup>
-        <TableHeader class="bg-card">
+        <TableHeader class="bg-sidebar/75 border-b border-border-subtle">
           <TableRow class="hover:bg-transparent">
             <TableHead class="pl-4">
               <Button variant="ghost" size="xs" class="-ml-2 gap-1" @click="toggleSort('name')">
@@ -714,11 +714,11 @@ onBeforeUnmount(() => {
               @click="promptTerminate(row)"
             >
               <TableCell
-                class="max-w-0 pl-4 before:pointer-events-none before:absolute before:inset-x-2 before:inset-y-px before:-z-10 before:rounded-md"
+                class="max-w-0 pl-4 before:pointer-events-none before:absolute before:inset-x-2 before:inset-y-px before:-z-10 before:rounded-lg before:border"
                 :class="
                   isSelected(row)
-                    ? 'before:bg-primary/10'
-                    : 'group-hover/process:before:bg-hover-background'
+                    ? 'before:border-[var(--result-selected-border)] before:bg-[var(--result-selected-background)]'
+                    : 'before:border-transparent group-hover/process:before:bg-hover-background'
                 "
               >
                 <span class="flex min-w-0 items-center gap-2">
@@ -744,8 +744,10 @@ onBeforeUnmount(() => {
                   >
                 </span>
               </TableCell>
-              <TableCell class="font-mono text-xs text-muted-foreground">{{ row.pid }}</TableCell>
-              <TableCell class="text-xs text-muted-foreground">{{
+              <TableCell class="font-mono text-xs tabular-nums text-muted-foreground">{{
+                row.pid
+              }}</TableCell>
+              <TableCell class="font-mono text-xs tabular-nums text-muted-foreground">{{
                 formatMemory(row.memoryBytes)
               }}</TableCell>
               <TableCell
@@ -780,19 +782,29 @@ onBeforeUnmount(() => {
     </div>
 
     <footer
-      class="flex shrink-0 flex-wrap items-center gap-2 border-t border-border px-3 py-1.5 text-xs text-muted-foreground"
+      class="flex shrink-0 flex-wrap items-center gap-2 border-t border-border-subtle bg-sidebar/75 px-3 py-1.5 text-xs text-muted-foreground"
     >
-      <div class="flex items-center gap-1" role="tablist" aria-label="进程筛选">
-        <Button
+      <div
+        class="flex items-center gap-0.5 rounded-lg border border-border-subtle bg-background/70 p-0.5"
+        role="tablist"
+        aria-label="进程筛选"
+      >
+        <button
           v-for="tab in filterTabs"
           :key="tab.id"
-          :variant="filterMode === tab.id ? 'default' : 'ghost'"
-          size="xs"
+          type="button"
           role="tab"
           :aria-selected="filterMode === tab.id"
+          class="inline-flex h-6 items-center rounded-md px-2 text-xs font-medium transition-[background-color,color,box-shadow] duration-[110ms]"
+          :class="
+            filterMode === tab.id
+              ? 'bg-card text-foreground shadow-[var(--shadow-xs)]'
+              : 'text-muted-foreground hover:text-foreground'
+          "
           @click="filterMode = tab.id"
-          >{{ tab.label }}</Button
         >
+          {{ tab.label }}
+        </button>
       </div>
       <Button v-if="queryText" variant="ghost" size="xs" @click="clearFilter">
         <PhX class="size-3" />清除

@@ -168,6 +168,8 @@ const zh: Dictionary = {
   "search.capsuleAdded": "已加入剪贴板内容",
   "search.capsuleEmpty.title": "暂无可用命令",
   "search.imageExpired": "图片输入已失效，请重新粘贴",
+  "search.actions": "操作",
+  "search.rightClick": "右键",
 
   "nav.general": "常规",
   "nav.shortcuts": "快捷键",
@@ -695,6 +697,8 @@ const en: Dictionary = {
   "search.capsuleAdded": "Clipboard content added",
   "search.capsuleEmpty.title": "No commands available for this content",
   "search.imageExpired": "The image input has expired. Paste it again.",
+  "search.actions": "Actions",
+  "search.rightClick": "Menu",
 
   "nav.general": "General",
   "nav.shortcuts": "Shortcuts",

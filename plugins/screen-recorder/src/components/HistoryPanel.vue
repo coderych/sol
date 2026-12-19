@@ -17,7 +17,7 @@ import {
   PhTrash as Trash,
   PhX as X,
 } from "@phosphor-icons/vue";
-import { Button } from "@sol/ui";
+import { Button, EmptyState } from "@sol/ui";
 
 const props = defineProps<{
   callOpts: () => CallOptions;
@@ -329,7 +329,9 @@ onBeforeUnmount(() => {
   <div class="relative flex h-full w-full flex-col bg-background text-foreground">
     <!-- 轻量筛选与状态条（避免与宿主标题栏形成双 Header） -->
     <div class="flex items-center justify-between px-3.5 pt-2.5 pb-1">
-      <div class="flex items-center gap-1 rounded-lg bg-muted/70 p-0.5 text-xs">
+      <div
+        class="flex items-center gap-0.5 rounded-lg border border-border-subtle bg-sidebar p-0.5 text-xs"
+      >
         <button
           v-for="tab in [
             { id: 'all', label: '全部' },
@@ -338,10 +340,10 @@ onBeforeUnmount(() => {
           ] as const"
           :key="tab.id"
           type="button"
-          class="rounded-md px-2.5 py-0.5 text-xs font-medium transition"
+          class="rounded-md px-2.5 py-0.5 text-xs font-medium transition-[background-color,color,box-shadow] duration-[110ms]"
           :class="
             filterFormat === tab.id
-              ? 'bg-background text-foreground shadow-xs'
+              ? 'bg-card text-foreground shadow-[var(--shadow-xs)]'
               : 'text-muted-foreground hover:text-foreground'
           "
           @click="filterFormat = tab.id"
@@ -373,18 +375,16 @@ onBeforeUnmount(() => {
       正在加载录屏历史...
     </div>
 
-    <div
+    <EmptyState
       v-else-if="filteredItems.length === 0"
-      class="flex flex-1 flex-col items-center justify-center gap-3 text-muted-foreground"
+      class="flex-1"
+      title="暂无录屏历史"
+      description="完成屏幕录制后会自动保存记录到这里"
     >
-      <div class="flex size-14 items-center justify-center rounded-2xl bg-muted/60">
-        <FilmStrip class="size-7 opacity-45" />
-      </div>
-      <div class="text-center">
-        <p class="text-xs font-medium text-foreground/80">暂无录屏历史</p>
-        <p class="mt-0.5 text-xs">完成屏幕录制后会自动保存记录到这里</p>
-      </div>
-    </div>
+      <template #icon>
+        <FilmStrip class="size-5" />
+      </template>
+    </EmptyState>
 
     <!-- 媒体卡片网格 -->
     <div v-else ref="gridEl" class="flex-1 overflow-y-auto p-3.5">
@@ -393,7 +393,7 @@ onBeforeUnmount(() => {
           v-for="item in filteredItems"
           :key="item.taskId"
           :data-task-id="item.taskId"
-          class="group relative flex flex-col overflow-hidden rounded-xl border border-border/70 bg-card/60 transition-all hover:border-primary/60 hover:shadow-md"
+          class="group relative flex flex-col overflow-hidden rounded-xl border border-border bg-card shadow-[var(--shadow-card)] transition-[border-color,box-shadow,transform] duration-[140ms] hover:border-foreground/25 hover:shadow-[var(--shadow-popover)]"
         >
           <button
             type="button"

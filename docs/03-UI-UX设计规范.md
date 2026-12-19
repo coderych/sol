@@ -9,33 +9,32 @@ shadcn-vue 组件源码统一维护在 `packages/ui`（`@sol/ui`），宿主和�
 - **即时反馈**：输入、选择、执行都有 < 100ms 的可感知反馈。
 - **一致**：主窗口、设置、ui 指令页共享令牌；设置与 ui 指令的 Header 按 embedded/detached 两种状态统一。script 指令与 overlay 不创建普通 Header。
 - **真实资产**：应用、文件、目录与进程使用系统显示的实体图标，图片使用真实缩略图，插件使用清单资产。搜索结果、粘贴胶囊、剪贴板历史和 Header 共用同一来源，不用图标库中的通用 Icon 替代。
-- **轻边界**：面板、卡片、菜单、对话框、提示和输入框不使用 outline、焦点环、CSS 阴影或半透明材质；悬停/按下态使用 `--hover-background` 实色底。窗口外壳采用完整 1px 边框与自定义圆角，并关闭系统阴影；内部控件以 1px 边框与实色背景表达层次，键盘焦点以边框颜色和底色区分。
+- **精密景深与轻边界**：采用 shadcn 默认 Neutral 主题色体系；内部浮层、菜单、对话框与卡片使用分级物理景深阴影（`--shadow-xs` / `--shadow-card` / `--shadow-popover` / `--shadow-dialog`）。Windows 端透明圆角宿主窗口关闭系统阴影（避免 Win10 矩形阴影从圆角四角渗出，也无需放大窗口预留阴影区），改由高清晰度 1px 外边界（`--window-border`）与内缘微高光（`--specular-top`）在保留平滑 12px 圆角的同时与桌面背景清晰分离。`ScrollArea` 默认关闭横向滚动（`horizontal: false`），仅在必需场景显式开启；选中态通过克制的表面对比与 1px 描边区分，不使用单侧彩色边框条。
 
 ## 2. 设计令牌
 
-沿用 shadcn 语义变量，深浅色通过 `.dark` 切换。页面/外壳背景浅色 `#FBFCFC`（`rgb(251, 252, 252)`）、深色 `#434444`（`rgb(67, 68, 68)`）；内容列与卡片浅色 `#FAFAFA`、深色 `#3A3B3D`；均不使用纯白或纯黑。色值同时维护在 `packages/ui/src/styles/index.css`。
+沿用 shadcn 官方默认 Neutral 语义变量，深浅色通过 `.dark` 切换。浅色以 `#FFFFFF` 为主表面、`#FAFAFA` 为侧栏、`#F5F5F5` 为次级表面；深色以 `#0A0A0A` 为主表面、`#141414` 为侧栏、`#171717` 为卡片/弹层、`#262626` 为次级交互表面。色值同时维护在 `packages/ui/src/styles/index.css`。
 
-| 令牌                                     | 用途                            | 浅色                           | 深色                          |
-| ---------------------------------------- | ------------------------------- | ------------------------------ | ----------------------------- |
-| `--background`                           | 页面/外壳、Header 右侧页签底    | `#FBFCFC`                      | `#434444`                     |
-| `--foreground`                           | 主文本                          | `#1F1F1F`                      | `#E6E6E6`                     |
-| `--card`                                 | 内容列、Header、浮层底          | `#FAFAFA`                      | `#3A3B3D`                     |
-| `--card-foreground`                      | 卡片文本                        | `#1F1F1F`                      | `#E6E6E6`                     |
-| `--popover` / `--popover-foreground`     | 弹出层                          | `#FAFAFA` / `#1F1F1F`          | `#3A3B3D` / `#E6E6E6`         |
-| `--primary` / `--primary-foreground`     | 主操作                          | `#2F3033` / `#FAFAFA`          | `#E6E6E6` / `#303133`         |
-| `--secondary` / `--secondary-foreground` | 次级控件                        | `#ECECEC` / `#2F3033`          | `#3A3B3D` / `#E6E6E6`         |
-| `--muted` / `--muted-foreground`         | 弱化底 / 次要文本               | `#ECECEC` / `#6B6B6B`          | `#3A3B3D` / `#B0B0B0`         |
-| `--accent` / `--accent-foreground`       | 列表选中、Header 名称段         | `#E8E8E8` / `#1F1F1F`          | `#3E3F41` / `#E6E6E6`         |
-| `--result-selected-background`           | 列表与聚合卡片选中态            | `#DDDDDD`                      | `#505153`                     |
-| `--hover-background`                     | 列表、卡片与控件悬停            | `#F0F0F0`                      | `#47484A`                     |
-| `--destructive`                          | 危险操作                        | `oklch(0.577 0.245 27.325)`    | `oklch(0.704 0.191 22.216)`   |
-| `--border`                               | 分隔、描边                      | `#E3E3E3`                      | `rgb(255 255 255 / 12%)`      |
-| `--input`                                | 输入边框                        | `#E3E3E3`                      | `rgb(255 255 255 / 15%)`      |
-| `--ring`                                 | 原生 ring 语义；界面不显示 ring | `#A3A3A3`                      | `#8A8A8A`                     |
-| `--focus-border`                         | 键盘焦点边框                    | `oklch(0.55 0.14 255)`         | `oklch(0.78 0.1 255)`         |
-| `--focus-background`                     | 键盘焦点底色                    | `oklch(0.965 0.003 255 / 0.9)` | `oklch(0.27 0.004 255 / 0.9)` |
-| `--border-width`                         | 内部分隔与控件边框              | `1px`                          | `1px`                         |
-| `--radius`                               | 基础圆角                        | `0.625rem`（10px）             | `0.625rem`（10px）            |
+| 令牌                                     | 用途                           | 浅色                          | 深色                                |
+| ---------------------------------------- | ------------------------------ | ----------------------------- | ----------------------------------- |
+| `--sidebar`                              | 侧边导航栏、底部动作栏底       | `#FAFAFA`                     | `#141414`                           |
+| `--background`                           | 主窗口壳层、设置内容画布       | `#FFFFFF`                     | `#0A0A0A`                           |
+| `--foreground`                           | 主文本                         | `#0A0A0A`                     | `#FAFAFA`                           |
+| `--card`                                 | 抬升卡片、设置分组、选中侧栏项 | `#FFFFFF`                     | `#171717`                           |
+| `--card-foreground`                      | 卡片文本                       | `#0A0A0A`                     | `#FAFAFA`                           |
+| `--popover` / `--popover-foreground`     | 弹出层、右键菜单、对话框       | `#FFFFFF` / `#0A0A0A`         | `#171717` / `#FAFAFA`               |
+| `--primary` / `--primary-foreground`     | 主操作                         | `#171717` / `#FAFAFA`         | `#E5E5E5` / `#171717`               |
+| `--secondary` / `--secondary-foreground` | 次级控件                       | `#F5F5F5` / `#171717`         | `#262626` / `#FAFAFA`               |
+| `--muted` / `--muted-foreground`         | 弱化底 / 次要文本              | `#F5F5F5` / `#737373`         | `#262626` / `#A1A1A1`               |
+| `--accent` / `--accent-foreground`       | 强调表面                       | `#F5F5F5` / `#171717`         | `#262626` / `#FAFAFA`               |
+| `--result-selected-background`           | 列表与聚合卡片选中态           | `#EDEDED`                     | `#262626`                           |
+| `--hover-background`                     | 列表、卡片与控件悬停           | `#F5F5F5`                     | `rgb(255 255 255 / 6%)`             |
+| `--destructive`                          | 危险操作                       | `oklch(0.577 0.245 27.325)`   | `oklch(0.704 0.191 22.216)`         |
+| `--border` / `--border-subtle`           | 分隔、描边 / 次级细线          | `#E5E5E5` / `#EFEFEF`         | `rgb(255 255 255 / 10%)` / `7%`     |
+| `--input`                                | 输入边框                       | `#E5E5E5`                     | `rgb(255 255 255 / 15%)`            |
+| `--focus-border` / `--focus-background`  | 键盘焦点边框 / 微晕            | `#A1A1A1` / `rgb(0 0 0 / 4%)` | `#737373` / `rgb(255 255 255 / 8%)` |
+| `--border-width`                         | 内部分隔与控件边框             | `1px`                         | `1px`                               |
+| `--radius`                               | 基础圆角                       | `0.625rem`（10px）            | `0.625rem`（10px）                  |
 
 胶囊软填充令牌：浅色 `--chip` 为 `oklch(0.3 0.02 265 / 6%)`、`--chip-edge` 12%、`--chip-hover` 11%、`--chip-strong` 9%；深色依次为 `oklch(1 0 0 / 7%)`、12%、12%、10%。这些令牌只服务 `.sol-chip`。`--sidebar*` 与 `--chart-*` 为 shadcn 预留，用于对应组件的主题扩展。
 
@@ -55,13 +54,14 @@ Header 名称段复用 `--accent` 与 `--accent-foreground`；聚合选中态使
 
 **自定义尺寸与圆角变量**（主窗口）：
 
-| 令牌                     | 用途                                   | 值示例 |
-| ------------------------ | -------------------------------------- | ------ |
-| `--search-height`        | 搜索框高度                             | `56px` |
-| `--search-radius-full`   | 默认态搜索框圆角                       | `28px` |
-| `--search-radius-expand` | 展开态搜索框圆角                       | `14px` |
-| `--header-height`        | 统一 Header 高度（与启动器搜索框一致） | `56px` |
-| `--card-radius`          | 聚合模式卡片圆角                       | `12px` |
+| 令牌                     | 用途               | 值示例 |
+| ------------------------ | ------------------ | ------ |
+| `--search-height`        | 搜索框高度         | `56px` |
+| `--search-radius-full`   | 默认态搜索框圆角   | `28px` |
+| `--search-radius-expand` | 展开态搜索框圆角   | `14px` |
+| `--header-height`        | 统一 Header 高度   | `56px` |
+| `--footer-height`        | 统一底部动作栏高度 | `34px` |
+| `--card-radius`          | 卡片圆角           | `10px` |
 
 这些变量在 `packages/ui/src/styles/index.css` 中声明，由组件通过 `var()` 消费，不重复硬编码尺寸。桌面端样式入口为 `apps/desktop/src/styles/index.css`。搜索框圆角与结果区高度使用同一过渡节奏，各插件 WebView 同步宿主主题。
 

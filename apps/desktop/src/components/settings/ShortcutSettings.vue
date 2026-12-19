@@ -12,6 +12,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
   Button,
+  Kbd,
 } from "@sol/ui";
 import QuickActionsSettings from "@/components/settings/QuickActionsSettings.vue";
 import SettingsGroup from "@/components/settings/SettingsGroup.vue";
@@ -50,38 +51,55 @@ const mainConflict = computed(() =>
   <section class="flex flex-col gap-5">
     <SettingsGroup :title="t('shortcuts.title')">
       <SettingsRow :label="t('shortcuts.main')">
-        <span
-          class="text-xs"
-          :class="
-            status?.registered && status.accelerator === draft.hotkey
-              ? 'text-foreground'
-              : 'text-muted-foreground'
-          "
-        >
-          {{
-            status?.registered && status.accelerator === draft.hotkey
-              ? t("shortcuts.registered")
-              : t("shortcuts.unregistered")
-          }}
+        <span class="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+          <span
+            class="size-1.5 rounded-full"
+            :class="
+              status?.registered && status.accelerator === draft.hotkey
+                ? 'bg-emerald-500'
+                : 'bg-muted-foreground/45'
+            "
+            aria-hidden="true"
+          />
+          <span
+            :class="
+              status?.registered && status.accelerator === draft.hotkey
+                ? 'text-foreground/85'
+                : 'text-muted-foreground'
+            "
+          >
+            {{
+              status?.registered && status.accelerator === draft.hotkey
+                ? t("shortcuts.registered")
+                : t("shortcuts.unregistered")
+            }}
+          </span>
         </span>
         <button
           type="button"
-          class="flex h-8 w-48 items-center justify-center rounded-md border border-border px-2.5 text-sm"
+          class="flex h-8 min-w-44 items-center justify-center gap-1 rounded-lg border px-2.5 text-sm shadow-[var(--shadow-xs)] transition-[border-color,background-color,box-shadow] duration-[110ms]"
           :class="
             recording
-              ? 'border-[var(--focus-border)] bg-[var(--focus-background)] text-foreground'
-              : 'bg-transparent text-foreground hover:bg-hover-background'
+              ? 'border-focus-border bg-focus-background text-foreground shadow-[0_0_0_2px_var(--focus-background)]'
+              : 'border-border bg-background/60 text-foreground hover:bg-hover-background'
           "
           :aria-label="t('shortcuts.recordAria')"
           @click="startRecording"
           @blur="stopRecording"
         >
-          <span class="truncate">
-            {{
-              recording
-                ? preview || t("shortcuts.recording")
-                : formatAcceleratorDisplay(draft.hotkey)
-            }}
+          <span v-if="recording" class="truncate text-xs font-medium text-foreground">
+            {{ preview || t("shortcuts.recording") }}
+          </span>
+          <span v-else class="inline-flex items-center gap-1">
+            <Kbd
+              v-for="part in formatAcceleratorDisplay(draft.hotkey)
+                .split('+')
+                .map((s) => s.trim())
+                .filter(Boolean)"
+              :key="part"
+              size="sm"
+              >{{ part }}</Kbd
+            >
           </span>
         </button>
       </SettingsRow>

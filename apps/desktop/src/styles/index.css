@@ -3,6 +3,10 @@
 @source "..";
 @source "../../../../packages/ui/src";
 
+:root {
+  --window-radius: 12px;
+}
+
 html,
 body,
 #app {
@@ -14,8 +18,7 @@ body {
   margin: 0;
   overflow: hidden;
   user-select: none;
-  font-family:
-    system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  font-family: var(--font-sans);
   color: var(--foreground);
   -webkit-font-smoothing: antialiased;
 }
@@ -28,13 +31,18 @@ pre,
   user-select: text;
 }
 
+.sol-window-frame {
+  border-radius: var(--window-radius);
+}
+
 .sol-result-text {
-  font-size: 16px;
+  font-size: 15px;
+  letter-spacing: -0.01em;
 }
 
 .sol-settings-header {
-  border-bottom: 1px solid var(--border);
-  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  padding-bottom: 10px;
 }
 
 .sol-settings-group {
@@ -54,8 +62,9 @@ pre,
 .sol-settings-group-title {
   flex-shrink: 0;
   color: var(--foreground);
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
+  letter-spacing: -0.005em;
   line-height: 20px;
 }
 
@@ -70,6 +79,7 @@ pre,
   border: 1px solid var(--border);
   border-radius: var(--card-radius);
   background: var(--card);
+  box-shadow: var(--shadow-card);
 }
 
 .sol-settings-group-body > * + * {
@@ -79,16 +89,24 @@ pre,
 .sol-settings-group-body > * + *::before {
   position: absolute;
   top: 0;
-  right: 12px;
-  left: 12px;
+  right: 14px;
+  left: 14px;
   height: 1px;
-  background: var(--border);
+  background: var(--border-subtle);
   content: "";
 }
 
 .sol-settings-row,
 .sol-settings-block {
-  padding: 12px;
+  padding: 12px 14px;
+}
+
+.sol-settings-row {
+  transition: background-color var(--motion-fast) var(--motion-easing);
+}
+
+.sol-settings-row:hover {
+  background-color: var(--hover-background);
 }
 
 .sol-settings-rows > * + * {
@@ -98,10 +116,10 @@ pre,
 .sol-settings-rows > * + *::before {
   position: absolute;
   top: 0;
-  right: 12px;
-  left: 12px;
+  right: 14px;
+  left: 14px;
   height: 1px;
-  background: var(--border);
+  background: var(--border-subtle);
   content: "";
 }
 

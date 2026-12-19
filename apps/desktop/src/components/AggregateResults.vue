@@ -43,20 +43,28 @@ function flatIndex(id: string, groupId: string): number {
     <section
       v-for="group in props.groups"
       :key="group.id"
-      class="mb-2 min-w-0 last:mb-0"
+      class="mb-3 min-w-0 last:mb-0"
       :aria-label="groupLabel(group.id)"
     >
       <div
         class="flex h-7 items-center justify-between"
         @contextmenu.prevent="$emit('groupContextmenu', group.id, $event)"
       >
-        <p class="flex items-center gap-1 px-1 text-xs font-medium text-muted-foreground">
-          {{ groupLabel(group.id) }}
+        <p
+          class="flex items-center gap-1.5 px-1.5 text-[11px] font-semibold tracking-[0.04em] uppercase text-muted-foreground/80"
+        >
+          <span>{{ groupLabel(group.id) }}</span>
+          <span
+            v-if="group.results.length > props.columns"
+            class="font-mono text-[10px] font-normal tabular-nums text-muted-foreground/60"
+          >
+            {{ group.results.length }}
+          </span>
         </p>
         <button
           v-if="group.results.length > props.columns"
           type="button"
-          class="flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-hover-background focus-visible:bg-muted"
+          class="flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-hover-background hover:text-foreground focus-visible:bg-muted"
           :aria-expanded="props.expandedGroups.includes(group.id)"
           @click="$emit('toggleGroup', group.id)"
         >

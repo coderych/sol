@@ -32,14 +32,14 @@ const forwarded = useForwardPropsEmits(delegatedProps, emits);
     v-bind="forwarded"
     :class="
       cn(
-        'data-checked:bg-primary data-unchecked:bg-secondary focus-visible:border-focus-border aria-invalid:border-destructive dark:aria-invalid:border-destructive/50 dark:data-unchecked:bg-secondary shrink-0 rounded-full border border-transparent data-[size=default]:h-[18.4px] data-[size=default]:w-8 data-[size=sm]:h-3.5 data-[size=sm]:w-6 peer group/switch relative inline-flex items-center transition-all outline-none after:absolute after:-inset-x-3 after:-inset-y-2 data-disabled:cursor-not-allowed data-disabled:opacity-50',
+        'data-checked:bg-primary data-unchecked:bg-[var(--switch-unchecked)] focus-visible:border-focus-border focus-visible:shadow-[0_0_0_2px_var(--focus-background)] aria-invalid:border-destructive dark:aria-invalid:border-destructive/50 shrink-0 rounded-full border border-transparent data-[size=default]:h-5 data-[size=default]:w-9 data-[size=sm]:h-4 data-[size=sm]:w-7 peer group/switch relative inline-flex items-center p-0.5 transition-[background-color,border-color,box-shadow] duration-[120ms] outline-none after:absolute after:-inset-x-2.5 after:-inset-y-2 data-disabled:cursor-not-allowed data-disabled:opacity-50',
         props.class,
       )
     "
   >
     <SwitchThumb
       data-slot="switch-thumb"
-      class="bg-background dark:data-unchecked:bg-foreground dark:data-checked:bg-primary-foreground rounded-full group-data-[size=default]/switch:size-4 group-data-[size=sm]/switch:size-3 group-data-[size=default]/switch:data-checked:translate-x-[calc(100%-2px)] group-data-[size=sm]/switch:data-checked:translate-x-[calc(100%-2px)] group-data-[size=default]/switch:data-unchecked:translate-x-0 group-data-[size=sm]/switch:data-unchecked:translate-x-0 pointer-events-none block transition-transform"
+      class="bg-background dark:data-unchecked:bg-foreground dark:data-checked:bg-primary-foreground shadow-[0_1px_2px_rgb(0_0_0/28%)] rounded-full group-data-[size=default]/switch:size-3.5 group-data-[size=sm]/switch:size-2.5 group-data-[size=default]/switch:data-checked:translate-x-4 group-data-[size=sm]/switch:data-checked:translate-x-3 group-data-[size=default]/switch:data-unchecked:translate-x-0 group-data-[size=sm]/switch:data-unchecked:translate-x-0 pointer-events-none block transition-transform duration-[140ms] ease-[var(--motion-easing)]"
     >
       <slot name="thumb" v-bind="slotProps" />
     </SwitchThumb>

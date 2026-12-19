@@ -206,7 +206,7 @@ defineExpose({ focusSearch, insertText, deleteBackward });
 
 <template>
   <header
-    class="bg-card flex h-[var(--header-height)] min-w-0 shrink-0 items-center gap-2 overflow-hidden border-b-[1px] border-border px-3"
+    class="bg-background/95 flex h-[var(--header-height)] min-w-0 shrink-0 items-center gap-2 overflow-hidden border-b border-border-subtle px-3"
     :style="headerStyle"
     data-tauri-drag-region
     @mousedown="onHeaderMousedown"
@@ -217,7 +217,7 @@ defineExpose({ focusSearch, insertText, deleteBackward });
     >
       <button
         type="button"
-        class="sol-icon-button size-7 shrink-0 rounded-md"
+        class="sol-icon-button size-7 shrink-0 rounded-md hover:bg-destructive/15 hover:text-destructive"
         :aria-label="t('window.close')"
         @click="action('window:close')"
       >
@@ -241,15 +241,23 @@ defineExpose({ focusSearch, insertText, deleteBackward });
       </button>
     </div>
 
-    <div v-if="detached" class="flex min-w-0 items-center gap-2 px-1">
+    <div v-if="detached" class="flex min-w-0 items-center gap-2 px-0.5">
       <EntityIcon
         :kind="iconUrl ? 'asset' : 'host'"
         :src="iconUrl ?? undefined"
-        :size="20"
+        :size="18"
         :alt="title"
         :dev="context.development"
       />
-      <span class="max-w-40 truncate text-sm font-medium" :title="title">{{ title }}</span>
+      <span class="max-w-40 truncate text-[13.5px] font-semibold tracking-[-0.01em]" :title="title">
+        {{ title }}
+      </span>
+      <span
+        v-if="contextLabel"
+        class="text-xs text-muted-foreground/45 select-none"
+        aria-hidden="true"
+        >/</span
+      >
       <span
         v-if="contextLabel"
         class="max-w-32 truncate text-xs text-muted-foreground"
@@ -259,7 +267,7 @@ defineExpose({ focusSearch, insertText, deleteBackward });
     </div>
     <div
       v-else
-      class="flex h-9 min-w-0 max-w-[60%] items-stretch overflow-hidden rounded-full border border-border bg-background"
+      class="flex h-9 min-w-0 max-w-[60%] items-stretch overflow-hidden rounded-full border border-border bg-background shadow-[var(--shadow-xs)]"
     >
       <div
         class="flex min-w-0 items-center gap-2 bg-accent pl-3 text-accent-foreground"
@@ -323,7 +331,7 @@ defineExpose({ focusSearch, insertText, deleteBackward });
         @keydown.right="navigateSubInput($event, 'right')"
         @keydown="forwardHeaderKey"
         type="text"
-        class="sol-header-search h-9 w-full rounded-md px-1 text-sm outline-none placeholder:text-muted-foreground"
+        class="sol-header-search h-9 w-full rounded-md px-1 text-sm outline-none placeholder:text-muted-foreground/70"
         :placeholder="context.subInput.placeholder"
         :aria-label="context.subInput.placeholder"
         spellcheck="false"
@@ -336,6 +344,11 @@ defineExpose({ focusSearch, insertText, deleteBackward });
       :key="item.id"
       type="button"
       class="sol-icon-button size-7 shrink-0 rounded-md"
+      :class="
+        item.id === 'pin' && context.alwaysOnTop
+          ? 'border-border bg-accent text-accent-foreground hover:bg-accent hover:text-accent-foreground'
+          : ''
+      "
       :aria-label="item.label"
       :title="item.label"
       @click="action(item.id)"
@@ -345,7 +358,7 @@ defineExpose({ focusSearch, insertText, deleteBackward });
 
     <div
       v-if="detached && chrome === 'host' && !isMac"
-      class="sol-window-controls flex shrink-0 items-center gap-1 pl-1"
+      class="sol-window-controls flex shrink-0 items-center gap-0.5 pl-1"
     >
       <button
         type="button"
@@ -365,7 +378,7 @@ defineExpose({ focusSearch, insertText, deleteBackward });
       </button>
       <button
         type="button"
-        class="sol-icon-button size-7 shrink-0 rounded-md"
+        class="sol-icon-button size-7 shrink-0 rounded-md hover:bg-destructive/15 hover:text-destructive"
         :aria-label="t('window.close')"
         @click="action('window:close')"
       >

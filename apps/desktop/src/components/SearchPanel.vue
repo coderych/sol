@@ -40,9 +40,10 @@ import {
   type PluginCommand,
   type PluginLauncherInput,
 } from "@sol/core";
-import { ScrollArea } from "@sol/ui";
+import { ActionBar, Kbd, ScrollArea } from "@sol/ui";
 import AggregateResults from "@/components/AggregateResults.vue";
 import ClipboardCapsule from "@/components/ClipboardCapsule.vue";
+import EntityIcon from "@/components/EntityIcon.vue";
 import ListResults from "@/components/ListResults.vue";
 import { useI18n } from "@/composables/use-i18n";
 import { useSettings } from "@/composables/use-settings";
@@ -329,6 +330,25 @@ async function refreshSearchGeometry(): Promise<void> {
 const selectedId = computed(() =>
   selectedIndex.value >= 0 ? `sol-result-${selectedIndex.value}` : undefined,
 );
+const selectedResult = computed(() =>
+  selectedIndex.value >= 0 ? (currentResults.value[selectedIndex.value] ?? null) : null,
+);
+const showFooter = computed(
+  () => expanded.value && status.value === "ready" && selectedResult.value !== null,
+);
+const selectedResultDetail = computed(() => {
+  const item = selectedResult.value;
+  if (!item) return "";
+  if (settings.value.showResultPath && item.subtitle) return item.subtitle;
+  if (item.kind === "file" || item.kind === "directory") return item.target;
+  return t(`group.${item.section}`);
+});
+const hotkeyParts = computed(() =>
+  settings.value.hotkey
+    .split("+")
+    .map((part) => part.trim())
+    .filter(Boolean),
+);
 const showRecentEmpty = computed(
   () => recentOnly.value && status.value === "ready" && currentResults.value.length === 0,
 );
@@ -391,9 +411,14 @@ function syncWindowSize(): void {
   const style = getComputedStyle(element);
   const borders =
     (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0);
+  const bar = element.querySelector<HTMLElement>("[data-sol-search-bar]");
+  const barHeight = bar ? bar.getBoundingClientRect().height || 56 : 56;
   const divider = element.querySelector("#sol-search-results")?.parentElement;
   const dividerHeight = divider ? parseFloat(getComputedStyle(divider).borderTopWidth) || 0 : 0;
-  const expected = 56 + borders + (expanded.value ? resultsHeight.value + dividerHeight : 0);
+  const footer = element.querySelector<HTMLElement>("[data-slot='action-bar']");
+  const footerHeight = footer ? footer.getBoundingClientRect().height || 34 : 0;
+  const expected =
+    barHeight + borders + (expanded.value ? resultsHeight.value + dividerHeight + footerHeight : 0);
   const height = Math.round(Math.max(rect.height, expected) * scale) / scale;
   if (height <= 0 || Math.round(height * scale) === Math.round(appliedHeight * scale)) {
     return;
@@ -1730,6 +1755,7 @@ onBeforeUnmount(() => {
       "
     >
       <div
+        data-sol-search-bar
         class="flex h-[var(--search-height)] items-center gap-3 pl-6 pr-2.5"
         data-tauri-drag-region="deep"
       >
@@ -1750,7 +1776,7 @@ onBeforeUnmount(() => {
           ref="inputElement"
           v-model="query"
           data-sol-search-input
-          class="sol-result-text h-full min-w-[96px] flex-1 bg-transparent text-foreground outline-none placeholder:text-muted-foreground"
+          class="sol-result-text h-full min-w-[96px] flex-1 bg-transparent text-foreground outline-none placeholder:text-muted-foreground/70"
           :placeholder="placeholder"
           :aria-label="t('search.aria')"
           role="combobox"
@@ -1772,9 +1798,9 @@ onBeforeUnmount(() => {
         />
         <span
           v-if="settings.showHotkeyHint && !expanded && !capsuleItems.length"
-          class="hidden shrink-0 rounded-md border-[1px] border-border px-1.5 py-0.5 text-xs text-muted-foreground sm:inline"
+          class="hidden shrink-0 items-center gap-1 sm:inline-flex"
         >
-          {{ settings.hotkey }}
+          <Kbd v-for="part in hotkeyParts" :key="part" size="sm">{{ part }}</Kbd>
         </span>
         <LoaderCircle
           v-if="status === 'loading'"
@@ -1797,7 +1823,7 @@ onBeforeUnmount(() => {
           />
         </button>
       </div>
-      <div v-if="expanded" class="border-t-[1px] border-border">
+      <div v-if="expanded" class="border-t border-border-subtle">
         <div
           id="sol-search-results"
           role="listbox"
@@ -1806,12 +1832,15 @@ onBeforeUnmount(() => {
           :style="{ height: `${resultsHeight}px` }"
         >
           <ScrollArea class="sol-results-scroll h-full" type="auto" :vertical="resultsOverflow">
-            <div class="p-1.5">
+            <div class="p-2">
               <div
                 v-if="status === 'loading'"
                 class="flex h-24 items-center justify-center gap-2 text-sm text-muted-foreground"
               >
-                <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
+                <LoaderCircle
+                  class="size-4 animate-spin text-muted-foreground"
+                  aria-hidden="true"
+                />
                 {{ loadingLabel }}
               </div>
 
@@ -1819,10 +1848,10 @@ onBeforeUnmount(() => {
                 v-else-if="status === 'error'"
                 class="flex h-24 flex-col items-center justify-center gap-1 text-center"
               >
-                <p class="text-sm text-foreground">{{ t("search.error") }}</p>
+                <p class="text-sm font-medium text-foreground">{{ t("search.error") }}</p>
                 <button
                   type="button"
-                  class="mt-1 inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-foreground hover:bg-hover-background focus-visible:bg-muted"
+                  class="mt-1 inline-flex items-center gap-1 rounded-md border border-border bg-card px-2.5 py-1 text-xs text-foreground shadow-[var(--shadow-xs)] hover:bg-hover-background focus-visible:bg-muted"
                   @click="retrySearch"
                 >
                   <RefreshCw class="size-3.5" />
@@ -1882,6 +1911,53 @@ onBeforeUnmount(() => {
             </div>
           </ScrollArea>
         </div>
+        <ActionBar v-if="showFooter && selectedResult">
+          <template #left>
+            <EntityIcon
+              :kind="
+                selectedResult.kind === 'app'
+                  ? 'app'
+                  : selectedResult.kind === 'command'
+                    ? 'command'
+                    : 'file'
+              "
+              :app-id="selectedResult.appId ?? undefined"
+              :command-id="selectedResult.commandId ?? undefined"
+              :src="selectedResult.iconUrl ?? undefined"
+              :path="
+                selectedResult.kind === 'file' || selectedResult.kind === 'directory'
+                  ? selectedResult.target
+                  : undefined
+              "
+              :size="15"
+              alt=""
+            />
+            <span class="truncate text-[11.5px] font-medium text-foreground/80">
+              {{ selectedResult.title }}
+            </span>
+            <span
+              v-if="selectedResultDetail"
+              class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground/80"
+            >
+              {{ selectedResultDetail }}
+            </span>
+          </template>
+          <template #right>
+            <span class="inline-flex items-center gap-1.5 text-[11.5px] text-foreground/85">
+              <span>{{ resultActionLabel(selectedResult) }}</span>
+              <Kbd size="xs">↵</Kbd>
+            </span>
+            <span class="h-3 w-px bg-border" aria-hidden="true" />
+            <button
+              type="button"
+              class="inline-flex items-center gap-1.5 rounded px-1 py-0.5 text-[11.5px] text-muted-foreground transition-colors hover:bg-hover-background hover:text-foreground"
+              @click="openResultMenu(selectedResult, $event)"
+            >
+              <span>{{ t("search.actions") }}</span>
+              <Kbd size="xs">{{ t("search.rightClick") }}</Kbd>
+            </button>
+          </template>
+        </ActionBar>
       </div>
     </section>
 
@@ -1889,7 +1965,7 @@ onBeforeUnmount(() => {
       v-if="contextMenu"
       data-context-menu
       role="menu"
-      class="fixed z-50 w-44 rounded-[var(--card-radius)] border border-border bg-card p-1 text-sm"
+      class="fixed z-50 w-48 rounded-[var(--card-radius)] border border-border bg-popover p-1 text-[13px] text-popover-foreground shadow-[var(--shadow-popover)]"
       :style="{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }"
       @mousedown.stop
     >

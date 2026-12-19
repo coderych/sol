@@ -112,6 +112,14 @@ vi.mock("@/components/EntityIcon.vue", () => ({
   },
 }));
 vi.mock("@sol/ui", () => ({
+  ActionBar: {
+    template:
+      '<footer data-slot="action-bar"><slot name="left" /><slot name="right" /><slot /></footer>',
+  },
+  Kbd: {
+    props: ["size"],
+    template: '<kbd data-slot="kbd"><slot /></kbd>',
+  },
   ScrollArea: {
     props: { vertical: { type: Boolean, default: true } },
     template:
