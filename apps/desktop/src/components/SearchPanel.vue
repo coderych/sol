@@ -108,9 +108,9 @@ const indexError = ref<string | null>(null);
 const fileIndexing = ref(false);
 const fileError = ref<string | null>(null);
 const status = ref<SearchStatus>("idle");
-const results = ref<SearchResult[]>([]);
-const groups = ref<SearchGroup[]>([]);
-const pinnedResults = ref<SearchResult[]>([]);
+const results = shallowRef<SearchResult[]>([]);
+const groups = shallowRef<SearchGroup[]>([]);
+const pinnedResults = shallowRef<SearchResult[]>([]);
 const pinnedEntries = shallowRef<PinnedEntry[]>([]);
 const pinBusy = ref(false);
 interface ContextMenuState {
@@ -189,6 +189,7 @@ let appliedHeight = 0;
 const WINDOW_WIDTH = 720;
 
 const aggregate = computed(() => settings.value.displayMode === "aggregate");
+const showRecentActive = computed(() => aggregate.value && settings.value.showRecent);
 const columns = computed(() => aggregateColumns(panelWidth.value || WINDOW_WIDTH));
 const visiblePinnedResults = computed(() =>
   pinnedResults.value.filter(
@@ -223,7 +224,7 @@ const expanded = computed(
   () =>
     resultsQuery.value.length > 0 ||
     capsuleItems.value.length > 0 ||
-    settings.value.showRecent ||
+    showRecentActive.value ||
     (aggregate.value && visiblePinnedResults.value.length > 0),
 );
 
@@ -417,6 +418,9 @@ function syncWindowSize(): void {
   const dividerHeight = divider ? parseFloat(getComputedStyle(divider).borderTopWidth) || 0 : 0;
   const footer = element.querySelector<HTMLElement>("[data-slot='action-bar']");
   const footerHeight = footer ? footer.getBoundingClientRect().height || 34 : 0;
+  if (expanded.value && contentHeight.value === 0) {
+    measureScroll();
+  }
   const expected =
     barHeight + borders + (expanded.value ? resultsHeight.value + dividerHeight + footerHeight : 0);
   const height = Math.round(Math.max(rect.height, expected) * scale) / scale;
@@ -425,7 +429,6 @@ function syncWindowSize(): void {
   }
   appliedHeight = height;
   void host.windowSetSize(WINDOW_WIDTH, height, true).catch(() => undefined);
-  void nextTick(measureScroll);
 }
 
 function measureScroll(): void {
@@ -551,6 +554,8 @@ function resetQuery(): void {
   query.value = "";
   resultsQuery.value = "";
   searchPending.value = false;
+  apps.value = [];
+  files.value = [];
   results.value = [];
   groups.value = [];
   recentOnly.value = false;
@@ -571,7 +576,7 @@ function applyOutcome(outcome: ReturnType<typeof searchColumnar>, text: string):
   const decorated = outcome.results;
   resultsQuery.value = text;
   results.value = decorated;
-  groups.value = groupResults(decorated);
+  groups.value = outcome.groups;
   recentOnly.value = outcome.recentOnly;
   status.value = "ready";
   if (!preserveSelection || currentResults.value.length === 0) {
@@ -650,7 +655,7 @@ function searchSnapshot(
     usage: usage.value,
     capsule: capsule.value,
     showHostCommands: settings.value.showHostCommands,
-    showRecent: settings.value.showRecent,
+    showRecent: showRecentActive.value,
     commandPreferences: settings.value.commandPreferences,
     limit: settings.value.maxResults,
     requestId,
@@ -731,10 +736,7 @@ function scheduleSearch(keepResults = false): void {
       selectedIndex.value = -1;
     }
 
-    if (
-      !settings.value.showRecent &&
-      (!aggregate.value || visiblePinnedResults.value.length === 0)
-    ) {
+    if (!showRecentActive.value && (!aggregate.value || visiblePinnedResults.value.length === 0)) {
       resultsQuery.value = "";
       results.value = [];
       groups.value = [];
@@ -1609,13 +1611,25 @@ watch(
     void nextTick(syncWindowSize);
   },
 );
-watch([expanded, resultsHeight, columns], () => {
-  void nextTick(syncWindowSize);
-});
-watch([status, results, groups, expandedGroups, columns, aggregate], () => {
-  contentHeight.value = 0;
-  void nextTick(measureScroll);
-});
+watch(
+  [status, results, groups, expandedGroups, columns, aggregate],
+  () => {
+    if (!expanded.value || status.value !== "ready") {
+      contentHeight.value = 0;
+    } else {
+      measureScroll();
+    }
+    syncWindowSize();
+  },
+  { flush: "post" },
+);
+watch(
+  [expanded, resultsHeight, columns],
+  () => {
+    syncWindowSize();
+  },
+  { flush: "post" },
+);
 watch(
   () => [
     settings.value.maxResults,
@@ -1746,7 +1760,7 @@ onBeforeUnmount(() => {
   <div class="flex h-full w-full items-start justify-center" data-tauri-drag-region>
     <section
       ref="panel"
-      class="sol-surface sol-search-surface w-full overflow-hidden"
+      class="sol-surface sol-search-surface flex max-h-full w-full flex-col overflow-hidden"
       :data-expanded="expanded"
       :class="
         settings.animationsEnabled
@@ -1756,7 +1770,7 @@ onBeforeUnmount(() => {
     >
       <div
         data-sol-search-bar
-        class="flex h-[var(--search-height)] items-center gap-3 pl-6 pr-2.5"
+        class="flex h-[var(--search-height)] shrink-0 items-center gap-3 pl-6 pr-2.5"
         data-tauri-drag-region="deep"
       >
         <span class="sol-search-icon shrink-0" :data-expanded="expanded" aria-hidden="true">
@@ -1823,12 +1837,15 @@ onBeforeUnmount(() => {
           />
         </button>
       </div>
-      <div v-if="expanded" class="border-t border-border-subtle">
+      <div
+        v-if="expanded"
+        class="flex min-h-0 flex-col overflow-hidden border-t border-border-subtle"
+      >
         <div
           id="sol-search-results"
           role="listbox"
           :aria-label="t('search.results')"
-          class="overflow-hidden"
+          class="min-h-0 overflow-hidden"
           :style="{ height: `${resultsHeight}px` }"
         >
           <ScrollArea class="sol-results-scroll h-full" type="auto" :vertical="resultsOverflow">
@@ -1911,7 +1928,7 @@ onBeforeUnmount(() => {
             </div>
           </ScrollArea>
         </div>
-        <ActionBar v-if="showFooter && selectedResult">
+        <ActionBar v-if="showFooter && selectedResult" class="shrink-0">
           <template #left>
             <EntityIcon
               :kind="

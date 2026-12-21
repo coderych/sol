@@ -2002,7 +2002,6 @@ pub(super) fn shell(app: &AppHandle, session: &Session) -> HostResult<tauri::Win
             log::warn!("插件任务栏标识设置失败：{error}");
         }
     }
-    super::record::protect_window(&window)?;
     if !is_overlay {
         crate::window::install_focus_guard(app, &window);
     }

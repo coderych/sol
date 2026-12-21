@@ -225,11 +225,7 @@ fn scan(roots: &[PathBuf]) -> (Vec<FileEntry>, bool, Vec<String>) {
         }
     }
 
-    entries.sort_by(|left, right| {
-        file_name(&left.path)
-            .to_lowercase()
-            .cmp(&file_name(&right.path).to_lowercase())
-    });
+    entries.sort_by_cached_key(|entry| file_name(&entry.path).to_lowercase());
     (entries, truncated, errors)
 }
 
@@ -398,13 +394,14 @@ pub async fn files_rescan(app: AppHandle) -> FileIndexSnapshot {
 }
 
 #[tauri::command]
-pub fn files_icon(
-    state: State<'_, AppState>,
-    path: String,
-    size: u32,
-) -> HostResult<Option<String>> {
-    require_known(&state, &path)?;
-    crate::apps::cached_icon(&format!("file:{path}"), Path::new(&path), size, false)
+pub async fn files_icon(app: AppHandle, path: String, size: u32) -> HostResult<Option<String>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        require_known(&state, &path)?;
+        crate::apps::cached_icon(&format!("file:{path}"), Path::new(&path), size, false)
+    })
+    .await
+    .map_err(|error| HostError::with_detail(FILE_UNAVAILABLE, "无法读取文件图标", error))?
 }
 
 #[tauri::command]

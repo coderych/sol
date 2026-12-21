@@ -1,14 +1,14 @@
 import { onBeforeUnmount, onMounted } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
-/** 外壳同时受原生客户区和 WebView 可见区域约束，兼容 DPI 与页面缩放。 */
+/** 外壳仅在 WebView 视口大于原生客户区时夹紧尺寸；正常情况下保持 100% 以零延迟跟随视口缩放。 */
 export function useWindowViewport(): void {
   const windowHandle = getCurrentWindow();
   let unlisten: (() => void) | undefined;
   let disposed = false;
   let generation = 0;
   let rafId: number | null = null;
-  const timers = new Set<ReturnType<typeof setTimeout>>();
+  const timers = new Map<number, ReturnType<typeof setTimeout>>();
   async function sync(): Promise<void> {
     const current = ++generation;
     let size: { width: number; height: number };
@@ -19,18 +19,22 @@ export function useWindowViewport(): void {
     }
     if (disposed || current !== generation) return;
     const scale = window.devicePixelRatio || 1;
+    const nativeW = size.width / scale;
+    const nativeH = size.height / scale;
     const root = document.documentElement;
-    root.style.width = `${Math.min(size.width / scale, window.innerWidth)}px`;
-    root.style.height = `${Math.min(size.height / scale, window.innerHeight)}px`;
+    // 只在视口超出物理客户区（缩放/分数 DPI 偏差）时写死像素上限；
+    // 其余情况保持 100%，避免原生改尺寸期间把根元素锁在旧的 window.innerHeight 上造成展开延迟。
+    root.style.width = window.innerWidth > nativeW ? `${nativeW}px` : "100%";
+    root.style.height = window.innerHeight > nativeH ? `${nativeH}px` : "100%";
   }
-  // 原生改尺寸后 WebView 视口可能晚一拍更新，innerWidth 上限会把外壳锁在旧尺寸；
-  // 因此 resize 后补几次同步，等视口追上再收敛。
   function schedule(delay: number): void {
+    const previous = timers.get(delay);
+    if (previous !== undefined) clearTimeout(previous);
     const timer = setTimeout(() => {
-      timers.delete(timer);
+      timers.delete(delay);
       void sync();
     }, delay);
-    timers.add(timer);
+    timers.set(delay, timer);
   }
   const onResize = () => {
     void sync();
@@ -54,7 +58,7 @@ export function useWindowViewport(): void {
       cancelAnimationFrame(rafId);
       rafId = null;
     }
-    for (const timer of timers) clearTimeout(timer);
+    for (const timer of timers.values()) clearTimeout(timer);
     timers.clear();
     window.removeEventListener("resize", onResize);
     unlisten?.();

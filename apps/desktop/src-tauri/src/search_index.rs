@@ -38,6 +38,9 @@ impl IndexStore {
             .map_err(db_error)?;
         connection.execute_batch(
             "PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=NORMAL;
+             PRAGMA temp_store=MEMORY;
+             PRAGMA cache_size=-4000;
              CREATE TABLE IF NOT EXISTS search_entries (
                  kind TEXT NOT NULL, position INTEGER NOT NULL, id TEXT NOT NULL,
                  name TEXT NOT NULL, target TEXT NOT NULL, search_path TEXT NOT NULL, unicode INTEGER NOT NULL,
@@ -85,11 +88,9 @@ impl IndexStore {
 
     /// Replace rows and metadata together; an interrupted scan keeps the previous generation.
     pub fn replace<T: Serialize>(&self, entries: &[T], metadata: &Value) -> HostResult<bool> {
-        let mut prepared = Vec::with_capacity(entries.len());
+        let mut payloads = Vec::with_capacity(entries.len());
         for entry in entries {
-            let value = serde_json::to_value(entry).map_err(db_error)?;
-            let payload = serde_json::to_string(&value).map_err(db_error)?;
-            prepared.push((value, payload));
+            payloads.push(serde_json::to_string(entry).map_err(db_error)?);
         }
 
         let mut connection = self.connection.lock().unwrap_or_else(|e| e.into_inner());
@@ -101,10 +102,12 @@ impl IndexStore {
         let mut changed = false;
         {
             let mut previous = tx
-                .prepare("SELECT payload FROM search_entries WHERE kind=?1 ORDER BY position")
+                .prepare_cached(
+                    "SELECT payload FROM search_entries WHERE kind=?1 ORDER BY position",
+                )
                 .map_err(db_error)?;
             let mut rows = previous.query([&self.kind]).map_err(db_error)?;
-            for (_, payload) in &prepared {
+            for payload in &payloads {
                 let existing = rows
                     .next()
                     .map_err(db_error)?
@@ -124,9 +127,10 @@ impl IndexStore {
             tx.execute("DELETE FROM search_entries WHERE kind=?1", [&self.kind])
                 .map_err(db_error)?;
             let mut insert = tx
-                .prepare("INSERT INTO search_entries VALUES (?1,?2,?3,?4,?5,?6,?7,?8)")
+                .prepare_cached("INSERT INTO search_entries VALUES (?1,?2,?3,?4,?5,?6,?7,?8)")
                 .map_err(db_error)?;
-            for (position, (value, payload)) in prepared.iter().enumerate() {
+            for (position, (entry, payload)) in entries.iter().zip(payloads.iter()).enumerate() {
+                let value = serde_json::to_value(entry).map_err(db_error)?;
                 let name = value["name"].as_str().unwrap_or_default();
                 let target = value["target"]
                     .as_str()
@@ -243,7 +247,7 @@ impl IndexStore {
         params: impl rusqlite::Params,
     ) -> HostResult<Vec<T>> {
         let connection = self.connection.lock().unwrap_or_else(|e| e.into_inner());
-        let mut statement = connection.prepare(sql).map_err(db_error)?;
+        let mut statement = connection.prepare_cached(sql).map_err(db_error)?;
         let rows = statement
             .query_map(params, |row| row.get::<_, String>(0))
             .map_err(db_error)?;

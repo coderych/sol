@@ -18,6 +18,14 @@ const tooltip = computed(() => {
   const detail = props.result.subtitle ?? props.result.target;
   return props.showPath && detail ? `${props.result.title}\n${detail}` : props.result.title;
 });
+
+const titleParts = computed(() =>
+  highlightParts(
+    props.result.title,
+    props.result.highlight?.field === "title" ? (props.query ?? "") : "",
+    props.result.highlight?.kind,
+  ),
+);
 </script>
 
 <template>
@@ -55,11 +63,7 @@ const tooltip = computed(() => {
     />
     <span class="line-clamp-2 h-8 w-full shrink-0 break-words text-[12px] leading-4">
       <span
-        v-for="(part, partIndex) in highlightParts(
-          props.result.title,
-          props.result.highlight?.field === 'title' ? (props.query ?? '') : '',
-          props.result.highlight?.kind,
-        )"
+        v-for="(part, partIndex) in titleParts"
         :key="partIndex"
         :class="part.match ? 'font-semibold text-foreground' : ''"
         >{{ part.text }}</span

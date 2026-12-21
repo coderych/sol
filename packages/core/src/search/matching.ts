@@ -30,9 +30,27 @@ export interface PreparedQuery {
   fuzzy: boolean;
 }
 
-const appCache = new WeakMap<AppEntry, PreparedEntry>();
-const fileCache = new WeakMap<FileSearchHit, PreparedEntry>();
+const MAX_PREPARED_CACHE = 4096;
+const appCache = new Map<string, PreparedEntry>();
+const fileCache = new Map<string, PreparedEntry>();
 const commandCache = new WeakMap<CommandDescriptor, PreparedEntry>();
+
+function lruGet(cache: Map<string, PreparedEntry>, key: string): PreparedEntry | undefined {
+  const value = cache.get(key);
+  if (value !== undefined) {
+    cache.delete(key);
+    cache.set(key, value);
+  }
+  return value;
+}
+
+function lruSet(cache: Map<string, PreparedEntry>, key: string, value: PreparedEntry): void {
+  if (cache.size >= MAX_PREPARED_CACHE) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, value);
+}
 
 function field(raw: string): Field {
   const text = normalizeQuery(raw);
@@ -73,7 +91,8 @@ export function prepareQuery(raw: string): PreparedQuery {
 }
 
 export function prepareApp(app: AppEntry): PreparedEntry {
-  let entry = appCache.get(app);
+  const key = `${app.id}\0${app.name}\0${app.target}`;
+  let entry = lruGet(appCache, key);
   if (!entry) {
     entry = {
       titles: [field(app.name)],
@@ -81,13 +100,14 @@ export function prepareApp(app: AppEntry): PreparedEntry {
       aliases: aliases(app.name),
       path: normalizeQuery(app.target),
     };
-    appCache.set(app, entry);
+    lruSet(appCache, key, entry);
   }
   return entry;
 }
 
 export function prepareFile(file: FileSearchHit): PreparedEntry {
-  let entry = fileCache.get(file);
+  const key = `${file.path}\0${file.name}\0${file.isDirectory ? 1 : 0}`;
+  let entry = lruGet(fileCache, key);
   if (!entry) {
     const stem = file.isDirectory ? file.name : file.name.replace(/\.[^.]+$/, "");
     entry = {
@@ -96,7 +116,7 @@ export function prepareFile(file: FileSearchHit): PreparedEntry {
       aliases: aliases(stem),
       path: normalizeQuery(file.path),
     };
-    fileCache.set(file, entry);
+    lruSet(fileCache, key, entry);
   }
   return entry;
 }

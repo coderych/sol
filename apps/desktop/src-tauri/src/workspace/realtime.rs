@@ -48,15 +48,14 @@ pub fn spawn_realtime_loop(app: AppHandle) {
         let mut backoff_secs = 2u64;
         loop {
             let Some(client) = SupabaseClient::configured() else {
-                tokio::time::sleep(Duration::from_secs(30)).await;
-                continue;
+                return;
             };
 
             let root = crate::paths::root();
 
             let Some((session, prefs)) = load_session_and_prefs(root.clone()).await else {
                 tokio::select! {
-                    _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+                    _ = tokio::time::sleep(Duration::from_secs(600)) => {}
                     _ = local_notify.notified() => {}
                     _ = disconnect_notify.notified() => {}
                 }
@@ -65,7 +64,7 @@ pub fn spawn_realtime_loop(app: AppHandle) {
 
             if !prefs.enabled || !prefs.auto || prefs.scopes.is_empty() {
                 tokio::select! {
-                    _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+                    _ = tokio::time::sleep(Duration::from_secs(600)) => {}
                     _ = local_notify.notified() => {}
                     _ = disconnect_notify.notified() => {}
                 }

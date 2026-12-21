@@ -290,7 +290,7 @@ pub fn list(connection: &Connection, query: &Query) -> HostResult<(Vec<Item>, Op
             Ok(cursor)
         })
         .transpose()?;
-    let mut statement = connection.prepare(&format!("SELECT {COLUMNS} FROM clipboard_item
+    let mut statement = connection.prepare_cached(&format!("SELECT {COLUMNS} FROM clipboard_item
         WHERE (?1=0 OR pinned=1) AND (?2='' OR instr(lower(preview),lower(?2))>0 OR instr(lower(COALESCE(json_extract(payload_json,'$.text'),'')),lower(?2))>0)
         AND (?3='[]' OR ({DISPLAY_KIND_SQL}) IN (SELECT value FROM json_each(?3)))
         AND (?4=0 OR (created_at,id)<(?5,?6))
@@ -348,27 +348,20 @@ pub fn prune(
 ) -> HostResult<bool> {
     let transaction = connection.transaction().map_err(io)?;
     let cutoff = now.saturating_sub(settings.retention_days * 86400000) as i64;
-    let ids: Vec<String> = {
+    let deleted = {
         let mut statement = transaction
-            .prepare(
-                "SELECT id FROM clipboard_item WHERE pinned=0 AND (created_at<?1 OR id NOT IN (
+            .prepare_cached(
+                "DELETE FROM clipboard_item WHERE pinned=0 AND (created_at<?1 OR id NOT IN (
                    SELECT id FROM clipboard_item WHERE pinned=0 ORDER BY created_at DESC,id DESC LIMIT ?2
                  ))",
             )
             .map_err(io)?;
         statement
-            .query_map(params![cutoff, settings.max_items as i64], |row| row.get(0))
-            .map_err(io)?
-            .collect::<Result<_, _>>()
+            .execute(params![cutoff, settings.max_items as i64])
             .map_err(io)?
     };
-    for id in &ids {
-        transaction
-            .execute("DELETE FROM clipboard_item WHERE id=?1", [id])
-            .map_err(io)?;
-    }
     transaction.commit().map_err(io)?;
-    Ok(!ids.is_empty())
+    Ok(deleted > 0)
 }
 
 fn save_item(connection: &Connection, item: &Item) -> HostResult<()> {

@@ -150,7 +150,6 @@ pub(super) fn run(
     progress: impl Fn(Status) -> HostResult<()>,
 ) -> HostResult<Status> {
     options.tracks.validate(options.format)?;
-    let lease = super::super::exclusion::Lease::new()?;
     let size = (selected.rect.width, selected.rect.height);
     let mut encoder = Encoder::new(
         path,
@@ -173,10 +172,8 @@ pub(super) fn run(
     let mut last_annotation = None;
     let mut paused = false;
     let mut published = Instant::now();
-    let mut last_exclusion_sync = Instant::now();
     let mut first_segment = true;
     'session: loop {
-        lease.sync()?;
         let mut stream = selected.stream(options.include_cursor)?;
         let (mut image, mut last_timestamp) = first(&mut stream, now()?, &active)?;
         let mut sources = Sources::new(&tracks)?;
@@ -356,10 +353,6 @@ pub(super) fn run(
                     return Err(HostError::new("CANCELLED", "录制任务已释放"));
                 }
                 Err(TryRecvError::Empty) => {}
-            }
-            if last_exclusion_sync.elapsed() >= Duration::from_millis(500) {
-                lease.sync()?;
-                last_exclusion_sync = Instant::now();
             }
             if published.elapsed() >= Duration::from_millis(100) {
                 progress(status(path, &clock, &tracks, paused)?)?;

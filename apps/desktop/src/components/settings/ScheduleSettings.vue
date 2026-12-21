@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef } from "vue";
 import type { HostScheduleTask, ScheduleRunStatus, ScheduleTaskStatus } from "@sol/core";
 import {
   AlertDialog,
@@ -30,7 +30,7 @@ import SettingsGroup from "./SettingsGroup.vue";
 
 const { language, t } = useI18n();
 
-const tasks = ref<HostScheduleTask[]>([]);
+const tasks = shallowRef<HostScheduleTask[]>([]);
 const loading = ref(true);
 const error = ref<string | null>(null);
 const filter = ref("");
@@ -85,8 +85,7 @@ const filteredTasks = computed(() => {
   });
 });
 
-function formatDateTime(ms?: number | null): string {
-  if (ms === null || ms === undefined) return t("schedules.none");
+const dateTimeFormatter = computed(() => {
   try {
     return new Intl.DateTimeFormat(language.value, {
       year: "numeric",
@@ -96,7 +95,17 @@ function formatDateTime(ms?: number | null): string {
       minute: "2-digit",
       second: "2-digit",
       hour12: false,
-    }).format(new Date(ms));
+    });
+  } catch {
+    return null;
+  }
+});
+
+function formatDateTime(ms?: number | null): string {
+  if (ms === null || ms === undefined) return t("schedules.none");
+  try {
+    const formatter = dateTimeFormatter.value;
+    return formatter ? formatter.format(new Date(ms)) : new Date(ms).toLocaleString();
   } catch {
     return new Date(ms).toLocaleString();
   }

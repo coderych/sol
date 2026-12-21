@@ -233,6 +233,16 @@ fn plugin_is_enabled(app: &AppHandle, plugin_id: &str) -> bool {
 
 fn tick(app: &AppHandle) {
     let state = app.state::<AppState>();
+    {
+        let store = state
+            .plugins
+            .schedules
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if store.tasks.values().all(|tasks| tasks.is_empty()) {
+            return;
+        }
+    }
     let now = now_ms();
     let mut due: Vec<DueTrigger> = Vec::new();
     let mut changed = false;

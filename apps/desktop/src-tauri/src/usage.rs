@@ -115,7 +115,13 @@ fn ensure_schema(connection: &mut Connection, sql: &str) -> rusqlite::Result<()>
 }
 
 fn configure(connection: &Connection) -> rusqlite::Result<()> {
-    connection.execute_batch("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 2000;")?;
+    connection.execute_batch(
+        "PRAGMA foreign_keys = ON;
+         PRAGMA busy_timeout = 2000;
+         PRAGMA synchronous = NORMAL;
+         PRAGMA temp_store = MEMORY;
+         PRAGMA cache_size = -4000;",
+    )?;
     let _ = connection.pragma_update(None, "journal_mode", "WAL");
     Ok(())
 }
@@ -219,7 +225,7 @@ impl UsageStore {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let mut statement = connection
-            .prepare(
+            .prepare_cached(
                 "SELECT key, kind, title, target, args FROM pinned_records ORDER BY position, key",
             )
             .map_err(|error| HostError::with_detail(USAGE_IO, "无法读取固定项", error))?;
@@ -267,11 +273,33 @@ impl UsageStore {
         file_roots: &[String],
         plugin_commands: &std::collections::HashSet<String>,
     ) -> HostResult<()> {
-        for record in self.list(i64::MAX as usize)? {
-            if !record_is_valid(&record, apps, file_roots, plugin_commands) {
-                self.remove(&record.key)?;
+        let invalid_keys: Vec<String> = self
+            .list(i64::MAX as usize)?
+            .into_iter()
+            .filter(|record| !record_is_valid(record, apps, file_roots, plugin_commands))
+            .map(|record| record.key)
+            .collect();
+        if invalid_keys.is_empty() {
+            return Ok(());
+        }
+        let mut connection = self
+            .connection
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let tx = connection
+            .transaction()
+            .map_err(|error| HostError::with_detail(USAGE_IO, "无法删除使用记录", error))?;
+        {
+            let mut stmt = tx
+                .prepare_cached("DELETE FROM usage_records WHERE key = ?1")
+                .map_err(|error| HostError::with_detail(USAGE_IO, "无法删除使用记录", error))?;
+            for key in &invalid_keys {
+                stmt.execute(params![key])
+                    .map_err(|error| HostError::with_detail(USAGE_IO, "无法删除使用记录", error))?;
             }
         }
+        tx.commit()
+            .map_err(|error| HostError::with_detail(USAGE_IO, "无法删除使用记录", error))?;
         Ok(())
     }
 
@@ -281,7 +309,7 @@ impl UsageStore {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let mut statement = connection
-            .prepare(
+            .prepare_cached(
                 "SELECT key, kind, title, target, use_count, last_used_at
                  FROM usage_records ORDER BY last_used_at DESC, use_count DESC, key LIMIT ?1",
             )
@@ -307,7 +335,7 @@ impl UsageStore {
             .connection
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let mut statement = connection.prepare("SELECT target FROM usage_records WHERE kind='command' ORDER BY last_used_at DESC, use_count DESC, key").map_err(|error| HostError::with_detail(USAGE_IO, "无法读取指令使用记录", error))?;
+        let mut statement = connection.prepare_cached("SELECT target FROM usage_records WHERE kind='command' ORDER BY last_used_at DESC, use_count DESC, key").map_err(|error| HostError::with_detail(USAGE_IO, "无法读取指令使用记录", error))?;
         statement
             .query_map([], |row| row.get(0))
             .map_err(|error| HostError::with_detail(USAGE_IO, "无法读取指令使用记录", error))?
@@ -322,7 +350,7 @@ impl UsageStore {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let mut statement = connection
-            .prepare(
+            .prepare_cached(
                 "SELECT target, MAX(last_used_at) FROM usage_records
                  WHERE kind='command' GROUP BY target",
             )

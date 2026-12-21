@@ -1,3 +1,35 @@
+<script lang="ts">
+const MAX_ICON_CACHE = 512;
+const iconUrlCache = new Map<string, Promise<string | null>>();
+
+function cachedIconFetch(
+  key: string,
+  loader: () => Promise<string | null>,
+): Promise<string | null> {
+  const hit = iconUrlCache.get(key);
+  if (hit) {
+    iconUrlCache.delete(key);
+    iconUrlCache.set(key, hit);
+    return hit;
+  }
+  const promise = loader()
+    .then((result) => {
+      if (!result) iconUrlCache.delete(key);
+      return result;
+    })
+    .catch((error) => {
+      iconUrlCache.delete(key);
+      throw error;
+    });
+  if (iconUrlCache.size >= MAX_ICON_CACHE) {
+    const oldest = iconUrlCache.keys().next().value;
+    if (oldest !== undefined) iconUrlCache.delete(oldest);
+  }
+  iconUrlCache.set(key, promise);
+  return promise;
+}
+</script>
+
 <script setup lang="ts">
 import { useTheme } from "@/composables/use-theme";
 import {
@@ -64,8 +96,18 @@ let requestToken = 0;
 
 function adaptBackground(event: Event): void {
   const image = event.target as HTMLImageElement;
-  if (!thumbnail.value && !pluginAsset.value && image.getAttribute("src") === resolved.value) {
-    colors.value = imageIconColors(image);
+  const expectedSrc = resolved.value;
+  if (!thumbnail.value && !pluginAsset.value && image.getAttribute("src") === expectedSrc) {
+    const run = () => {
+      if (resolved.value === expectedSrc && image.getAttribute("src") === expectedSrc) {
+        colors.value = imageIconColors(image);
+      }
+    };
+    if (typeof requestIdleCallback === "function") {
+      requestIdleCallback(run, { timeout: 120 });
+    } else {
+      run();
+    }
   }
 }
 
@@ -102,15 +144,27 @@ async function resolve(): Promise<void> {
     }
     let cached: string | null = null;
     if (systemSetting.value) {
-      cached = await host.systemSettingsIcon(requestSize, dark.value);
+      const darkMode = dark.value;
+      cached = await cachedIconFetch(`sys:${darkMode ? 1 : 0}`, () =>
+        host.systemSettingsIcon(requestSize, darkMode),
+      );
     } else if (props.kind === "app" && props.appId) {
-      cached = await host.appsIcon(props.appId, requestSize, dark.value);
+      const id = props.appId;
+      const darkMode = dark.value;
+      cached = await cachedIconFetch(`app:${id}:${darkMode ? 1 : 0}`, () =>
+        host.appsIcon(id, requestSize, darkMode),
+      );
     } else if (props.kind === "image-file" && props.token) {
-      cached = await host.imagePreview(props.token, requestSize);
+      const tok = props.token;
+      cached = await cachedIconFetch(`img:${tok}`, () => host.imagePreview(tok, requestSize));
     } else if (props.kind === "file" && props.token) {
-      cached = await host.fileIcon(props.token, requestSize);
+      const tok = props.token;
+      cached = await cachedIconFetch(`ftok:${tok}`, () => host.fileIcon(tok, requestSize));
     } else if (props.kind === "file" && props.path) {
-      cached = await host.filesIcon(props.path, requestSize);
+      const filePath = props.path;
+      cached = await cachedIconFetch(`fpath:${filePath}`, () =>
+        host.filesIcon(filePath, requestSize),
+      );
     }
     if (token !== requestToken) {
       return;
@@ -136,7 +190,6 @@ watch(
     props.token,
     props.thumbPath,
     props.src,
-    props.size,
     dark.value,
   ],
   () => {
@@ -171,6 +224,7 @@ watch(
         :crossorigin="thumbnail || pluginAsset ? undefined : 'anonymous'"
         :style="imageStyle"
         class="sol-entity-icon__image object-contain"
+        decoding="async"
         draggable="false"
         @load="adaptBackground"
         @error="fail"

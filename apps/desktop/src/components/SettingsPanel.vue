@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {
   computed,
+  defineAsyncComponent,
   nextTick,
   onBeforeUnmount,
   onMounted,
@@ -31,11 +32,22 @@ import { registerHeaderContext, type HeaderContext } from "@/lib/header-context"
 import AppHeader from "@/components/AppHeader.vue";
 import GeneralSettings from "@/components/settings/GeneralSettings.vue";
 import ShortcutSettings from "@/components/settings/ShortcutSettings.vue";
-import WorkspaceSettings from "@/components/settings/WorkspaceSettings.vue";
-import WorkspaceLoginDialog from "@/components/settings/WorkspaceLoginDialog.vue";
-import AboutSettings from "@/components/settings/AboutSettings.vue";
-import ScheduleSettings from "@/components/settings/ScheduleSettings.vue";
-import PluginsManager from "@/components/PluginsManager.vue";
+
+const WorkspaceSettings = defineAsyncComponent(() =>
+  import("@/components/settings/WorkspaceSettings.vue").then((module) => module.default),
+);
+const WorkspaceLoginDialog = defineAsyncComponent(() =>
+  import("@/components/settings/WorkspaceLoginDialog.vue").then((module) => module.default),
+);
+const AboutSettings = defineAsyncComponent(() =>
+  import("@/components/settings/AboutSettings.vue").then((module) => module.default),
+);
+const ScheduleSettings = defineAsyncComponent(() =>
+  import("@/components/settings/ScheduleSettings.vue").then((module) => module.default),
+);
+const PluginsManager = defineAsyncComponent(() =>
+  import("@/components/PluginsManager.vue").then((module) => module.default),
+);
 import { useI18n } from "@/composables/use-i18n";
 import { useSettings } from "@/composables/use-settings";
 import { setThemeMode } from "@/composables/use-theme";

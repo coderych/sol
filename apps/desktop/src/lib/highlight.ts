@@ -13,42 +13,52 @@ export function highlightParts(
   query: string,
   kind: AppMatchKind = "substring",
 ): HighlightPart[] {
-  const slots: { char: string; start: number; end: number }[] = [];
-  const segments = [...graphemeSegmenter.segment(text)];
-  for (const segment of segments) {
-    const normalized = /^\s+$/u.test(segment.segment) ? " " : normalizeQuery(segment.segment);
-    for (const char of normalized) {
-      if (kind === "compact" && !compactQuery(char)) continue;
-      if (char === " " && slots.at(-1)?.char === " ") continue;
-      slots.push({ char, start: segment.index, end: segment.index + segment.segment.length });
-    }
+  if (!text) return [];
+  if (!query || kind === "pinyin" || kind === "target") {
+    return [{ text, match: false }];
   }
   const needle = Array.from(
     kind === "compact" ? compactQuery(normalizeQuery(query)) : normalizeQuery(query),
   );
-  const matched = new Set<number>();
-  if (needle.length && kind !== "pinyin" && kind !== "target") {
-    if (kind === "fuzzy") {
-      let cursor = 0;
-      slots.forEach((slot, index) => {
-        if (slot.char === needle[cursor]) {
-          matched.add(index);
-          cursor++;
-        }
-      });
-      if (cursor !== needle.length) matched.clear();
-    } else {
-      const index = slots.findIndex((_, start) =>
-        needle.every((char, offset) => slots[start + offset]?.char === char),
-      );
-      if (index >= 0) needle.forEach((_, offset) => matched.add(index + offset));
+  if (!needle.length) {
+    return [{ text, match: false }];
+  }
+  const slots: { char: string; segmentIndex: number }[] = [];
+  const segments = [...graphemeSegmenter.segment(text)];
+  for (let segIdx = 0; segIdx < segments.length; segIdx++) {
+    const segment = segments[segIdx]!;
+    const normalized = /^\s+$/u.test(segment.segment) ? " " : normalizeQuery(segment.segment);
+    for (const char of normalized) {
+      if (kind === "compact" && !compactQuery(char)) continue;
+      if (char === " " && slots.at(-1)?.char === " ") continue;
+      slots.push({ char, segmentIndex: segIdx });
+    }
+  }
+  const matchedSegments = new Set<number>();
+  if (kind === "fuzzy") {
+    let cursor = 0;
+    for (let index = 0; index < slots.length; index++) {
+      if (slots[index]!.char === needle[cursor]) {
+        matchedSegments.add(slots[index]!.segmentIndex);
+        cursor++;
+        if (cursor === needle.length) break;
+      }
+    }
+    if (cursor !== needle.length) matchedSegments.clear();
+  } else {
+    const index = slots.findIndex((_, start) =>
+      needle.every((char, offset) => slots[start + offset]?.char === char),
+    );
+    if (index >= 0) {
+      for (let offset = 0; offset < needle.length; offset++) {
+        matchedSegments.add(slots[index + offset]!.segmentIndex);
+      }
     }
   }
   const parts: HighlightPart[] = [];
-  for (const segment of segments) {
-    const match = [...matched].some(
-      (index) => slots[index]!.start <= segment.index && segment.index < slots[index]!.end,
-    );
+  for (let segIdx = 0; segIdx < segments.length; segIdx++) {
+    const segment = segments[segIdx]!;
+    const match = matchedSegments.has(segIdx);
     const last = parts.at(-1);
     if (last?.match === match) last.text += segment.segment;
     else parts.push({ text: segment.segment, match });

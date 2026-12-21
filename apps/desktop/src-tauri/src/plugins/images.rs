@@ -4,7 +4,7 @@ use resvg::{tiny_skia, usvg};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::Cursor;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 pub fn job() -> HostResult<tokio::sync::SemaphorePermit<'static>> {
     static JOBS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
@@ -380,16 +380,23 @@ fn annotate(image: &mut RgbaImage, annotations: &[Annotation]) -> HostResult<()>
         .iter()
         .any(|a| matches!(a, Annotation::Text { .. }))
     {
-        static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
-        options.fontdb = FONTS
-            .get_or_init(|| {
+        static FONTS: std::sync::Mutex<std::sync::Weak<usvg::fontdb::Database>> =
+            std::sync::Mutex::new(std::sync::Weak::new());
+        let fontdb = {
+            let mut guard = FONTS.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(existing) = guard.upgrade() {
+                existing
+            } else {
                 let mut fonts = usvg::fontdb::Database::new();
                 fonts.load_system_fonts();
                 #[cfg(windows)]
                 fonts.set_sans_serif_family("Microsoft YaHei");
-                Arc::new(fonts)
-            })
-            .clone();
+                let arc = Arc::new(fonts);
+                *guard = Arc::downgrade(&arc);
+                arc
+            }
+        };
+        options.fontdb = fontdb;
         if options.fontdb.is_empty() {
             return Err(HostError::new("NOT_FOUND", "没有可用的系统字体"));
         }

@@ -14,21 +14,6 @@ mod native;
 mod native;
 
 #[cfg(windows)]
-mod exclusion;
-
-pub(crate) fn protect_window<R: tauri::Runtime>(window: &tauri::Window<R>) -> HostResult<()> {
-    #[cfg(windows)]
-    {
-        exclusion::protect_window(window)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = window;
-        Ok(())
-    }
-}
-
-#[cfg(windows)]
 #[path = "record/audio.rs"]
 pub mod audio;
 #[cfg(target_os = "macos")]

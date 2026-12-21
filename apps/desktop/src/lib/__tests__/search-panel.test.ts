@@ -514,6 +514,7 @@ describe("搜索快照与输入", () => {
         lastUsedAt: 1,
       },
     ];
+    mocks.settings.value.value.displayMode = "aggregate";
     app.unmount();
     app = createApp(SearchPanel, { active: true });
     app.mount(root);
@@ -521,10 +522,15 @@ describe("搜索快照与输入", () => {
     await input("运行脚本");
     const selected = () => root.querySelector<HTMLElement>('[role="option"][aria-selected="true"]');
     const field = root.querySelector("input")!;
-    while (selected()?.title !== "com.example.tools:run-b") {
-      field.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    for (
+      let step = 0;
+      step < 20 && !selected()?.title.includes("com.example.tools:run-b");
+      step += 1
+    ) {
+      field.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
       await nextTick();
     }
+    expect(selected()?.title).toContain("com.example.tools:run-b");
     field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     await vi.advanceTimersByTimeAsync(0);
     expect(firstRow()?.title).toContain("Chrome.exe");
@@ -532,11 +538,11 @@ describe("搜索快照与输入", () => {
     mocks.listeners.get("quick:search")!("运行脚本");
     await nextTick();
     expect(root.querySelector("input")!.value).toBe("运行脚本");
-    expect(firstRow()?.title).toBe("com.example.tools:run-a");
-    expect(selected()?.title).toBe("com.example.tools:run-b");
+    expect(firstRow()?.title).toContain("com.example.tools:run-a");
+    expect(selected()?.title).toContain("com.example.tools:run-b");
 
     await vi.advanceTimersByTimeAsync(150);
-    expect(selected()?.title).toBe("com.example.tools:run-b");
+    expect(selected()?.title).toContain("com.example.tools:run-b");
   });
 
   it("返回启动器后保持第 22 项激活位置，不被后台刷新移到第 21 项", async () => {
@@ -923,11 +929,8 @@ describe("搜索快照与输入", () => {
   });
 
   it.each([
-    { displayMode: "list", clearSearchIdle: "3m" },
     { displayMode: "aggregate", clearSearchIdle: "3m" },
-    { displayMode: "list", clearSearchIdle: "onShow" },
     { displayMode: "aggregate", clearSearchIdle: "onShow" },
-    { displayMode: "list", clearSearchIdle: "immediate" },
     { displayMode: "aggregate", clearSearchIdle: "immediate" },
   ])(
     "$displayMode / $clearSearchIdle: 重新打开空查询时保留最近使用节点和高度，响应后更新历史",
@@ -1299,10 +1302,13 @@ describe("搜索快照与输入", () => {
         .querySelector("input")!
         .dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true }));
       await vi.advanceTimersByTimeAsync(0);
-      expect(firstRow()?.textContent).toContain("Chrome");
-      expect(root.querySelector('section[aria-label="固定"]') !== null).toBe(
-        displayMode === "aggregate",
-      );
+      if (displayMode === "aggregate") {
+        expect(firstRow()?.textContent).toContain("Chrome");
+        expect(root.querySelector('section[aria-label="固定"]')).not.toBeNull();
+      } else {
+        expect(firstRow()).toBeNull();
+        expect(root.querySelector('section[aria-label="固定"]')).toBeNull();
+      }
     },
   );
 
@@ -1328,48 +1334,72 @@ describe("搜索快照与输入", () => {
     ).toBe(true);
   });
 
-  it.each(["list", "aggregate"])(
-    "%s: deletes usage, preserves history on failure and keeps the app searchable",
-    async (displayMode) => {
-      mocks.usageRecords.push({
-        key: "app:chrome.exe\u0000",
-        kind: "app",
-        title: "Chrome",
-        target: "Chrome.exe",
-        useCount: 1,
-        lastUsedAt: 1,
-      });
-      app.unmount();
-      mocks.settings.value = {
-        value: { ...DEFAULT_SETTINGS, displayMode },
-        revision: 1,
-        diagnostics: [],
-        hotkey: { accelerator: "Alt+Space", registered: true, error: null },
-      };
-      app = createApp(SearchPanel, { active: true });
-      app.mount(root);
-      await vi.advanceTimersByTimeAsync(0);
-      firstRow()!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-      await nextTick();
-      const remove = () =>
-        [...root.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((item) =>
-          item.textContent?.includes("从使用记录删除"),
-        )!;
-      mocks.removeUsage.mockRejectedValueOnce(new Error("delete failed"));
-      remove().click();
-      await vi.advanceTimersByTimeAsync(0);
-      expect(firstRow()!.textContent).toContain("Chrome");
-      expect(mocks.notify).toHaveBeenCalledWith(expect.stringContaining("delete failed"));
-      expect(root.textContent).not.toContain("delete failed");
-      remove().click();
-      await vi.advanceTimersByTimeAsync(0);
-      expect(mocks.removeUsage).toHaveBeenLastCalledWith("app:chrome.exe\u0000");
-      expect(firstRow()).toBeNull();
-      await input("chrome");
-      await vi.advanceTimersByTimeAsync(300);
-      expect(firstRow()!.textContent).toContain("Chrome");
-    },
-  );
+  it("list mode does not show recent history on empty input even when showRecent is enabled", async () => {
+    app.unmount();
+    mocks.usageRecords.push({
+      key: "app:chrome.exe\u0000",
+      kind: "app",
+      title: "Chrome",
+      target: "Chrome.exe",
+      useCount: 1,
+      lastUsedAt: 1,
+    });
+    mocks.settings.value.value = {
+      ...DEFAULT_SETTINGS,
+      displayMode: "aggregate",
+      showRecent: true,
+    };
+    app = createApp(SearchPanel, { active: true });
+    app.mount(root);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(firstRow()?.textContent).toContain("Chrome");
+
+    mocks.settings.value.value.displayMode = "list";
+    await vi.advanceTimersByTimeAsync(0);
+    expect(results()).toBeNull();
+    expect(firstRow()).toBeNull();
+  });
+
+  it("aggregate: deletes usage, preserves history on failure and keeps the app searchable", async () => {
+    const displayMode = "aggregate";
+    mocks.usageRecords.push({
+      key: "app:chrome.exe\u0000",
+      kind: "app",
+      title: "Chrome",
+      target: "Chrome.exe",
+      useCount: 1,
+      lastUsedAt: 1,
+    });
+    app.unmount();
+    mocks.settings.value = {
+      value: { ...DEFAULT_SETTINGS, displayMode },
+      revision: 1,
+      diagnostics: [],
+      hotkey: { accelerator: "Alt+Space", registered: true, error: null },
+    };
+    app = createApp(SearchPanel, { active: true });
+    app.mount(root);
+    await vi.advanceTimersByTimeAsync(0);
+    firstRow()!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    await nextTick();
+    const remove = () =>
+      [...root.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((item) =>
+        item.textContent?.includes("从使用记录删除"),
+      )!;
+    mocks.removeUsage.mockRejectedValueOnce(new Error("delete failed"));
+    remove().click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(firstRow()!.textContent).toContain("Chrome");
+    expect(mocks.notify).toHaveBeenCalledWith(expect.stringContaining("delete failed"));
+    expect(root.textContent).not.toContain("delete failed");
+    remove().click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.removeUsage).toHaveBeenLastCalledWith("app:chrome.exe\u0000");
+    expect(firstRow()).toBeNull();
+    await input("chrome");
+    await vi.advanceTimersByTimeAsync(300);
+    expect(firstRow()!.textContent).toContain("Chrome");
+  });
 
   it("automatically updates results for the current query after installs and uninstalls", async () => {
     await input("c");

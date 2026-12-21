@@ -12,14 +12,22 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { DEFAULT_SETTINGS, type PluginSessionInfo } from "@sol/core";
 import { TooltipProvider } from "@sol/ui";
-import PluginPanel from "@/components/PluginPanel.vue";
-import SearchPanel from "@/components/SearchPanel.vue";
-import Toaster from "@/components/Toaster.vue";
-import WindowResizeHandles from "@/components/WindowResizeHandles.vue";
 import { useSettings } from "@/composables/use-settings";
 import { useWindowViewport } from "@/composables/use-window-viewport";
 import { host, listenHost } from "@/lib/host";
 
+const PluginPanel = defineAsyncComponent(() =>
+  import("@/components/PluginPanel.vue").then((module) => module.default),
+);
+const SearchPanel = defineAsyncComponent(() =>
+  import("@/components/SearchPanel.vue").then((module) => module.default),
+);
+const Toaster = defineAsyncComponent(() =>
+  import("@/components/Toaster.vue").then((module) => module.default),
+);
+const WindowResizeHandles = defineAsyncComponent(() =>
+  import("@/components/WindowResizeHandles.vue").then((module) => module.default),
+);
 const SettingsPanel = defineAsyncComponent(() =>
   import("@/components/SettingsPanel.vue").then((module) => module.default),
 );
@@ -71,7 +79,7 @@ const sectionRequest = ref<{
 }>();
 const { snapshot, ensureLoaded } = useSettings();
 const settings = computed(() => snapshot.value?.value ?? DEFAULT_SETTINGS);
-const searchPanel = ref<InstanceType<typeof SearchPanel> | null>(null);
+const searchPanel = ref<{ focusInput(): void } | null>(null);
 const pluginPanel = ref<{ focusHeaderIfAvailable(): void } | null>(null);
 const settingsPanel = ref<{ focusSearch(): void } | null>(null);
 

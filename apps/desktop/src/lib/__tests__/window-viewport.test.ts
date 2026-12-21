@@ -54,30 +54,33 @@ it("keeps the full border within the physical client area across fractional DPI 
   expect(document.documentElement.style.height).toBe("620px");
 });
 
-it.each([2.1875, 1.75])("fits the WebView at scale %d and resyncs on resize", async (scale) => {
-  native.size = { width: 1575, height: 1085 };
-  native.scale = 1.75;
-  vi.stubGlobal("devicePixelRatio", scale);
-  vi.stubGlobal("innerWidth", 720);
-  vi.stubGlobal("innerHeight", 496);
-  root = document.createElement("div");
-  document.body.append(root);
-  app = createApp({
-    setup() {
-      useWindowViewport();
-      return () => null;
-    },
-  });
-  app.mount(root);
-  await flush();
-  expect(document.documentElement.style.width).toBe("720px");
-  expect(document.documentElement.style.height).toBe("496px");
+it.each([2.1875, 1.75])(
+  "keeps 100% when viewport fits inside physical client area at scale %d",
+  async (scale) => {
+    native.size = { width: 1575, height: 1085 };
+    native.scale = 1.75;
+    vi.stubGlobal("devicePixelRatio", scale);
+    vi.stubGlobal("innerWidth", 720);
+    vi.stubGlobal("innerHeight", 496);
+    root = document.createElement("div");
+    document.body.append(root);
+    app = createApp({
+      setup() {
+        useWindowViewport();
+        return () => null;
+      },
+    });
+    app.mount(root);
+    await flush();
+    expect(document.documentElement.style.width).toBe("100%");
+    expect(document.documentElement.style.height).toBe("100%");
 
-  vi.stubGlobal("devicePixelRatio", 1.75);
-  vi.stubGlobal("innerWidth", 900);
-  vi.stubGlobal("innerHeight", 620);
-  window.dispatchEvent(new Event("resize"));
-  await flush();
-  expect(document.documentElement.style.width).toBe("900px");
-  expect(document.documentElement.style.height).toBe("620px");
-});
+    vi.stubGlobal("devicePixelRatio", 1.75);
+    vi.stubGlobal("innerWidth", 900);
+    vi.stubGlobal("innerHeight", 620);
+    window.dispatchEvent(new Event("resize"));
+    await flush();
+    expect(document.documentElement.style.width).toBe("100%");
+    expect(document.documentElement.style.height).toBe("100%");
+  },
+);

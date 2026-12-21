@@ -96,6 +96,9 @@ impl LocalStore {
             .map_err(|e| HostError::io("SYNC_DB", "打开同步状态数据库失败", e))?;
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA temp_store = MEMORY;
+             PRAGMA cache_size = -2000;
              PRAGMA busy_timeout = 5000;
              CREATE TABLE IF NOT EXISTS account_prefs (
                account_id TEXT PRIMARY KEY,

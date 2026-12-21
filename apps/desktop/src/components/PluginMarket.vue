@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import {
   PhAppWindow as AppWindow,
   PhCaretDown as ChevronDown,
@@ -54,7 +54,7 @@ defineSlots<{
 }>();
 const store = useSettings();
 const { t } = useI18n();
-const market = ref<PluginMarketSnapshot>({ sources: [], plugins: [] });
+const market = shallowRef<PluginMarketSnapshot>({ sources: [], plugins: [] });
 const selections = ref<Record<string, string>>({});
 const busy = ref(false);
 const query = ref("");
@@ -99,7 +99,17 @@ const installedDetail = computed(() =>
   filteredInstalled.value.find((plugin) => plugin.id === selectedPlugin.value?.id),
 );
 watch(query, () => (showSources.value = false));
-const installed = (id: string) => props.installed.find((plugin) => plugin.id === id);
+const marketById = computed(() => {
+  const map = new Map<string, PluginMarketEntry>();
+  for (const entry of market.value.plugins) map.set(entry.id, entry);
+  return map;
+});
+const installedById = computed(() => {
+  const map = new Map<string, PluginSummary>();
+  for (const plugin of props.installed) map.set(plugin.id, plugin);
+  return map;
+});
+const installed = (id: string) => installedById.value.get(id);
 function sourceName(id: string): string {
   return sources.value.find((source) => source.id === id)?.name ?? id;
 }
@@ -114,7 +124,7 @@ function allowed(plugin: PluginMarketEntry, sourceId: string): boolean {
   );
 }
 function offersFor(id: string): PluginMarketOffer[] {
-  const plugin = market.value.plugins.find((entry) => entry.id === id);
+  const plugin = marketById.value.get(id);
   return plugin ? plugin.offers.filter((offer) => allowed(plugin, offer.sourceId)) : [];
 }
 function hasUpdate(plugin: PluginSummary): boolean {

@@ -371,12 +371,48 @@ fn join_all_spaces<R: tauri::Runtime>(window: &tauri::Window<R>) {
     );
 }
 
+#[cfg(windows)]
+fn trim_process_working_set() {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+    unsafe {
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+
+#[cfg(windows)]
+fn set_webview_low_memory<R: tauri::Runtime>(window: &tauri::Window<R>, low: bool) {
+    use webview_core::Interface;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+        ICoreWebView2_19,
+    };
+    let level = if low {
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+    } else {
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+    };
+    for webview in window.webviews() {
+        let _ = webview.with_webview(move |wv| unsafe {
+            if let Ok(core) = wv.controller().CoreWebView2()
+                && let Ok(core19) = core.cast::<ICoreWebView2_19>()
+            {
+                let _ = core19.SetMemoryUsageTargetLevel(level);
+            }
+        });
+    }
+}
+
 pub(crate) fn hide_window_now<R: tauri::Runtime>(app: &AppHandle<R>, window: &tauri::Window<R>) {
     remember_main(app);
     let _ = window.hide();
     crate::plugins::confirm::cancel_for_owner(app, window.label());
     let _ = app.emit("window:hidden", ());
     crate::hotkey::resume(app);
+    #[cfg(windows)]
+    {
+        set_webview_low_memory(window, true);
+        trim_process_working_set();
+    }
 }
 
 pub(crate) fn hide_main_now<R: tauri::Runtime>(app: &AppHandle<R>) {
@@ -494,6 +530,8 @@ pub fn show_main<R: tauri::Runtime>(app: &AppHandle<R>) {
     let state = app.state::<AppState>();
     state.blur_suppressed.store(false, Ordering::SeqCst);
     let _ = window.unminimize();
+    #[cfg(windows)]
+    set_webview_low_memory(&window, false);
     ensure_transparent(&window);
     clamp_window_to_monitor(app, &window);
     let _ = window.show();
@@ -925,10 +963,21 @@ pub fn remember_main<R: tauri::Runtime>(app: &AppHandle<R>) {
         scale: monitor.scale_factor(),
     };
     let state = app.state::<AppState>();
-    *state
-        .remembered_window
-        .lock()
-        .unwrap_or_else(|error| error.into_inner()) = Some(saved.clone());
+    let changed = {
+        let mut slot = state
+            .remembered_window
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if slot.as_ref() == Some(&saved) {
+            false
+        } else {
+            *slot = Some(saved.clone());
+            true
+        }
+    };
+    if !changed {
+        return;
+    }
     let settings = state
         .settings
         .lock()
@@ -1050,7 +1099,9 @@ pub fn handle_window_event<R: tauri::Runtime + 'static>(window: &Window<R>, even
                         position: tauri::Position::Physical(PhysicalPosition::new(0, 0)),
                         size: tauri::Size::Physical(size),
                     });
-                    let _ = window.emit_to(window.label(), "window:geometry-changed", ());
+                    if label != MAIN_LABEL {
+                        let _ = window.emit_to(window.label(), "window:geometry-changed", ());
+                    }
                 }
             });
         }
@@ -1149,12 +1200,13 @@ pub(crate) fn open_settings<R: tauri::Runtime>(app: &AppHandle<R>) -> HostResult
             .map(|window| window.as_ref().window())
             .map_err(|error| HostError::with_detail(WINDOW_FAILED, "无法创建独立设置窗口", error))?
     };
-    crate::plugins::record::protect_window(&window)?;
     install_focus_guard(app, &window);
     let was_detached = state.settings_detached.swap(true, Ordering::SeqCst);
     let _ = app.emit("settings:window-state", ());
     state.blur_suppressed.store(false, Ordering::SeqCst);
     let _ = window.unminimize();
+    #[cfg(windows)]
+    set_webview_low_memory(&window, false);
     ensure_transparent(&window);
     if !was_detached {
         clamp_window_to_monitor(app, &window);
@@ -1384,14 +1436,33 @@ pub async fn window_set_size(
             .outer_size()
             .is_ok_and(|current| current.width != size.width)
             && !remember;
-        let _ = window.set_size(size);
-        if recenter || leaving_tall {
+        let move_to = (recenter || leaving_tall).then(|| {
             let x = if recenter {
                 area.x + area.width.saturating_sub(size.width) as i32 / 2
             } else {
                 position.x
             };
-            let _ = window.set_position(PhysicalPosition::new(x, base_y));
+            PhysicalPosition::new(x, base_y)
+        });
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(window) = handle.get_window(MAIN_LABEL) {
+                let _ = window.set_size(size);
+                if let Some(target) = move_to {
+                    let _ = window.set_position(target);
+                }
+                if let (Some(webview), Ok(inner)) =
+                    (handle.get_webview(MAIN_LABEL), window.inner_size())
+                {
+                    let _ = webview.set_auto_resize(false);
+                    let _ = webview.set_bounds(tauri::Rect {
+                        position: tauri::Position::Physical(PhysicalPosition::new(0, 0)),
+                        size: tauri::Size::Physical(inner),
+                    });
+                }
+            }
+        });
+        if move_to.is_some() {
             nudge_composition(window);
         }
     }

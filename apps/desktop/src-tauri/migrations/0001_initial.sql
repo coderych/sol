@@ -69,12 +69,14 @@ CREATE TABLE clipboard_item (
     pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0,1))
 );
 CREATE INDEX clipboard_page ON clipboard_item(pinned DESC,created_at DESC,id DESC);
+CREATE INDEX clipboard_recent ON clipboard_item(created_at DESC,id DESC);
 CREATE TABLE clipboard_asset (
     item_id TEXT NOT NULL REFERENCES clipboard_item(id) ON DELETE CASCADE,
     asset_id TEXT NOT NULL REFERENCES asset(id) ON DELETE RESTRICT,
     role TEXT NOT NULL CHECK (role IN ('image','file-snapshot')),
     PRIMARY KEY(item_id,asset_id)
 );
+CREATE INDEX clipboard_asset_asset_idx ON clipboard_asset(asset_id);
 
 CREATE TABLE recording_task (
     id TEXT PRIMARY KEY NOT NULL,
