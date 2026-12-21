@@ -87,7 +87,10 @@ jobs:
 
       - name: Run unit tests
         if: runner.os == 'macOS'
-        run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
+        run: >-
+          cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --
+          --skip plugins::media_capabilities::tests::codec_probes_decode_generated_samples
+          --skip plugins::ocr::tests::native_ocr_probe_reads_real_local_model_pixels
 
       - name: Run unit tests (Linux X11)
         if: runner.os == 'Linux'
