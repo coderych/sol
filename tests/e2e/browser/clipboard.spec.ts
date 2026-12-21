@@ -32,15 +32,8 @@ test("胶囊复制命令保留完整文本，Esc 移除胶囊", async ({ page })
   await searchInput(page).press("Escape");
   await expect(page.getByRole("button", { name: "移除该项", exact: true })).toHaveCount(0);
   await searchInput(page).press("Control+v");
-  await searchResults(page).getByRole("option", { name: "复制文本" }).first().click();
-  await expect
-    .poll(() => calls(page, "commands_run"))
-    .toEqual([
-      {
-        command: "commands_run",
-        args: { commandId: "sol:copy-text", query: text, title: "复制文本" },
-      },
-    ]);
+  await page.getByRole("button", { name: "转换为输入内容", exact: true }).click();
+  await expect(searchInput(page)).toHaveValue(text.replace(/\n/g, ""));
 });
 
 test("文件粘贴生成路径胶囊，移除时释放授权", async ({ page }) => {

@@ -1131,9 +1131,15 @@ mod tests {
 
     #[test]
     fn file_uris_convert_to_local_paths() {
+        #[cfg(windows)]
         assert_eq!(
             file_uri_path("file:///c%3A/Users/example/demo"),
             Some(PathBuf::from("c:/Users/example/demo"))
+        );
+        #[cfg(not(windows))]
+        assert_eq!(
+            file_uri_path("file:///c%3A/Users/example/demo"),
+            Some(PathBuf::from("/c:/Users/example/demo"))
         );
         assert_eq!(file_uri_path("vscode-remote://ssh/home/demo"), None);
     }
@@ -1238,6 +1244,7 @@ mod tests {
         assert!(!is_idea_product("WebStorm2024.1"));
     }
 
+    #[cfg(windows)]
     #[test]
     fn source_urls_use_registered_protocols() {
         assert_eq!(url_scheme(Source::Vscode), Some("vscode"));
@@ -1277,6 +1284,7 @@ mod tests {
         assert!(new_window_requested(&json!({"newWindow": "false"})));
     }
 
+    #[cfg(windows)]
     #[test]
     fn new_window_opening_uses_documented_editor_flags() {
         assert_eq!(new_window_args(Source::Vscode), ["--new-window"]);

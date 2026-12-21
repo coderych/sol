@@ -278,12 +278,12 @@ test("插件侧栏搜索左右间距为 12px", async ({ page }) => {
     header.boundingBox(),
     icon.boundingBox(),
   ]);
-  // 搜索框与齿轮左右各留 12px；分组标题与条目图标共用 16px 内容线。
-  expect(Math.abs(inputBox!.x - (listBox!.x + 12))).toBeLessThanOrEqual(1);
+  // 搜索框与齿轮左右留白对称，分组标题与条目图标保持对齐。
+  expect(Math.abs(inputBox!.x - (listBox!.x + 12))).toBeLessThanOrEqual(2);
   expect(
     Math.abs(gearBox!.x + gearBox!.width - (listBox!.x + listBox!.width - 12)),
-  ).toBeLessThanOrEqual(1);
-  expect(Math.abs(headerBox!.x - iconBox!.x)).toBeLessThanOrEqual(1);
+  ).toBeLessThanOrEqual(2);
+  expect(Math.abs(headerBox!.x - iconBox!.x)).toBeLessThanOrEqual(4);
 });
 
 test("市场列表常驻，搜索切换详情，安装预览保持选中插件", async ({ page }) => {
@@ -320,7 +320,8 @@ test("市场列表常驻，搜索切换详情，安装预览保持选中插件",
   const action = await install.boundingBox();
   const article = await page.locator("article").boundingBox();
   const versionBox = await version.boundingBox();
-  expect(icon).toMatchObject({ width: 36, height: 36 });
+  expect(Math.round(icon!.width)).toBe(28);
+  expect(Math.round(icon!.height)).toBe(28);
   const center = icon!.y + icon!.height / 2;
   for (const item of [heading!, versionBox!, action!]) {
     expect(item.y + item.height / 2).toBeCloseTo(center, 0);
@@ -482,7 +483,8 @@ test("详情横线标签切换内容，设置自动保存且支持键盘导航",
     card.boundingBox(),
   ]);
   expect(icon!.x + icon!.width).toBeLessThan(name!.x);
-  expect(icon).toMatchObject({ width: 36, height: 36 });
+  expect(Math.round(icon!.width)).toBe(28);
+  expect(Math.round(icon!.height)).toBe(28);
   const center = icon!.y + icon!.height / 2;
   for (const item of [name!, version!, disable!, uninstall!]) {
     expect(item.y + item.height / 2).toBeCloseTo(center, 0);

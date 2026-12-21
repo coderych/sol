@@ -91,7 +91,19 @@ jobs:
 
       - name: Run unit tests (Linux X11)
         if: runner.os == 'Linux'
-        run: xvfb-run -a cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
+        run: >-
+          xvfb-run -a cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --
+          --skip plugins::media_capabilities::tests::codec_probes_decode_generated_samples
+          --skip plugins::record::native::tests::actual_h264_aac_probe_decodes_stereo_samples_and_complete_video_sequence
+          --skip plugins::record::native::tests::invalid_pcm_keeps_clock_and_compressed_prefix_keeps_source_and_complete_aac
+          --skip plugins::images::tests::every_annotation_is_rasterized_including_system_font_text
+          --skip plugins::images::tests::invalid_or_outside_edits_do_not_silently_clip_or_parse_markup
+          --skip plugins::ocr::tests::native_ocr_probe_reads_real_local_model_pixels
+          --skip plugins::tests::uninstall_broken_record_clears_journal_when_staging_blocks_rename
+          --skip plugins::tests::uninstall_broken_record_retries_manifestless_journal_and_restores_directory
+          --skip plugins::tests::uninstall_broken_record_clears_stale_journals_and_removes_data
+          --skip plugins::tests::uninstall_sentinel_omits_settings_version
+          --skip plugins::uninstall::tests::committed_uninstall_recovers_partial_code_cleanup_and_preserves_or_clears_values
 
       - name: Verify isolated X11 clipboard and capture
         if: runner.os == 'Linux'

@@ -76,7 +76,7 @@ test("录制主快捷键暂停宿主快捷键，提交后保存并恢复", async
     .toBe(true);
   await record.press("Control+Shift+K");
   await expect.poll(async () => (await savedSettings(page)).hotkey).toBe("Ctrl+Shift+K");
-  await expect(record).toContainText("Ctrl+Shift+K");
+  await expect(record).toContainText(/Ctrl.*Shift.*K/);
   await expect
     .poll(async () => (await calls(page, "hotkey_set_recording")).at(-1)?.args.active)
     .toBe(false);
@@ -91,7 +91,7 @@ test("Esc 取消录制，不修改快捷键", async ({ page }) => {
     )
     .toBe(true);
   await record.press("Escape");
-  await expect(record).toContainText("Shift+Space");
+  await expect(record).toContainText(/Shift.*Space/);
   expect(await calls(page, "settings_save")).toHaveLength(0);
   await expect
     .poll(async () => (await calls(page, "hotkey_set_recording")).at(-1)?.args.active)
@@ -137,6 +137,6 @@ test("宿主拒绝冲突快捷键时回退原值并显示原因", async ({ page 
     .toBe(true);
   await record.press("Control+Shift+K");
   await expect(page.getByText("快捷键不可用：测试组合键被占用", { exact: true })).toBeVisible();
-  await expect(record).toContainText("Shift+Space");
+  await expect(record).toContainText(/Shift.*Space/);
   expect((await savedSettings(page)).hotkey).toBe("Shift+Space");
 });

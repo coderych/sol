@@ -583,6 +583,7 @@ mod tests {
         std::fs::write(&inside, "x").unwrap();
         assert!(within_roots(&roots, &inside));
         assert!(within_roots(&roots, &dir.join("missing.txt")));
+        #[cfg(windows)]
         assert!(!within_roots(&roots, &dir.join("..\\outside.txt")));
         assert!(!within_roots(&roots, &dir.join("../outside.txt")));
         assert!(!within_roots(&roots, Path::new("C:\\Windows\\win.ini")));

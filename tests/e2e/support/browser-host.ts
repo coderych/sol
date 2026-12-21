@@ -452,9 +452,11 @@ export const test = base.extend<{ settings: SolSettings }>({
     await installHost(page, settings);
     await page.goto("/");
     await expect(page.getByRole("combobox", { name: "搜索应用", exact: true })).toBeFocused();
-    await page.waitForFunction(() =>
-      window.__SOL_E2E__.state.calls.some((call) => call.command === "search_candidates"),
-    );
+    if (settings.displayMode === "aggregate") {
+      await page.waitForFunction(() =>
+        window.__SOL_E2E__.state.calls.some((call) => call.command === "search_candidates"),
+      );
+    }
     await use(page);
     expect(errors, "页面不应产生未处理的异常或未知 IPC 调用").toEqual([]);
   },

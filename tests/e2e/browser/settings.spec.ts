@@ -4,8 +4,8 @@ import { openSettings, searchInput, searchResults, selectSetting, settingRow } f
 test.beforeEach(async ({ page }) => openSettings(page));
 
 test("窗口默认顶部距离可搜索、自动保存并在刷新后保留", async ({ page }) => {
-  await page.getByRole("textbox", { name: "搜索设置", exact: true }).fill("窗口默认顶部距离");
-  const offset = page.getByRole("spinbutton", { name: "窗口默认顶部距离", exact: true });
+  await page.getByRole("textbox", { name: "搜索设置", exact: true }).fill("顶部距离");
+  const offset = page.getByRole("spinbutton", { name: "顶部距离（px）", exact: true });
   await expect(offset).toHaveValue("120");
   await offset.fill("200");
   await expect.poll(async () => (await savedSettings(page)).windowTop).toBe(200);

@@ -1095,6 +1095,7 @@ mod tests {
         assert_ne!(stable_id("App.app", ""), stable_id("app.app", ""));
     }
 
+    #[cfg(windows)]
     #[test]
     fn missing_target_is_not_launched() {
         let missing = entry(r"C:\definitely-missing-sol-fixture.exe", "");

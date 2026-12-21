@@ -65,7 +65,9 @@ test("GitHub 登录后可直接使用当前账号的同步设置", async ({ page
   await expect(dialog).toHaveCount(0);
   const identity = page.getByRole("heading", { name: member.account.email });
   await expect(identity).toBeFocused();
-  await expect(page.getByRole("button", { name: /lin@example.test/ })).toContainText("手动同步");
+  await expect(
+    page.getByRole("button", { name: /lin@example.test/ }).getByRole("img", { name: "手动同步" }),
+  ).toBeVisible();
   await expect(page.getByRole("switch", { name: "自动同步" })).not.toBeChecked();
   await expect(page.getByRole("radio")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "立即同步" })).toBeEnabled();

@@ -210,13 +210,25 @@ function openSync(): void {
 }
 
 function restoreLoginFocus(): void {
-  if (props.active && !loginOpen.value) {
+  const trigger = loginTrigger;
+  loginTrigger = null;
+  if (!props.active || loginOpen.value) return;
+  const attempt = (remaining: number): void => {
+    if (!props.active || loginOpen.value) return;
     const heading =
       workspace.value?.account &&
       contentRoot.value?.querySelector<HTMLElement>("#workspace-identity");
-    (heading || (loginTrigger?.isConnected ? loginTrigger : accountButton.value))?.focus();
-  }
-  loginTrigger = null;
+    if (heading) {
+      heading.focus();
+      return;
+    }
+    if (remaining > 0 && workspace.value?.account) {
+      requestAnimationFrame(() => attempt(remaining - 1));
+      return;
+    }
+    (trigger?.isConnected ? trigger : accountButton.value)?.focus();
+  };
+  void nextTick(() => attempt(8));
 }
 
 function syncFrom(next: HostSettingsSnapshot): void {
