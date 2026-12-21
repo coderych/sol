@@ -112,12 +112,12 @@ pub(super) fn run(
             let origin = now()?;
             let mut candidate = selected.record_stream(options.include_cursor, options.fps)?;
             let (first_image, first_timestamp) = first(&mut candidate, origin, &active)?;
-            Sources::new(&options.tracks, &active)?.stop()?;
+            Sources::new(&current_tracks, &active)?.stop()?;
             // SCK 只保留最新帧，X11 按需读取；提交等待期间不积压帧，也不重启静止画面的流。
             ready.take().unwrap()()?;
             selected.verify()?;
             active()?;
-            sources = Some(Sources::new(&options.tracks, &active)?);
+            sources = Some(Sources::new(&current_tracks, &active)?);
             let origin = now()?;
             clock = Timeline::new(options.fps, origin)?;
             mixer = Mixer::new(origin);
