@@ -604,19 +604,17 @@ fn has_visible_child_focus(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
 }
 
 fn is_ready_for_input<R: tauri::Runtime>(window: &tauri::Window<R>) -> bool {
-    if !is_focused(window) {
-        return false;
-    }
     #[cfg(windows)]
     {
-        if let Ok(hwnd) = window.hwnd() {
-            return has_visible_child_focus(hwnd.0);
-        }
-        true
+        is_focused(window)
+            && match window.hwnd() {
+                Ok(hwnd) => has_visible_child_focus(hwnd.0),
+                Err(_) => true,
+            }
     }
     #[cfg(not(windows))]
     {
-        true
+        is_focused(window)
     }
 }
 
