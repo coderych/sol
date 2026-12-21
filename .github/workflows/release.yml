@@ -1,0 +1,219 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Publish installers as a GitHub Release
+        type: boolean
+        default: false
+      prerelease:
+        description: Mark GitHub Release as prerelease
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+
+jobs:
+  metadata:
+    name: Resolve Release Metadata
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      should_publish: ${{ steps.meta.outputs.should_publish }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      retention_days: ${{ steps.meta.outputs.retention_days }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: meta
+        shell: bash
+        run: |
+          VERSION="$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")"
+          TAG="v${VERSION}"
+          SHOULD_PUBLISH="false"
+          PRERELEASE="false"
+          RETENTION_DAYS="14"
+
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            TAG="${{ github.ref_name }}"
+            if [[ "${TAG}" != "v${VERSION}" ]]; then
+              echo "::error::Tag ${TAG} does not match tauri.conf.json version (${VERSION})"
+              exit 1
+            fi
+            SHOULD_PUBLISH="true"
+            RETENTION_DAYS="30"
+            if [[ "${TAG}" == *-* ]]; then
+              PRERELEASE="true"
+            fi
+          elif [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.publish_release }}" == "true" ]]; then
+            SHOULD_PUBLISH="true"
+            RETENTION_DAYS="30"
+            if [[ "${{ inputs.prerelease }}" == "true" || "${TAG}" == *-* ]]; then
+              PRERELEASE="true"
+            fi
+          fi
+
+          {
+            echo "version=${VERSION}"
+            echo "tag=${TAG}"
+            echo "should_publish=${SHOULD_PUBLISH}"
+            echo "prerelease=${PRERELEASE}"
+            echo "retention_days=${RETENTION_DAYS}"
+          } >> "${GITHUB_OUTPUT}"
+
+          {
+            echo "### Release Metadata"
+            echo "- Version: \`${VERSION}\`"
+            echo "- Tag: \`${TAG}\`"
+            echo "- Publish GitHub Release: \`${SHOULD_PUBLISH}\`"
+            echo "- Prerelease: \`${PRERELEASE}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+  build:
+    name: Build (${{ matrix.id }})
+    needs: metadata
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: windows-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact: sol-windows-x64
+          - id: macos-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+            artifact: sol-macos-arm64
+          - id: macos-x64
+            os: macos-latest
+            target: x86_64-apple-darwin
+            artifact: sol-macos-x64
+          - id: linux-x64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            artifact: sol-linux-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      APP_VERSION: ${{ needs.metadata.outputs.version }}
+      BUILD_ID: ${{ matrix.id }}
+      RUST_TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-sol
+        with:
+          rust: "true"
+          rust-targets: ${{ matrix.target }}
+          rust-cache-key: release-${{ matrix.id }}
+
+      - name: Build Windows installers (NSIS + MSI)
+        if: runner.os == 'Windows'
+        run: |
+          vp -C apps/desktop exec tauri build --target "${RUST_TARGET}"
+          BUNDLE_DIR="apps/desktop/src-tauri/target/${RUST_TARGET}/release/bundle"
+          mkdir -p dist-installers
+          cp "${BUNDLE_DIR}/nsis/"*.exe "dist-installers/Sol-${APP_VERSION}-windows-x64-setup.exe"
+          cp "${BUNDLE_DIR}/msi/"*.msi "dist-installers/Sol-${APP_VERSION}-windows-x64.msi"
+
+      - name: Build macOS installers (DMG + app.zip)
+        if: runner.os == 'macOS'
+        run: |
+          vp -C apps/desktop exec tauri build --target "${RUST_TARGET}" --bundles app
+          APP="apps/desktop/src-tauri/target/${RUST_TARGET}/release/bundle/macos/Sol.app"
+          codesign --force --deep --sign - "${APP}"
+          codesign --verify --deep --strict --verbose=2 "${APP}"
+          mkdir -p dist-installers
+          ditto -c -k --keepParent "${APP}" "dist-installers/Sol-${APP_VERSION}-${BUILD_ID}.app.zip"
+          hdiutil create -volname Sol -srcfolder "${APP}" -ov -format UDZO "dist-installers/Sol-${APP_VERSION}-${BUILD_ID}.dmg"
+
+      - name: Build Linux installers (deb + AppImage)
+        if: runner.os == 'Linux'
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          NO_STRIP: "true"
+        run: |
+          vp -C apps/desktop exec tauri build --target "${RUST_TARGET}" --bundles deb,appimage
+          BUNDLE_DIR="apps/desktop/src-tauri/target/${RUST_TARGET}/release/bundle"
+          mkdir -p dist-installers
+          cp "${BUNDLE_DIR}/deb/"*.deb "dist-installers/Sol-${APP_VERSION}-linux-x64.deb"
+          cp "${BUNDLE_DIR}/appimage/"*.AppImage "dist-installers/Sol-${APP_VERSION}-linux-x64.AppImage"
+
+      - name: Generate SHA256 checksums
+        run: |
+          cd dist-installers
+          for file in *; do
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "${file}" > "${file}.sha256"
+            else
+              shasum -a 256 "${file}" > "${file}.sha256"
+            fi
+          done
+          ls -lh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist-installers/*
+          if-no-files-found: error
+          retention-days: ${{ needs.metadata.outputs.retention_days }}
+
+  publish:
+    name: Publish GitHub Release
+    needs: [metadata, build]
+    if: needs.metadata.outputs.should_publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.metadata.outputs.tag }}
+      PRERELEASE: ${{ needs.metadata.outputs.prerelease }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: sol-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Assemble checksums and publish release
+        shell: bash
+        run: |
+          cd release-assets
+          cat *.sha256 | sort -k2 > SHA256SUMS.txt
+          rm -f *.sha256
+          ls -lh
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" ./* --clobber
+          else
+            args=(--title "Sol ${TAG}" --generate-notes)
+            if [[ "${PRERELEASE}" == "true" ]]; then
+              args+=(--prerelease)
+            fi
+            gh release create "${TAG}" ./* "${args[@]}"
+          fi
+
+          {
+            echo "### Published Release: ${TAG}"
+            echo ""
+            echo "| File | SHA256 |"
+            echo "| :--- | :--- |"
+            while read -r hash file; do
+              file="${file#\*}"
+              echo "| \`${file}\` | \`${hash}\` |"
+            done < SHA256SUMS.txt
+          } >> "${GITHUB_STEP_SUMMARY}"
