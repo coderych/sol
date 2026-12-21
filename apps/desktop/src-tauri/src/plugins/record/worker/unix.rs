@@ -82,9 +82,6 @@ pub(super) fn run(
     options.tracks.validate(options.format)?;
     Sources::authorize(&options.tracks)?;
     let size = (selected.rect.width, selected.rect.height);
-    let origin = now()?;
-    let mut stream = Some(selected.record_stream(options.include_cursor, options.fps)?);
-    let (mut image, mut last_timestamp) = first(stream.as_mut().unwrap(), origin, &active)?;
     let mut encoder = Encoder::new(
         path,
         options.format,
@@ -92,15 +89,12 @@ pub(super) fn run(
         options.fps,
         options.format == Format::Mp4,
     )?;
-    Sources::new(&options.tracks, &active)?.stop()?;
-    // SCK 只保留最新帧，X11 按需读取；提交等待期间不积压帧，也不重启静止画面的流。
-    ready()?;
-    selected.verify()?;
-    active()?;
-    let mut sources = Some(Sources::new(&options.tracks, &active)?);
-    let origin = now()?;
-    let mut clock = Timeline::new(options.fps, origin)?;
-    let mut mixer = Mixer::new(origin);
+    let mut sources: Option<Sources> = None;
+    let init_origin = now()?;
+    let mut clock = Timeline::new(options.fps, init_origin)?;
+    let mut mixer = Mixer::new(init_origin);
+    let mut image = RgbaImage::new(1, 1);
+    let mut last_timestamp = 0u64;
     let mut current_tracks = options.tracks;
     let mut paused = false;
     let mut layer: Option<RgbaImage> = None;
@@ -110,10 +104,26 @@ pub(super) fn run(
     let mut pending: Option<Command> = None;
     let mut queued = VecDeque::new();
     let mut resume_command: Option<Command> = None;
-    let mut initial_stream = Some(stream.take().unwrap());
+    let mut ready = Some(ready);
+    let mut initialized = false;
     'session: loop {
-        let mut active_stream = if let Some(s) = initial_stream.take() {
-            Some(s)
+        let mut active_stream = if !initialized {
+            initialized = true;
+            let origin = now()?;
+            let mut candidate = selected.record_stream(options.include_cursor, options.fps)?;
+            let (first_image, first_timestamp) = first(&mut candidate, origin, &active)?;
+            Sources::new(&options.tracks, &active)?.stop()?;
+            // SCK 只保留最新帧，X11 按需读取；提交等待期间不积压帧，也不重启静止画面的流。
+            ready.take().unwrap()()?;
+            selected.verify()?;
+            active()?;
+            sources = Some(Sources::new(&options.tracks, &active)?);
+            let origin = now()?;
+            clock = Timeline::new(options.fps, origin)?;
+            mixer = Mixer::new(origin);
+            image = first_image;
+            last_timestamp = first_timestamp;
+            Some(candidate)
         } else if let Some(command) = resume_command.take() {
             let resumed: HostResult<_> = (|| {
                 let origin = now()?;
