@@ -34,7 +34,7 @@ jobs:
       prerelease: ${{ steps.meta.outputs.prerelease }}
       retention_days: ${{ steps.meta.outputs.retention_days }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - id: meta
         shell: bash
         run: |
@@ -112,7 +112,7 @@ jobs:
       BUILD_ID: ${{ matrix.id }}
       RUST_TARGET: ${{ matrix.target }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-sol
         with:
           rust: "true"
@@ -163,7 +163,7 @@ jobs:
           done
           ls -lh
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
           path: dist-installers/*
@@ -184,7 +184,7 @@ jobs:
       TAG: ${{ needs.metadata.outputs.tag }}
       PRERELEASE: ${{ needs.metadata.outputs.prerelease }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: sol-*
           path: release-assets

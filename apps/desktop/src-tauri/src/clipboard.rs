@@ -227,6 +227,7 @@ fn read_format<T>(
 }
 
 /// 将不带文件头的 DIB（CF_DIB/CF_DIBV5）解码为 PNG；兼容少量应用附带的 BMP 文件头。
+#[cfg(any(windows, test))]
 fn dib_to_png(owned: &[u8]) -> Option<Vec<u8>> {
     use std::io::Cursor;
     let image = if owned.starts_with(b"BM") {

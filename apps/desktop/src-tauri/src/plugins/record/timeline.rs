@@ -46,6 +46,7 @@ impl Timeline {
         }
         Ok(Some((self.end(), end - self.end())))
     }
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn until_next(&self, now: u64) -> HostResult<Option<std::time::Duration>> {
         let elapsed = now
             .checked_sub(self.origin)

@@ -538,6 +538,7 @@ impl Hidden {
         Self::new_with(app, session, false)
     }
     #[cfg(target_os = "linux")]
+    #[allow(dead_code)]
     fn portal(app: &AppHandle, session: &Session) -> HostResult<Self> {
         Self::new_with(app, session, true)
     }

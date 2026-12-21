@@ -16,6 +16,7 @@ pub struct PlatformUris {
 #[derive(Deserialize)]
 pub struct SystemSetting {
     pub id: String,
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub uri: String,
     #[serde(default)]
     pub uris: PlatformUris,

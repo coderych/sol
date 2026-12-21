@@ -425,114 +425,122 @@ pub(super) fn run(
         // `active_stream` 在此处离开作用域，释放对 `selected` 的借用，暂停期间允许替换 `selected`。
         drop(active_stream);
 
-        while paused {
-            active()?;
-            if verified.elapsed() >= Duration::from_secs(1) {
-                selected.verify()?;
+        if paused {
+            loop {
                 active()?;
-                verified = Instant::now();
-            }
-            let next_command = match commands.try_recv() {
-                Ok(command) if matches!(command.action, Action::Stop) => Ok(command),
-                Ok(command) => {
-                    queued.push_back(command);
-                    Ok(queued.pop_front().unwrap())
+                if verified.elapsed() >= Duration::from_secs(1) {
+                    selected.verify()?;
+                    active()?;
+                    verified = Instant::now();
                 }
-                Err(TryRecvError::Empty) if !queued.is_empty() => Ok(queued.pop_front().unwrap()),
-                other => other,
-            };
-            match next_command {
-                Ok(command) => {
-                    if command.reply.is_closed() && !matches!(command.action, Action::Stop) {
-                        continue;
+                let next_command = match commands.try_recv() {
+                    Ok(command) if matches!(command.action, Action::Stop) => Ok(command),
+                    Ok(command) => {
+                        queued.push_back(command);
+                        Ok(queued.pop_front().unwrap())
                     }
-                    if let Some(authorize) = &command.authorize
-                        && let Err(error) = authorize()
-                    {
-                        let _ = command.reply.send(Err(error));
-                        continue;
+                    Err(TryRecvError::Empty) if !queued.is_empty() => {
+                        Ok(queued.pop_front().unwrap())
                     }
-                    match command.action {
-                        Action::Stop => {
-                            let end = encoder.finish(path, &active)?;
-                            let mut completed = status(path, &clock, &current_tracks, paused)?;
-                            if let Some(end) = end {
-                                completed.elapsed_ms = end / 10_000;
-                                completed.limit_reached = true;
+                    other => other,
+                };
+                match next_command {
+                    Ok(command) => {
+                        if command.reply.is_closed() && !matches!(command.action, Action::Stop) {
+                            continue;
+                        }
+                        if let Some(authorize) = &command.authorize
+                            && let Err(error) = authorize()
+                        {
+                            let _ = command.reply.send(Err(error));
+                            continue;
+                        }
+                        match command.action {
+                            Action::Stop => {
+                                let end = encoder.finish(path, &active)?;
+                                let mut completed = status(path, &clock, &current_tracks, paused)?;
+                                if let Some(end) = end {
+                                    completed.elapsed_ms = end / 10_000;
+                                    completed.limit_reached = true;
+                                }
+                                let _ = command.reply.send(Ok(completed.clone()));
+                                return Ok(completed);
                             }
-                            let _ = command.reply.send(Ok(completed.clone()));
-                            return Ok(completed);
-                        }
-                        Action::Resume => {
-                            resume_command = Some(command);
-                            continue 'session;
-                        }
-                        Action::Audio(next) => {
-                            let result: HostResult<Status> = (|| {
-                                next.validate(options.format)?;
-                                Sources::authorize(&next)?;
-                                Sources::new(&next, &active)?.stop()?;
-                                current_tracks = next;
-                                let changed = status(path, &clock, &current_tracks, paused)?;
-                                progress(changed.clone())?;
-                                Ok(changed)
-                            })();
-                            let _ = command.reply.send(result);
-                        }
-                        Action::Annotations(value) => {
-                            let result: HostResult<Status> = (|| {
-                                if last_annotation
-                                    .is_some_and(|time| time.elapsed() < Duration::from_millis(33))
-                                {
-                                    return Err(HostError::new(
-                                        "QUOTA_EXCEEDED",
-                                        "标注更新超过每秒 30 次",
-                                    ));
-                                }
-                                let candidate = super::annotations(value, size)?;
-                                layer = Some(candidate);
-                                last_annotation = Some(Instant::now());
-                                let changed = status(path, &clock, &current_tracks, paused)?;
-                                progress(changed.clone())?;
-                                Ok(changed)
-                            })();
-                            let _ = command.reply.send(result);
-                        }
-                        Action::Selection(next) => {
-                            let result: HostResult<Status> = (|| {
-                                if next.rect.width != size.0 || next.rect.height != size.1 {
-                                    return Err(HostError::new(
-                                        "INVALID_ARGUMENT",
-                                        "暂停后仅支持移动选区位置，不可改变大小",
-                                    ));
-                                }
-                                selected = next;
-                                let changed = status(path, &clock, &current_tracks, paused)?;
-                                progress(changed.clone())?;
-                                Ok(changed)
-                            })();
-                            let _ = command.reply.send(result);
-                        }
-                        Action::Pause => {
-                            let result: HostResult<Status> = (|| {
-                                let changed = status(path, &clock, &current_tracks, paused)?;
-                                progress(changed.clone())?;
-                                Ok(changed)
-                            })();
-                            let _ = command.reply.send(result);
+                            Action::Resume => {
+                                resume_command = Some(command);
+                                continue 'session;
+                            }
+                            Action::Audio(next) => {
+                                let result: HostResult<Status> = (|| {
+                                    next.validate(options.format)?;
+                                    Sources::authorize(&next)?;
+                                    Sources::new(&next, &active)?.stop()?;
+                                    current_tracks = next;
+                                    let changed = status(path, &clock, &current_tracks, paused)?;
+                                    progress(changed.clone())?;
+                                    Ok(changed)
+                                })(
+                                );
+                                let _ = command.reply.send(result);
+                            }
+                            Action::Annotations(value) => {
+                                let result: HostResult<Status> = (|| {
+                                    if last_annotation.is_some_and(|time| {
+                                        time.elapsed() < Duration::from_millis(33)
+                                    }) {
+                                        return Err(HostError::new(
+                                            "QUOTA_EXCEEDED",
+                                            "标注更新超过每秒 30 次",
+                                        ));
+                                    }
+                                    let candidate = super::annotations(value, size)?;
+                                    layer = Some(candidate);
+                                    last_annotation = Some(Instant::now());
+                                    let changed = status(path, &clock, &current_tracks, paused)?;
+                                    progress(changed.clone())?;
+                                    Ok(changed)
+                                })(
+                                );
+                                let _ = command.reply.send(result);
+                            }
+                            Action::Selection(next) => {
+                                let result: HostResult<Status> = (|| {
+                                    if next.rect.width != size.0 || next.rect.height != size.1 {
+                                        return Err(HostError::new(
+                                            "INVALID_ARGUMENT",
+                                            "暂停后仅支持移动选区位置，不可改变大小",
+                                        ));
+                                    }
+                                    selected = next;
+                                    let changed = status(path, &clock, &current_tracks, paused)?;
+                                    progress(changed.clone())?;
+                                    Ok(changed)
+                                })(
+                                );
+                                let _ = command.reply.send(result);
+                            }
+                            Action::Pause => {
+                                let result: HostResult<Status> = (|| {
+                                    let changed = status(path, &clock, &current_tracks, paused)?;
+                                    progress(changed.clone())?;
+                                    Ok(changed)
+                                })(
+                                );
+                                let _ = command.reply.send(result);
+                            }
                         }
                     }
+                    Err(TryRecvError::Disconnected) => {
+                        return Err(HostError::new("CANCELLED", "录制任务已释放"));
+                    }
+                    Err(TryRecvError::Empty) => {}
                 }
-                Err(TryRecvError::Disconnected) => {
-                    return Err(HostError::new("CANCELLED", "录制任务已释放"));
+                if published.elapsed() >= Duration::from_millis(100) {
+                    progress(status(path, &clock, &current_tracks, paused)?)?;
+                    published = Instant::now();
                 }
-                Err(TryRecvError::Empty) => {}
+                std::thread::sleep(Duration::from_millis(2));
             }
-            if published.elapsed() >= Duration::from_millis(100) {
-                progress(status(path, &clock, &current_tracks, paused)?)?;
-                published = Instant::now();
-            }
-            std::thread::sleep(Duration::from_millis(2));
         }
     }
 }

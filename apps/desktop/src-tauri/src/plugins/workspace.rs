@@ -527,6 +527,7 @@ fn install_help(source: Source, reason: &'static str) -> EditorInstallHelp {
     let (command, docs_url, mut steps) = match source {
         Source::Vscode | Source::VscodeInsiders => {
             let command = vscode_command(source);
+            #[cfg_attr(not(target_os = "windows"), allow(unused_variables))]
             let folder = vscode_product_folder(source);
             let mut steps = vec![format!(
                 "确认已用安装程序安装 {name}；ZIP 解压版不会注册 {command} 命令，也不会注册 URL 协议。"

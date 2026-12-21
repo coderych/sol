@@ -883,11 +883,9 @@ pub(super) fn trim_mp4(
             Some(enc) => enc,
             None => {
                 let dur = ticks(unsafe { sample.duration() }).unwrap_or(0);
-                out_fps = if dur > 0 {
-                    (10_000_000 / dur).clamp(1, 60) as u32
-                } else {
-                    30
-                };
+                out_fps = 10_000_000u64
+                    .checked_div(dur)
+                    .map_or(30, |fps| fps.clamp(1, 60) as u32);
                 out_size = (image.width().max(2) & !1, image.height().max(2) & !1);
                 encoder.insert(Mp4::new(target, out_size, out_fps, audio_reader.is_some())?)
             }
@@ -934,7 +932,7 @@ pub(super) fn trim_mp4(
                 break;
             }
             let chunk = audio::decode(&sample)?;
-            for (index, pair) in chunk.chunks_exact(2).enumerate() {
+            for (index, pair) in chunk.as_chunks::<2>().0.iter().enumerate() {
                 let sample_ticks = start_ticks + (index as i128) * 10_000_000 / 48000;
                 if sample_ticks >= 0 && in_segments(sample_ticks as u64) {
                     if kept.len() >= target_samples {

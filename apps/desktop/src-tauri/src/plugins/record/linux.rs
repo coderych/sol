@@ -494,7 +494,7 @@ pub(super) fn trim_mp4(
                 break;
             }
             let chunk = pcm(&sample)?;
-            for (index, pair) in chunk.chunks_exact(2).enumerate() {
+            for (index, pair) in chunk.as_chunks::<2>().0.iter().enumerate() {
                 let sample_ticks = start_ticks + (index as u64) * 10_000_000 / 48000;
                 if in_segments(sample_ticks) {
                     if kept.len() >= target_samples {

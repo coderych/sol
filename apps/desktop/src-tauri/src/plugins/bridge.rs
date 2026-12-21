@@ -1379,6 +1379,7 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
             let value = params["value"]
                 .as_bool()
                 .ok_or_else(|| HostError::new("INVALID_ARGUMENT", "value 必须为布尔值"))?;
+            #[cfg_attr(not(windows), allow(unused_variables))]
             let interactive_rects: Vec<(f64, f64, f64, f64)> = params["interactiveRects"]
                 .as_array()
                 .map(|items| {
@@ -1413,6 +1414,7 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
                     .set_ignore_cursor_events(value)
                     .map_err(|_| HostError::new("IO_ERROR", "鼠标穿透设置失败"))?;
             }
+            #[cfg_attr(not(windows), allow(unused_variables))]
             let (updated, watch_gen) = {
                 let state = app.state::<AppState>();
                 let mut sessions = state

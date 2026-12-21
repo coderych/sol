@@ -1,6 +1,6 @@
 use super::SystemObject;
 use crate::error::{HostError, HostResult};
-use objc2::{AnyThread, ClassType, rc::autoreleasepool, sel};
+use objc2::{AnyThread, rc::autoreleasepool};
 use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage, NSWorkspace};
 use objc2_foundation::{NSCopying, NSDictionary, NSSize, NSString, NSURL};
 use std::path::{Path, PathBuf};

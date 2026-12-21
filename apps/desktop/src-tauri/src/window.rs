@@ -608,10 +608,16 @@ fn is_ready_for_input<R: tauri::Runtime>(window: &tauri::Window<R>) -> bool {
         return false;
     }
     #[cfg(windows)]
-    if let Ok(hwnd) = window.hwnd() {
-        return has_visible_child_focus(hwnd.0);
+    {
+        if let Ok(hwnd) = window.hwnd() {
+            return has_visible_child_focus(hwnd.0);
+        }
+        true
     }
-    true
+    #[cfg(not(windows))]
+    {
+        true
+    }
 }
 
 /// 计算目标窗口当前应该持有键盘焦点的 WebView 标签。

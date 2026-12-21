@@ -1,10 +1,7 @@
 use super::{Recognition, Word, vision_bounds};
 use crate::error::{HostError, HostResult};
 use image::DynamicImage;
-use objc2::{
-    rc::{Retained, autoreleasepool},
-    runtime::AnyClass,
-};
+use objc2::rc::{Retained, autoreleasepool};
 use objc2_foundation::{NSArray, NSData, NSString};
 use objc2_vision::{
     VNRecognizeTextRequest, VNRequest, VNRequestTextRecognitionLevel, VNSequenceRequestHandler,
