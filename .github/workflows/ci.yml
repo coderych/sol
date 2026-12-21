@@ -21,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-sol
-      - run: vp -C packages/core pack
+      - run: vp run --filter ./packages/core --filter ./packages/sdk build
       - run: vp check
       - run: vp run typecheck
       - run: vp run -r test
@@ -65,12 +65,14 @@ jobs:
           rust: "true"
           rust-components: rustfmt, clippy
           rust-cache-key: ci
-          install-deps: "false"
           linux-xvfb: "true"
 
       - name: Check formatting
         if: runner.os == 'Linux'
         run: cargo fmt --manifest-path apps/desktop/src-tauri/Cargo.toml --check
+
+      - name: Package official plugins for Tauri resources
+        run: vp run plugin:package
 
       - name: Run clippy
         run: cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings

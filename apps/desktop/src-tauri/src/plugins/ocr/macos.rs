@@ -37,8 +37,7 @@ pub(super) fn recognize(
         active()?;
         let request = VNRecognizeTextRequest::new();
         request.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
-        let available = request
-            .supportedRecognitionLanguagesAndReturnError()
+        let available = unsafe { request.supportedRecognitionLanguagesAndReturnError() }
             .map_err(|_| provider())?;
         let tags: Vec<_> = available.iter().map(|tag| tag.to_string()).collect();
         let selected = if let Some(language) = language {

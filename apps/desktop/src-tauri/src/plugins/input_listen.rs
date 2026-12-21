@@ -1469,13 +1469,13 @@ mod linux_hook {
             return;
         };
         let mut prev = [0u8; 32];
-        if let Ok(reply) = conn.query_keymap().and_then(|c| c.reply()) {
+        if let Some(reply) = conn.query_keymap().ok().and_then(|c| c.reply().ok()) {
             prev = reply.keys;
         }
         let _ = ready_tx.send(Ok(()));
         while !stop.load(Ordering::Acquire) {
             std::thread::sleep(Duration::from_millis(25));
-            let Ok(reply) = conn.query_keymap().and_then(|c| c.reply()) else {
+            let Some(reply) = conn.query_keymap().ok().and_then(|c| c.reply().ok()) else {
                 break;
             };
             let keys = reply.keys;
@@ -1532,7 +1532,7 @@ mod linux_hook {
         let _ = ready_tx.send(Ok(()));
         while !stop.load(Ordering::Acquire) {
             std::thread::sleep(Duration::from_millis(25));
-            let Ok(reply) = conn.query_pointer(root).and_then(|c| c.reply()) else {
+            let Some(reply) = conn.query_pointer(root).ok().and_then(|c| c.reply().ok()) else {
                 break;
             };
             let x = i32::from(reply.root_x);

@@ -97,7 +97,7 @@ fn open_linux_setting(target: &str) -> Result<(), String> {
         }
         return Err("未找到可用的系统设置应用（gnome-control-center / systemsettings / xfce4-settings-manager）".into());
     }
-    crate::platform::open_path(Path::new(target))
+    crate::platform::open_path(Path::new(target)).map_err(|error| error.to_string())
 }
 
 pub fn open(id: &str) -> HostResult<()> {

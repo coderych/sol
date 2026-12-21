@@ -424,7 +424,9 @@ impl SupabaseClient {
         if status == StatusCode::BAD_REQUEST && text.contains("Duplicate") {
             return Ok(());
         }
-        log::warn!("Supabase Storage 上传失败：bucket={bucket} path={object_path} status={status} body={text}");
+        log::warn!(
+            "Supabase Storage 上传失败：bucket={bucket} path={object_path} status={status} body={text}"
+        );
         Err(HostError::with_detail(
             "SYNC_STORAGE_UPLOAD",
             format!("上传云端文件失败 ({status})"),

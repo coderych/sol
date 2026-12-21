@@ -1910,7 +1910,10 @@ pub(super) fn shell(app: &AppHandle, session: &Session) -> HostResult<tauri::Win
         .min_inner_size(min_width, min_height)
         .resizable(options.resizable.unwrap_or(true))
         .decorations(system)
-        .shadow(system || (cfg!(target_os = "macos") && !is_overlay && options.transparent != Some(true)))
+        .shadow(
+            system
+                || (cfg!(target_os = "macos") && !is_overlay && options.transparent != Some(true)),
+        )
         .skip_taskbar(is_overlay || use_tray)
         .focused(!is_overlay)
         .visible(false);
