@@ -66,15 +66,18 @@ while ([DateTime]::UtcNow -lt $deadline -and -not $edit) {
     foreach ($candidate in $edits) {
         try {
             $current = $candidate.Current
-            if ($current.NativeWindowHandle -eq 0) { continue }
             $rect = $current.BoundingRectangle
+            $className = [string]$current.ClassName
+            $automationId = [string]$current.AutomationId
             $label = Get-EditLabel $candidate $walker
-            $diagnostics.Add(("name={0}; class={1}; id={2}; hwnd={3}; rect={4},{5},{6},{7}; label={8}" -f $current.Name, $current.ClassName, $current.AutomationId, $current.NativeWindowHandle, $rect.Left, $rect.Top, $rect.Width, $rect.Height, $label))
+            $diagnostics.Add(("name={0}; class={1}; id={2}; hwnd={3}; rect={4},{5},{6},{7}; offscreen={8}; enabled={9}; label={10}" -f $current.Name, $className, $automationId, $current.NativeWindowHandle, $rect.Left, $rect.Top, $rect.Width, $rect.Height, $current.IsOffscreen, $current.IsEnabled, $label))
+            # Modern dialogs expose virtualized list cells as Edit/UIProperty elements; they are not input fields.
+            if ($className -eq 'UIProperty' -or $automationId -match '^System\.') { continue }
             if (-not $current.IsEnabled -or $current.IsOffscreen -or $rect.Width -le 40 -or $rect.Height -le 8) { continue }
             $searchKey = ([string][char]0x641C) + ([string][char]0x7D22)
             $fileNameKey = ([string][char]0x6587) + ([string][char]0x4EF6) + ([string][char]0x540D)
             if ($label -match '(?i)search' -or $label.Contains($searchKey)) { continue }
-            if ($label -match '(?i)file name' -or $label.Contains($fileNameKey) -or @('1001', '1148', '1152') -contains ([string]$current.AutomationId)) {
+            if ($label -match '(?i)file name' -or $label.Contains($fileNameKey) -or @('1001', '1148', '1152') -contains $automationId) {
                 $edit = $candidate
                 break
             }
@@ -94,17 +97,19 @@ if (-not $edit) {
 $dialogWindow = [IntPtr]$dialog.Current.NativeWindowHandle
 $editWindow = [IntPtr]$edit.Current.NativeWindowHandle
 function Read-EditValue {
-    $buffer = New-Object System.Text.StringBuilder 4096
-    [void][FolderDialogInput]::ReadText($editWindow, 13, [IntPtr]4096, $buffer)
-    $value = $buffer.ToString()
-    if ($value.Length -gt 0) { return $value }
+    if ($editWindow -ne [IntPtr]::Zero) {
+        $buffer = New-Object System.Text.StringBuilder 4096
+        [void][FolderDialogInput]::ReadText($editWindow, 13, [IntPtr]4096, $buffer)
+        $value = $buffer.ToString()
+        if ($value.Length -gt 0) { return $value }
+    }
     try {
         $pattern = $null
         if ($edit.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
             return [string]$pattern.Current.Value
         }
     } catch { }
-    return $value
+    return ''
 }
 # List items also use AutomationId=1. IDOK must be the native dialog child.
 $buttonWindow = [FolderDialogInput]::GetDlgItem($dialogWindow, $ButtonId)
@@ -120,12 +125,14 @@ while ([DateTime]::UtcNow -lt $deadline -and [FolderDialogInput]::IsWindow($dial
             $assigned = $true
         }
     } catch { }
-    if (-not $assigned) {
+    if (-not $assigned -and $editWindow -ne [IntPtr]::Zero) {
         [void][FolderDialogInput]::SendMessageW($editWindow, 12, [IntPtr]::Zero, $Directory)
     }
     $actual = Read-EditValue
     if ($actual -ne $Directory) {
-        [void][FolderDialogInput]::SendMessageW($editWindow, 12, [IntPtr]::Zero, $Directory)
+        if ($editWindow -ne [IntPtr]::Zero) {
+            [void][FolderDialogInput]::SendMessageW($editWindow, 12, [IntPtr]::Zero, $Directory)
+        }
         $actual = Read-EditValue
         if ($actual -ne $Directory) {
             $diagnostics | ForEach-Object { Write-Output $_ }

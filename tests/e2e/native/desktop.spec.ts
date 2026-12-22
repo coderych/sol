@@ -179,6 +179,8 @@ test("快捷中心录制的真实组合键唤起窗口并带入查询", async ({
   const record = page.getByRole("button", { name: "录制主唤起快捷键", exact: true }).last();
   await record.click();
   await expect(record).toContainText("请按下组合键");
+  // 录制入口先显示状态再异步暂停宿主热键并注册按键监听，等待注册完成后再注入按键。
+  await page.waitForTimeout(150);
   await record.press("Control+Alt+Shift+F10");
   await expect
     .poll(async () => (await nativeSettings(page)).value.quickActions[0]?.accelerator)

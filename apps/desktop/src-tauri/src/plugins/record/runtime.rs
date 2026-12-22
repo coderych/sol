@@ -552,7 +552,7 @@ async fn start(app: &AppHandle, session: &Session, request: &bridge::Request) ->
         worker_task.done.send_replace(true);
     });
     drop(mutation);
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             if let Some(result) = readiness.borrow().clone() {
                 return result;
@@ -694,7 +694,7 @@ async fn command(
             })),
         })
         .map_err(io)?;
-    tokio::time::timeout(Duration::from_secs(5), response)
+    tokio::time::timeout(Duration::from_secs(20), response)
         .await
         .map_err(|_| HostError::new("TIMEOUT", "录制控制超时，请重新读取快照"))?
         .map_err(io)??;

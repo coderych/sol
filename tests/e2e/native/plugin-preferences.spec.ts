@@ -848,6 +848,7 @@ test("完成策略和 Esc 保留失败、独立页、插件弹层与 IME", async
     .toBe("visible");
   await invoke(page, "plugin_control", { sessionId: retained.sessionId, action: "close" });
   const failed = await open(page, native, "other");
+  await expect.poll(() => failed.content.evaluate(() => document.visibilityState)).toBe("visible");
   const failedReply = await bridge(
     failed.content,
     "commands.fail",
@@ -863,7 +864,7 @@ test("完成策略和 Esc 保留失败、独立页、插件弹层与 IME", async
       ((globalThis as any).consume = (event: KeyboardEvent) => event.preventDefault()),
     );
   });
-  await failed.content.locator("body").click();
+  await failed.content.mouse.click(10, 10);
   await failed.content.keyboard.press("Escape");
   expect(failed.content.isClosed()).toBe(false);
   await failed.content.evaluate(() => {
@@ -871,7 +872,6 @@ test("完成策略和 Esc 保留失败、独立页、插件弹层与 IME", async
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", isComposing: true }));
   });
   expect(failed.content.isClosed()).toBe(false);
-  await failed.content.locator("body").click();
   await failed.content.keyboard.press("Escape");
   // embedded 的 Esc 隐藏内容页并返回搜索，会话保留给空闲回收。
   expect(failed.content.isClosed()).toBe(false);
@@ -880,7 +880,7 @@ test("完成策略和 Esc 保留失败、独立页、插件弹层与 IME", async
   // 复用未完成的会话。
   const hidden = await open(page, native, "other");
   await expect.poll(() => hidden.content.evaluate(() => document.visibilityState)).toBe("visible");
-  await hidden.content.locator("body").click();
+  await hidden.content.mouse.click(10, 10);
   await hidden.content.keyboard.press("Escape");
   await expect.poll(() => invoke(page, "plugin:window|is_visible", { label: "main" })).toBe(false);
   expect(hidden.content.isClosed()).toBe(false);

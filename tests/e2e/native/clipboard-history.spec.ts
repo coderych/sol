@@ -1358,6 +1358,8 @@ test("剪贴板快捷键直接唤起后 ESC 回到搜索并可再次唤起", asy
     .toBe(true);
   // 没有来路：直接快捷键唤起的插件在停留时限内 ESC 回到搜索。
   const searchBox = page.getByRole("combobox", { name: "搜索应用", exact: true });
+  await expect.poll(() => view!.evaluate(() => document.visibilityState)).toBe("visible");
+  await expect.poll(() => view!.evaluate(() => document.hasFocus())).toBe(true);
   await view!.keyboard.press("Escape");
   await expect(searchBox).toBeVisible();
   await expect
@@ -1404,6 +1406,7 @@ test("剪贴板快捷键直接唤起后 ESC 回到搜索并可再次唤起", asy
     });
     proxy.focus();
   });
+  await expect.poll(() => view!.evaluate(() => document.hasFocus())).toBe(true);
   await view!.keyboard.press("Escape");
   await expect(searchBox).toBeVisible();
   await expect

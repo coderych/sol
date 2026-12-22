@@ -739,7 +739,7 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
     authorize(&session, &plugin.permissions, &request)?;
     let params = &request.params;
     match request.method.as_str() {
-        "notification.show" => super::notification::execute(app, &session, &request),
+        "notification.show" => super::notification::execute(app, &session, &request).await,
         "system.run" => super::system::execute(app, &session, &request).await,
         "system.openUrl" => {
             crate::files::open_url(string(params, "url")?.to_owned())?;

@@ -132,14 +132,14 @@ fn invalid() -> HostError {
         "通知标题须为 1–80 字符，正文最多 1024 字符，且不得含 NUL 或额外字段",
     )
 }
-pub fn execute(app: &AppHandle, session: &Session, request: &bridge::Request) -> HostResult<Value> {
+pub async fn execute(
+    app: &AppHandle,
+    session: &Session,
+    request: &bridge::Request,
+) -> HostResult<Value> {
     let notification = Notification::check(&request.params["notification"])?;
     let state = app.state::<AppState>();
-    let _mutation = state
-        .plugins
-        .mutation
-        .try_lock()
-        .map_err(|_| HostError::new("CONFLICT", "正在更改插件，请稍后发送通知"))?;
+    let _mutation = state.plugins.mutation.lock().await;
     bridge::ensure_active(app, &session.id, request)?;
     state
         .plugins
