@@ -49,7 +49,8 @@ public static class SolKeyInput {
     var window = CreateWindowExW(8u | 128u, "STATIC", "Sol E2E input", 0x80000000u | 0x10000000u, -32000, -32000, 1, 1, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
     if (window == IntPtr.Zero) return IntPtr.Zero;
     previousForeground = foreground;
-    uint foregroundThread = foreground == IntPtr.Zero ? 0 : GetWindowThreadProcessId(foreground, out _);
+    uint ignoredPid;
+    uint foregroundThread = foreground == IntPtr.Zero ? 0 : GetWindowThreadProcessId(foreground, out ignoredPid);
     uint currentThread = GetCurrentThreadId();
     if (foregroundThread != 0 && foregroundThread != currentThread)
       AttachThreadInput(currentThread, foregroundThread, true);
