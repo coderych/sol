@@ -528,7 +528,7 @@ test("WGC 捕获真实窗口及物理区域，移动后句柄失效且资产跨�
       await call(reopened.view, reopened.invocationId, "screen.capture", {
         capture: { selection },
       }),
-    ).toMatchObject({ ok: false, error: { code: "INVALID_ARGUMENT" } });
+    ).toMatchObject({ ok: false, error: { code: "INVALID_CONTEXT" } });
     expect(
       await call(reopened.view, reopened.invocationId, "assets.info", { assetId: image.assetId }),
     ).toMatchObject({ ok: false, error: { code: "PERMISSION_DENIED" } });

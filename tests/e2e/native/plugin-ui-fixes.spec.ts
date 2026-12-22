@@ -28,7 +28,9 @@ async function open(page: Page, native: NativeSession, code = "demo") {
       return !!content;
     })
     .toBe(true);
-  await expect(content!.getByRole("heading", { name: "SDK 能力演示", exact: true })).toBeVisible();
+  await expect(
+    content!.getByRole("heading", { name: "SDK 场景实验室", exact: true }),
+  ).toBeVisible();
   return { ...result, content: content! };
 }
 /**
@@ -296,7 +298,9 @@ test("插件内容与 Header 的 Esc 都返回，插件可以显式禁用，独�
       return !!settings;
     })
     .toBe(true);
-  await expect(settings!.getByRole("heading", { name: "SDK 能力演示", exact: true })).toBeVisible();
+  await expect(
+    settings!.getByRole("heading", { name: "SDK 演示自定义设置页", exact: true }),
+  ).toBeVisible();
   await settings!.getByLabel("演示文字", { exact: true }).focus();
   await settings!.keyboard.press("Escape").catch((error) => {
     // Closing on keydown can destroy the CDP target before Playwright sends keyup.
@@ -644,7 +648,7 @@ test("插件快捷键首次打开，再次按下隐藏，第三次恢复同一�
     .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
     .toBe(false);
   await send();
-  await expect(page.locator("header.bg-card")).toContainText("SDK 能力演示");
+  await expect(page.locator("header.bg-card")).toContainText("SDK 场景实验室");
   await expect
     .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
     .toBe(true);
@@ -838,7 +842,7 @@ test("分离页面不裁切，Header 控件靠右，尺寸与草稿保留", asyn
       return !!shell;
     })
     .toBe(true);
-  await expect(shell!.locator("header.bg-card")).toContainText("SDK 能力演示");
+  await expect(shell!.locator("header.bg-card")).toContainText("SDK 场景实验室");
   await expect
     .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
     .toBe(false);
@@ -1064,10 +1068,10 @@ test("SDK 内容右键不弹宿主菜单，Header 直接取消分离保留草稿
       return !!shell;
     })
     .toBe(true);
-  await expect(shell!.locator("header.bg-card")).toContainText("SDK 能力演示");
+  await expect(shell!.locator("header.bg-card")).toContainText("SDK 场景实验室");
   await shell!.getByRole("button", { name: "取消分离", exact: true }).click();
   await expect.poll(() => shell!.isClosed()).toBe(true);
-  await expect(page.locator("header.bg-card")).toContainText("SDK 能力演示");
+  await expect(page.locator("header.bg-card")).toContainText("SDK 场景实验室");
   await expect(session.content.getByLabel("演示文字", { exact: true })).toHaveValue(
     "菜单和取消分离保留",
   );

@@ -150,39 +150,42 @@ test("window.create 从 Markdown 笔记库打开独立工作区", async ({ page,
   });
 });
 
-test("window.create 新建独立编辑器，普通调用仍复用主窗口", async ({ page, native }) => {
-  await installEditor(page, "text-editor");
-  const command = "com.sol.text-editor:editor";
+test("window.create 创建独立窗口，普通调用仍复用主会话", async ({ page, native }) => {
+  await install(page, []);
   const views = () =>
     native.browser
       .contexts()[0]!
       .pages()
-      .filter((tab) => tab.url().includes("com.sol.text-editor/dist/index.html"));
-  const first = await run(page, command);
+      .filter((tab) => tab.url().includes(`${pluginId}/dist/index.html`));
+  const first = await run(page, inspectId);
   await expect.poll(() => views().length).toBe(1);
   const main = views()[0]!;
-  const editor = (view: Page) => view.locator(".cm-content").first();
-  await editor(main).fill("主窗口草稿");
-  await expect(editor(main)).toContainText("主窗口草稿");
-  await expect(
+  const draft = (view: Page) => view.getByPlaceholder("输入草稿，再分离窗口");
+  await expect(main.locator("pre")).toContainText(first.invocationId);
+  await draft(main).fill("主窗口草稿");
+  let requestId = 0;
+  const create = (params: object) =>
     invoke(main, "plugin_bridge", {
-      request: { requestId: "bad", method: "window.create", params: { args: { file: 42 } } },
-    }),
-  ).resolves.toMatchObject({ ok: false, error: { code: "INVALID_ARGUMENT" } });
-  await main.getByRole("tab").first().click({ button: "right" });
-  await main.getByText("在新窗口打开", { exact: true }).click();
+      request: { requestId: `new-window-${++requestId}`, method: "window.create", params },
+    });
+  await expect(create({ query: "无效字段" })).resolves.toMatchObject({
+    ok: false,
+    error: { code: "INVALID_ARGUMENT" },
+  });
+  await expect(create({})).resolves.toMatchObject({ ok: true });
   await expect.poll(() => views().length).toBe(2);
   const copy = views().find((view) => view !== main)!;
-  await expect(editor(copy)).toContainText("主窗口草稿");
-  await copy.getByTitle("新建独立窗口 (Ctrl+Shift+N)").click();
+  await expect(copy.locator("pre")).toContainText('"trigger": "window"');
+  await draft(copy).fill("独立窗口草稿");
+  await expect(create({})).resolves.toMatchObject({ ok: true });
   await expect.poll(() => views().length).toBe(3);
   const blank = views().find((view) => view !== main && view !== copy)!;
-  await expect(editor(blank).locator(".cm-placeholder")).toBeVisible();
-  await expect(run(page, command)).resolves.toMatchObject({
+  await expect(draft(blank)).toHaveValue("");
+  await expect(run(page, inspectId)).resolves.toMatchObject({
     reused: true,
     sessionId: first.sessionId,
   });
-  await expect(editor(main)).toContainText("主窗口草稿");
+  await expect(draft(main)).toHaveValue("主窗口草稿");
   // 内嵌页关闭会保活，分离后关闭才能验证主会话销毁后的行为。
   await invoke(page, "plugin_control", { sessionId: first.sessionId, action: "detach" });
   await invoke(main, "plugin_bridge", {
@@ -190,8 +193,8 @@ test("window.create 新建独立编辑器，普通调用仍复用主窗口", asy
   }).catch(() => {});
   await expect.poll(() => main.isClosed()).toBe(true);
   await expect.poll(() => views().length).toBe(2);
-  await expect(editor(copy)).toContainText("主窗口草稿");
-  await expect(run(page, command)).resolves.toMatchObject({ reused: false });
+  await expect(draft(copy)).toHaveValue("独立窗口草稿");
+  await expect(run(page, inspectId)).resolves.toMatchObject({ reused: false });
   await expect.poll(() => views().length).toBe(3);
 });
 

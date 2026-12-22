@@ -45,8 +45,16 @@ $editCondition = [System.Windows.Automation.AndCondition]::new(
         [System.Windows.Automation.OrCondition]::new(
             [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty, '1001'),
             [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty, '1148'))))
+$fileNameCondition = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty, '1148')
+$editClass = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ClassNameProperty, 'Edit')
 while ([DateTime]::UtcNow -lt $deadline -and -not $edit) {
-    $edit = $dialog.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $editCondition)
+    $fileName = $dialog.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $fileNameCondition)
+    if ($fileName) {
+        $edit = if ($fileName.Current.ClassName -eq 'Edit') { $fileName } else {
+            $fileName.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $editClass)
+        }
+    }
+    if (-not $edit) { $edit = $dialog.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $editCondition) }
     if (-not $edit) { Start-Sleep -Milliseconds 100 }
 }
 if (-not $edit) {
@@ -59,11 +67,17 @@ $editWindow = [IntPtr]$edit.Current.NativeWindowHandle
 $buttonWindow = [FolderDialogInput]::GetDlgItem($dialogWindow, $ButtonId)
 if ($buttonWindow -eq [IntPtr]::Zero) { throw 'Native selection button not found' }
 while ([DateTime]::UtcNow -lt $deadline -and [FolderDialogInput]::IsWindow($dialogWindow)) {
-    [void][FolderDialogInput]::SendMessageW($editWindow, 12, [IntPtr]::Zero, $Directory)
+    [void][FolderDialogInput]::SetForegroundWindow($dialogWindow)
+    $edit.SetFocus()
+    $valuePattern = $null
+    if ($edit.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$valuePattern)) {
+        $valuePattern.SetValue($Directory)
+    } else {
+        [void][FolderDialogInput]::SendMessageW($editWindow, 12, [IntPtr]::Zero, $Directory)
+    }
     $actual = New-Object System.Text.StringBuilder 4096
     [void][FolderDialogInput]::ReadText($editWindow, 13, [IntPtr]4096, $actual)
     if ($actual.ToString() -ne $Directory) { throw ('Native edit did not accept directory, value=' + $actual.ToString()) }
-    [void][FolderDialogInput]::SetForegroundWindow($dialogWindow)
     [void][FolderDialogInput]::Click($buttonWindow, 245, [IntPtr]::Zero, [IntPtr]::Zero)
     Start-Sleep -Milliseconds 300
 }

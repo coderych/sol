@@ -55,7 +55,7 @@ test("实际整窗合成保留完整边框、自定义圆角且无阴影", async
       return !!shell;
     })
     .toBe(true);
-  await expect(shell!.locator("header")).toContainText("SDK 能力演示");
+  await expect(shell!.locator("header")).toContainText("SDK 场景实验室");
   await expect(shell!.locator("[data-window-resize]")).toHaveCount(8);
   await expect(page.locator("[data-window-resize]")).toHaveCount(0);
   await checkFrame(shell!, "detached-frame", true);
@@ -118,7 +118,9 @@ async function open(page: Page, native: NativeSession) {
       return !!content;
     })
     .toBe(true);
-  await expect(content!.getByRole("heading", { name: "SDK 能力演示", exact: true })).toBeVisible();
+  await expect(
+    content!.getByRole("heading", { name: "SDK 场景实验室", exact: true }),
+  ).toBeVisible();
   return { ...session, content: content! };
 }
 
@@ -192,7 +194,7 @@ test("Demo 参数与结果分栏，窄窗排列正常，Header 与内容共享�
       return !!shell;
     })
     .toBe(true);
-  await expect(shell!.locator("header")).toContainText("SDK 能力演示");
+  await expect(shell!.locator("header")).toContainText("SDK 场景实验室");
   const geometry = await shell!.evaluate(() => ({
     height:
       document.querySelector("section")!.getBoundingClientRect().bottom -
@@ -283,7 +285,7 @@ test("插件管理移除独立设置页按钮，独立设置会话的 Header 仍
       return !!shell;
     })
     .toBe(true);
-  await expect(shell!.locator("header")).toContainText("SDK 能力演示");
+  await expect(shell!.locator("header")).toContainText("SDK 场景实验室");
   await expect(shell!.getByRole("button", { name: "更多", exact: true })).toHaveCount(0);
   await expect(shell!.getByRole("button", { name: "分离窗口", exact: true })).toHaveCount(0);
   await expect(shell!.getByRole("button", { name: "取消分离", exact: true })).toHaveCount(0);

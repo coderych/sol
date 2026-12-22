@@ -37,7 +37,7 @@ const guest: MockUser = {
 const plugin = "com.sol.sdk-demo";
 
 let activeLoginUser: MockUser = owner;
-const pendingCodes = new Map<string, { user: MockUser; codeChallenge: string | null }>();
+const pendingCodes = new Map<string, { user: MockUser; codeChallenge: string }>();
 const policies = new Map<string, SyncPolicy>();
 const pulls: { account: string; since: number; areas: string[] }[] = [];
 const pushes: { account: string; area: string; key: string; value: unknown }[] = [];
@@ -66,9 +66,10 @@ test.use({
         if (provider !== "github" || method !== "s256" || !redirectTo || !codeChallenge) {
           return res.writeHead(400).end("invalid oauth authorize params");
         }
+        const target = new URL(redirectTo);
+        if (!target.searchParams.get("state")) return res.writeHead(400).end("missing OAuth state");
         const code = `pkce-${randomUUID()}`;
         pendingCodes.set(code, { user: activeLoginUser, codeChallenge });
-        const target = new URL(redirectTo);
         target.searchParams.set("code", code);
         return res.writeHead(302, { Location: target.toString() }).end();
       }
@@ -81,10 +82,7 @@ test.use({
         const pending = pendingCodes.get(auth_code);
         pendingCodes.delete(auth_code);
         if (!pending) return res.writeHead(400).end("unknown auth_code");
-        if (
-          pending.codeChallenge !== null &&
-          sha256Base64Url(code_verifier) !== pending.codeChallenge
-        ) {
+        if (sha256Base64Url(code_verifier) !== pending.codeChallenge) {
           return res.writeHead(400).end("pkce verifier mismatch");
         }
         const { user } = pending;
@@ -216,22 +214,9 @@ test("同一设备 GitHub OAuth 换号后使用当前账号同步，重启和切
 
   const signIn = async (user: MockUser): Promise<WorkspaceStatus | null> => {
     activeLoginUser = user;
-    const attempt = randomUUID();
-    const authPromise = invoke<WorkspaceStatus | null>(page, "workspace_authenticate", {
-      request: { method: "github", attempt },
+    return invoke<WorkspaceStatus | null>(page, "workspace_authenticate", {
+      request: { method: "github", attempt: randomUUID() },
     });
-    // 如果无头环境未自动拉起系统浏览器，则主动向本地 OAuth 回调投递一次性授权码。
-    const directCode = `direct-${randomUUID()}`;
-    const timer = setTimeout(() => {
-      pendingCodes.set(directCode, { user, codeChallenge: null });
-      void fetch(`http://127.0.0.1:53682/callback?code=${directCode}`).catch(() => undefined);
-    }, 1500);
-    try {
-      return await authPromise;
-    } finally {
-      clearTimeout(timer);
-      pendingCodes.delete(directCode);
-    }
   };
   const signOut = () => invoke(page, "workspace_sign_out");
   const overview = (accountId: string) =>

@@ -479,9 +479,8 @@ test("备份重启恢复仍持有已封装录制资产，不恢复屏幕授权�
       },
     }),
   ).toMatchObject({ ok: false, error: { code: "PERMISSION_DENIED" } });
-  await expect(invoke(page, "plugins_enable", { pluginId, enabled: false })).rejects.toMatchObject({
-    code: "CONFLICT",
-  });
+  await invoke(page, "plugins_enable", { pluginId, enabled: false });
+  expect(await readFile(join(native.root, "assets", assetId))).toEqual(bytes);
 });
 
 test("预览、排队后篡改被拒绝；取消恢复与目标覆盖保护保持原数据", async ({ page, native }) => {

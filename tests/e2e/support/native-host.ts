@@ -7,6 +7,7 @@ import {
   mkdtemp,
   mkdir,
   readFile,
+  realpath,
   rename,
   rm,
   writeFile,
@@ -240,7 +241,8 @@ export const test = base.extend<
     const executable = fileURLToPath(
       new URL("../../../apps/desktop/src-tauri/target/e2e/app.exe", import.meta.url),
     );
-    const root = await mkdtemp(join(tmpdir(), "sol-e2e-"));
+    const temporaryDirectory = await realpath(tmpdir());
+    const root = await mkdtemp(join(temporaryDirectory, "sol-e2e-"));
     const files = join(root, "files");
     const appData = join(root, "roaming");
     const programs = join(appData, "Microsoft", "Windows", "Start Menu", "Programs");
@@ -575,7 +577,7 @@ if (-not $restored) {
         }
         if (clipboardPreserved) expect(clipboardGuard.exitCode, "恢复原有系统剪贴板").toBe(0);
       }
-      expect(dirname(root), "只清理系统临时目录中的测试数据").toBe(resolve(tmpdir()));
+      expect(dirname(root), "只清理系统临时目录中的测试数据").toBe(temporaryDirectory);
       expect(basename(root), "只清理 e2e 创建的目录").toMatch(/^sol-e2e-/);
       await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
     }

@@ -6,7 +6,13 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import type { Page } from "@playwright/test";
-import type { AssetInfo, CaptureSelection, CaptureSource, RecordingSnapshot } from "@sol/core";
+import type {
+  AssetInfo,
+  AudioDevice,
+  CaptureSelection,
+  CaptureSource,
+  RecordingSnapshot,
+} from "@sol/core";
 import { expect, invoke, powershell, test, type NativeSession } from "../support/native-host";
 import { redGif } from "../support/recording-assets";
 
@@ -337,10 +343,9 @@ test("封装结果重启恢复、隔离插件、失败导出保留槽位并独�
   expect(await ok<RecordingSnapshot>(view, "screen.record.getCurrent")).toMatchObject({
     ...before,
   });
-  await expect(
-    invoke(page, "plugins_enable", { pluginId: owner, enabled: false }),
-  ).rejects.toMatchObject({ code: "CONFLICT" });
-  await close(view);
+  await invoke(page, "plugins_enable", { pluginId: owner, enabled: false });
+  await expect.poll(() => view.isClosed()).toBe(true);
+  await invoke(page, "plugins_enable", { pluginId: owner, enabled: true });
   ({ view } = await open(page, native));
   expect(await ok<RecordingSnapshot>(view, "screen.record.getCurrent")).toMatchObject({
     ...before,
@@ -706,7 +711,7 @@ test("WGC 取消后立即重新启动录制不冲突", async ({ page, native }) 
   }
 });
 
-test("WGC 录制及未保存完成结果期间阻塞插件更新、禁用、卸载与退出", async ({ page, native }) => {
+test("WGC 录制期间阻塞插件更新、禁用、卸载与退出，完成后允许禁用", async ({ page, native }) => {
   test.setTimeout(60000);
   await install(page, native);
   const { view, invocationId } = await open(page, native);
@@ -776,9 +781,15 @@ test("WGC 录制及未保存完成结果期间阻塞插件更新、禁用、卸�
       resultAssetId: expect.any(String),
     });
     expect(completed.error).toBeUndefined();
-    await expect(
-      invoke(page, "plugins_enable", { pluginId: owner, enabled: false }),
-    ).rejects.toMatchObject({ code: "CONFLICT" });
+    await invoke(page, "plugins_enable", { pluginId: owner, enabled: false });
+    await invoke(page, "plugins_enable", { pluginId: owner, enabled: true });
+    const reopened = await open(page, native);
+    expect(await ok<RecordingSnapshot>(reopened.view, "screen.record.getCurrent")).toMatchObject({
+      taskId,
+      resultAssetId: completed.resultAssetId,
+      state: "completed",
+    });
+    await ok(reopened.view, "screen.record.cancel", { taskId });
   } finally {
     if (taskId && !view.isClosed())
       await Promise.race([
@@ -796,6 +807,12 @@ test("WGC 双音源 MP4 的实际 AAC、独立开关和音量，暂停续接保�
   test.setTimeout(90000);
   await install(page, native);
   const { view, invocationId } = await open(page, native);
+  const devices = await ok<AudioDevice[]>(view, "screen.record.devices");
+  test.skip(
+    !devices.some((device) => device.kind === "system") ||
+      !devices.some((device) => device.kind === "microphone"),
+    "此用例需要活动的播放和麦克风端点",
+  );
   const target = await screenTarget(native);
   let taskId: string | undefined;
   await view.locator("pre").click();

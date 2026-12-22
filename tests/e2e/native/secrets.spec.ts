@@ -64,7 +64,7 @@ async function prepare(native: NativeSession) {
   manifest.settingsSchema.fields.push({
     key: "service",
     type: "object",
-    fields: [{ key: "token", type: "password", label: "服务密钥" }],
+    fields: [{ key: "token", type: "password", label: "服务密钥", minLength: 4 }],
   });
   await writeFile(join(path, "sol.plugin.json"), JSON.stringify(manifest));
   await writeFile(
@@ -205,7 +205,7 @@ test("授权密钥重启与保留数据卸载后可用，清除数据卸载删�
   expect(await hostSecret(host, "has")).toBe(false);
 });
 
-test("兼容配置升级保留凭据引用和密钥，删除凭据字段拒绝安装并保留旧包", async ({ page, native }) => {
+test("兼容配置升级保留凭据，移除凭据字段的升级清理旧密钥", async ({ page, native }) => {
   const path = await prepare(native);
   await install(page, path, ["secrets:read"]);
   await hostSecret(page, "set", secret);
@@ -238,19 +238,25 @@ test("兼容配置升级保留凭据引用和密钥，删除凭据字段拒绝�
   );
   service.fields = service.fields.filter((field: { key: string }) => field.key !== "token");
   await writeFile(manifestPath, JSON.stringify(manifest));
-  await expect(invoke(host, "plugins_prepare", { path })).rejects.toMatchObject({
-    code: "CONFLICT",
-  });
+  const removedField = await invoke<{ token: string }>(host, "plugins_prepare", { path });
   expect(JSON.parse(await document(native.root))).toEqual(upgraded);
+  await invoke(host, "plugins_install", {
+    token: removedField.token,
+    permissions: ["secrets:read"],
+  });
+  expect(JSON.parse(await document(native.root))).toMatchObject({
+    values: upgraded.values,
+    secretRefs: {},
+  });
   expect(
     (await invoke<PluginSummary[]>(host, "plugins_list")).find((plugin) => plugin.id === pluginId)
       ?.version,
-  ).toBe("0.2.0");
-  expect(await call(view, "settings.getSecret", { field })).toMatchObject({
-    ok: true,
-    result: secret,
+  ).toBe("0.3.0");
+  expect(await call(await open(host, native), "settings.getSecret", { field })).toMatchObject({
+    ok: false,
+    error: { code: "INVALID_ARGUMENT" },
   });
-  expect(await credentialCount(native.root)).toBe(1);
+  expect(await credentialCount(native.root)).toBe(0);
 });
 
 test("配置文件占用时保留待提交凭据，重启恢复引用后只清理旧密钥", async ({ page, native }) => {
