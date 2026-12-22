@@ -127,13 +127,23 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v7
+      - name: Prepare unelevated Windows tests
+        shell: pwsh
+        run: |
+          $runnerAccount = whoami.exe
+          icacls.exe $env:GITHUB_WORKSPACE /grant "${runnerAccount}:(OI)(CI)M" /T /Q
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          choco install gsudo --yes --no-progress
       - uses: ./.github/actions/setup-sol
         with:
           rust: "true"
           rust-cache-key: ci
-      - run: vp run test:e2e:native
+      - name: Run native E2E without elevation
+        shell: pwsh
         env:
           NO_PROXY: 127.0.0.1,localhost,::1
+        # WebView2 ignores debugging arguments from the environment in elevated hosts.
+        run: gsudo --integrity Medium vp run test:e2e:native
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
