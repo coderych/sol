@@ -2789,6 +2789,24 @@ fn show_shell_now(app: &AppHandle, session: &Session) {
         if focused.presentation == "overlay" {
             sync_overlay_tool_window(&window, focused.skip_taskbar);
             super::overlay_keys::sync(&handle);
+        } else {
+            // 从嵌入面板迁移来的内容页在分离窗口首次显示前一直处于隐藏状态；
+            // 偏好弹层打开时内容页保持隐藏，由外壳承载弹层。
+            let dialog_open = handle
+                .state::<AppState>()
+                .plugins
+                .preference_dialogs
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .contains_key(&focused.id);
+            if !dialog_open
+                && let Some(view) = focused
+                    .webview
+                    .as_deref()
+                    .and_then(|label| handle.get_webview(label))
+            {
+                let _ = view.show();
+            }
         }
         log::info!("插件窗口显示：{}（{}）", focused.plugin_id, focused.window);
         crate::window::bring_to_front_on_main_thread(&window);
@@ -3296,9 +3314,6 @@ fn move_detached(app: &AppHandle, session: &Session, return_to_search: bool) -> 
     let geometry = (|| -> tauri::Result<()> {
         target.set_position(original.outer_position()?)?;
         target.set_size(original.inner_size()?)?;
-        if let Some(monitor) = original.current_monitor()?.or(target.primary_monitor()?) {
-            crate::window::position_default(app, &target, &monitor)?;
-        }
         Ok(())
     })();
     if geometry.is_err() {

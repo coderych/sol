@@ -128,6 +128,8 @@ async function save(): Promise<void> {
   busy.value = true;
   error.value = "";
   const submitted = { ...draft.value };
+  const submittedCommands = { ...draftCommands.value };
+  let retry = false;
   try {
     const idle = submitted.sessionIdleMinutes;
     if (
@@ -149,7 +151,7 @@ async function save(): Promise<void> {
     const value = structuredClone(toRaw(current.value));
     value.pluginPreferences[props.pluginId] = submitted;
     for (const command of uiCommands.value) {
-      const minimizeTo = (draftCommands.value[command.id] ?? "inherit") as
+      const minimizeTo = (submittedCommands[command.id] ?? "inherit") as
         | "inherit"
         | "taskbar"
         | "tray";
@@ -164,16 +166,27 @@ async function save(): Promise<void> {
     await store.save(value, current.revision);
     if (
       JSON.stringify(stored.value) !== JSON.stringify(submitted) ||
-      JSON.stringify(storedCommands.value) !== JSON.stringify(draftCommands.value)
-    )
+      JSON.stringify(storedCommands.value) !== JSON.stringify(submittedCommands)
+    ) {
       markConflict();
-    else sync(submitted, draftCommands.value);
+    } else {
+      baseline.value = submitted;
+      baselineCommands.value = submittedCommands;
+      conflict.value = false;
+      error.value = "";
+      // 保存期间产生的后续编辑不能被已提交的快照覆盖，保存结束后继续提交。
+      retry =
+        JSON.stringify(draft.value) !== JSON.stringify(submitted) ||
+        JSON.stringify(draftCommands.value) !== JSON.stringify(submittedCommands);
+      if (!retry) sync(submitted, submittedCommands);
+    }
   } catch (cause) {
     const issue = asHostError(cause);
     if (issue.code === "settings_conflict") markConflict();
     else error.value = issue.message;
   } finally {
     busy.value = false;
+    if (retry) schedule();
   }
 }
 async function reload(): Promise<void> {

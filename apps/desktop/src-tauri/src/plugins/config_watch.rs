@@ -122,6 +122,7 @@ pub fn start(app: &AppHandle) {
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
             let root = crate::paths::root().canonicalize()?;
             let directory = crate::paths::plugin_settings_dir(&root);
+            let parent = directory.parent().map(Path::to_path_buf);
             std::fs::create_dir_all(&directory)?;
             let (sender, receiver) = mpsc::sync_channel(1);
             let events = sender.clone();
@@ -134,8 +135,11 @@ pub fn start(app: &AppHandle) {
                     let _ = events.try_send(());
                 }
             })?;
-            // 父目录事件可以恢复被删除、替换的 data/settings 目录。
+            // 父目录事件可以恢复被删除、替换的 data/settings 目录，也能发现 settings 目录本身被重命名。
             watcher.watch(&root, RecursiveMode::NonRecursive)?;
+            if let Some(parent) = &parent {
+                let _ = watcher.watch(parent, RecursiveMode::NonRecursive);
+            }
             watcher.watch(&directory, RecursiveMode::NonRecursive)?;
             let _ = sender.try_send(());
             while receiver.recv().is_ok() {

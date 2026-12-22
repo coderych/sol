@@ -563,8 +563,8 @@ test("设置界面通过真实保存和打开对话框导出、预览、排队�
   const installedCount = (await invoke<PluginSummary[]>(page, "plugins_list")).length;
   await panel.getByRole("button", { name: "导出备份", exact: true }).click();
   await selectBackup(native.pid, path);
-  // 页面同时可能显示恢复状态与导出提示，按文案收窄到导出结果。
-  await expect(panel.getByRole("status").filter({ hasText: "备份已保存" })).toBeVisible();
+  // 导出成功提示通过全局 toast 显示，不在备份面板内部。
+  await expect(page.getByRole("status").filter({ hasText: "备份已保存" })).toBeVisible();
   await panel.getByRole("button", { name: "选择恢复备份", exact: true }).click();
   await selectBackup(native.pid, path);
   await expect(panel.getByText(`${installedCount} 个插件`, { exact: false })).toBeVisible();

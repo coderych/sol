@@ -586,7 +586,7 @@ test("不可用行为开关禁用并说明原因，最近启用 UI 改变启动�
   await expect(autoDetachHelp).toBeVisible();
   await autoDetachHelp.hover();
   await expect(page.getByRole("tooltip")).toContainText("没有可分离");
-  await page.mouse.move(0, 0);
+  await page.mouse.move(0, 0, { steps: 4 });
   await expect(page.getByRole("tooltip")).toHaveCount(0);
   const startupHelp = card.locator(
     '[aria-label="需要启用的嵌入单实例指令，或最近使用的启用 UI 指令。"]',

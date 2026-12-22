@@ -65,7 +65,10 @@ public static class SolKeyInput {
   public static void Release(IntPtr window) {
     if (window == IntPtr.Zero) return;
     Thread.Sleep(80);
-    if (previousForeground != IntPtr.Zero && IsWindow(previousForeground))
+    // 快捷键唤起了 Sol 窗口时前景已切走，不能把焦点还给测试前的应用。
+    if (GetForegroundWindow() == window
+      && previousForeground != IntPtr.Zero
+      && IsWindow(previousForeground))
       SetForegroundWindow(previousForeground);
     DestroyWindow(window);
     previousForeground = IntPtr.Zero;

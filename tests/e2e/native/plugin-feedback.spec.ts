@@ -268,7 +268,9 @@ test("Header 只保留分离与收回按钮，保留草稿与会话", async ({ p
     presentation: "embedded",
   });
   await page.getByRole("button", { name: "返回上一页", exact: true }).click();
-  await expect.poll(() => session.content.isClosed()).toBe(true);
+  // 内嵌插件显式关闭返回搜索：隐藏内容页，会话保留给空闲回收。
+  expect(session.content.isClosed()).toBe(false);
+  await expect.poll(() => session.content.evaluate(() => document.visibilityState)).toBe("hidden");
   await expect(page.getByRole("combobox", { name: "搜索应用", exact: true })).toBeVisible();
 });
 
@@ -302,8 +304,19 @@ test("分离窗口保留原屏幕位置、DPI 与尺寸，快捷键可以取消�
     size: await invoke(page, "plugin:window|inner_size", { label }),
     scale: await invoke(page, "plugin:window|scale_factor", { label }),
   });
+  // 等待内嵌插件窗口尺寸稳定后再记录基准，避免与窗口调整及合成微移竞争。
+  await expect
+    .poll(async () => {
+      const [size, scale] = await Promise.all([
+        invoke<{ height: number }>(page, "plugin:window|inner_size", { label: "main" }),
+        invoke<number>(page, "plugin:window|scale_factor", { label: "main" }),
+      ]);
+      return Math.round(size.height / scale);
+    })
+    .toBe(500);
+  await page.waitForTimeout(250);
   const before = await geometry("main");
-  await session.content.getByPlaceholder("子调用消息", { exact: true }).focus();
+  await session.content.getByPlaceholder("子调用消息", { exact: true }).click();
   await session.content.keyboard.press("Control+d");
   let shell: Page | undefined;
   await expect

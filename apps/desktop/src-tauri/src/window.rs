@@ -1353,19 +1353,54 @@ pub async fn window_toggle(app: AppHandle) {
     crate::navigation::toggle_main(&app);
 }
 
+static NUDGE_GENERATION: AtomicU64 = AtomicU64::new(0);
+static NUDGE_BASE: std::sync::Mutex<Option<(i32, i32)>> = std::sync::Mutex::new(None);
+
+fn cancel_nudge() {
+    NUDGE_GENERATION.fetch_add(1, Ordering::SeqCst);
+    *NUDGE_BASE.lock().unwrap_or_else(|error| error.into_inner()) = None;
+}
+
 /// 透明窗口仅改尺寸时 WebView2 可能不提交新帧（录制/点击强制重绘后才恢复）。
 /// wry 只在父窗口 WM_MOVE 时通知 WebView2 合成器位置变化，因此尺寸生效后做一次
 /// 1 像素往返移动，强制所有子 WebView 重新合成。
 #[cfg(windows)]
 fn nudge_composition<R: tauri::Runtime>(window: tauri::Window<R>) {
+    let generation = NUDGE_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
-        let Ok(position) = window.outer_position() else {
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        if NUDGE_GENERATION.load(Ordering::SeqCst) != generation {
             return;
+        }
+        let base = {
+            let mut slot = NUDGE_BASE.lock().unwrap_or_else(|error| error.into_inner());
+            match *slot {
+                Some(base) => base,
+                None => {
+                    let Ok(position) = window.outer_position() else {
+                        return;
+                    };
+                    let base = (position.x, position.y);
+                    *slot = Some(base);
+                    base
+                }
+            }
         };
-        let _ = window.set_position(tauri::PhysicalPosition::new(position.x + 1, position.y));
-        tokio::time::sleep(std::time::Duration::from_millis(16)).await;
-        let _ = window.set_position(position);
+        let mover = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            if NUDGE_GENERATION.load(Ordering::SeqCst) == generation {
+                let _ = mover.set_position(PhysicalPosition::new(base.0 + 1, base.1));
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(16)).await;
+        let restorer = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            if NUDGE_GENERATION.load(Ordering::SeqCst) != generation {
+                return;
+            }
+            let _ = restorer.set_position(PhysicalPosition::new(base.0, base.1));
+            *NUDGE_BASE.lock().unwrap_or_else(|error| error.into_inner()) = None;
+        });
     });
 }
 
@@ -1408,6 +1443,7 @@ pub async fn window_set_size(
         } else {
             position_main_with(&app, &window, Some(size));
         }
+        cancel_nudge();
         nudge_composition(window);
         return;
     }
@@ -1453,13 +1489,12 @@ pub async fn window_set_size(
             .is_ok_and(|current| current.width != size.width)
             && !remember;
         let move_to = (recenter || leaving_tall).then(|| {
-            let x = if recenter {
-                area.x + area.width.saturating_sub(size.width) as i32 / 2
-            } else {
-                position.x
-            };
+            let x = area.x + area.width.saturating_sub(size.width) as i32 / 2;
             PhysicalPosition::new(x, base_y)
         });
+        if move_to.is_some() {
+            cancel_nudge();
+        }
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
             if let Some(window) = handle.get_window(MAIN_LABEL) {
@@ -1478,7 +1513,8 @@ pub async fn window_set_size(
                 }
             }
         });
-        if move_to.is_some() {
+        if move_to.is_none() {
+            // 位置变化本身会触发 WM_MOVE 刷新合成；仅在只改尺寸时做往返微移。
             nudge_composition(window);
         }
     }
