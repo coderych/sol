@@ -13,6 +13,7 @@ import {
   test,
   type NativeSession,
 } from "../support/native-host";
+import { sendGlobalShortcut } from "../support/native-keyboard";
 import { searchInput, searchResults } from "../support/ui";
 
 const fixture = fileURLToPath(new URL("../../fixtures/test-toolbox/", import.meta.url));
@@ -33,8 +34,7 @@ const hotkeyState = () =>
     ["-NoProfile", "-NonInteractive", "-File", hotkeyHelper, "-Probe"],
     { windowsHide: true, encoding: "utf8", timeout: 15000 },
   ).trim();
-const sendKey = () =>
-  powershell("$shell = New-Object -ComObject WScript.Shell; $shell.SendKeys('^%+{F10}')");
+const sendKey = () => sendGlobalShortcut(10);
 const run = (page: Page, commandId: string, query = "") =>
   invoke(page, "plugins_run", { request: { commandId, query } });
 const usage = (page: Page, id: string) =>
@@ -301,7 +301,7 @@ test("系统快捷键冲突拒绝设置并保留原绑定，恢复失败仍注�
     ).rejects.toMatchObject({ code: "hotkey_conflict" });
     expect((await nativeSettings(page)).revision).toBe(active.revision);
     expect((await nativeSettings(page)).value.quickActions[0]).toEqual(previous);
-    powershell("$shell = New-Object -ComObject WScript.Shell; $shell.SendKeys('^%+{F9}')");
+    sendGlobalShortcut(9);
     await expect.poll(() => powershell("Get-Clipboard -Raw")).toBe("旧绑定仍有效");
     await expect.poll(() => usage(page, b)).toBe(1);
   } finally {

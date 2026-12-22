@@ -7,9 +7,9 @@ import { expect, test } from "./native-host";
 const execute = promisify(execFile);
 
 export async function checkWindowFrame(shell: Page, pid: number, name: string, selector: string) {
-  const previous = await shell.evaluate(() => {
-    const value = document.documentElement.style.getPropertyValue("--border");
-    document.documentElement.style.setProperty("--border", "rgb(255 0 128)");
+  const previous = await shell.locator(selector).evaluate((element: HTMLElement) => {
+    const value = element.style.borderColor;
+    element.style.borderColor = "rgb(255 0 128)";
     return value;
   });
   try {
@@ -94,16 +94,14 @@ export async function checkWindowFrame(shell: Page, pid: number, name: string, s
       expect(pixel.red - pixel.green, `${name}: ${pixel.name} 边框完整`).toBeGreaterThan(100);
       expect(pixel.blue - pixel.green, `${name}: ${pixel.name} 诊断颜色`).toBeGreaterThan(40);
     }
-    await shell.evaluate(
-      (value) => document.documentElement.style.setProperty("--border", value),
-      previous,
-    );
+    await shell
+      .locator(selector)
+      .evaluate((element: HTMLElement, value) => (element.style.borderColor = value), previous);
     await capture(test.info().outputPath(`${name}-theme.png`));
     return JSON.parse(regions.stdout);
   } finally {
-    await shell.evaluate(
-      (value) => document.documentElement.style.setProperty("--border", value),
-      previous,
-    );
+    await shell
+      .locator(selector)
+      .evaluate((element: HTMLElement, value) => (element.style.borderColor = value), previous);
   }
 }

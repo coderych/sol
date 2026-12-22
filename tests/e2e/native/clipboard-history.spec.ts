@@ -17,6 +17,7 @@ import type {
   PluginSessionInfo,
 } from "@sol/core";
 import { expect, invoke, nativeSettings, test, type NativeSession } from "../support/native-host";
+import { sendGlobalShortcut } from "../support/native-keyboard";
 
 const fixture = fileURLToPath(new URL("../../fixtures/test-toolbox/", import.meta.url));
 const helper = fileURLToPath(new URL("../../fixtures/clipboard-content.ps1", import.meta.url));
@@ -213,7 +214,7 @@ test("外部占用期间宿主写入不阻塞界面，读写失败保留旧快�
       code: "clipboard_failed",
     });
     for (const command of ["clipboard_write_text", "commands_run"] as const) {
-      await page.evaluate((command) => {
+      const { snapshot, finished } = await page.evaluate(async (command) => {
         const scope = globalThis as unknown as {
           __clipboardWrites: Promise<unknown[]>;
           __clipboardWritesFinished: number;
@@ -236,16 +237,12 @@ test("外部占用期间宿主写入不阻塞界面，读写失败保留旧快�
               .finally(() => scope.__clipboardWritesFinished++),
           ),
         );
+        const snapshot = await window.__TAURI_INTERNALS__.invoke("clipboard_latest");
+        return { snapshot, finished: scope.__clipboardWritesFinished };
       }, command);
-      expect(await invoke(page, "clipboard_latest")).toMatchObject({ text: "previous snapshot" });
+      expect(snapshot).toMatchObject({ text: "previous snapshot" });
+      expect(finished).toBeLessThan(32);
       expect(await ok(view, invocationId, "host.getInfo")).toMatchObject({ sdkVersion: "0.1.0" });
-      expect(
-        await page.evaluate(
-          () =>
-            (globalThis as unknown as { __clipboardWritesFinished: number })
-              .__clipboardWritesFinished,
-        ),
-      ).toBeLessThan(32);
       expect(
         await page.evaluate(
           () =>
@@ -1337,16 +1334,7 @@ test("剪贴板快捷键直接唤起后 ESC 隐藏启动器", async ({ page, nat
   await expect
     .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
     .toBe(false);
-  await execute(
-    "powershell.exe",
-    [
-      "-NoProfile",
-      "-NonInteractive",
-      "-Command",
-      "$shell = New-Object -ComObject WScript.Shell; $shell.SendKeys('^%+{F8}')",
-    ],
-    { windowsHide: true, timeout: 15_000 },
-  );
+  sendGlobalShortcut(8);
   await expect
     .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
     .toBe(true);
@@ -1369,16 +1357,7 @@ test("剪贴板快捷键直接唤起后 ESC 隐藏启动器", async ({ page, nat
     .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
     .toBe(false);
   // 再次快捷键唤起：内容页必须重新可见，不能只显示外壳（白屏）。
-  await execute(
-    "powershell.exe",
-    [
-      "-NoProfile",
-      "-NonInteractive",
-      "-Command",
-      "$shell = New-Object -ComObject WScript.Shell; $shell.SendKeys('^%+{F8}')",
-    ],
-    { windowsHide: true, timeout: 15_000 },
-  );
+  sendGlobalShortcut(8);
   await expect
     .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
     .toBe(true);
@@ -1403,16 +1382,7 @@ test("剪贴板快捷键直接唤起后 ESC 隐藏启动器", async ({ page, nat
   await expect
     .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
     .toBe(false);
-  await execute(
-    "powershell.exe",
-    [
-      "-NoProfile",
-      "-NonInteractive",
-      "-Command",
-      "$shell = New-Object -ComObject WScript.Shell; $shell.SendKeys('^%+{F8}')",
-    ],
-    { windowsHide: true, timeout: 15_000 },
-  );
+  sendGlobalShortcut(8);
   await expect.poll(() => view!.evaluate(() => document.visibilityState)).toBe("visible");
   // 旧版插件还在隐藏输入框的 target 阶段消费 ESC，宿主必须先决定导航。
   await view!.evaluate(() => {
@@ -1467,17 +1437,7 @@ test("窗口交互按直觉退栈、重置并按隐藏来源恢复", async ({ pa
       expectedRevision: snapshot.revision,
     },
   });
-  const shortcut = () =>
-    execute(
-      "powershell.exe",
-      [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        "$shell = New-Object -ComObject WScript.Shell; $shell.SendKeys('^%+{F8}')",
-      ],
-      { windowsHide: true, timeout: 15_000 },
-    );
+  const shortcut = () => sendGlobalShortcut(8);
   const visible = (label: string) => invoke<boolean>(page, "plugin:window|is_visible", { label });
   const minimized = (label: string) =>
     invoke<boolean>(page, "plugin:window|is_minimized", { label });
@@ -1491,17 +1451,7 @@ test("窗口交互按直觉退栈、重置并按隐藏来源恢复", async ({ pa
       );
   const hasContent = () => content() !== undefined;
   const searchBox = page.getByRole("combobox", { name: "搜索应用", exact: true });
-  const mainShortcut = () =>
-    execute(
-      "powershell.exe",
-      [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        "$shell = New-Object -ComObject WScript.Shell; $shell.SendKeys('^%+{F11}')",
-      ],
-      { windowsHide: true, timeout: 15_000 },
-    );
+  const mainShortcut = () => sendGlobalShortcut(11);
   const ready = async () => {
     await expect.poll(hasContent).toBe(true);
     await expect.poll(() => visible("main")).toBe(true);
@@ -1512,7 +1462,7 @@ test("窗口交互按直觉退栈、重置并按隐藏来源恢复", async ({ pa
   // 1. 搜索 → 设置 → 剪贴板快捷键 → ESC 回设置 → ESC 回搜索。
   await invoke(page, "commands_run", { commandId: "sol:settings" });
   await expect(page.getByRole("button", { name: "常规", exact: true })).toBeVisible();
-  await shortcut();
+  shortcut();
   await ready();
   await content()!.keyboard.press("Escape");
   await expect(page.getByRole("button", { name: "常规", exact: true })).toBeVisible();
@@ -1521,7 +1471,7 @@ test("窗口交互按直觉退栈、重置并按隐藏来源恢复", async ({ pa
 
   // 2/5. 快捷键直接唤起 → ESC 隐藏。
   await invoke(page, "window_hide");
-  await shortcut();
+  shortcut();
   await ready();
   await content()!.keyboard.press("Escape");
   await expect.poll(() => visible("main")).toBe(false);
@@ -1532,19 +1482,19 @@ test("窗口交互按直觉退栈、重置并按隐藏来源恢复", async ({ pa
     request: { commandId: "com.sol.clipboard:history" },
   });
   await ready();
-  await shortcut();
+  shortcut();
   await expect.poll(() => visible("main")).toBe(false);
-  await mainShortcut();
+  mainShortcut();
   await expect.poll(() => visible("main")).toBe(true);
   await expect(searchBox).toBeVisible();
 
   // 7. 快捷键唤起 → 主快捷键隐藏/恢复插件 → ESC 回搜索。
   await invoke(page, "window_hide");
-  await shortcut();
+  shortcut();
   await ready();
-  await mainShortcut();
+  mainShortcut();
   await expect.poll(() => visible("main")).toBe(false);
-  await mainShortcut();
+  mainShortcut();
   await ready();
   await content()!.keyboard.press("Escape");
   await expect(searchBox).toBeVisible();
@@ -1552,11 +1502,11 @@ test("窗口交互按直觉退栈、重置并按隐藏来源恢复", async ({ pa
 
   // 6. 直接唤起后同一工具快捷键收起，再用主快捷键回到搜索。
   await invoke(page, "window_hide");
-  await shortcut();
+  shortcut();
   await ready();
-  await shortcut();
+  shortcut();
   await expect.poll(() => visible("main")).toBe(false);
-  await mainShortcut();
+  mainShortcut();
   await expect(searchBox).toBeVisible();
 
   // 已有搜索来路的剪贴板最小化后，由插件快捷键重新唤起，ESC 应直接隐藏。
@@ -1566,12 +1516,12 @@ test("窗口交互按直觉退栈、重置并按隐藏来源恢复", async ({ pa
   await ready();
   await invoke(page, "window_control", { target: "main", action: "minimize" });
   await expect.poll(() => minimized("main")).toBe(true);
-  await shortcut();
+  shortcut();
   await ready();
   await expect.poll(() => minimized("main")).toBe(false);
   await content()!.keyboard.press("Escape");
   await expect.poll(() => visible("main")).toBe(false);
-  await mainShortcut();
+  mainShortcut();
   await expect(searchBox).toBeVisible();
 
   // 分离设置作为来路：快捷键打开展开插件后 ESC 回到分离设置；分离设置 ESC 最小化。
@@ -1581,7 +1531,7 @@ test("窗口交互按直觉退栈、重置并按隐藏来源恢复", async ({ pa
   const settings = await created;
   await expect(settings.getByRole("navigation", { name: "设置", exact: true })).toBeVisible();
   await expect.poll(() => visible("main")).toBe(false);
-  await shortcut();
+  shortcut();
   await ready();
   await content()!.keyboard.press("Escape");
   await expect.poll(() => visible("main")).toBe(false);

@@ -145,7 +145,7 @@ test("设置返回后打开 SDK 演示插件，再返回设置时窗口与页面
     await invoke(page, "plugins_run", {
       request: { commandId: "com.sol.sdk-demo:demo" },
     });
-    await expect(page.locator("header").filter({ hasText: "SDK 能力演示" })).toBeVisible();
+    await expect(page.locator("header").filter({ hasText: "SDK 场景实验室" })).toBeVisible();
     await expect
       .poll(() =>
         native.browser

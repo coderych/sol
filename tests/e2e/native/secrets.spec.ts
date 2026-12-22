@@ -407,6 +407,7 @@ test("手动配置经校验刷新动态指令，损坏内容保留且替换目�
     .getByRole("complementary", { name: "插件列表", exact: true })
     .getByRole("button", { name: "凭据测试插件", exact: true })
     .click();
+  await page.getByRole("tab", { name: "设置", exact: true }).click();
   await expect(page.getByRole("alert")).toContainText("/prefix");
   expect(await readFile(file, "utf8")).toBe(JSON.stringify(invalid));
   const duplicate = {

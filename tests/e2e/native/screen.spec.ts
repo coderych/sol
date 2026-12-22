@@ -5,14 +5,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Page } from "@playwright/test";
 import type { CaptureSelection, CaptureSource, ImageInput } from "@sol/core";
-import {
-  expect,
-  invoke,
-  nativeSettings,
-  powershell,
-  test,
-  type NativeSession,
-} from "../support/native-host";
+import { expect, invoke, nativeSettings, test, type NativeSession } from "../support/native-host";
+import { sendGlobalShortcut } from "../support/native-keyboard";
 
 const fixture = fileURLToPath(new URL("../../fixtures/test-toolbox/", import.meta.url));
 const helper = fileURLToPath(new URL("../../fixtures/screen-target.ps1", import.meta.url));
@@ -329,7 +323,7 @@ test.describe("连续截图", () => {
       await expect(toggle).toHaveAttribute("aria-pressed", "true");
       await confirm.click();
       await expect(view.getByText("已截 2 张")).toBeVisible({ timeout: 2500 });
-      powershell("$shell = New-Object -ComObject WScript.Shell; $shell.SendKeys('^%+{F9}')");
+      sendGlobalShortcut(9);
       await select();
       expect(Number(await view.locator("body").getAttribute("data-leave-height"))).toBeLessThan(60);
       await expect(toggle).toHaveAttribute("aria-pressed", "true");

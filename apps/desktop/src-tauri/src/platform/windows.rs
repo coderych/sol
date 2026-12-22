@@ -19,21 +19,28 @@ fn known_folder_path(id: &windows::core::GUID) -> Option<PathBuf> {
 
 pub fn application_dirs() -> Vec<PathBuf> {
     use windows::Win32::UI::Shell::{FOLDERID_ProgramData, FOLDERID_RoamingAppData};
+    #[cfg(debug_assertions)]
+    if let Some(root) = std::env::var_os("SOL_E2E_DATA_DIR") {
+        return vec![start_menu_programs(PathBuf::from(root).join("roaming"))];
+    }
     let roaming = known_folder_path(&FOLDERID_RoamingAppData)
         .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from));
     let program_data = known_folder_path(&FOLDERID_ProgramData);
     let mut dirs = Vec::new();
     for base in [roaming, program_data].into_iter().flatten() {
-        let candidate = base
-            .join("Microsoft")
-            .join("Windows")
-            .join("Start Menu")
-            .join("Programs");
+        let candidate = start_menu_programs(base);
         if !dirs.contains(&candidate) {
             dirs.push(candidate);
         }
     }
     dirs
+}
+
+fn start_menu_programs(base: PathBuf) -> PathBuf {
+    base.join("Microsoft")
+        .join("Windows")
+        .join("Start Menu")
+        .join("Programs")
 }
 
 fn is_launchable_target(target: &str) -> bool {

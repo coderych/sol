@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import type { Page } from "@playwright/test";
 import type { PluginSessionInfo, PluginSummary } from "@sol/core";
 import { expect, invoke, nativeSettings, test, type NativeSession } from "../support/native-host";
+import { sendGlobalShortcut } from "../support/native-keyboard";
 import { inspectNativeMenu } from "../support/native-menu";
 
 const execute = promisify(execFile);
@@ -131,7 +132,7 @@ test("插件管理精简 Header，导入选择器不隐藏，Esc 返回", async 
     },
   });
   await invoke(page, "commands_run", { commandId: "sol:plugins" });
-  await expect(page.locator("header.bg-card")).toContainText("设置");
+  await expect(page.locator("header[data-tauri-drag-region]")).toContainText("设置");
   await expect(page.getByRole("button", { name: "插件管理", exact: true })).toHaveAttribute(
     "aria-current",
     "page",
@@ -254,7 +255,7 @@ test("插件内容与 Header 的 Esc 都返回，插件可以显式禁用，独�
   native,
 }) => {
   let session = await open(page, native);
-  await session.content.getByLabel("演示文字", { exact: true }).fill("Esc 默认返回");
+  await session.content.getByPlaceholder("子调用消息", { exact: true }).fill("Esc 默认返回");
   await session.content.keyboard.press("Escape").catch((cause) => {
     if (!session.content.isClosed()) throw cause;
   });
@@ -265,7 +266,7 @@ test("插件内容与 Header 的 Esc 都返回，插件可以显式禁用，独�
     presentation: "embedded",
   });
   session = await open(page, native);
-  await page.locator("header.bg-card").click();
+  await page.locator("header[data-tauri-drag-region]").click();
   await page.keyboard.press("Escape");
   expect(session.content.isClosed()).toBe(false);
   await expect(page.getByRole("combobox", { name: "搜索应用", exact: true })).toBeVisible();
@@ -279,9 +280,9 @@ test("插件内容与 Header 的 Esc 都返回，插件可以显式禁用，独�
           .escapeEnabled,
     )
     .toBe(false);
-  await session.content.getByLabel("演示文字", { exact: true }).focus();
+  await session.content.getByPlaceholder("子调用消息", { exact: true }).focus();
   await session.content.keyboard.press("Escape");
-  await page.locator("header.bg-card").click();
+  await page.locator("header[data-tauri-drag-region]").click();
   await page.keyboard.press("Escape");
   await page.waitForTimeout(300); // 超过后台关闭延迟，确认禁用 Esc 后页面不会被异步销毁。
   expect(session.content.isClosed()).toBe(false);
@@ -301,7 +302,7 @@ test("插件内容与 Header 的 Esc 都返回，插件可以显式禁用，独�
   await expect(
     settings!.getByRole("heading", { name: "SDK 演示自定义设置页", exact: true }),
   ).toBeVisible();
-  await settings!.getByLabel("演示文字", { exact: true }).focus();
+  await settings!.getByPlaceholder("输入问候语", { exact: true }).focus();
   await settings!.keyboard.press("Escape").catch((error) => {
     // Closing on keydown can destroy the CDP target before Playwright sends keyup.
     if (!settings!.isClosed()) throw error;
@@ -477,7 +478,7 @@ test("启动器首次显示、从设置返回及分离设置后保持水平居�
   await checkLauncher();
   for (const action of ["return", "detach"]) {
     await invoke(page, "commands_run", { commandId: "sol:settings" });
-    await expect(page.locator("header.bg-card")).toContainText("设置");
+    await expect(page.locator("header[data-tauri-drag-region]")).toContainText("设置");
     await expect
       .poll(async () => {
         const [size, scale] = await Promise.all([
@@ -492,7 +493,7 @@ test("启动器首次显示、从设置返回及分离设置后保持水平居�
     } else {
       const newPage = native.browser.contexts()[0]!.waitForEvent("page");
       await page.getByRole("button", { name: "分离窗口", exact: true }).click();
-      await expect((await newPage).locator("header.bg-card")).toContainText("设置");
+      await expect((await newPage).locator("header[data-tauri-drag-region]")).toContainText("设置");
     }
     await checkLauncher();
     await invoke(page, "window_hide");
@@ -505,7 +506,7 @@ test("记住上次位置时返回启动器及展开搜索结果保留窗口锚�
   const label = "main";
   const scale = await invoke<number>(page, "plugin:window|scale_factor", { label });
   await invoke(page, "commands_run", { commandId: "sol:settings" });
-  await expect(page.locator("header.bg-card")).toContainText("设置");
+  await expect(page.locator("header[data-tauri-drag-region]")).toContainText("设置");
   await expect
     .poll(() => invoke(page, "plugin:window|inner_size", { label }))
     .toMatchObject({ width: Math.round(900 * scale) });
@@ -622,18 +623,8 @@ test("插件快捷键首次打开，再次按下隐藏，第三次恢复同一�
     },
   });
   await invoke(page, "window_hide");
-  const send = () =>
-    execute(
-      "powershell.exe",
-      [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        "$shell = New-Object -ComObject WScript.Shell; $shell.SendKeys('^%+{F12}')",
-      ],
-      { windowsHide: true, timeout: 15_000 },
-    );
-  await send();
+  const send = () => sendGlobalShortcut(12);
+  send();
   await expect
     .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
     .toBe(true);
@@ -643,12 +634,12 @@ test("插件快捷键首次打开，再次按下隐藏，第三次恢复同一�
     )
     .toBe(true);
   // 再次按下隐藏启动器；第三次按下恢复同一插件。
-  await send();
+  send();
   await expect
     .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
     .toBe(false);
-  await send();
-  await expect(page.locator("header.bg-card")).toContainText("SDK 场景实验室");
+  send();
+  await expect(page.locator("header[data-tauri-drag-region]")).toContainText("SDK 场景实验室");
   await expect
     .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
     .toBe(true);
@@ -683,17 +674,7 @@ test("快捷键打开插件按来路返回，无来路时回搜索", async ({ pa
       expectedRevision: current.revision,
     },
   });
-  const send = () =>
-    execute(
-      "powershell.exe",
-      [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        "$shell = New-Object -ComObject WScript.Shell; $shell.SendKeys('^%+{F9}')",
-      ],
-      { windowsHide: true, timeout: 15_000 },
-    );
+  const send = () => sendGlobalShortcut(9);
   const content = () =>
     pages(native).find(
       (candidate) => candidate.url().includes(`${demoId}/dist/index.html`) && !candidate.isClosed(),
@@ -701,10 +682,12 @@ test("快捷键打开插件按来路返回，无来路时回搜索", async ({ pa
   await invoke(page, "commands_run", { commandId: "sol:settings" });
   await expect(page.getByRole("button", { name: "常规", exact: true })).toBeVisible();
   await page.waitForTimeout(200); // 等前端把 settings 视图同步给宿主。
-  await send();
+  send();
   await expect.poll(() => content() !== undefined).toBe(true);
   // 内容页创建早于导航与显示，需等插件真正可见后再按 ESC。
-  await expect(page.locator("header.bg-card").filter({ hasText: "SDK 场景实验室" })).toBeVisible();
+  await expect(
+    page.locator("header[data-tauri-drag-region]").filter({ hasText: "SDK 场景实验室" }),
+  ).toBeVisible();
   await expect.poll(() => content().evaluate(() => document.visibilityState)).toBe("visible");
   // 从设置页唤起插件：内容区 ESC 退回设置页，而不是隐藏或直接回搜索。
   await content().keyboard.press("Escape");
@@ -716,9 +699,9 @@ test("快捷键打开插件按来路返回，无来路时回搜索", async ({ pa
   // 直接唤起时没有上一级，在停留时限内回到搜索。
   for (const hidden of [false, true]) {
     if (hidden) await invoke(page, "window_hide");
-    await send();
+    send();
     await expect(
-      page.locator("header.bg-card").filter({ hasText: "SDK 场景实验室" }),
+      page.locator("header[data-tauri-drag-region]").filter({ hasText: "SDK 场景实验室" }),
     ).toBeVisible();
     await expect.poll(() => content().evaluate(() => document.visibilityState)).toBe("visible");
     await content().keyboard.press("Escape");
@@ -726,7 +709,7 @@ test("快捷键打开插件按来路返回，无来路时回搜索", async ({ pa
     expect(await invoke<boolean>(page, "plugin:window|is_visible", { label: "main" })).toBe(true);
   }
   // 主唤起键隐藏/恢复插件：恢复后的 ESC 来路为搜索。
-  await send();
+  send();
   await expect
     .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
     .toBe(true);
@@ -773,21 +756,11 @@ test("快捷键切换分离窗口只收起搜索态启动器，设置页保持�
       expectedRevision: current.revision,
     },
   });
-  const send = () =>
-    execute(
-      "powershell.exe",
-      [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        "$shell = New-Object -ComObject WScript.Shell; $shell.SendKeys('^%+{F10}')",
-      ],
-      { windowsHide: true, timeout: 15_000 },
-    );
+  const send = () => sendGlobalShortcut(10);
   const visible = (label: string) => invoke<boolean>(page, "plugin:window|is_visible", { label });
   await invoke(page, "commands_run", { commandId: "sol:settings" });
-  await expect(page.locator("header.bg-card")).toContainText("设置");
-  await send();
+  await expect(page.locator("header[data-tauri-drag-region]")).toContainText("设置");
+  send();
   await expect
     .poll(() =>
       // 窗口指令与主面板共享 dist/index.html 单一入口（app 内按 commandCode 路由视图）。
@@ -804,20 +777,20 @@ test("快捷键切换分离窗口只收起搜索态启动器，设置页保持�
   await expect.poll(() => visible(label)).toBe(true);
   await page.waitForTimeout(300); // 超过失焦处理延迟，确认设置视图没有被失焦逻辑收起。
   expect(await visible("main")).toBe(true);
-  await expect(page.locator("header.bg-card")).toContainText("设置");
+  await expect(page.locator("header[data-tauri-drag-region]")).toContainText("设置");
   // 第二次按下隐藏分离窗口，第三次按下恢复：设置页始终不被收起。
-  await send();
+  send();
   await expect.poll(() => visible(label)).toBe(false);
-  await send();
+  send();
   await expect.poll(() => visible(label)).toBe(true);
   await page.waitForTimeout(300);
   expect(await visible("main")).toBe(true);
-  await expect(page.locator("header.bg-card")).toContainText("设置");
+  await expect(page.locator("header[data-tauri-drag-region]")).toContainText("设置");
   // 回到搜索态后，显示分离窗口会显式收起启动器。
   await invoke(page, "window_show");
   await page.keyboard.press("Escape");
   await expect(page.getByRole("combobox", { name: "搜索应用", exact: true })).toBeVisible();
-  await send();
+  send();
   await expect.poll(() => visible("main")).toBe(false);
   await expect.poll(() => visible(label)).toBe(true);
   const latest = await nativeSettings(page);
@@ -831,7 +804,7 @@ test("快捷键切换分离窗口只收起搜索态启动器，设置页保持�
 
 test("分离页面不裁切，Header 控件靠右，尺寸与草稿保留", async ({ page, native }) => {
   const session = await open(page, native);
-  await session.content.getByLabel("演示文字", { exact: true }).fill("分离保留草稿");
+  await session.content.getByPlaceholder("子调用消息", { exact: true }).fill("分离保留草稿");
   await invoke(page, "plugin_control", { sessionId: session.sessionId, action: "detach" });
   let shell: Page | undefined;
   await expect
@@ -842,7 +815,7 @@ test("分离页面不裁切，Header 控件靠右，尺寸与草稿保留", asyn
       return !!shell;
     })
     .toBe(true);
-  await expect(shell!.locator("header.bg-card")).toContainText("SDK 场景实验室");
+  await expect(shell!.locator("header[data-tauri-drag-region]")).toContainText("SDK 场景实验室");
   await expect
     .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
     .toBe(false);
@@ -866,7 +839,9 @@ test("分离页面不裁切，Header 控件靠右，尺寸与草稿保留", asyn
       nonClientRendering: 0,
     }),
   );
-  await expect(session.content.getByLabel("演示文字", { exact: true })).toHaveValue("分离保留草稿");
+  await expect(session.content.getByPlaceholder("子调用消息", { exact: true })).toHaveValue(
+    "分离保留草稿",
+  );
   const geometry = await shell!.evaluate(() => ({
     width: innerWidth,
     controls: document.querySelector(".sol-window-controls")!.getBoundingClientRect().right,
@@ -911,7 +886,7 @@ test("分离页面不裁切，Header 控件靠右，尺寸与草稿保留", asyn
     .screenshot({ path: test.info().outputPath("detached-content.png"), timeout: 5_000 })
     .catch(() => {});
   // 分离窗口的 Esc 只最小化：会话、页面与分离状态保留。
-  await shell!.locator("header.bg-card").click();
+  await shell!.locator("header[data-tauri-drag-region]").click();
   await shell!.keyboard.press("Escape");
   const windowLabel = `plugin-window-${session.sessionId}`;
   await expect
@@ -971,7 +946,7 @@ test("Header 按钮聚焦时方向键切换插件列表，字符进入 subinput"
   const created = native.browser.contexts()[0]!.waitForEvent("page");
   await page.getByRole("button", { name: "分离窗口", exact: true }).click();
   const shell = await created;
-  await expect(shell.locator("header.bg-card")).toContainText("Header 按键路由");
+  await expect(shell.locator("header[data-tauri-drag-region]")).toContainText("Header 按键路由");
   await expect(shell.getByRole("textbox", { name: "路由过滤", exact: true })).toBeVisible();
   // 外壳页先挂载 Header，宿主随后才显示窗口；真实交互从窗口可见后开始。
   await expect
@@ -1048,11 +1023,11 @@ test("独立 demo 包可安装，官方版脚本、资产和密钥入口可运�
 
 test("SDK 内容右键不弹宿主菜单，Header 直接取消分离保留草稿和调用", async ({ page, native }) => {
   const session = await open(page, native);
-  await session.content.getByLabel("演示文字", { exact: true }).fill("菜单和取消分离保留");
+  await session.content.getByPlaceholder("子调用消息", { exact: true }).fill("菜单和取消分离保留");
   const count = pages(native).length;
   await expect(page.getByRole("button", { name: "更多", exact: true })).toHaveCount(0);
   // Plan 1 起插件内容右键只阻止 WebView 默认菜单，不再由宿主代弹“更多”。
-  await session.content.getByLabel("演示文字", { exact: true }).click({ button: "right" });
+  await session.content.getByPlaceholder("子调用消息", { exact: true }).click({ button: "right" });
   await page.waitForTimeout(500);
   expect((await inspectNativeMenu(native.pid)).menus).toHaveLength(0);
   expect(pages(native)).toHaveLength(count);
@@ -1068,11 +1043,11 @@ test("SDK 内容右键不弹宿主菜单，Header 直接取消分离保留草稿
       return !!shell;
     })
     .toBe(true);
-  await expect(shell!.locator("header.bg-card")).toContainText("SDK 场景实验室");
+  await expect(shell!.locator("header[data-tauri-drag-region]")).toContainText("SDK 场景实验室");
   await shell!.getByRole("button", { name: "取消分离", exact: true }).click();
   await expect.poll(() => shell!.isClosed()).toBe(true);
-  await expect(page.locator("header.bg-card")).toContainText("SDK 场景实验室");
-  await expect(session.content.getByLabel("演示文字", { exact: true })).toHaveValue(
+  await expect(page.locator("header[data-tauri-drag-region]")).toContainText("SDK 场景实验室");
+  await expect(session.content.getByPlaceholder("子调用消息", { exact: true })).toHaveValue(
     "菜单和取消分离保留",
   );
   expect(await invoke(page, "plugin_session", { sessionId: session.sessionId })).toMatchObject({

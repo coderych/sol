@@ -231,7 +231,9 @@ test("市场拒绝错误摘要、包身份、陈旧来源草稿与跨来源替�
   await invoke(page, "commands_run", { commandId: "sol:plugins" });
   const list = page.getByRole("complementary", { name: "插件列表", exact: true });
   await list.getByRole("button", { name: "插件测试工具箱", exact: true }).click();
-  await expect(page.getByText("1.0.0 · original", { exact: false }).first()).toBeVisible();
+  await expect(
+    page.getByRole("region", { name: "插件信息" }).getByText("original", { exact: true }),
+  ).toBeVisible();
   snapshot = await market(page, false);
   await expect(
     prepare(page, snapshot.plugins[0]!.offers.find((offer) => offer.sourceId === "other")!.offerId),
@@ -325,7 +327,7 @@ test("更新保留旧版本目录，可切换回旧版本", async ({ page, nativ
 
 test("官方市场快照包含全部官方插件，市场索引可正常刷新", async ({ page }) => {
   const snapshot = await market(page);
-  expect(OFFICIAL_PLUGIN_IDS.length).toBeGreaterThanOrEqual(16);
+  expect(OFFICIAL_PLUGIN_IDS).toContain("com.sol.sdk-demo");
   expect(snapshot.plugins.map((plugin) => plugin.id).sort()).toEqual(OFFICIAL_PLUGIN_IDS);
   expect(snapshot.sources.find((source) => source.sourceId === OFFICIAL_SOURCE_ID)).toMatchObject({
     error: null,

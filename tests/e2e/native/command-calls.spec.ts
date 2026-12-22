@@ -246,7 +246,7 @@ test("UI 与 QuickJS 真实程序调用 script，不应用目标隐藏策略且�
     ok: true,
     result: { data: { value: "来自 UI", trigger: "plugin", prefix: "target-private" } },
   });
-  await expect(page.getByText("调用方", { exact: true })).toBeVisible();
+  await expect(page.getByText("调用页面", { exact: true })).toBeVisible();
   expect(await invoke(page, "plugin:window|is_visible", { label: "main" })).toBe(true);
   const script = await invoke(page, "plugins_run", {
     request: {
@@ -277,7 +277,7 @@ test("UI call 独立呈现并校验结果，幂等完成、失败和页面销毁
   const target = await content(native, targetId);
   const first = await context(target);
   expect(first.args).toEqual({ value: "参数" });
-  await expect(page.getByText("调用方", { exact: true })).toBeVisible();
+  await expect(page.getByText("调用页面", { exact: true })).toBeVisible();
   expect(
     await request(target, first.invocationId, "commands.complete", {
       result: { data: { value: 1 } },
@@ -544,7 +544,7 @@ test("open 按 UI 呈现复用页面，启动后脱离调用方生命周期", as
     result: { presentation: "detached" },
   });
   await expect(target.getByPlaceholder("保留草稿")).toHaveValue("目标草稿");
-  await expect(page.getByText("调用方", { exact: true })).toBeVisible();
+  await expect(page.getByText("调用页面", { exact: true })).toBeVisible();
   expect(
     await request(target, (await context(target)).invocationId, "commands.complete", {
       result: { data: { value: "迁移后返回" } },

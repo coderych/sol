@@ -309,8 +309,13 @@ test("损坏日志阻止恢复但保留原文件，其他插件和宿主设置�
   }
   const host = await native.restart();
   expect(await readFile(file)).toEqual(bytes);
-  expect(
-    (await invoke<PluginSummary[]>(host, "plugins_list")).some((plugin) => plugin.id === pluginId),
-  ).toBe(false);
+  const blocked = (await invoke<PluginSummary[]>(host, "plugins_list")).find(
+    (plugin) => plugin.id === pluginId,
+  );
+  expect(blocked).toMatchObject({
+    enabled: false,
+    commands: [],
+    broken: { code: "INVALID_ARGUMENT" },
+  });
   expect((await nativeSettings(host)).value.theme).toBe("dark");
 });

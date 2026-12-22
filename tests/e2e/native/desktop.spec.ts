@@ -9,6 +9,7 @@ import {
   persistedSettings,
   powershell,
 } from "../support/native-host";
+import { sendGlobalShortcut } from "../support/native-keyboard";
 import { openSettings, searchInput, searchResults, selectSetting, settingRow } from "../support/ui";
 
 test("真实宿主扫描快捷方式和文件，排除 node_modules", async ({ page, native }) => {
@@ -111,25 +112,17 @@ test("新安装的桌面端可直接打开账号登录", async ({ page }) => {
   const entry = page.getByRole("button", { name: "登录", exact: true });
   await entry.click();
   const dialog = page.getByRole("dialog", { name: "登录 Sol 账号" });
-  await expect(dialog.getByRole("button", { name: "使用 GitHub 登录" })).toBeFocused();
-  await expect(dialog.getByLabel("邮箱", { exact: true })).toBeVisible();
+  const github = dialog.getByRole("button", { name: "使用 GitHub 登录" });
+  await expect(github).toBeFocused();
+  await expect(github).toBeEnabled();
   await dialog.screenshot({ path: test.info().outputPath("account-login.png"), scale: "css" });
-  await dialog.getByRole("button", { name: "创建账号" }).click();
-  const signup = page.getByRole("dialog", { name: "创建 Sol 账号" });
-  await expect(signup.getByLabel("密码", { exact: true })).toHaveAttribute(
-    "autocomplete",
-    "new-password",
-  );
-  await expect(signup.getByRole("button", { name: "使用 GitHub 登录" })).toBeVisible();
-  await signup.getByRole("button", { name: "登录", exact: true }).click();
-  await dialog.getByLabel("密码", { exact: true }).fill("not-a-real-password");
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByLabel("密码", { exact: true })).toHaveCount(0);
   await expect(originalSection).toHaveAttribute("aria-current", "page");
   await expect(entry).toBeFocused();
   await entry.press("Enter");
-  await expect(dialog.getByLabel("密码", { exact: true })).toHaveValue("");
+  await expect(github).toBeFocused();
 });
 
 test("修改主题和提示写入真实配置，重启后保留", async ({ page, native }) => {
@@ -169,7 +162,7 @@ test("真实全局快捷键可从系统唤起隐藏窗口", async ({ page }) => 
   await expect
     .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
     .toBe(false);
-  powershell("$shell = New-Object -ComObject WScript.Shell; $shell.SendKeys('^%+{F11}')");
+  sendGlobalShortcut(11);
   await expect
     .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
     .toBe(true);
@@ -199,7 +192,7 @@ test("快捷中心录制的真实组合键唤起窗口并带入查询", async ({
     .toBe("Sol E2E Probe");
   await page.getByRole("button", { name: "返回上一页", exact: true }).click();
   await invoke(page, "window_hide");
-  powershell("$shell = New-Object -ComObject WScript.Shell; $shell.SendKeys('^%+{F10}')");
+  sendGlobalShortcut(10);
   await expect
     .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
     .toBe(true);

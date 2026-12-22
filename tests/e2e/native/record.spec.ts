@@ -1084,7 +1084,7 @@ public static class OverlayProbe {
     await page.waitForTimeout(600);
     await expect(stopBtn).toBeVisible();
     await expect(view.locator('[data-selbox="1"]')).toBeVisible();
-    await expect(view.locator(".bg-black\\/45")).toHaveCount(4);
+    await expect(view.locator(".bg-black\\/42")).toHaveCount(4);
 
     const winState = probeOverlay();
     expect(winState.found).toBe(true);

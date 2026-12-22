@@ -85,8 +85,15 @@ test("页面分离保留草稿、滚动与调用，新输入才替换调用", as
   const draft = view.getByPlaceholder("输入草稿，再分离窗口");
   await draft.fill("未保存");
   const viewport = view.locator('[data-slot="scroll-area-viewport"]');
-  const scroll = await viewport.evaluate((el) => (el.scrollTop = 160));
-  await expect.poll(() => viewport.evaluate((el) => el.scrollTop)).toBe(scroll);
+  const scroll = 160;
+  await expect
+    .poll(() =>
+      viewport.evaluate((el, offset) => {
+        el.scrollTop = offset;
+        return el.scrollTop;
+      }, scroll),
+    )
+    .toBe(scroll);
   await invoke(page, "plugin_control", { sessionId: first.sessionId, action: "detach" });
   await expect(draft).toHaveValue("未保存");
   expect(await viewport.evaluate((el) => el.scrollTop)).toBe(scroll);

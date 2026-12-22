@@ -209,9 +209,10 @@ test("全局回收分钟设置校验、保存和重启保留", async ({ page, na
   }
   await limit(page, 1440);
   await openSettings(page);
-  const control = page.getByRole("spinbutton", { name: "插件页面空闲回收（分钟）" });
+  const control = page.getByRole("spinbutton", { name: "空闲插件回收（分钟）" });
   await expect(control).toHaveValue("1440");
   await control.fill("15");
+  await control.press("Tab");
   await expect
     .poll(async () => (await nativeSettings(page)).value.pluginSessionIdleMinutes)
     .toBe(15);

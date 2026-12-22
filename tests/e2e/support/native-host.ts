@@ -304,7 +304,6 @@ export const test = base.extend<
           SOL_E2E_DATA_DIR: root,
           NO_PROXY: "127.0.0.1,localhost,::1",
           APPDATA: appData,
-          ProgramData: join(root, "program-data"),
           WEBVIEW2_USER_DATA_FOLDER: join(root, "webview"),
           WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --remote-debugging-address=127.0.0.1`,
         },
@@ -382,7 +381,6 @@ export const test = base.extend<
     try {
       await mkdir(programs, { recursive: true });
       await mkdir(files, { recursive: true });
-      await mkdir(join(root, "program-data"), { recursive: true });
       await writeFile(join(files, "项目计划.txt"), "Sol native e2e fixture\n");
       await mkdir(join(files, "项目资料"));
       await mkdir(join(files, "node_modules"));

@@ -13,7 +13,7 @@ const pages = (native: NativeSession) => native.browser.contexts()[0]!.pages();
 test("实际整窗合成保留完整边框、自定义圆角且无阴影", async ({ page, native }) => {
   const session = await open(page, native);
   const checkFrame = async (shell: Page, name: string, nativeRegion: boolean) => {
-    await session.content.getByLabel("演示文字", { exact: true }).click();
+    await session.content.getByPlaceholder("子调用消息", { exact: true }).click();
     const windows = await checkWindowFrame(
       shell,
       native.pid,
@@ -124,18 +124,18 @@ async function open(page: Page, native: NativeSession) {
   return { ...session, content: content! };
 }
 
-test("Demo 左右栏独立滚动，分离后位置保留且不出现原生滚动条", async ({ page, native }) => {
+test("Demo 页面与能力列表独立滚动，分离后位置保留且不出现原生滚动条", async ({ page, native }) => {
   const session = await open(page, native);
-  const viewport = session.content
-    .getByTestId("demo-controls")
-    .locator(':scope > [data-slot="scroll-area-viewport"]');
-  await expect.poll(() => viewport.evaluate((element) => element.clientHeight)).toBeLessThan(400);
+  const viewport = session.content.locator('[data-slot="scroll-area-viewport"]');
+  await session.content.getByRole("button", { name: /探测 .* 项能力/ }).click();
+  const result = session.content
+    .getByText("clipboard:write", { exact: true })
+    .locator("xpath=../..");
+  await expect(result).toBeVisible();
+  expect(await result.evaluate((element) => element.scrollTop)).toBe(0);
   await viewport.hover();
   await session.content.mouse.wheel(0, 600);
   await expect.poll(() => viewport.evaluate((element) => element.scrollTop)).toBeGreaterThan(100);
-  const result = session.content
-    .getByTestId("demo-results")
-    .locator(':scope > [data-slot="scroll-area-viewport"]');
   expect(await result.evaluate((element) => element.scrollTop)).toBe(0);
   await invoke(page, "plugin_control", { sessionId: session.sessionId, action: "detach" });
   await expect
@@ -144,14 +144,13 @@ test("Demo 左右栏独立滚动，分离后位置保留且不出现原生滚动
     )
     .toBe(true);
   expect(await viewport.evaluate((element) => element.scrollTop)).toBeGreaterThan(100);
-  await session.content.getByRole("button", { name: "状态", exact: true }).click();
-  const leftScroll = await viewport.evaluate((element) => element.scrollTop);
   await result.hover();
-  await session.content.mouse.wheel(0, 600);
+  const leftScroll = await viewport.evaluate((element) => element.scrollTop);
+  await session.content.mouse.wheel(0, 120);
   await expect.poll(() => result.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
   expect(await viewport.evaluate((element) => element.scrollTop)).toBe(leftScroll);
   const rightScroll = await result.evaluate((element) => element.scrollTop);
-  await viewport.hover();
+  await session.content.getByRole("heading", { name: /交互 UI 与指令互调/ }).hover();
   await session.content.mouse.wheel(0, -600);
   await expect.poll(() => viewport.evaluate((element) => element.scrollTop)).toBe(0);
   expect(await result.evaluate((element) => element.scrollTop)).toBe(rightScroll);
@@ -166,10 +165,14 @@ test("Demo 左右栏独立滚动，分离后位置保留且不出现原生滚动
   await expect(session.content.locator("pre.overflow-auto")).toHaveCount(0);
 });
 
-test("Demo 参数与结果分栏，窄窗排列正常，Header 与内容共享顶级窗口", async ({ page, native }) => {
+test("Demo 功能卡片分栏，窄窗排列正常，Header 与内容共享顶级窗口", async ({ page, native }) => {
   const session = await open(page, native);
-  const parameters = session.content.getByRole("region", { name: "演示参数", exact: true });
-  const results = session.content.getByRole("complementary", { name: "执行结果", exact: true });
+  const parameters = session.content
+    .getByRole("heading", { name: /宿主信息与能力矩阵/ })
+    .locator("..");
+  const results = session.content
+    .getByRole("heading", { name: /交互 UI 与指令互调/ })
+    .locator("..");
   const checkLayout = async (columns: boolean) => {
     const left = await parameters.boundingBox();
     const right = await results.boundingBox();
@@ -232,7 +235,7 @@ test("Demo 参数与结果分栏，窄窗排列正常，Header 与内容共享�
 
 test("Header 只保留分离与收回按钮，保留草稿与会话", async ({ page, native }) => {
   const session = await open(page, native);
-  await session.content.getByLabel("演示文字", { exact: true }).fill("直接操作保留草稿");
+  await session.content.getByPlaceholder("子调用消息", { exact: true }).fill("直接操作保留草稿");
   await expect(page.getByRole("button", { name: "更多", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "分离窗口", exact: true })).toBeVisible();
   await expect(page.locator("header:visible button[title]")).toHaveCount(1);
@@ -255,7 +258,7 @@ test("Header 只保留分离与收回按钮，保留草稿与会话", async ({ p
   await shell!.screenshot({ path: test.info().outputPath("direct-header.png") });
   await shell!.getByRole("button", { name: "取消分离", exact: true }).click();
   await expect.poll(() => shell!.isClosed()).toBe(true);
-  await expect(session.content.getByLabel("演示文字", { exact: true })).toHaveValue(
+  await expect(session.content.getByPlaceholder("子调用消息", { exact: true })).toHaveValue(
     "直接操作保留草稿",
   );
   await expect(
@@ -300,7 +303,7 @@ test("分离窗口保留原屏幕位置、DPI 与尺寸，快捷键可以取消�
     scale: await invoke(page, "plugin:window|scale_factor", { label }),
   });
   const before = await geometry("main");
-  await session.content.getByLabel("演示文字", { exact: true }).focus();
+  await session.content.getByPlaceholder("子调用消息", { exact: true }).focus();
   await session.content.keyboard.press("Control+d");
   let shell: Page | undefined;
   await expect

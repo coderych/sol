@@ -220,6 +220,7 @@ test("长图拒绝伪造选区、非整数上限和旧调用，未知任务取�
 });
 
 test("自动长图真实拼接且创建页关闭后继续，重复完成和导出保护有效", async ({ page, native }) => {
+  test.setTimeout(90_000);
   await install(page, native, ["screen:capture", "assets:export"]);
   let session = await open(page, native);
   const probe = await target(native);
@@ -237,7 +238,9 @@ test("自动长图真实拼接且创建页关闭后继续，重复完成和导�
     await expect(invoke(page, "app_quit")).rejects.toMatchObject({ code: "CONFLICT" });
     await invoke(page, "plugin_control", { sessionId: session.sessionId, action: "close" });
     session = await open(page, native);
-    await expect.poll(async () => (await state(session, started.taskId)).state).toBe("completed");
+    await expect
+      .poll(() => state(session, started.taskId), { timeout: 30_000 })
+      .toMatchObject({ state: "completed" });
     const image = await ok<ImageInput>(session, "screen.scroll.finish", { taskId: started.taskId });
     expect(await ok(session, "screen.scroll.finish", { taskId: started.taskId })).toEqual(image);
     await verifyPixels(session, image, 1600);

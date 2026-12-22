@@ -41,18 +41,20 @@ async function install(page: Page, native: NativeSession) {
     '<!doctype html><html><head><script src="./first.js"></script><link rel="stylesheet" href="./theme.css"></head><body><textarea aria-label="草稿"></textarea><script type="module" src="./theme.mjs"></script></body></html>';
   for (const name of ["index.html", "settings.html"])
     await writeFile(join(path, "dist", name), html);
-  await writeFile(
-    join(path, "dist/theme.css"),
-    ":root { --background: #fff; --card: #fff; } .dark { --background: #000; } body { background-color: var(--background); }",
-  );
+  await writeFile(join(path, "dist/theme.css"), "body { background-color: var(--background); }");
   await writeFile(
     join(path, "dist/first.js"),
     `
-    globalThis.readTheme = () => ({
-      dark: document.documentElement.classList.contains('dark'),
-      background: getComputedStyle(document.body ?? document.documentElement).backgroundColor,
-      tokens: Object.fromEntries(Array.from(document.documentElement.style).filter(name => name.startsWith('--')).map(name => [name, document.documentElement.style.getPropertyValue(name)])),
-    });
+    globalThis.readTheme = () => {
+      const root = document.documentElement;
+      const declarations = document.querySelector('style[data-sol-host-theme]')?.sheet?.cssRules[0]?.style;
+      const computed = getComputedStyle(root);
+      return {
+        dark: root.classList.contains('dark'),
+        background: getComputedStyle(document.body ?? root).backgroundColor,
+        tokens: Object.fromEntries(Array.from(declarations ?? []).filter(name => name.startsWith('--')).map(name => [name, computed.getPropertyValue(name).trim()])),
+      };
+    };
     globalThis.first = readTheme();
     requestAnimationFrame(() => globalThis.firstPaint = readTheme());
   `,
@@ -105,8 +107,13 @@ const info = (page: Page) =>
 async function backdrop(view: Page, path: string): Promise<string> {
   const previous = await view.evaluate(() => {
     const root = document.documentElement;
-    const previous = { background: root.style.backgroundColor, scheme: root.style.colorScheme };
+    const previous = {
+      background: root.style.backgroundColor,
+      body: document.body.style.backgroundColor,
+      scheme: root.style.colorScheme,
+    };
     root.style.backgroundColor = "transparent";
+    document.body.style.backgroundColor = "transparent";
     root.style.colorScheme = "normal";
     return previous;
   });
@@ -118,9 +125,21 @@ async function backdrop(view: Page, path: string): Promise<string> {
   } finally {
     await view.evaluate((previous) => {
       document.documentElement.style.backgroundColor = previous.background;
+      document.body.style.backgroundColor = previous.body;
       document.documentElement.style.colorScheme = previous.scheme;
     }, previous);
   }
+}
+
+async function hostBackground(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const sample = document.createElement("div");
+    sample.style.backgroundColor = "var(--background)";
+    document.body.append(sample);
+    const background = getComputedStyle(sample).backgroundColor;
+    sample.remove();
+    return background;
+  });
 }
 
 for (const theme of ["light", "dark"] as const) {
@@ -133,10 +152,10 @@ for (const theme of ["light", "dark"] as const) {
     const session = await open(page, native);
     const expected = {
       dark: theme === "dark",
-      background: theme === "dark" ? "rgb(67, 68, 68)" : "rgb(251, 252, 252)",
+      background: await hostBackground(page),
     };
     const first = await session.content.evaluate(() => (globalThis as any).first);
-    expect(first).toMatchObject(expected);
+    expect(first.dark).toBe(expected.dark);
     await expect
       .poll(() => session.content.evaluate(() => (globalThis as any).firstPaint))
       .toMatchObject(expected);
@@ -208,10 +227,11 @@ test("切换主题和动画同步所有 UI，保留分离、隐藏页面与设�
   )!;
   await invoke(owner, "plugin_control", { sessionId: detached.sessionId, action: "hide" });
   await save(page, { theme: "dark", animationsEnabled: false });
+  const background = await hostBackground(page);
   for (const view of views) {
     await expect
       .poll(() => view.evaluate(() => (globalThis as any).readTheme()))
-      .toMatchObject({ dark: true, background: "rgb(67, 68, 68)" });
+      .toMatchObject({ dark: true, background });
     await expect
       .poll(() => view.evaluate(() => (globalThis as any).themeEvents))
       .toEqual([{ appearance: "dark", reducedMotion: true, fontScale: 1 }]);

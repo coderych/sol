@@ -95,7 +95,7 @@ test("升级预览和取消保持原文件，兼容升级保留 KV、动态 ID�
     await bridge(view, "storage.set", { key: "retained", value: { saved: true } }),
   ).toMatchObject({ ok: true });
   const settings = await nativeSettings(page);
-  const preference = { [dynamicId]: { enabled: false } };
+  const preference = { [dynamicId]: { enabled: false, minimizeTo: "inherit" } };
   const quickActions = [
     {
       id: "upgrade-binding",
@@ -187,7 +187,7 @@ test("已提交激活的遗留日志阻止配置发布，重启只清理日志�
   await open(host, native);
 });
 
-test("不兼容类型与删除普通字段拒绝预览并保留旧包", async ({ page, native }) => {
+test("类型变化与字段删除的预览可取消，已安装配置和旧包保持不变", async ({ page, native }) => {
   const { path, manifest } = await upgraded(native);
   const before = await document(native.root);
   for (const kind of ["type", "removed"]) {
@@ -203,7 +203,10 @@ test("不兼容类型与删除普通字段拒绝预览并保留旧包", async ({
       candidate.commandTemplates = [];
     }
     await writeFile(join(path, "sol.plugin.json"), JSON.stringify(candidate));
-    await expect(prepare(page, path)).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    const draft = await prepare(page, path);
+    expect(draft.version).toBe("0.2.0");
+    expect(await document(native.root)).toBe(before);
+    await invoke(page, "plugins_discard", { token: draft.token });
     expect(await document(native.root)).toBe(before);
     expect((await summary(page)).version).toBe("0.1.0");
   }

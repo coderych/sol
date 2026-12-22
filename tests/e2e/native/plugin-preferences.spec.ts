@@ -442,7 +442,9 @@ test("菜单配置入口复用独立设置页，宿主设置入口沿用窗口�
   }
   expect(await usage(page)).toEqual(before);
   await invoke(page, "plugin_control", { sessionId: original.sessionId, action: "host-settings" });
-  await expect(page.locator("header.bg-card:visible").first()).toContainText("设置");
+  await expect(page.locator("header[data-tauri-drag-region]:visible").first()).toContainText(
+    "设置",
+  );
   expect(original.content.isClosed()).toBe(false);
 });
 
