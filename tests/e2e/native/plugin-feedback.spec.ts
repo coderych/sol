@@ -18,7 +18,7 @@ test("实际整窗合成保留完整边框、自定义圆角且无阴影", async
       shell,
       native.pid,
       name,
-      "section > [aria-hidden='true']",
+      "section.sol-window-frame:visible",
     );
     const window = windows.find((candidate: { width: number }) => candidate.width > 100)!;
     // 内嵌插件的圆角由页面绘制：共享主窗口不能保留原生窗口区域。
@@ -288,7 +288,7 @@ test("插件管理移除独立设置页按钮，独立设置会话的 Header 仍
       return !!shell;
     })
     .toBe(true);
-  await expect(shell!.locator("header")).toContainText("SDK 场景实验室");
+  await expect(shell!.locator("header")).toContainText("SDK 能力演示");
   await expect(shell!.getByRole("button", { name: "更多", exact: true })).toHaveCount(0);
   await expect(shell!.getByRole("button", { name: "分离窗口", exact: true })).toHaveCount(0);
   await expect(shell!.getByRole("button", { name: "取消分离", exact: true })).toHaveCount(0);
@@ -333,6 +333,7 @@ test("启动器再次打开已分离窗口时还原最小化、置前并收起�
     })
     .toBe(true);
   const label = `plugin-window-${session.sessionId}`;
+  await expect.poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label })).toBe(true);
   await invoke(shell!, "plugin:window|minimize", { label });
   await expect.poll(() => invoke(page, "plugin:window|is_minimized", { label })).toBe(true);
   await invoke(page, "window_show");

@@ -76,9 +76,14 @@ export const commands: CommandsAPI = {
         },
       );
     }
-    await call("commands.ready", {
-      handlers: [...handlers.keys()],
-    });
+    try {
+      await call("commands.ready", {
+        handlers: [...handlers.keys()],
+      });
+    } catch (error) {
+      const failure = asSolError(error);
+      if (failure.code !== "CANCELLED" && failure.code !== "INVALID_CONTEXT") throw failure;
+    }
   },
   open: (commandId, commandCall, options) =>
     call("commands.open", { commandId, call: commandCall ?? {} }, options),

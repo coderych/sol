@@ -1174,7 +1174,7 @@ test("真实剪贴板插件的分离窗口可以直接回贴", async ({ page, na
       return !!view;
     })
     .toBe(true);
-  const item = view!.locator('button[aria-label^="粘贴文本"]').first();
+  const item = view!.getByRole("button", { name: "粘贴", exact: true });
   await expect(item).toBeVisible();
   await invoke(page, "plugin_control", { sessionId, action: "detach" });
   const label = `plugin-window-${sessionId}`;
@@ -1274,6 +1274,7 @@ test("剪贴板记录可拖入自定义分组，并可拖到垃圾桶删除", as
   await name.press("Enter");
   const tab = view!.getByRole("button", { name: "临时分组", exact: true });
   await expect(tab).toBeVisible();
+  await view!.getByRole("button", { name: "全部", exact: true }).click();
 
   const source = (await row.boundingBox())!;
   const tabBox = (await tab.boundingBox())!;

@@ -68,16 +68,26 @@ $buttonWindow = [FolderDialogInput]::GetDlgItem($dialogWindow, $ButtonId)
 if ($buttonWindow -eq [IntPtr]::Zero) { throw 'Native selection button not found' }
 while ([DateTime]::UtcNow -lt $deadline -and [FolderDialogInput]::IsWindow($dialogWindow)) {
     [void][FolderDialogInput]::SetForegroundWindow($dialogWindow)
-    $edit.SetFocus()
+    try { $edit.SetFocus() } catch { }
     $valuePattern = $null
-    if ($edit.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$valuePattern)) {
-        $valuePattern.SetValue($Directory)
-    } else {
+    $assigned = $false
+    try {
+        if ($edit.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$valuePattern)) {
+            $valuePattern.SetValue($Directory)
+            $assigned = $true
+        }
+    } catch { }
+    if (-not $assigned) {
         [void][FolderDialogInput]::SendMessageW($editWindow, 12, [IntPtr]::Zero, $Directory)
     }
     $actual = New-Object System.Text.StringBuilder 4096
     [void][FolderDialogInput]::ReadText($editWindow, 13, [IntPtr]4096, $actual)
-    if ($actual.ToString() -ne $Directory) { throw ('Native edit did not accept directory, value=' + $actual.ToString()) }
+    if ($actual.ToString() -ne $Directory) {
+        [void][FolderDialogInput]::SendMessageW($editWindow, 12, [IntPtr]::Zero, $Directory)
+        $actual = New-Object System.Text.StringBuilder 4096
+        [void][FolderDialogInput]::ReadText($editWindow, 13, [IntPtr]4096, $actual)
+        if ($actual.ToString() -ne $Directory) { throw ('Native edit did not accept directory, value=' + $actual.ToString()) }
+    }
     [void][FolderDialogInput]::Click($buttonWindow, 245, [IntPtr]::Zero, [IntPtr]::Zero)
     Start-Sleep -Milliseconds 300
 }

@@ -149,23 +149,21 @@ const options = computed<ActionOption[]>(() => {
   const seen = new Set<string>();
   const pluginOptions: ActionOption[] = text
     ? []
-    : plugins.value.slice(0, 10).map((command) => ({
+    : plugins.value.map((command) => ({
         kind: "command",
         target: command.id,
         title: command.name,
         subtitle: null,
         iconUrl: command.iconUrl,
       }));
-  return [...builtins, ...results, ...pluginOptions]
-    .filter((option) => {
-      const key = `${option.kind}:${option.target ?? ""}`;
-      if (seen.has(key)) {
-        return false;
-      }
-      seen.add(key);
-      return true;
-    })
-    .slice(0, 20);
+  return [...builtins, ...results, ...pluginOptions].filter((option) => {
+    const key = `${option.kind}:${option.target ?? ""}`;
+    if (seen.has(key)) {
+      return false;
+    }
+    seen.add(key);
+    return true;
+  });
 });
 const optionsHeight = computed(() => Math.min(240, Math.max(60, options.value.length * 48 + 8)));
 const popupStyle = ref<Record<string, string>>({});

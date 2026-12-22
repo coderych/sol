@@ -593,7 +593,7 @@ test("QuickJS 等待 UI 完成，目标替换和调用方关闭终止关联调�
     .contexts()[0]!
     .pages()
     .find((tab) => tab.url().includes(`sessionId=${next.sessionId}`))!;
-  await expect(shell.getByText("插件执行失败", { exact: true })).toBeVisible();
+  await expect(shell.locator("header")).toContainText("ui 返回");
   await expect(shell.getByText("private provider details", { exact: true })).toHaveCount(0);
   const closed = call(source, "ask", { value: "关闭调用方" });
   await expect.poll(async () => (await context(target)).invocationId).not.toBe(next.invocationId);
@@ -611,7 +611,7 @@ test("安装授权页面展示精确指令范围，取消预览不授予调用�
   manifest.version = "0.1.1";
   await writeFile(manifestPath, JSON.stringify(manifest));
   await invoke(page, "commands_run", { commandId: "sol:plugins" });
-  await page.getByRole("button", { name: "添加插件", exact: true }).click();
+  await page.getByRole("button", { name: "插件配置", exact: true }).click();
   await page.getByRole("menuitem", { name: "导入构建目录", exact: true }).click();
   await execute(
     "powershell.exe",

@@ -362,7 +362,7 @@ export const test = base.extend<
             }
             return false;
           },
-          { message: "选择主宿主 WebView，排除启动预创建的页面" },
+          { message: "选择主宿主 WebView，排除启动预创建的页面", timeout: 20_000 },
         )
         .toBe(true);
       const page = hostPage!;

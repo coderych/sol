@@ -280,6 +280,8 @@ fn compile_field(field: &Value, key: &str, depth: usize) -> HostResult<Field> {
             "hidden",
             "value",
             "required",
+            "minLength",
+            "maxLength",
         ],
         "list" => &[
             "key",
@@ -536,9 +538,37 @@ fn compile_field(field: &Value, key: &str, depth: usize) -> HostResult<Field> {
             if required {
                 return Err(invalid(format!("字段 {key} 是密码字段，不能标记必填")));
             }
+            let mut minimum_length = None;
+            let mut maximum_length = None;
+            for name in ["minLength", "maxLength"] {
+                if let Some(value) = map.get(name) {
+                    let value = value
+                        .as_u64()
+                        .filter(|value| *value <= 8192)
+                        .ok_or_else(|| invalid(format!("字段 {key} 的 {name} 无效")))?;
+                    if name == "minLength" {
+                        minimum_length = Some(value);
+                    } else {
+                        maximum_length = Some(value);
+                    }
+                }
+            }
+            if let (Some(minimum), Some(maximum)) = (minimum_length, maximum_length)
+                && minimum > maximum
+            {
+                return Err(invalid(format!(
+                    "字段 {key} 的 minLength 不能大于 maxLength"
+                )));
+            }
             schema.insert("type".into(), json!("string"));
             schema.insert("writeOnly".into(), json!(true));
             schema.insert("x-sol-secret".into(), json!(true));
+            if let Some(minimum) = minimum_length {
+                schema.insert("minLength".into(), json!(minimum));
+            }
+            if let Some(maximum) = maximum_length {
+                schema.insert("maxLength".into(), json!(maximum));
+            }
             Ok(Field {
                 schema: Value::Object(schema),
                 default: None,
@@ -874,5 +904,23 @@ mod tests {
             |form| form["fields"][6]["fields"][0]["unexpected"] = json!(1),
             "未知",
         );
+    }
+
+    #[test]
+    fn password_fields_accept_length_bounds() {
+        let compiled = compile(&json!({"fields":[{
+            "key":"token","type":"password","label":"API Key","minLength":4,"maxLength":64
+        }]}))
+        .unwrap();
+        let token = &compiled.schema["properties"]["token"];
+        assert_eq!(token["minLength"], json!(4));
+        assert_eq!(token["maxLength"], json!(64));
+        assert_eq!(token["writeOnly"], json!(true));
+        let error = compile(&json!({"fields":[{
+            "key":"token","type":"password","minLength":10,"maxLength":4
+        }]}))
+        .unwrap_err();
+        assert_eq!(error.code, "INVALID_ARGUMENT");
+        assert!(error.message.contains("minLength"));
     }
 }

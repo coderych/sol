@@ -923,6 +923,7 @@ async fn activate(
         .join(&registration.snapshot);
     // 开发预览激活/重载与停止预览保持一致：强制清理该开发插件的会话与未保存的录制/长图任务，避免旧开发任务阻塞预览。
     sessions::force_remove_plugin(app, &package.manifest.id).await?;
+    super::record::remove_data(app, &package.manifest.id);
     super::bridge::ensure_active(app, &session.id, request)?;
     super::activation::commit(
         &crate::paths::root(),

@@ -1131,7 +1131,6 @@ pub(crate) async fn force_clear_plugin(app: &AppHandle, owner: &str) {
             let _ = native_cancel(app, &task).await;
         }
     }
-    remove_data(app, owner);
 }
 pub(crate) fn remove_data(app: &AppHandle, owner: &str) {
     let state = app.state::<AppState>();

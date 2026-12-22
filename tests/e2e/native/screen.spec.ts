@@ -436,7 +436,7 @@ test("获准 script 仍不能自行签发捕获句柄", async ({ page, native })
 
 test("WGC 捕获真实窗口及物理区域，移动后句柄失效且资产跨会话隔离", async ({ page, native }) => {
   await install(page, native, ["screen:capture"]);
-  const { view, invocationId, sessionId } = await open(page, native);
+  const { view, invocationId } = await open(page, native);
   const probe = await target(native);
   try {
     const sources = await ok<CaptureSource[]>(view, invocationId, "screen.sources");
@@ -516,13 +516,14 @@ test("WGC 捕获真实窗口及物理区域，移动后句柄失效且资产跨�
     expect(
       await call(view, invocationId, "screen.capture", { capture: { selection } }),
     ).toMatchObject({ ok: false, error: { code: "TARGET_UNAVAILABLE" } });
-    await invoke(page, "plugin_control", { sessionId, action: "close" });
+    await invoke(page, "plugins_stop", { pluginId });
+    await expect.poll(() => view.isClosed()).toBe(true);
     const reopened = await open(page, native);
     expect(
       await call(reopened.view, reopened.invocationId, "screen.capture", {
         capture: { selection },
       }),
-    ).toMatchObject({ ok: false, error: { code: "INVALID_CONTEXT" } });
+    ).toMatchObject({ ok: false, error: { code: "INVALID_ARGUMENT" } });
     expect(
       await call(reopened.view, reopened.invocationId, "assets.info", { assetId: image.assetId }),
     ).toMatchObject({ ok: false, error: { code: "PERMISSION_DENIED" } });

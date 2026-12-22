@@ -92,23 +92,6 @@ pub fn start(app: &AppHandle) {
 
 async fn collect(app: &AppHandle) {
     let state = app.state::<AppState>();
-    let has_candidates = state
-        .plugins
-        .sessions
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .entries
-        .values()
-        .any(|session| {
-            ordinary(session)
-                && !session.idle.disposing
-                && ((!session.precreated && session.shown)
-                    || (session.precreated && session.presentation == "overlay"))
-        });
-    if !has_candidates {
-        return;
-    }
-    let mutation = state.plugins.mutation.lock().await;
     let settings = state
         .settings
         .lock()
@@ -131,10 +114,11 @@ async fn collect(app: &AppHandle) {
         .cloned()
         .collect();
     if entries.is_empty() {
-        drop(mutation);
         return;
     }
-    let mut expired = Vec::new();
+    let mut detaching = Vec::new();
+    let mut expiring = Vec::new();
+    let mut visibility = Vec::new();
     for session in entries {
         let preference = settings
             .plugin_preferences
@@ -166,9 +150,7 @@ async fn collect(app: &AppHandle) {
             && super::command(app, session.command_id.as_deref().unwrap_or_default())
                 .is_ok_and(|(_, command)| command.command.detachable == Some(true))
         {
-            if let Err(error) = sessions::detach(app, &session) {
-                log::warn!("自动分离失败：{}", error.code);
-            }
+            detaching.push(session);
             continue;
         }
         let has_pending_calls = state
@@ -214,16 +196,67 @@ async fn collect(app: &AppHandle) {
                 current.idle.expired(Instant::now(), visible, busy, policy)
             };
             if expire {
-                current.idle.disposing = true;
-                expired.push(current.clone());
+                expiring.push(current.clone());
             }
             changed
         };
         if changed {
-            sessions::event(app, &session, "visibility", &json!(visible));
+            visibility.push((session, visible));
         }
     }
-    drop(mutation);
+    for (session, visible) in visibility {
+        sessions::event(app, &session, "visibility", &json!(visible));
+    }
+    if detaching.is_empty() && expiring.is_empty() {
+        return;
+    }
+    let _mutation = state.plugins.mutation.lock().await;
+    for session in detaching {
+        let still_active = state
+            .plugins
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entries
+            .get(&session.id)
+            .is_some_and(|current| {
+                current.window == session.window
+                    && current.context == session.context
+                    && current.visible == session.visible
+                    && !current.idle.disposing
+            });
+        if !still_active {
+            continue;
+        }
+        if let Err(error) = sessions::detach(app, &session) {
+            log::warn!("自动分离失败：{}", error.code);
+        }
+    }
+    let expired = {
+        let mut sessions = state
+            .plugins
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut expired = Vec::new();
+        for candidate in expiring {
+            let Some(current) = sessions.entries.get_mut(&candidate.id) else {
+                continue;
+            };
+            if current.window != candidate.window
+                || current.context != candidate.context
+                || current.visible != candidate.visible
+                || current.idle.disposing
+                || current.idle.since != candidate.idle.since
+            {
+                continue;
+            }
+            current.idle.disposing = true;
+            expired.push(current.clone());
+        }
+        expired
+    };
+    drop(_mutation);
     for session in &expired {
         sessions::event(app, session, "leave", &json!("closed"));
         sessions::event(app, session, "dispose", &Value::Null);

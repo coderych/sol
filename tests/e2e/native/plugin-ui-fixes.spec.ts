@@ -996,22 +996,23 @@ test("独立 demo 包可安装，官方版脚本、资产和密钥入口可运�
     )?.id,
   ).toBe("com.example.sdk-demo");
   const session = await open(page, native);
-  await session.content.getByRole("button", { name: /调用脚本并等待结果/ }).click();
+  await session.content.getByPlaceholder("子调用消息", { exact: true }).fill("Hello from Sol SDK");
+  await session.content.getByRole("button", { name: "call(echo)", exact: true }).click();
   await expect(
     session.content.getByText('"message": "Hello from Sol SDK"', { exact: false }),
   ).toBeVisible();
-  await session.content.getByRole("button", { name: "图片与资产", exact: true }).click();
-  await session.content.getByRole("button", { name: /创建示例图片/ }).click();
-  await expect(session.content.getByAltText("SDK 资产预览")).toBeVisible();
-  await expect(session.content.getByRole("button", { name: /创建示例图片/ })).toBeEnabled();
+  await session.content.getByRole("button", { name: "媒体与取色", exact: true }).click();
+  await session.content.getByRole("button", { name: "生成渐变测试图", exact: true }).click();
+  await expect(session.content.getByAltText("资产预览，点击取色")).toBeVisible();
+  await expect(
+    session.content.getByRole("button", { name: "生成渐变测试图", exact: true }),
+  ).toBeEnabled();
   await expect(session.content.locator('[role="alert"]')).toHaveCount(0);
-  await session.content.getByRole("button", { name: "配置与存储", exact: true }).click();
-  await session.content.getByLabel("演示密钥", { exact: true }).fill("only-a-demo-secret");
-  await session.content.getByRole("button", { name: /保存演示密钥/ }).click();
-  await expect(session.content.getByLabel("演示密钥", { exact: true })).toHaveValue("");
-  await session.content.getByRole("button", { name: /读取演示密钥/ }).click();
+  await session.content.getByRole("button", { name: "网络与系统", exact: true }).click();
+  await session.content.getByRole("button", { name: "写密钥", exact: true }).click();
+  await session.content.getByRole("button", { name: "读密钥摘要", exact: true }).click();
   await expect(session.content.getByText('"exists": true', { exact: false })).toBeVisible();
-  expect(await session.content.locator("body").innerText()).not.toContain("only-a-demo-secret");
+  expect(await session.content.locator("body").innerText()).not.toContain("demo-secret-token");
   await invoke(session.content, "plugin_bridge", {
     request: {
       requestId: "demo-secret-cleanup",

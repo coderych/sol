@@ -284,7 +284,7 @@ test("菜单重载独立页面保留展示、位置、尺寸和置顶，旧外�
   const context = await current.evaluate(() => (globalThis as any).ctx);
   expect(context.sessionId).not.toBe(original.sessionId);
   const nextHeader = shell(native, context.sessionId);
-  await expect(nextHeader.locator("header")).toContainText("插件测试工具箱");
+  await expect(nextHeader.locator("header")).toContainText("查看输入");
   expect(await geometry(context.sessionId)).toEqual(before);
 });
 
@@ -582,8 +582,16 @@ test("不可用行为开关禁用并说明原因，最近启用 UI 改变启动�
   await expect(card.getByRole("heading", { name: "插件行为", exact: true })).toBeVisible();
   await expect(card.getByRole("switch", { name: "自动分离窗口", exact: true })).toBeDisabled();
   await expect(card.getByRole("switch", { name: "跟随启动", exact: true })).toBeDisabled();
-  await expect(card.getByText(/没有可分离/)).toBeVisible();
-  await expect(card.getByText(/最近使用/)).toBeVisible();
+  const autoDetachHelp = card.locator('[aria-label="没有可分离的嵌入 UI 指令。"]');
+  await expect(autoDetachHelp).toBeVisible();
+  await autoDetachHelp.hover();
+  await expect(page.getByRole("tooltip")).toContainText("没有可分离");
+  const startupHelp = card.locator(
+    '[aria-label="需要启用的嵌入单实例指令，或最近使用的启用 UI 指令。"]',
+  );
+  await expect(startupHelp).toBeVisible();
+  await startupHelp.hover();
+  await expect(page.getByRole("tooltip")).toContainText("最近使用");
   await expect(card.getByRole("combobox", { name: "保活时长" })).toHaveText("2 分钟");
   const session = await open(page, native);
   expect(await invoke(page, "plugin_session", { sessionId: session.sessionId })).toMatchObject({
@@ -702,14 +710,35 @@ test("后台销毁不等待活动调用，保留可见独立窗口与 overlay", 
   await invoke(page, "window_hide");
   await expect.poll(() => embedded.content.isClosed()).toBe(true);
   const detached = await open(page, native, "detached");
+  await expect
+    .poll(() =>
+      invoke<boolean>(page, "plugin:window|is_visible", {
+        label: `plugin-window-${detached.sessionId}`,
+      }),
+    )
+    .toBe(true);
   await invoke(page, "window_hide");
   await page.waitForTimeout(1200);
   expect(detached.content.isClosed()).toBe(false);
   const overlay = await open(page, native, "overlay");
+  await expect
+    .poll(() =>
+      invoke<boolean>(page, "plugin:window|is_visible", {
+        label: `plugin-window-${overlay.sessionId}`,
+      }),
+    )
+    .toBe(true);
   await bridge(detached.content, "window.hide");
   await expect.poll(() => detached.content.isClosed()).toBe(true);
   expect(overlay.content.isClosed()).toBe(false);
   const minimized = await open(page, native, "detached");
+  await expect
+    .poll(() =>
+      invoke<boolean>(page, "plugin:window|is_visible", {
+        label: `plugin-window-${minimized.sessionId}`,
+      }),
+    )
+    .toBe(true);
   await invoke(shell(native, minimized.sessionId), "plugin:window|minimize", {
     label: `plugin-window-${minimized.sessionId}`,
   });
@@ -779,6 +808,8 @@ test("内嵌插件 Esc 在停留超时前返回，超时后隐藏", async ({ pag
   await install(page, native);
   await save(page, { pluginReturnSeconds: 30 });
   const first = await open(page, native);
+  await expect.poll(() => first.content.evaluate(() => document.visibilityState)).toBe("visible");
+  await first.content.getByLabel("草稿").focus();
   await first.content.keyboard.press("Escape");
   await expect(page.getByRole("combobox", { name: "搜索应用", exact: true })).toBeVisible();
   await save(page, { pluginReturnSeconds: -1 });
@@ -792,6 +823,8 @@ test("内嵌插件 Esc 在停留超时前返回，超时后隐藏", async ({ pag
   await invoke(page, "window_show");
   await save(page, { pluginReturnSeconds: 1 });
   const second = await open(page, native);
+  await expect.poll(() => second.content.evaluate(() => document.visibilityState)).toBe("visible");
+  await second.content.getByLabel("草稿").focus();
   await page.waitForTimeout(1100);
   await second.content.keyboard.press("Escape");
   await expect.poll(() => invoke(page, "plugin:window|is_visible", { label: "main" })).toBe(false);

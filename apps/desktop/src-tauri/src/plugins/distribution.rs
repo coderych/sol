@@ -914,10 +914,12 @@ pub(crate) async fn uninstall_plugin_with(
         for asset in purged_assets {
             let _ = std::fs::remove_file(super::assets::directory().join(asset));
         }
+        if remove_data || force {
+            super::record::remove_data(app, &plugin_id);
+        }
         if remove_data {
             // 仅在清除插件数据时一并清除授权记忆；保留数据时（如重装/更新）沿用已授权文件夹。
             super::files::forget(&plugin_id);
-            super::record::remove_data(app, &plugin_id);
             super::schedule::remove_plugin(app, &plugin_id);
         }
     }
