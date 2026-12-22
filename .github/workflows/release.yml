@@ -91,7 +91,7 @@ jobs:
             target: x86_64-pc-windows-msvc
             artifact: sol-windows-x64
           - id: macos-arm64
-            os: macos-latest
+            os: macos-26-intel
             target: aarch64-apple-darwin
             artifact: sol-macos-arm64
           - id: macos-x64
@@ -133,6 +133,9 @@ jobs:
         run: |
           vp -C apps/desktop exec tauri build --target "${RUST_TARGET}" --bundles app
           APP="apps/desktop/src-tauri/target/${RUST_TARGET}/release/bundle/macos/Sol.app"
+          ARCH="${RUST_TARGET%%-*}"
+          EXECUTABLE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "${APP}/Contents/Info.plist")
+          lipo -verify_arch "${ARCH/aarch64/arm64}" "${APP}/Contents/MacOS/${EXECUTABLE}"
           codesign --force --deep --sign - "${APP}"
           codesign --verify --deep --strict --verbose=2 "${APP}"
           mkdir -p dist-installers

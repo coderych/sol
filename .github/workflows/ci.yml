@@ -117,14 +117,48 @@ jobs:
             cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml native_composition_keeps_background_pixels_under_a_visible_host_window -- --ignored
           '
 
-  windows-e2e:
-    name: Windows Native E2E
+  windows-e2e-build:
+    name: Build Windows E2E fixtures
     needs: frontend
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 25
     defaults:
       run:
         shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-sol
+        with:
+          rust: "true"
+          rust-cache-key: windows-e2e
+      - run: vp -C tests run native:prepare
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-e2e-fixtures
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+          path: |
+            apps/desktop/src-tauri/target/e2e/app.exe
+            apps/desktop/src-tauri/target/e2e/official-market/
+            packages/core/dist/
+            packages/sdk/dist/
+            plugins/dev-templates.json
+            plugins/index.json
+            plugins/*/dist/
+            plugins/*/artifacts/
+            plugins/*/releases/
+            tests/fixtures/test-toolbox/dist/
+
+  windows-e2e:
+    name: Windows Native E2E (${{ matrix.shard }}/3)
+    needs: windows-e2e-build
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v7
       - name: Prepare unelevated Windows tests
@@ -139,19 +173,19 @@ jobs:
           & "$gsudoDirectory\gsudo.exe" --version
           Add-Content -Path $env:GITHUB_PATH -Value $gsudoDirectory
       - uses: ./.github/actions/setup-sol
+      - uses: actions/download-artifact@v8
         with:
-          rust: "true"
-          rust-cache-key: ci
+          name: windows-e2e-fixtures
       - name: Run native E2E without elevation
         shell: pwsh
         env:
           NO_PROXY: 127.0.0.1,localhost,::1
         # WebView2 ignores debugging arguments from the environment in elevated hosts.
-        run: gsudo.exe --integrity Medium vp.exe run test:e2e:native
+        run: gsudo.exe --integrity Medium vp.exe -C tests exec playwright test --config playwright.native.config.ts --shard=${{ matrix.shard }}/3
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
-          name: native-e2e-report
+          name: native-e2e-report-${{ matrix.shard }}
           path: |
             tests/playwright-report/native/
             tests/test-results/native/

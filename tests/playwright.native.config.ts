@@ -6,7 +6,6 @@ export default defineConfig({
   workers: 1,
   forbidOnly: Boolean(process.env.CI),
   retries: 0,
-  maxFailures: process.env.CI ? 20 : 0,
   timeout: 60_000,
   expect: { timeout: 10_000 },
   outputDir: "test-results/native",

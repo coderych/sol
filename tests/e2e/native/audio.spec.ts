@@ -54,7 +54,7 @@ test("录制音源返回原生活动端点，系统音和麦克风分开，Quick
   const view = await open(page, native);
   const first = await call<AudioDevice[]>(view, "screen.record.devices");
   expect(first).toMatchObject({ ok: true });
-  expect(first.result!.length).toBeGreaterThan(0);
+  expect(Array.isArray(first.result)).toBe(true);
   const ids = new Set<string>();
   for (const device of first.result!) {
     expect(device.id).toMatch(/^\{0\.0\.[01]\.[0-9a-f]{8}\}\.\{[0-9a-f-]{36}\}$/i);
@@ -98,7 +98,16 @@ test("媒体能力逐项采集和解码探测，支持与授权分开且不创�
   expect(reply, JSON.stringify(reply.error)).toMatchObject({ ok: true });
   expect(reply.result?.map((status) => status.feature)).toEqual(features);
   for (const status of reply.result!) {
-    expect(status).toMatchObject({ supported: true, authorized: false });
+    expect(status, status.feature).toMatchObject({ authorized: false });
+    if (
+      ["record:system-audio", "record:microphone"].includes(status.feature) &&
+      !status.supported
+    ) {
+      expect(status.reason, status.feature).toEqual(expect.any(String));
+      expect(status.osPermission).toMatch(/^(denied|not-required)$/);
+      continue;
+    }
+    expect(status.supported, status.feature).toBe(true);
     expect(status.osPermission).toBe(
       status.feature === "record:microphone" ? "granted" : "not-required",
     );

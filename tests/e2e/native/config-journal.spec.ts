@@ -279,7 +279,7 @@ test("损坏日志阻止恢复但保留原文件，其他插件和宿主设置�
     { id: "duplicate", name: "第二条" },
   ];
   try {
-    db.prepare("INSERT INTO config_write_journal VALUES(?,?,'null')").run(
+    db.prepare("INSERT INTO config_write_journal(item_key,config_json) VALUES(?,?)").run(
       itemKey,
       JSON.stringify(invalid),
     );
