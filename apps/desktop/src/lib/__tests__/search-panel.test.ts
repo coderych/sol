@@ -176,12 +176,37 @@ const callsFor = (needle: string) =>
     (call) => (call[0] as { query?: string } | undefined)?.query === needle,
   );
 
+it("collapses the result area when aggregate mode has no recent or pinned items", async () => {
+  app.unmount();
+  mocks.settings.value.value = { ...DEFAULT_SETTINGS, displayMode: "aggregate", showRecent: true };
+  app = createApp(SearchPanel, { active: true });
+  app.mount(root);
+  await vi.advanceTimersByTimeAsync(150);
+  expect(results()).toBeNull();
+
+  mocks.usageRecords = [
+    {
+      key: "app:chrome.exe\u0000",
+      kind: "app",
+      title: "Chrome",
+      target: "Chrome.exe",
+      useCount: 1,
+      lastUsedAt: 1,
+    },
+  ];
+  mocks.listeners.get("window:shown")!(undefined);
+  await vi.advanceTimersByTimeAsync(150);
+  expect(results()).not.toBeNull();
+  expect(firstRow()?.title).toContain("Chrome.exe");
+});
+
 it("uses the current work area budget without a minimum height and ignores late geometry", async () => {
   app.unmount();
   mocks.settings.value.value.displayMode = "aggregate";
   app = createApp(SearchPanel, { active: true });
   app.mount(root);
   await vi.advanceTimersByTimeAsync(0);
+  await input("chrome");
   let old!: (height: number) => void;
   mocks.geometry.mockImplementationOnce(
     () =>

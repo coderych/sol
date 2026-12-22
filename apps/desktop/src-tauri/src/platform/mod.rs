@@ -13,9 +13,16 @@ pub(crate) use linux::icons::{
 pub(crate) use linux::x11;
 #[cfg(target_os = "linux")]
 pub use linux::{application_dirs, clipboard_sequence, scan_apps};
+#[cfg(all(test, target_os = "macos"))]
+pub use macos::overlay_level;
 #[cfg(target_os = "macos")]
 pub use macos::{
-    application_dirs, catch_exception, clipboard_sequence, scan_apps, warn_if_translocated,
+    application_dirs, cache_frozen_display, catch_exception, clipboard_sequence,
+    configure_launcher_panel, configure_overlay_panel, cursor_logical_point,
+    focus_panel_on_main_thread, overlay_active_logical_frame, prepare_launcher_for_show, scan_apps,
+    set_app_icon, set_launcher_level, set_overlay_backdrops, set_overlay_frame_and_backdrops,
+    set_overlay_panel_mode, set_window_frame, show_overlay_panel_on_main_thread,
+    warn_if_translocated, window_logical_frame,
 };
 #[cfg(windows)]
 pub use windows::{application_dirs, clipboard_sequence, icon_png, scan_apps};

@@ -31,10 +31,15 @@ import {
   type MosaicStyle,
 } from "./lib/annotations";
 import {
+  buildSnapWindows,
   clampDipRect,
   computeToolbarLayout,
   constrainPoint,
+  findDisplayAtPoint,
   findSnapWindowAt,
+  interpolateDipRect,
+  isSameDipRect,
+  matchDisplaySource,
   normalizeDragRect,
   resizeDipRect,
   toPhysicalRect,
@@ -52,6 +57,7 @@ import PinnedView from "./components/PinnedView.vue";
 import ScrollPreviewStrip from "./components/ScrollPreviewStrip.vue";
 import ScrollToolbar, { type ScrollMode, type ScrollPhase } from "./components/ScrollToolbar.vue";
 import { saveScreenshotHistory } from "./lib/history";
+import { isMac } from "./lib/platform";
 import { copyScreenshots } from "./lib/batch";
 
 type Phase = "selecting" | "editing" | "pinned" | "paused";
@@ -86,7 +92,7 @@ const suppressOverlay = ref(true);
 let frozenFrame: HTMLCanvasElement | null = null;
 const vFrozenFrame = {
   mounted(el: HTMLElement) {
-    if (frozenFrame) el.append(frozenFrame);
+    if (frozenFrame) el.replaceChildren(frozenFrame);
   },
 };
 
@@ -96,6 +102,23 @@ const displaySource = ref<CaptureSource | null>(null);
 const viewportW = ref(window.innerWidth);
 const viewportH = ref(window.innerHeight);
 let lastOverlayBounds: { x: number; y: number; width: number; height: number } | null = null;
+let allDisplays: DisplayInfo[] = [];
+let allSources: CaptureSource[] = [];
+let displaySourceMap = new Map<string, CaptureSource>();
+let displayFrames = new Map<string, Promise<HTMLCanvasElement>>();
+let displayWatchTimer: ReturnType<typeof setInterval> | null = null;
+let displaySwitching = false;
+const displaySwitchingMask = ref(false);
+
+function waitPaintFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, 24);
+    requestAnimationFrame(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
 
 const capturedRegion = shallowRef<CapturedRegion | null>(null);
 let captureSeq = 0;
@@ -104,8 +127,111 @@ let ignoreCursorActive = false;
 let mosaicCache = createMosaicCache();
 
 // Window snapping
+const SNAP_DEBOUNCE_MS = 45;
+const SNAP_TRANSITION_MS = 140;
 const snapWindows = ref<SnapWindow[]>([]);
 const hoveredSnap = ref<SnapWindow | null>(null);
+const animatedSnapRect = ref<DipRect | null>(null);
+let snapDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingSnap: SnapWindow | null = null;
+let snapAnimFrame: number | null = null;
+
+function stopSnapAnimation() {
+  if (snapAnimFrame !== null) {
+    cancelAnimationFrame(snapAnimFrame);
+    snapAnimFrame = null;
+  }
+}
+
+function clearSnapDebounce() {
+  if (snapDebounceTimer) {
+    clearTimeout(snapDebounceTimer);
+    snapDebounceTimer = null;
+  }
+  pendingSnap = null;
+}
+
+function setHoveredSnapImmediate(next: SnapWindow | null) {
+  clearSnapDebounce();
+  stopSnapAnimation();
+  hoveredSnap.value = next;
+  animatedSnapRect.value = next
+    ? { left: next.left, top: next.top, width: next.width, height: next.height }
+    : null;
+}
+
+function animateHoveredSnapFrom(startRect: DipRect | null, next: SnapWindow | null) {
+  clearSnapDebounce();
+  hoveredSnap.value = next;
+  stopSnapAnimation();
+  if (!next) {
+    animatedSnapRect.value = null;
+    return;
+  }
+  const targetRect: DipRect = {
+    left: next.left,
+    top: next.top,
+    width: next.width,
+    height: next.height,
+  };
+  if (!startRect || isSameDipRect(startRect, targetRect)) {
+    animatedSnapRect.value = targetRect;
+    return;
+  }
+  animatedSnapRect.value = startRect;
+  const startedAt = performance.now();
+  const step = (now: number) => {
+    if (phase.value !== "selecting" || dragMode.value) {
+      snapAnimFrame = null;
+      return;
+    }
+    const progress = (now - startedAt) / SNAP_TRANSITION_MS;
+    if (progress >= 1) {
+      animatedSnapRect.value = targetRect;
+      snapAnimFrame = null;
+      return;
+    }
+    animatedSnapRect.value = interpolateDipRect(startRect, targetRect, progress);
+    snapAnimFrame = requestAnimationFrame(step);
+  };
+  snapAnimFrame = requestAnimationFrame(step);
+}
+
+function transitionHoveredSnap(next: SnapWindow | null) {
+  if (isSameDipRect(hoveredSnap.value, next) && hoveredSnap.value?.title === next?.title) {
+    return;
+  }
+  const startRect = animatedSnapRect.value
+    ? { ...animatedSnapRect.value }
+    : hoveredSnap.value
+      ? {
+          left: hoveredSnap.value.left,
+          top: hoveredSnap.value.top,
+          width: hoveredSnap.value.width,
+          height: hoveredSnap.value.height,
+        }
+      : null;
+  animateHoveredSnapFrom(startRect, next);
+}
+
+function scheduleHoveredSnap(next: SnapWindow | null) {
+  if (isSameDipRect(hoveredSnap.value, next) && hoveredSnap.value?.title === next?.title) {
+    clearSnapDebounce();
+    return;
+  }
+  if (snapDebounceTimer && isSameDipRect(pendingSnap, next) && pendingSnap?.title === next?.title) {
+    return;
+  }
+  clearSnapDebounce();
+  pendingSnap = next;
+  snapDebounceTimer = setTimeout(() => {
+    const candidate = pendingSnap;
+    snapDebounceTimer = null;
+    pendingSnap = null;
+    if (phase.value !== "selecting" || dragMode.value) return;
+    transitionHoveredSnap(candidate);
+  }, SNAP_DEBOUNCE_MS);
+}
 
 // Selection rect (DIP relative to display)
 const activeRect = ref<DipRect | null>(null);
@@ -221,9 +347,10 @@ const hoveredAnnotationBounds = computed<DipRect | null>(() => {
 });
 
 const shownRect = computed<DipRect | null>(() => {
+  if (displaySwitchingMask.value) return null;
   if (phase.value === "editing") return activeRect.value;
   if (dragMode.value === "draw-selection" && drawBox.value) return drawBox.value;
-  if (phase.value === "selecting") return hoveredSnap.value;
+  if (phase.value === "selecting") return animatedSnapRect.value ?? hoveredSnap.value;
   return null;
 });
 
@@ -240,7 +367,9 @@ const ocrOffsetX = computed(() => capturedRegion.value?.ocrOffsetX ?? 0);
 const ocrOffsetY = computed(() => capturedRegion.value?.ocrOffsetY ?? 0);
 
 const shownPhys = computed(() => {
-  if (!shownRect.value) return { width: 0, height: 0 };
+  const target =
+    phase.value === "selecting" && !drawBox.value ? hoveredSnap.value : shownRect.value;
+  if (!target) return { width: 0, height: 0 };
   const s = displayScale.value;
   const maxW =
     displaySource.value?.bounds.width ||
@@ -248,7 +377,7 @@ const shownPhys = computed(() => {
   const maxH =
     displaySource.value?.bounds.height ||
     Math.round((display.value?.bounds.height || viewportH.value) * s);
-  return toPhysicalRect(shownRect.value, s, s, maxW, maxH);
+  return toPhysicalRect(target, s, s, maxW, maxH);
 });
 
 const badgeStyle = computed(() => {
@@ -259,17 +388,32 @@ const badgeStyle = computed(() => {
   return { left: `${left}px`, top: `${top}px` };
 });
 
+const toolbarArea = computed<DipRect>(() => {
+  const screen = display.value;
+  if (!isMac || !screen) {
+    return { left: 0, top: 0, width: viewportW.value, height: viewportH.value };
+  }
+  const { workArea, bounds } = screen;
+  return {
+    left: workArea.x - bounds.x,
+    top: workArea.y - bounds.y,
+    width: workArea.width,
+    height: workArea.height,
+  };
+});
+
 const toolbarLayout = computed(() => {
   const r = activeRect.value;
   if (!r) return { left: 12, top: 12, subBarAbove: false };
-  return computeToolbarLayout(r, viewportW.value, viewportH.value, 572, 44, 42);
+  return computeToolbarLayout(r, viewportW.value, viewportH.value, 572, 44, 42, toolbarArea.value);
 });
 
 const toolbarStyle = computed(() => {
   const rect = activeRect.value;
-  const right = rect ? Math.min(rect.left + rect.width, viewportW.value - 10) : 10;
+  const area = toolbarArea.value;
+  const right = Math.min(rect ? rect.left + rect.width : 10, area.left + area.width - 10);
   return {
-    transform: `translateX(max(0px, ${right - 10}px - 100%))`,
+    transform: `translateX(max(${area.left}px, ${right - 10}px - 100%))`,
     top: `${toolbarLayout.value.top}px`,
   };
 });
@@ -279,7 +423,15 @@ const scrollToolbarLayout = computed(() => {
   if (!r) return { left: 12, top: 12, width: 312, height: 42 };
   const w = scrollPhase.value === "ready" || scrollPhase.value === "paused" ? 312 : 224;
   const h = 42;
-  const layout = computeToolbarLayout(r, viewportW.value, viewportH.value, w, h, 0);
+  const layout = computeToolbarLayout(
+    r,
+    viewportW.value,
+    viewportH.value,
+    w,
+    h,
+    0,
+    toolbarArea.value,
+  );
   return { left: layout.left, top: layout.top, width: w, height: h };
 });
 
@@ -545,9 +697,28 @@ function resetAnnotations() {
   releaseCapturedRegion();
 }
 
+function stopDisplayWatcher() {
+  if (displayWatchTimer) {
+    clearInterval(displayWatchTimer);
+    displayWatchTimer = null;
+  }
+  displaySwitching = false;
+}
+
+function clearDisplaySession() {
+  stopDisplayWatcher();
+  displaySwitchingMask.value = false;
+  setHoveredSnapImmediate(null);
+  allDisplays = [];
+  allSources = [];
+  displaySourceMap.clear();
+  displayFrames.clear();
+}
+
 async function exitPlugin() {
   if (exiting) return;
   exiting = true;
+  stopDisplayWatcher();
   if (phase.value === "paused") await sol.window.setSkipTaskbar(true).catch(() => {});
   discardBatch();
   captureSeq += 1;
@@ -567,6 +738,7 @@ async function exitPlugin() {
     resetAnnotations();
     releaseScrollAsset();
     releaseCapturedRegion();
+    clearDisplaySession();
     activeRect.value = null;
     hoveredSnap.value = null;
     snapWindows.value = [];
@@ -591,8 +763,138 @@ function loadHtmlImage(url: string): Promise<HTMLImageElement> {
   });
 }
 
+function ensureDisplayFrame(dispId: string, source: CaptureSource): Promise<HTMLCanvasElement> {
+  const cached = displayFrames.get(dispId);
+  if (cached) return cached;
+  const promise = freezeDisplay(source, callOpts()).catch((cause) => {
+    if (displayFrames.get(dispId) === promise) displayFrames.delete(dispId);
+    throw cause;
+  });
+  displayFrames.set(dispId, promise);
+  return promise;
+}
+
+async function prewarmOtherDisplays(initialId: string, seq: number) {
+  for (const candidate of allDisplays) {
+    if (seq !== captureSeq || phase.value !== "selecting") return;
+    if (candidate.id === initialId || displayFrames.has(candidate.id)) continue;
+    const source = displaySourceMap.get(candidate.id);
+    if (!source) continue;
+    try {
+      await ensureDisplayFrame(candidate.id, source);
+    } catch {
+      // 某个副屏预冻失败时不阻断当前屏，光标移入时按需重试
+    }
+  }
+}
+
+async function activateDisplay(
+  disp: DisplayInfo,
+  cursor: Point | null,
+  seq: number,
+  initial = false,
+) {
+  const source = displaySourceMap.get(disp.id);
+  if (!source) throw new Error("未找到可捕获的显示器");
+  const wins = buildSnapWindows(disp, source, allSources, ["截图", "Screenshot"], 24);
+  const canvas = await ensureDisplayFrame(disp.id, source);
+  if (seq !== captureSeq || (!initial && (phase.value !== "selecting" || dragMode.value))) return;
+
+  const sameBounds =
+    !initial &&
+    lastOverlayBounds !== null &&
+    lastOverlayBounds.x === disp.bounds.x &&
+    lastOverlayBounds.y === disp.bounds.y &&
+    lastOverlayBounds.width === disp.bounds.width &&
+    lastOverlayBounds.height === disp.bounds.height &&
+    Math.abs(window.innerWidth - disp.bounds.width) <= 2 &&
+    Math.abs(window.innerHeight - disp.bounds.height) <= 2;
+
+  if (!initial && !sameBounds) {
+    // 跨屏搬移前先退回纯暗色蒙版（与非活动屏伴随蒙版同色），防止旧屏冻帧被带到新屏闪烁一帧。
+    displaySwitchingMask.value = true;
+    setHoveredSnapImmediate(null);
+    await nextTick();
+    await waitPaintFrame();
+    if (seq !== captureSeq || phase.value !== "selecting" || dragMode.value) {
+      displaySwitchingMask.value = false;
+      return;
+    }
+  }
+
+  try {
+    await sol.window.setAlwaysOnTop(true).catch(() => {});
+    if (!sameBounds) {
+      await sol.window.setBounds(disp.bounds).catch(() => {});
+    }
+    if (seq !== captureSeq || (!initial && (phase.value !== "selecting" || dragMode.value))) return;
+
+    display.value = disp;
+    displaySource.value = source;
+    snapWindows.value = wins;
+    lastOverlayBounds = { ...disp.bounds };
+    frozenFrame = canvas;
+    viewportW.value = disp.bounds.width || window.innerWidth;
+    viewportH.value = disp.bounds.height || window.innerHeight;
+    if (cursor && phase.value === "selecting" && !dragMode.value) {
+      const localX = Math.max(0, Math.min(viewportW.value, cursor.x - disp.bounds.x));
+      const localY = Math.max(0, Math.min(viewportH.value, cursor.y - disp.bounds.y));
+      const target = findSnapWindowAt(wins, localX, localY);
+      if (initial) {
+        setHoveredSnapImmediate(target);
+      } else {
+        animateHoveredSnapFrom({ left: localX, top: localY, width: 0, height: 0 }, target);
+      }
+    } else {
+      setHoveredSnapImmediate(null);
+    }
+    suppressOverlay.value = false;
+  } finally {
+    displaySwitchingMask.value = false;
+  }
+  await nextTick();
+}
+
+function startDisplayWatcher(seq: number) {
+  stopDisplayWatcher();
+  if (allDisplays.length <= 1) return;
+  displayWatchTimer = setInterval(async () => {
+    if (seq !== captureSeq || phase.value !== "selecting") {
+      stopDisplayWatcher();
+      return;
+    }
+    if (dragMode.value || displaySwitching || suppressOverlay.value) return;
+    displaySwitching = true;
+    try {
+      const cursor = await sol.screen.getCursorPoint(callOpts()).catch(() => null);
+      if (seq !== captureSeq || phase.value !== "selecting" || dragMode.value || !cursor) return;
+      const target = findDisplayAtPoint(allDisplays, cursor);
+      if (target && target.id !== display.value?.id && displaySourceMap.has(target.id)) {
+        await activateDisplay(target, cursor, seq, false);
+      }
+    } catch {
+      // ignore transient cursor/frame errors while switching screens
+    } finally {
+      displaySwitching = false;
+    }
+  }, 32);
+}
+
+watch(phase, (next) => {
+  if (next === "selecting") {
+    if (allDisplays.length > 1 && !suppressOverlay.value) {
+      startDisplayWatcher(captureSeq);
+    }
+  } else {
+    stopDisplayWatcher();
+    clearSnapDebounce();
+    stopSnapAnimation();
+  }
+});
+
 async function initCapture() {
   const seq = ++captureSeq;
+  clearDisplaySession();
   if (phase.value === "paused") {
     busy.value = true;
     try {
@@ -639,113 +941,37 @@ async function initCapture() {
       sol.screen.sources(callOpts()),
     ]);
     if (seq !== captureSeq) return;
-    const disp =
-      (cursor
-        ? displays.find(
-            (d) =>
-              cursor.x >= d.bounds.x &&
-              cursor.x < d.bounds.x + d.bounds.width &&
-              cursor.y >= d.bounds.y &&
-              cursor.y < d.bounds.y + d.bounds.height,
-          )
-        : null) ??
-      displays.find((d) => d.primary) ??
-      displays[0] ??
-      (await sol.screen.getPrimaryDisplay(callOpts()));
+    const resolvedDisplays = displays.length
+      ? displays
+      : [await sol.screen.getPrimaryDisplay(callOpts())];
     if (seq !== captureSeq) return;
-    display.value = disp;
-
-    const s = disp.scaleFactor || 1;
-    const dispPhysX = Math.round(disp.bounds.x * s);
-    const dispPhysY = Math.round(disp.bounds.y * s);
-    const dispPhysW = Math.round(disp.bounds.width * s);
-    const dispPhysH = Math.round(disp.bounds.height * s);
-
-    displaySource.value =
-      srcList.find(
-        (item) =>
-          item.kind === "display" &&
-          Math.abs(item.bounds.x - dispPhysX) <= 4 &&
-          Math.abs(item.bounds.y - dispPhysY) <= 4,
-      ) ??
-      srcList.find((item) => item.kind === "display") ??
-      null;
-
-    if (!displaySource.value) throw new Error("未找到可捕获的显示器");
-    const frame = freezeDisplay(displaySource.value, callOpts());
-    const wins: SnapWindow[] = [];
-    for (const item of srcList) {
-      if (item.kind !== "window") continue;
-      if (item.name === "截图" || item.name === "Screenshot") continue;
-      if (item.contentBounds) {
-        const cx1 = Math.max(dispPhysX, item.contentBounds.x);
-        const cy1 = Math.max(dispPhysY, item.contentBounds.y);
-        const cx2 = Math.min(
-          dispPhysX + dispPhysW,
-          item.contentBounds.x + item.contentBounds.width,
-        );
-        const cy2 = Math.min(
-          dispPhysY + dispPhysH,
-          item.contentBounds.y + item.contentBounds.height,
-        );
-        const cpw = cx2 - cx1;
-        const cph = cy2 - cy1;
-        if (cpw >= 24 && cph >= 24) {
-          wins.push({
-            id: `${item.id}:content`,
-            title: item.name,
-            left: (cx1 - dispPhysX) / s,
-            top: (cy1 - dispPhysY) / s,
-            width: cpw / s,
-            height: cph / s,
-          });
-        }
-      }
-      const rx1 = Math.max(dispPhysX, item.bounds.x);
-      const ry1 = Math.max(dispPhysY, item.bounds.y);
-      const rx2 = Math.min(dispPhysX + dispPhysW, item.bounds.x + item.bounds.width);
-      const ry2 = Math.min(dispPhysY + dispPhysH, item.bounds.y + item.bounds.height);
-      const pw = rx2 - rx1;
-      const ph = ry2 - ry1;
-      if (pw < 24 || ph < 24) continue;
-      wins.push({
-        id: item.id,
-        title: item.name,
-        left: (rx1 - dispPhysX) / s,
-        top: (ry1 - dispPhysY) / s,
-        width: pw / s,
-        height: ph / s,
-      });
-    }
-    snapWindows.value = wins;
-    if (cursor && phase.value === "selecting" && !dragMode.value) {
-      hoveredSnap.value = findSnapWindowAt(
-        wins,
-        cursor.x - disp.bounds.x,
-        cursor.y - disp.bounds.y,
-      );
-    }
-
-    const sameBounds =
-      lastOverlayBounds !== null &&
-      lastOverlayBounds.x === disp.bounds.x &&
-      lastOverlayBounds.y === disp.bounds.y &&
-      lastOverlayBounds.width === disp.bounds.width &&
-      lastOverlayBounds.height === disp.bounds.height &&
-      Math.abs(window.innerWidth - disp.bounds.width) <= 2 &&
-      Math.abs(window.innerHeight - disp.bounds.height) <= 2;
-    const [canvas] = await Promise.all([
-      frame,
-      sol.window.setAlwaysOnTop(true).catch(() => {}),
-      !sameBounds && sol.window.setBounds(disp.bounds).catch(() => {}),
-    ]);
+    const physBoundsList = await Promise.all(
+      resolvedDisplays.map((d) =>
+        sol.screen.dipToScreenRect(d.bounds, callOpts()).catch(() => null),
+      ),
+    );
     if (seq !== captureSeq) return;
-    lastOverlayBounds = { ...disp.bounds };
-    frozenFrame = canvas;
-    viewportW.value = window.innerWidth || disp.bounds.width;
-    viewportH.value = window.innerHeight || disp.bounds.height;
-    suppressOverlay.value = false;
-    await nextTick();
+
+    allDisplays = resolvedDisplays;
+    allSources = srcList;
+    displaySourceMap = new Map();
+    resolvedDisplays.forEach((d, index) => {
+      const matched = matchDisplaySource(d, srcList, physBoundsList[index]);
+      if (matched) displaySourceMap.set(d.id, matched);
+    });
+
+    const disp = findDisplayAtPoint(resolvedDisplays, cursor);
+    if (!disp) throw new Error("未找到可捕获的显示器");
+
+    // 同步冻结其余显示器（最多并发 2 路，匹配宿主图像处理信号量），避免仅冻结当前屏。
+    if (resolvedDisplays.length > 1) {
+      void prewarmOtherDisplays(disp.id, seq);
+    }
+    await activateDisplay(disp, cursor, seq, true);
+    if (seq !== captureSeq) return;
+    if (resolvedDisplays.length > 1) {
+      startDisplayWatcher(seq);
+    }
   } catch (cause) {
     if (seq !== captureSeq) return;
     const message = cause instanceof Error ? cause.message : String(cause);
@@ -1043,6 +1269,8 @@ function onPointerDown(e: PointerEvent) {
   }
 
   // Selecting phase -> prepare potential drag selection (keep hoveredSnap visible until drag threshold)
+  clearSnapDebounce();
+  stopSnapAnimation();
   dragMode.value = "draw-selection";
   drawBox.value = null;
 }
@@ -1052,7 +1280,7 @@ function onPointerMove(e: PointerEvent) {
   const pt: Point = { x: e.clientX, y: e.clientY };
 
   if (phase.value === "selecting" && !dragMode.value) {
-    hoveredSnap.value = findSnapWindowAt(snapWindows.value, pt.x, pt.y);
+    scheduleHoveredSnap(findSnapWindowAt(snapWindows.value, pt.x, pt.y));
     return;
   }
 
@@ -1233,7 +1461,7 @@ function onPointerUp(e: PointerEvent) {
   const dist = Math.hypot(e.clientX - dragStart.x, e.clientY - dragStart.y);
   const snapTarget =
     !drawBox.value && dist < 5
-      ? (hoveredSnap.value ?? findSnapWindowAt(snapWindows.value, e.clientX, e.clientY))
+      ? (findSnapWindowAt(snapWindows.value, e.clientX, e.clientY) ?? hoveredSnap.value)
       : null;
   if (snapTarget) {
     activeRect.value = clampDipRect(snapTarget, viewportW.value, viewportH.value);
@@ -2109,6 +2337,7 @@ const unsubs = [
       continuous.value = true;
     }
     captureSeq += 1;
+    clearDisplaySession();
     exiting = false;
     busy.value = false;
     dragMode.value = "";
@@ -2139,6 +2368,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  clearDisplaySession();
   discardBatch();
   void cancelActiveScrollTask();
   releaseScrollAsset();
@@ -2207,7 +2437,8 @@ onBeforeUnmount(() => {
     @pointerup="onPointerUp"
   >
     <div
-      v-if="scrollPhase === 'idle'"
+      v-if="scrollPhase === 'idle' && !displaySwitchingMask"
+      :key="display?.id ?? 'none'"
       v-frozen-frame
       class="pointer-events-none fixed inset-0 [&>canvas]:size-full"
     />

@@ -131,6 +131,756 @@ pub fn catch_exception<R>(label: &str, action: impl FnOnce() -> R) -> Option<R> 
     }
 }
 
+/// 设置 macOS 应用图标：开发态未打包为 `.app` bundle 时系统默认显示空白文档图标，
+/// 会影响台前调度（Stage Manager）、调度中心与程序坞最小化角标。
+#[cfg(target_os = "macos")]
+pub fn set_app_icon() {
+    catch_exception("设置应用图标", || {
+        objc2::rc::autoreleasepool(|_| {
+            let Some(mtm) = objc2::MainThreadMarker::new() else {
+                return;
+            };
+            let data =
+                objc2_foundation::NSData::with_bytes(include_bytes!("../../icons/128x128@2x.png"));
+            if let Some(image) =
+                objc2_app_kit::NSImage::initWithData(objc2::AnyThread::alloc(), &data)
+            {
+                let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+                unsafe {
+                    app.setApplicationIconImage(Some(&image));
+                }
+            }
+        });
+    });
+}
+
+#[cfg(target_os = "macos")]
+mod panel {
+    use std::cell::RefCell;
+
+    use objc2::{
+        AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, ffi,
+        msg_send, rc::Retained, runtime::AnyObject,
+    };
+    use objc2_app_kit::{
+        NSBackingStoreType, NSBitmapFormat, NSBitmapImageRep, NSCalibratedRGBColorSpace, NSColor,
+        NSCompositingOperation, NSCursor, NSFloatingWindowLevel, NSImage, NSNormalWindowLevel,
+        NSPanel, NSRectFillUsingOperation, NSResponder, NSScreen, NSScreenSaverWindowLevel,
+        NSStatusWindowLevel, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowLevel,
+        NSWindowSharingType, NSWindowStyleMask,
+    };
+    use objc2_core_graphics::{CGDisplayBounds, CGEvent, CGMainDisplayID};
+    use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize};
+
+    define_class!(
+        #[unsafe(super(NSPanel, NSWindow, NSResponder, NSObject))]
+        #[thread_kind = objc2::MainThreadOnly]
+        #[name = "SolPanel"]
+        struct SolPanel;
+
+        impl SolPanel {
+            #[unsafe(method(canBecomeKeyWindow))]
+            fn can_become_key_window(&self) -> bool {
+                true
+            }
+
+            #[unsafe(method(canBecomeMainWindow))]
+            fn can_become_main_window(&self) -> bool {
+                false
+            }
+
+            #[unsafe(method(constrainFrameRect:toScreen:))]
+            fn constrain_frame_rect_to_screen(
+                &self,
+                frame_rect: NSRect,
+                screen: Option<&NSScreen>,
+            ) -> NSRect {
+                // 选区/录制覆盖层高于菜单栏，不能被 AppKit 推到菜单栏或刘海下方。
+                if self.level() > NSStatusWindowLevel {
+                    return frame_rect;
+                }
+                unsafe {
+                    msg_send![super(self), constrainFrameRect: frame_rect, toScreen: screen]
+                }
+            }
+        }
+    );
+
+    struct SolBackdropViewIvars {
+        image: RefCell<Option<Retained<NSImage>>>,
+    }
+
+    define_class!(
+        #[unsafe(super(NSView, NSResponder, NSObject))]
+        #[thread_kind = objc2::MainThreadOnly]
+        #[name = "SolBackdropView"]
+        #[ivars = SolBackdropViewIvars]
+        struct SolBackdropView;
+
+        impl SolBackdropView {
+            #[unsafe(method(isOpaque))]
+            fn is_opaque(&self) -> bool {
+                self.ivars().image.borrow().is_some()
+            }
+
+            #[unsafe(method(drawRect:))]
+            fn draw_rect(&self, _dirty_rect: NSRect) {
+                let bounds = self.bounds();
+                let mask = NSColor::colorWithSRGBRed_green_blue_alpha(0.0, 0.0, 0.0, 0.42);
+                if let Some(image) = self.ivars().image.borrow().as_ref() {
+                    image.drawInRect_fromRect_operation_fraction(
+                        bounds,
+                        NSRect::ZERO,
+                        NSCompositingOperation::Copy,
+                        1.0,
+                    );
+                    mask.setFill();
+                    NSRectFillUsingOperation(bounds, NSCompositingOperation::SourceOver);
+                } else {
+                    mask.setFill();
+                    NSRectFillUsingOperation(bounds, NSCompositingOperation::Copy);
+                }
+            }
+
+            #[unsafe(method(resetCursorRects))]
+            fn reset_cursor_rects(&self) {
+                let bounds = self.bounds();
+                let cursor = NSCursor::crosshairCursor();
+                self.addCursorRect_cursor(bounds, &cursor);
+            }
+        }
+    );
+
+    impl SolBackdropView {
+        fn new(mtm: MainThreadMarker, frame: NSRect) -> Retained<Self> {
+            let this = mtm.alloc::<Self>().set_ivars(SolBackdropViewIvars {
+                image: RefCell::new(None),
+            });
+            unsafe { msg_send![super(this), initWithFrame: frame] }
+        }
+
+        fn set_image(&self, image: Option<Retained<NSImage>>) {
+            *self.ivars().image.borrow_mut() = image;
+            self.setNeedsDisplay(true);
+        }
+    }
+
+    define_class!(
+        #[unsafe(super(NSPanel, NSWindow, NSResponder, NSObject))]
+        #[thread_kind = objc2::MainThreadOnly]
+        #[name = "SolBackdropPanel"]
+        struct SolBackdropPanel;
+
+        impl SolBackdropPanel {
+            #[unsafe(method(canBecomeKeyWindow))]
+            fn can_become_key_window(&self) -> bool {
+                false
+            }
+
+            #[unsafe(method(canBecomeMainWindow))]
+            fn can_become_main_window(&self) -> bool {
+                false
+            }
+
+            #[unsafe(method(constrainFrameRect:toScreen:))]
+            fn constrain_frame_rect_to_screen(
+                &self,
+                frame_rect: NSRect,
+                _screen: Option<&NSScreen>,
+            ) -> NSRect {
+                frame_rect
+            }
+        }
+    );
+
+    type LogicalRect = (f64, f64, f64, f64);
+
+    struct BackdropEntry {
+        panel: Retained<SolBackdropPanel>,
+        view: Retained<SolBackdropView>,
+        logical_rect: Option<LogicalRect>,
+    }
+
+    struct FrozenDisplay {
+        rect: LogicalRect,
+        image: Retained<NSImage>,
+    }
+
+    thread_local! {
+        static BACKDROPS: RefCell<Vec<BackdropEntry>> = const { RefCell::new(Vec::new()) };
+        static FROZEN_DISPLAYS: RefCell<Vec<FrozenDisplay>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn rects_match(a: LogicalRect, b: LogicalRect) -> bool {
+        (a.0 - b.0).abs() <= 2.0
+            && (a.1 - b.1).abs() <= 2.0
+            && (a.2 - b.2).abs() <= 2.0
+            && (a.3 - b.3).abs() <= 2.0
+    }
+
+    fn frozen_image_for_rect(rect: LogicalRect) -> Option<Retained<NSImage>> {
+        FROZEN_DISPLAYS.with(|cache| {
+            cache
+                .borrow()
+                .iter()
+                .find(|item| rects_match(item.rect, rect))
+                .map(|item| item.image.clone())
+        })
+    }
+
+    fn rgba_to_ns_image(
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+        logical_size: NSSize,
+    ) -> Option<Retained<NSImage>> {
+        let row_bytes = (width as usize).checked_mul(4)?;
+        let expected = row_bytes.checked_mul(height as usize)?;
+        if width == 0 || height == 0 || rgba.len() < expected {
+            return None;
+        }
+        let rep = unsafe {
+            NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bitmapFormat_bytesPerRow_bitsPerPixel(
+                NSBitmapImageRep::alloc(),
+                std::ptr::null_mut(),
+                width as isize,
+                height as isize,
+                8,
+                4,
+                true,
+                false,
+                NSCalibratedRGBColorSpace,
+                NSBitmapFormat::AlphaNonpremultiplied,
+                row_bytes as isize,
+                32,
+            )
+        }?;
+        let dest = rep.bitmapData();
+        if dest.is_null() {
+            return None;
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(rgba.as_ptr(), dest, expected);
+        }
+        let image = NSImage::initWithSize(NSImage::alloc(), logical_size);
+        image.addRepresentation(&rep);
+        Some(image)
+    }
+
+    fn panel_collection_behavior() -> NSWindowCollectionBehavior {
+        NSWindowCollectionBehavior::CanJoinAllSpaces
+            | NSWindowCollectionBehavior::FullScreenAuxiliary
+            | NSWindowCollectionBehavior::Stationary
+            | NSWindowCollectionBehavior::IgnoresCycle
+    }
+
+    /// 选区覆盖层使用 `NSScreenSaverWindowLevel`（1000），严格高于菜单栏（24）、状态栏（25）、
+    /// 弹出菜单（101）、控制中心与通知中心，避免悬停顶部栏被系统劫持为箭头光标而无法选区。
+    pub fn overlay_level(above: bool) -> NSWindowLevel {
+        if above {
+            NSScreenSaverWindowLevel
+        } else {
+            NSNormalWindowLevel
+        }
+    }
+
+    #[cfg(test)]
+    pub fn sol_panel_class() -> &'static objc2::runtime::AnyClass {
+        SolPanel::class()
+    }
+
+    /// 读取 Quartz 全局逻辑点（DIP）光标坐标：原点在主屏左上角，y 向下增大，
+    /// 与 `CGDisplayBounds` 及 Tauri 逻辑坐标一致，避免多屏混合缩放偏差。
+    pub fn cursor_logical_point() -> Option<(f64, f64)> {
+        let event = CGEvent::new(None)?;
+        let point = CGEvent::location(Some(&event));
+        Some((point.x, point.y))
+    }
+
+    fn logical_to_cocoa_rect(x: f64, y: f64, width: f64, height: f64) -> NSRect {
+        let main_height = CGDisplayBounds(CGMainDisplayID()).size.height;
+        NSRect::new(
+            NSPoint::new(x, main_height - y - height),
+            NSSize::new(width, height),
+        )
+    }
+
+    /// 把 TaoWindow 原地切换为非激活 `SolPanel`（NSPanel 子类）。
+    /// `NSPanel` 不含额外 ivar，实例尺寸与 `NSWindow` 一致，切换安全且避免激活整个应用引发
+    /// 全屏 Space 切回桌面或左上角菜单栏切换为 Sol。
+    fn ensure_panel(native: &NSWindow) -> bool {
+        let target_class = SolPanel::class();
+        if !native.isKindOfClass(target_class) {
+            let current_class = native.class();
+            let target_size = unsafe { ffi::class_getInstanceSize(target_class) };
+            let current_size = unsafe { ffi::class_getInstanceSize(current_class) };
+            if target_size > current_size {
+                log::warn!(
+                    "SolPanel 实例尺寸({target_size})大于原窗口类({current_size})，跳过面板转换"
+                );
+                return false;
+            }
+            let obj = (native as *const NSWindow as *mut AnyObject).cast();
+            unsafe {
+                ffi::object_setClass(obj, target_class);
+            }
+        }
+        let panel = unsafe { &*(native as *const NSWindow as *const NSPanel) };
+        panel.setStyleMask(panel.styleMask() | NSWindowStyleMask::NonactivatingPanel);
+        panel.setHidesOnDeactivate(false);
+        panel.setBecomesKeyOnlyIfNeeded(false);
+        panel.setAcceptsMouseMovedEvents(true);
+        true
+    }
+
+    pub fn is_nonactivating_panel(native: &NSWindow) -> bool {
+        native.isKindOfClass(SolPanel::class())
+            && native
+                .styleMask()
+                .contains(NSWindowStyleMask::NonactivatingPanel)
+    }
+
+    /// 从 Tauri 窗口安全读取 `NSWindow` 引用；仅对真实 `Wry` 运行时生效，避免 `MockRuntime` 的占位句柄。
+    unsafe fn ns_window_ref<R: tauri::Runtime>(window: &tauri::Window<R>) -> Option<&NSWindow> {
+        if std::any::TypeId::of::<R>() != std::any::TypeId::of::<tauri::Wry>() {
+            return None;
+        }
+        let raw = window.ns_window().ok()?;
+        unsafe { raw.cast::<NSWindow>().as_ref() }
+    }
+
+    pub fn configure_launcher_panel<R: tauri::Runtime>(window: &tauri::Window<R>) {
+        let owner = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            let Some(native) = (unsafe { ns_window_ref(&owner) }) else {
+                return;
+            };
+            ensure_panel(native);
+            native.setCollectionBehavior(panel_collection_behavior());
+            native.setLevel(NSFloatingWindowLevel);
+            if native.isVisible() {
+                native.orderFrontRegardless();
+                if !native.isKeyWindow() {
+                    native.makeKeyWindow();
+                }
+            }
+        });
+    }
+
+    pub fn set_launcher_level<R: tauri::Runtime>(window: &tauri::Window<R>, floating: bool) {
+        let owner = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            let Some(native) = (unsafe { ns_window_ref(&owner) }) else {
+                return;
+            };
+            native.setLevel(if floating {
+                NSFloatingWindowLevel
+            } else {
+                NSNormalWindowLevel
+            });
+        });
+    }
+
+    pub fn prepare_launcher_for_show<R: tauri::Runtime>(window: &tauri::Window<R>) {
+        let owner = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            let Some(native) = (unsafe { ns_window_ref(&owner) }) else {
+                return;
+            };
+            ensure_panel(native);
+            native.setCollectionBehavior(panel_collection_behavior());
+            native.setLevel(NSFloatingWindowLevel);
+        });
+    }
+
+    /// 同步配置选区面板与层级，确保随后的 `set_window_frame` 不会在面板就绪前被 AppKit 压到菜单栏下方。
+    pub fn configure_overlay_panel<R: tauri::Runtime>(window: &tauri::Window<R>) {
+        let _ = run_sync_on_main(window, |owner| {
+            let Some(native) = (unsafe { ns_window_ref(owner) }) else {
+                return;
+            };
+            ensure_panel(native);
+            native.setCollectionBehavior(panel_collection_behavior());
+            native.setLevel(overlay_level(true));
+        });
+    }
+
+    pub fn set_overlay_panel_mode<R: tauri::Runtime>(
+        window: &tauri::Window<R>,
+        above: bool,
+    ) -> crate::error::HostResult<()> {
+        let ok = run_sync_on_main(window, move |owner| {
+            let Some(native) = (unsafe { ns_window_ref(owner) }) else {
+                return false;
+            };
+            if above {
+                ensure_panel(native);
+                native.setCollectionBehavior(panel_collection_behavior());
+            } else {
+                native.setStyleMask(native.styleMask() & !NSWindowStyleMask::NonactivatingPanel);
+                native.setCollectionBehavior(NSWindowCollectionBehavior::Default);
+            }
+            native.setLevel(overlay_level(above));
+            if above && native.isVisible() {
+                native.orderFrontRegardless();
+                if !native.ignoresMouseEvents() && !native.isKeyWindow() {
+                    native.makeKeyWindow();
+                }
+            }
+            true
+        })
+        .unwrap_or(false);
+        if ok {
+            Ok(())
+        } else {
+            Err(crate::error::HostError::new(
+                "IO_ERROR",
+                "设置选区窗口层级失败",
+            ))
+        }
+    }
+
+    /// 以非激活方式把选区覆盖层带到当前 Space、菜单栏与通知栏之上并接管键盘输入，
+    /// 不调用 `NSApp.activateIgnoringOtherApps`，从而不切换全屏桌面也不改变左上角菜单栏。
+    pub fn show_overlay_panel_on_main_thread<R: tauri::Runtime>(
+        window: &tauri::Window<R>,
+        ignore_cursor_events: bool,
+    ) {
+        let Some(native) = (unsafe { ns_window_ref(window) }) else {
+            return;
+        };
+        ensure_panel(native);
+        native.setCollectionBehavior(panel_collection_behavior());
+        native.setLevel(overlay_level(true));
+        native.setIgnoresMouseEvents(ignore_cursor_events);
+        native.orderFrontRegardless();
+        if !ignore_cursor_events && !native.isKeyWindow() {
+            native.makeKeyWindow();
+        }
+    }
+
+    /// 若目标窗口是非激活 `SolPanel`，在主线程直接置前并设为 keyWindow，返回 `true` 通知调用方跳过
+    /// `window.set_focus()`（避免 tao 调用 `NSApp.activateIgnoringOtherApps(YES)` 触发 Space 切换）。
+    pub fn focus_panel_on_main_thread<R: tauri::Runtime>(window: &tauri::Window<R>) -> bool {
+        let Some(native) = (unsafe { ns_window_ref(window) }) else {
+            return false;
+        };
+        if !is_nonactivating_panel(native) {
+            return false;
+        }
+        native.orderFrontRegardless();
+        if !native.isKeyWindow() {
+            native.makeKeyWindow();
+        }
+        true
+    }
+
+    fn run_sync_on_main<R: tauri::Runtime, T: Send + 'static>(
+        window: &tauri::Window<R>,
+        action: impl FnOnce(&tauri::Window<R>) -> T + Send + 'static,
+    ) -> Option<T> {
+        if MainThreadMarker::new().is_some() {
+            return Some(action(window));
+        }
+        let owner = window.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        window
+            .run_on_main_thread(move || {
+                let _ = tx.send(action(&owner));
+            })
+            .ok()?;
+        rx.recv().ok()
+    }
+
+    /// 以全局逻辑点（原点为主屏左上角）原子设置 Cocoa 窗口 frame，
+    /// 避免分别调用 `set_position` 与 `set_size` 触发 AppKit 按左下角锚点垂直偏移以及跨屏缩放误差。
+    pub fn set_window_frame<R: tauri::Runtime>(
+        window: &tauri::Window<R>,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    ) -> crate::error::HostResult<()> {
+        let ok = run_sync_on_main(window, move |owner| {
+            let Some(native) = (unsafe { ns_window_ref(owner) }) else {
+                return false;
+            };
+            let rect = logical_to_cocoa_rect(x, y, width, height);
+            native.setFrame_display(rect, true);
+            if is_nonactivating_panel(native)
+                && native.level() > NSStatusWindowLevel
+                && native.isVisible()
+            {
+                native.orderFrontRegardless();
+                if !native.ignoresMouseEvents() && !native.isKeyWindow() {
+                    native.makeKeyWindow();
+                }
+            }
+            true
+        })
+        .unwrap_or(false);
+        if ok {
+            Ok(())
+        } else {
+            Err(crate::error::HostError::new("IO_ERROR", "窗口边界更新失败"))
+        }
+    }
+
+    /// 读取窗口当前全局逻辑点 frame（原点为主屏左上角），与 `set_window_frame` 同一坐标系。
+    pub fn window_logical_frame<R: tauri::Runtime>(
+        window: &tauri::Window<R>,
+    ) -> Option<(f64, f64, f64, f64)> {
+        run_sync_on_main(window, |owner| {
+            let native = unsafe { ns_window_ref(owner)? };
+            let frame = native.frame();
+            let main_height = CGDisplayBounds(CGMainDisplayID()).size.height;
+            Some((
+                frame.origin.x,
+                main_height - (frame.origin.y + frame.size.height),
+                frame.size.width,
+                frame.size.height,
+            ))
+        })?
+    }
+
+    /// 仅当覆盖层当前可见、高于状态栏且未开启鼠标穿透时返回其全局逻辑点 frame，
+    /// 供多屏蒙版同步判断是否需要在其余显示器铺设暗色遮罩。
+    pub fn overlay_active_logical_frame<R: tauri::Runtime>(
+        window: &tauri::Window<R>,
+    ) -> Option<(f64, f64, f64, f64)> {
+        run_sync_on_main(window, |owner| {
+            let native = unsafe { ns_window_ref(owner)? };
+            if !native.isVisible()
+                || native.level() <= NSStatusWindowLevel
+                || native.ignoresMouseEvents()
+            {
+                return None;
+            }
+            let frame = native.frame();
+            let main_height = CGDisplayBounds(CGMainDisplayID()).size.height;
+            Some((
+                frame.origin.x,
+                main_height - (frame.origin.y + frame.size.height),
+                frame.size.width,
+                frame.size.height,
+            ))
+        })?
+    }
+
+    fn create_backdrop_entry(mtm: MainThreadMarker, rect: NSRect) -> BackdropEntry {
+        let style = NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel;
+        let panel: Retained<SolBackdropPanel> = unsafe {
+            msg_send![
+                SolBackdropPanel::alloc(mtm),
+                initWithContentRect: rect,
+                styleMask: style,
+                backing: NSBackingStoreType::Buffered,
+                defer: false,
+            ]
+        };
+        let view = SolBackdropView::new(mtm, NSRect::new(NSPoint::new(0.0, 0.0), rect.size));
+        panel.setContentView(Some(&view));
+        unsafe { panel.setReleasedWhenClosed(false) };
+        panel.setOpaque(false);
+        panel.setBackgroundColor(Some(&NSColor::clearColor()));
+        panel.setHasShadow(false);
+        panel.setHidesOnDeactivate(false);
+        panel.setBecomesKeyOnlyIfNeeded(false);
+        panel.setIgnoresMouseEvents(false);
+        panel.setAcceptsMouseMovedEvents(true);
+        panel.setSharingType(NSWindowSharingType::None);
+        panel.setCollectionBehavior(panel_collection_behavior());
+        panel.setLevel(overlay_level(true));
+        BackdropEntry {
+            panel,
+            view,
+            logical_rect: None,
+        }
+    }
+
+    fn apply_overlay_backdrops(mtm: MainThreadMarker, rects: &[(f64, f64, f64, f64)]) {
+        if rects.is_empty() {
+            FROZEN_DISPLAYS.with(|cache| cache.borrow_mut().clear());
+        }
+        BACKDROPS.with(|slot| {
+            let mut entries = slot.borrow_mut();
+            if rects.is_empty() {
+                for entry in entries.iter_mut() {
+                    entry.logical_rect = None;
+                    entry.view.set_image(None);
+                    entry.panel.orderOut(None);
+                }
+                return;
+            }
+            while entries.len() < rects.len() {
+                let (x, y, w, h) = rects[entries.len()];
+                entries.push(create_backdrop_entry(
+                    mtm,
+                    logical_to_cocoa_rect(x, y, w, h),
+                ));
+            }
+            for (entry, &logical_rect) in entries.iter_mut().zip(rects.iter()) {
+                let (x, y, w, h) = logical_rect;
+                let rect = logical_to_cocoa_rect(x, y, w, h);
+                entry.logical_rect = Some(logical_rect);
+                entry
+                    .panel
+                    .setCollectionBehavior(panel_collection_behavior());
+                entry.panel.setLevel(overlay_level(true));
+                entry.panel.setFrame_display(rect, true);
+                entry
+                    .view
+                    .setFrame(NSRect::new(NSPoint::new(0.0, 0.0), rect.size));
+                entry.view.set_image(frozen_image_for_rect(logical_rect));
+                entry.panel.invalidateCursorRectsForView(&entry.view);
+                entry.panel.orderFrontRegardless();
+            }
+            for entry in entries.iter_mut().skip(rects.len()) {
+                entry.logical_rect = None;
+                entry.view.set_image(None);
+                entry.panel.orderOut(None);
+            }
+        });
+    }
+
+    /// 缓存选区期间某块显示器的冻帧图像，并立即刷新覆盖该显示器的伴随蒙版，使全部屏幕同步冻结。
+    pub fn cache_frozen_display<R: tauri::Runtime>(
+        app: &tauri::AppHandle<R>,
+        logical_rect: (f64, f64, f64, f64),
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    ) {
+        if std::any::TypeId::of::<R>() != std::any::TypeId::of::<tauri::Wry>() {
+            return;
+        }
+        let apply = move || {
+            let logical_size = NSSize::new(logical_rect.2.max(1.0), logical_rect.3.max(1.0));
+            let Some(image) = rgba_to_ns_image(width, height, &rgba, logical_size) else {
+                return;
+            };
+            FROZEN_DISPLAYS.with(|cache| {
+                let mut items = cache.borrow_mut();
+                if let Some(existing) = items
+                    .iter_mut()
+                    .find(|item| rects_match(item.rect, logical_rect))
+                {
+                    existing.rect = logical_rect;
+                    existing.image = image.clone();
+                } else {
+                    items.push(FrozenDisplay {
+                        rect: logical_rect,
+                        image: image.clone(),
+                    });
+                }
+            });
+            BACKDROPS.with(|slot| {
+                let entries = slot.borrow();
+                for entry in entries.iter() {
+                    if entry
+                        .logical_rect
+                        .is_some_and(|rect| rects_match(rect, logical_rect))
+                    {
+                        entry.view.set_image(Some(image.clone()));
+                    }
+                }
+            });
+        };
+        if MainThreadMarker::new().is_some() {
+            apply();
+            return;
+        }
+        let _ = app.run_on_main_thread(apply);
+    }
+
+    /// 同步多屏选区期间非活动显示器的原生暗色蒙版面板；传入空列表即隐藏全部伴随蒙版。
+    pub fn set_overlay_backdrops<R: tauri::Runtime>(
+        app: &tauri::AppHandle<R>,
+        rects: Vec<(f64, f64, f64, f64)>,
+    ) {
+        if std::any::TypeId::of::<R>() != std::any::TypeId::of::<tauri::Wry>() {
+            return;
+        }
+        if let Some(mtm) = MainThreadMarker::new() {
+            apply_overlay_backdrops(mtm, &rects);
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        if app
+            .run_on_main_thread(move || {
+                if let Some(mtm) = MainThreadMarker::new() {
+                    apply_overlay_backdrops(mtm, &rects);
+                }
+                let _ = tx.send(());
+            })
+            .is_ok()
+        {
+            let _ = rx.recv();
+        }
+    }
+
+    /// 在同一主线程调用内原子完成「目标屏移动 + 非活动屏伴随蒙版切换」：
+    /// 先为即将离开的显示器补上暗色伴随蒙版，再把主覆盖层移到新显示器并置前，最后收起新显示器上的旧伴随蒙版，
+    /// 避免 WindowServer 在两次主线程派发之间合成出无蒙版的闪烁帧。
+    pub fn set_overlay_frame_and_backdrops<R: tauri::Runtime>(
+        window: &tauri::Window<R>,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        backdrop_rects: Vec<(f64, f64, f64, f64)>,
+    ) -> crate::error::HostResult<()> {
+        let ok = run_sync_on_main(window, move |owner| {
+            let Some(native) = (unsafe { ns_window_ref(owner) }) else {
+                return false;
+            };
+            let Some(mtm) = MainThreadMarker::new() else {
+                return false;
+            };
+            let visible_selection = is_nonactivating_panel(native)
+                && native.level() > NSStatusWindowLevel
+                && native.isVisible()
+                && !native.ignoresMouseEvents();
+            if visible_selection {
+                // 先在非活动显示器（含即将离开的旧屏）铺好蒙版，再搬移主覆盖层，保证旧屏零裸露帧。
+                apply_overlay_backdrops(mtm, &backdrop_rects);
+            }
+            let rect = logical_to_cocoa_rect(x, y, width, height);
+            native.setFrame_display(rect, true);
+            if is_nonactivating_panel(native)
+                && native.level() > NSStatusWindowLevel
+                && native.isVisible()
+            {
+                native.orderFrontRegardless();
+                if !native.ignoresMouseEvents() && !native.isKeyWindow() {
+                    native.makeKeyWindow();
+                }
+            }
+            if !visible_selection {
+                apply_overlay_backdrops(mtm, &[]);
+            }
+            true
+        })
+        .unwrap_or(false);
+        if ok {
+            Ok(())
+        } else {
+            Err(crate::error::HostError::new("IO_ERROR", "窗口边界更新失败"))
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+pub use panel::overlay_level;
+#[cfg(target_os = "macos")]
+pub use panel::{
+    cache_frozen_display, configure_launcher_panel, configure_overlay_panel, cursor_logical_point,
+    focus_panel_on_main_thread, overlay_active_logical_frame, prepare_launcher_for_show,
+    set_launcher_level, set_overlay_backdrops, set_overlay_frame_and_backdrops,
+    set_overlay_panel_mode, set_window_frame, show_overlay_panel_on_main_thread,
+    window_logical_frame,
+};
+
 /// 下载后未解除隔离的应用会被 macOS 放到临时路径运行，路径每次都变，
 /// 通知与辅助功能授权因此无法保存；发现时提示用户按正常方式安装。
 #[cfg(target_os = "macos")]
@@ -282,5 +1032,15 @@ mod tests {
         );
         std::fs::remove_dir_all(bundle).unwrap();
         assert_eq!(launch_command(&entry).unwrap_err().code, APP_NOT_FOUND);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn sol_panel_instance_size_fits_nswindow() {
+        use objc2::{ClassType, ffi};
+        use objc2_app_kit::NSWindow;
+        let panel_size = unsafe { ffi::class_getInstanceSize(panel::sol_panel_class()) };
+        let window_size = unsafe { ffi::class_getInstanceSize(NSWindow::class()) };
+        assert!(panel_size <= window_size);
     }
 }

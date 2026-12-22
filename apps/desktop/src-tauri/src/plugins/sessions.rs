@@ -1168,6 +1168,24 @@ pub(super) fn decode_window_icon(bytes: &[u8]) -> Option<tauri::image::Image<'st
     ))
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn miniwindow_image(
+    icon: &tauri::image::Image<'_>,
+) -> Option<objc2::rc::Retained<objc2_app_kit::NSImage>> {
+    use image::ImageEncoder;
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(
+            icon.rgba(),
+            icon.width(),
+            icon.height(),
+            image::ExtendedColorType::Rgba8,
+        )
+        .ok()?;
+    let data = objc2_foundation::NSData::with_bytes(&png);
+    objc2_app_kit::NSImage::initWithData(objc2::AnyThread::alloc(), &data)
+}
+
 fn window_icon(app: &AppHandle, session: &Session) -> Option<tauri::image::Image<'static>> {
     let plugin = super::installed(app, &session.plugin_id).ok()?;
     let command = session
@@ -1278,6 +1296,51 @@ fn apply_app_user_model_id(_: &AppHandle, _: &tauri::Window, _: &str) -> HostRes
 }
 
 fn overlay_target_monitor(app: &AppHandle) -> Option<tauri::Monitor> {
+    #[cfg(target_os = "macos")]
+    if let Some((cx, cy)) = crate::platform::cursor_logical_point()
+        && let Ok(monitors) = app.available_monitors()
+    {
+        if let Some(monitor) = monitors.iter().find(|monitor| {
+            let scale = monitor.scale_factor().max(1.0);
+            let pos = monitor.position();
+            let size = monitor.size();
+            let x = f64::from(pos.x) / scale;
+            let y = f64::from(pos.y) / scale;
+            let w = f64::from(size.width) / scale;
+            let h = f64::from(size.height) / scale;
+            cx >= x && cx < x + w && cy >= y && cy < y + h
+        }) {
+            return Some(monitor.clone());
+        }
+        if let Some(monitor) = monitors.into_iter().min_by(|a, b| {
+            let dist = |m: &tauri::Monitor| {
+                let scale = m.scale_factor().max(1.0);
+                let x = f64::from(m.position().x) / scale;
+                let y = f64::from(m.position().y) / scale;
+                let w = f64::from(m.size().width) / scale;
+                let h = f64::from(m.size().height) / scale;
+                let dx = if cx < x {
+                    x - cx
+                } else if cx > x + w {
+                    cx - (x + w)
+                } else {
+                    0.0
+                };
+                let dy = if cy < y {
+                    y - cy
+                } else if cy > y + h {
+                    cy - (y + h)
+                } else {
+                    0.0
+                };
+                dx * dx + dy * dy
+            };
+            dist(a).total_cmp(&dist(b))
+        }) {
+            return Some(monitor);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
     if let Ok(cursor) = app.cursor_position()
         && let Ok(monitors) = app.available_monitors()
         && let Some(monitor) = monitors.into_iter().find(|monitor| {
@@ -1312,26 +1375,59 @@ fn position_overlay_on_cursor_monitor(app: &AppHandle, session: &Session) {
     let Some(monitor) = overlay_target_monitor(app) else {
         return;
     };
-    let target_pos = *monitor.position();
-    let target_size = *monitor.size();
-    let pos_matches = window
-        .outer_position()
-        .is_ok_and(|pos| (pos.x - target_pos.x).abs() <= 1 && (pos.y - target_pos.y).abs() <= 1);
-    let size_matches = window.inner_size().is_ok_and(|size| {
-        size.width.abs_diff(target_size.width) <= 1 && size.height.abs_diff(target_size.height) <= 1
-    });
-    if pos_matches && size_matches {
-        return;
-    }
-    let _ = window.set_position(tauri::Position::Physical(target_pos));
-    let _ = window.set_size(tauri::Size::Physical(target_size));
-    if let Some(view_label) = session.webview.as_deref()
-        && let Some(view) = app.get_webview(view_label)
+    #[cfg(target_os = "macos")]
     {
-        let _ = view.set_bounds(tauri::Rect {
-            position: tauri::Position::Physical(tauri::PhysicalPosition::new(0, 0)),
-            size: tauri::Size::Physical(target_size),
+        if session.skip_taskbar {
+            crate::platform::configure_overlay_panel(&window);
+        }
+        let scale = monitor.scale_factor().max(1.0);
+        let x = f64::from(monitor.position().x) / scale;
+        let y = f64::from(monitor.position().y) / scale;
+        let width = f64::from(monitor.size().width) / scale;
+        let height = f64::from(monitor.size().height) / scale;
+        let matches =
+            crate::platform::window_logical_frame(&window).is_some_and(|(fx, fy, fw, fh)| {
+                (fx - x).abs() <= 1.0
+                    && (fy - y).abs() <= 1.0
+                    && (fw - width).abs() <= 1.0
+                    && (fh - height).abs() <= 1.0
+            });
+        if !matches {
+            let _ = crate::platform::set_window_frame(&window, x, y, width, height);
+        }
+        if let Some(view_label) = session.webview.as_deref()
+            && let Some(view) = app.get_webview(view_label)
+        {
+            let _ = view.set_bounds(tauri::Rect {
+                position: LogicalPosition::new(0., 0.).into(),
+                size: LogicalSize::new(width, height).into(),
+            });
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let target_pos = *monitor.position();
+        let target_size = *monitor.size();
+        let pos_matches = window.outer_position().is_ok_and(|pos| {
+            (pos.x - target_pos.x).abs() <= 1 && (pos.y - target_pos.y).abs() <= 1
         });
+        let size_matches = window.inner_size().is_ok_and(|size| {
+            size.width.abs_diff(target_size.width) <= 1
+                && size.height.abs_diff(target_size.height) <= 1
+        });
+        if pos_matches && size_matches {
+            return;
+        }
+        let _ = window.set_position(tauri::Position::Physical(target_pos));
+        let _ = window.set_size(tauri::Size::Physical(target_size));
+        if let Some(view_label) = session.webview.as_deref()
+            && let Some(view) = app.get_webview(view_label)
+        {
+            let _ = view.set_bounds(tauri::Rect {
+                position: tauri::Position::Physical(tauri::PhysicalPosition::new(0, 0)),
+                size: tauri::Size::Physical(target_size),
+            });
+        }
     }
 }
 
@@ -1401,8 +1497,169 @@ pub(super) fn sync_overlay_tool_window(window: &tauri::Window, tool_window: bool
     }
 }
 
-/// 将已显示的 Windows overlay 窗口提升到 HWND_TOPMOST（任务栏 Shell_TrayWnd 之上），不抢占焦点。
+#[cfg(target_os = "macos")]
+pub(super) fn set_overlay_level(window: &tauri::Window, above: bool) -> HostResult<()> {
+    crate::platform::set_overlay_panel_mode(window, above)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn other_monitor_rects(
+    monitors: &[(f64, f64, f64, f64)],
+    active_frame: (f64, f64, f64, f64),
+) -> Vec<(f64, f64, f64, f64)> {
+    if monitors.len() <= 1 {
+        return Vec::new();
+    }
+    let (fx, fy, fw, fh) = active_frame;
+    let Some(active_idx) = monitors.iter().position(|&(mx, my, mw, mh)| {
+        (fx - mx).abs() <= 2.0
+            && (fy - my).abs() <= 2.0
+            && (fw - mw).abs() <= 2.0
+            && (fh - mh).abs() <= 2.0
+    }) else {
+        return Vec::new();
+    };
+    monitors
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, &rect)| (idx != active_idx).then_some(rect))
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn overlay_backdrop_rects_for_frame(
+    app: &AppHandle,
+    session: &Session,
+    frame: (f64, f64, f64, f64),
+) -> Vec<(f64, f64, f64, f64)> {
+    if session.presentation != "overlay"
+        || !session.visible
+        || !session.skip_taskbar
+        || session.window_options.ignore_cursor_events == Some(true)
+    {
+        return Vec::new();
+    }
+    let Ok(monitors) = app.available_monitors() else {
+        return Vec::new();
+    };
+    let monitor_rects: Vec<(f64, f64, f64, f64)> = monitors
+        .iter()
+        .map(|monitor| {
+            let scale = monitor.scale_factor().max(1.0);
+            let pos = monitor.position();
+            let size = monitor.size();
+            (
+                f64::from(pos.x) / scale,
+                f64::from(pos.y) / scale,
+                f64::from(size.width) / scale,
+                f64::from(size.height) / scale,
+            )
+        })
+        .collect();
+    other_monitor_rects(&monitor_rects, frame)
+}
+
+/// 同步多屏选区期间非活动显示器的暗色伴随蒙版：
+/// 仅当存在可见、高于菜单栏、未鼠标穿透且覆盖整块显示器的覆盖层时，在其余显示器铺设暗色遮罩；
+/// 一旦切回预览/贴图/小窗/穿透录制或隐藏关闭，立即收起全部伴随蒙版。
+pub(super) fn sync_overlay_backdrops(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    {
+        let active_label = {
+            let state = app.state::<AppState>();
+            let sessions = state
+                .plugins
+                .sessions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            sessions
+                .entries
+                .values()
+                .find(|session| {
+                    session.presentation == "overlay"
+                        && session.visible
+                        && session.skip_taskbar
+                        && session.window_options.ignore_cursor_events != Some(true)
+                })
+                .map(|session| session.window.clone())
+        };
+        let Some(label) = active_label else {
+            crate::platform::set_overlay_backdrops(app, Vec::new());
+            return;
+        };
+        let Some(window) = app.get_window(&label) else {
+            crate::platform::set_overlay_backdrops(app, Vec::new());
+            return;
+        };
+        let Ok(monitors) = app.available_monitors() else {
+            crate::platform::set_overlay_backdrops(app, Vec::new());
+            return;
+        };
+        let monitor_rects: Vec<(f64, f64, f64, f64)> = monitors
+            .iter()
+            .map(|monitor| {
+                let scale = monitor.scale_factor().max(1.0);
+                let pos = monitor.position();
+                let size = monitor.size();
+                (
+                    f64::from(pos.x) / scale,
+                    f64::from(pos.y) / scale,
+                    f64::from(size.width) / scale,
+                    f64::from(size.height) / scale,
+                )
+            })
+            .collect();
+        if monitor_rects.len() <= 1 {
+            crate::platform::set_overlay_backdrops(app, Vec::new());
+            return;
+        }
+        let Some(frame) = crate::platform::overlay_active_logical_frame(&window) else {
+            crate::platform::set_overlay_backdrops(app, Vec::new());
+            return;
+        };
+        let rects = other_monitor_rects(&monitor_rects, frame);
+        crate::platform::set_overlay_backdrops(app, rects);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn selection_window_covers_menu_bar_but_preview_does_not() {
+    use objc2_app_kit::{NSNormalWindowLevel, NSPopUpMenuWindowLevel, NSScreenSaverWindowLevel};
+    assert!(crate::platform::overlay_level(true) > NSPopUpMenuWindowLevel);
+    assert_eq!(
+        crate::platform::overlay_level(true),
+        NSScreenSaverWindowLevel
+    );
+    assert_eq!(crate::platform::overlay_level(false), NSNormalWindowLevel);
+}
+
+#[cfg(test)]
+#[test]
+fn other_monitor_rects_masks_only_inactive_displays_during_fullscreen_selection() {
+    let monitors = vec![(0.0, 0.0, 1920.0, 1080.0), (1920.0, 124.0, 1470.0, 956.0)];
+    assert_eq!(
+        other_monitor_rects(&monitors, (0.0, 0.0, 1920.0, 1080.0)),
+        vec![(1920.0, 124.0, 1470.0, 956.0)]
+    );
+    assert_eq!(
+        other_monitor_rects(&monitors, (1920.0, 124.0, 1470.0, 956.0)),
+        vec![(0.0, 0.0, 1920.0, 1080.0)]
+    );
+    // 贴图或连拍小窗不覆盖整屏时，不应给其他屏幕加蒙版。
+    assert!(other_monitor_rects(&monitors, (400.0, 200.0, 500.0, 320.0)).is_empty());
+    // 单屏无需伴随蒙版。
+    assert!(other_monitor_rects(&monitors[..1], (0.0, 0.0, 1920.0, 1080.0)).is_empty());
+}
+
+/// 将选区窗口提升到系统任务栏或菜单栏之上。
 pub(super) fn raise_overlay_above_taskbar(app: &AppHandle, window: &tauri::Window) {
+    #[cfg(target_os = "macos")]
+    let _ = set_overlay_level(window, true);
     #[cfg(windows)]
     {
         let handle = app.clone();
@@ -1684,6 +1941,7 @@ fn hide_window_inner(app: &AppHandle, session: &Session, minimized: bool) -> Hos
     emit_running(app);
     if session.presentation == "overlay" {
         super::overlay_keys::sync(app);
+        sync_overlay_backdrops(app);
     }
     if restore_focus {
         if let Some(label) = &session.overlay_return_window {
@@ -1967,7 +2225,36 @@ pub(super) fn shell(app: &AppHandle, session: &Session) -> HostResult<tauri::Win
     if is_overlay {
         sync_overlay_tool_window(&window, session.skip_taskbar);
     }
+    #[cfg(target_os = "macos")]
+    if is_overlay {
+        crate::platform::configure_overlay_panel(&window);
+        if let Some(ref monitor) = overlay_monitor {
+            let scale = monitor.scale_factor().max(1.0);
+            let pos = monitor.position();
+            let size = monitor.size();
+            let _ = crate::platform::set_window_frame(
+                &window,
+                f64::from(pos.x) / scale,
+                f64::from(pos.y) / scale,
+                f64::from(size.width) / scale,
+                f64::from(size.height) / scale,
+            );
+        }
+    }
     let icon = window_icon(app, session);
+    #[cfg(target_os = "macos")]
+    if !is_overlay && let Some(icon) = icon.clone() {
+        let owner = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            if let Ok(raw) = owner.ns_window()
+                && let Some(image) = miniwindow_image(&icon)
+            {
+                let native = unsafe { &*raw.cast::<objc2_app_kit::NSWindow>() };
+                native.setMiniwindowImage(Some(&image));
+            }
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
     if let Some(icon) = icon.clone()
         && let Err(error) = window.set_icon(icon)
     {
@@ -2066,8 +2353,8 @@ pub(super) fn shell(app: &AppHandle, session: &Session) -> HostResult<tauri::Win
             && size.width > 0
             && size.height > 0
         {
-            // WebView 创建/销毁期间会重入窗口事件，不能在 WndProc 内同步取 WebView 锁或调用 eval。
-            let size = *size;
+            // WebView 创建/销毁期间会重入窗口事件，不能在 WndProc 内同步取 WebView 锁或调用 eval；
+            // 在主线程读取窗口当前真实 inner_size，避免旧 resize 事件乱序覆盖最新全屏尺寸。
             let app_handle = handle.clone();
             let sid = id.clone();
             let win_label = label.clone();
@@ -2077,12 +2364,16 @@ pub(super) fn shell(app: &AppHandle, session: &Session) -> HostResult<tauri::Win
                     if let Ok(session) = get(&inner, &sid)
                         && session.presentation == "overlay"
                         && session.window == win_label
+                        && let Some(window) = inner.get_window(&win_label)
+                        && let Ok(current_size) = window.inner_size()
+                        && current_size.width > 0
+                        && current_size.height > 0
                         && let Some(view_label) = session.webview.as_deref()
                         && let Some(view) = inner.get_webview(view_label)
                     {
                         let _ = view.set_bounds(tauri::Rect {
                             position: tauri::Position::Physical(tauri::PhysicalPosition::new(0, 0)),
-                            size: tauri::Size::Physical(size),
+                            size: tauri::Size::Physical(current_size),
                         });
                     }
                 });
@@ -2147,6 +2438,7 @@ pub(super) fn shell(app: &AppHandle, session: &Session) -> HostResult<tauri::Win
                 session.entered.send_replace(Some(false));
                 if session.presentation == "overlay" {
                     super::overlay_keys::sync(&handle);
+                    sync_overlay_backdrops(&handle);
                 }
                 emit_running(&handle);
             }
@@ -2202,7 +2494,7 @@ fn create_ui(app: &AppHandle, entry: &str, session: &Session) -> HostResult<()> 
     let id = session.plugin_id.clone();
     let origin = session.origin.clone();
     let theme = super::theme::current(app, None);
-    let view = tauri::webview::WebviewBuilder::new(
+    let mut view = tauri::webview::WebviewBuilder::new(
         session.webview.as_ref().unwrap(),
         WebviewUrl::External(
             url.parse()
@@ -2232,6 +2524,9 @@ fn create_ui(app: &AppHandle, entry: &str, session: &Session) -> HostResult<()> 
     .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
     .on_download(|_, _| false)
     .background_color(tauri::webview::Color(0, 0, 0, 0));
+    if session.presentation == "overlay" {
+        view = view.auto_resize();
+    }
     let top = if session.header == "none" { 0. } else { 56. };
     let scale = window.scale_factor().unwrap_or(1.).max(1.);
     let inner = window.inner_size().ok().map_or((0., 0.), |size| {
@@ -2261,6 +2556,9 @@ fn create_ui(app: &AppHandle, entry: &str, session: &Session) -> HostResult<()> 
         let _ = webview.hide();
     }
     if session.presentation == "overlay" {
+        #[cfg(target_os = "macos")]
+        set_overlay_level(&window, true)?;
+        #[cfg(not(target_os = "macos"))]
         window
             .set_always_on_top(true)
             .map_err(|_| HostError::new("IO_ERROR", "无法设置捕获窗口"))?;
@@ -2454,6 +2752,23 @@ fn show_shell_now(app: &AppHandle, session: &Session) {
             }
             log::info!(
                 "插件窗口显示（非抢焦）：{}（{}）",
+                focused.plugin_id,
+                focused.window
+            );
+            notify_shown(&handle, &focused);
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if focused.presentation == "overlay" && focused.skip_taskbar {
+            let ignore_cursor = focused.window_options.ignore_cursor_events == Some(true);
+            super::overlay_keys::sync(&handle);
+            crate::platform::show_overlay_panel_on_main_thread(&window, ignore_cursor);
+            if !ignore_cursor {
+                focus_session_webview(&handle, &focused);
+            }
+            sync_overlay_backdrops(&handle);
+            log::info!(
+                "插件窗口显示（非激活面板）：{}（{}）",
                 focused.plugin_id,
                 focused.window
             );
@@ -2712,6 +3027,7 @@ fn close_ui(app: &AppHandle, session: &Session) {
     }
     if session.presentation == "overlay" {
         super::overlay_keys::sync(app);
+        sync_overlay_backdrops(app);
     }
     let handle = app.clone();
     let webview_label = (session.window == "main")

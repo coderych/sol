@@ -788,6 +788,23 @@ pub(super) fn freeze_display(
     let image = target.capture(active)?;
     target.source.verify()?;
     active()?;
+    #[cfg(target_os = "macos")]
+    {
+        let scale = target.source.scale_factor.max(1.0);
+        let logical_rect = (
+            f64::from(target.source.bounds.x) / scale,
+            f64::from(target.source.bounds.y) / scale,
+            f64::from(target.source.bounds.width) / scale,
+            f64::from(target.source.bounds.height) / scale,
+        );
+        crate::platform::cache_frozen_display(
+            app,
+            logical_rect,
+            image.width(),
+            image.height(),
+            image.as_raw().to_vec(),
+        );
+    }
     Ok(image.into_raw())
 }
 

@@ -178,11 +178,16 @@ mod vault;
 mod vault;
 
 /// 账号会话与插件凭据共用系统凭据服务；命名空间由调用方区分。
-pub(crate) fn vault_read(name: &str) -> HostResult<Option<String>> {
+#[cfg(target_os = "macos")]
+pub(crate) use vault::{read_session as vault_read, write_session as vault_write};
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn vault_read(name: &str, _interactive: bool) -> HostResult<Option<String>> {
     vault::read(name)
 }
 
-pub(crate) fn vault_write(name: &str, value: &str) -> HostResult<()> {
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn vault_write(name: &str, value: &str, _interactive: bool) -> HostResult<()> {
     vault::write(name, value)
 }
 
@@ -286,6 +291,11 @@ pub fn cleanup(root: &Path, document: &config::Document) -> HostResult<()> {
 }
 
 pub fn recover(root: &Path) -> HostResult<()> {
+    #[cfg(not(target_os = "macos"))]
+    use vault::remove as remove_orphan;
+    #[cfg(target_os = "macos")]
+    use vault::remove_orphan;
+
     let namespace = namespace(root);
     let mut failed = false;
     for name in vault::list(&namespace)? {
@@ -329,7 +339,7 @@ pub fn recover(root: &Path) -> HostResult<()> {
         } else {
             false
         };
-        if !retained && vault::remove(&name).is_err() {
+        if !retained && remove_orphan(&name).is_err() {
             failed = true;
         }
     }

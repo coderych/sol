@@ -22,9 +22,14 @@ import {
   type WorkspaceScope,
 } from "./lib/projects.js";
 
-/** 内容区高度的合理边界；下限必须低于单行结果项，否则只剩 1 项时会多出留白。 */
+/**
+ * 内容区高度的合理边界：
+ * - 下限必须低于单行结果项，否则只剩 1 项时会多出留白；
+ * - 上限对齐 6 条结果（上下内边距 16px + 6 行 × 48px + 5 个 2px 间距 = 314px），
+ *   超出后在列表内滚动，避免窗口过高。
+ */
 const MIN_CONTENT_HEIGHT = 32;
-const MAX_CONTENT_HEIGHT = 840;
+const MAX_CONTENT_HEIGHT = 314;
 /** 视口与内容高度的允许误差，覆盖宿主边框/滚动条带来的 1~2px 偏差。 */
 const VIEWPORT_TOLERANCE = 8;
 

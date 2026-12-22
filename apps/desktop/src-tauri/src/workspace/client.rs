@@ -147,20 +147,14 @@ impl SupabaseClient {
         })
     }
 
-    pub fn github_authorize_url(
-        &self,
-        redirect_to: &str,
-        code_challenge: &str,
-        state: &str,
-    ) -> HostResult<Url> {
+    pub fn github_authorize_url(&self, redirect_to: &str, code_challenge: &str) -> HostResult<Url> {
         let mut url = Url::parse(&format!("{}/auth/v1/authorize", self.origin))
             .map_err(|e| HostError::with_detail("SYNC_OAUTH", "无效的 Supabase 地址", e))?;
         url.query_pairs_mut()
             .append_pair("provider", "github")
             .append_pair("redirect_to", redirect_to)
             .append_pair("code_challenge", code_challenge)
-            .append_pair("code_challenge_method", "s256")
-            .append_pair("state", state);
+            .append_pair("code_challenge_method", "s256");
         Ok(url)
     }
 
@@ -624,9 +618,8 @@ mod tests {
                 .unwrap();
         let auth = client
             .github_authorize_url(
-                "http://127.0.0.1:53682/callback",
+                "http://127.0.0.1:53682/callback?state=state456",
                 "challenge123",
-                "state456",
             )
             .unwrap();
         assert_eq!(auth.path(), "/auth/v1/authorize");
@@ -634,7 +627,7 @@ mod tests {
         assert_eq!(params.get("provider").map(String::as_str), Some("github"));
         assert_eq!(
             params.get("redirect_to").map(String::as_str),
-            Some("http://127.0.0.1:53682/callback")
+            Some("http://127.0.0.1:53682/callback?state=state456")
         );
         assert_eq!(
             params.get("code_challenge").map(String::as_str),
@@ -644,7 +637,7 @@ mod tests {
             params.get("code_challenge_method").map(String::as_str),
             Some("s256")
         );
-        assert_eq!(params.get("state").map(String::as_str), Some("state456"));
+        assert!(!params.contains_key("state"));
 
         let ws = client.realtime_ws_url().unwrap();
         assert!(ws.starts_with("wss://ylwevehhjgbgourmpirq.supabase.co/realtime/v1/websocket?"));

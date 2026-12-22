@@ -298,6 +298,8 @@ watch(
 
 .sol-entity-icon--square .sol-entity-icon__image {
   position: absolute;
+  max-width: none;
+  max-height: none;
 }
 
 .sol-entity-icon--tile .sol-entity-icon__fallback {

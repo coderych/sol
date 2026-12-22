@@ -229,6 +229,8 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
   "NSData",
   "NSDictionary",
   "NSEnumerator",
+  "NSGeometry",
+  "NSObject",
   "NSString",
   "NSURL",
   "NSProcessInfo",
@@ -244,8 +246,14 @@ objc2-vision = { version = "0.3.2", default-features = false, features = [
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
   "std",
   "libc",
+  "NSColor",
+  "NSCursor",
+  "NSGraphics",
+  "NSPanel",
   "NSPasteboard",
   "NSPasteboardItem",
+  "NSScreen",
+  "NSView",
   "NSWorkspace",
   "NSRunningApplication",
   "NSImage",
@@ -253,6 +261,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
   "NSBitmapImageRep",
   "NSResponder",
   "NSWindow",
+  "NSApplication",
 ] }
 objc2-user-notifications = { version = "0.3.2", default-features = false, features = [
   "std",

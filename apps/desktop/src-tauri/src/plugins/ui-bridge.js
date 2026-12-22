@@ -100,10 +100,14 @@
   });
   globalThis.addEventListener("unhandledrejection", (event) => {
     const reason = event.reason;
-    reportPageError(
-      reason && reason.message ? reason.message : reason,
-      reason && reason.stack ? reason.stack : "",
-    );
+    const message = reason && reason.message ? reason.message : reason;
+    // tauri-plugin-notification 在非 Windows 下会向所有 WebView 注入权限探测脚本且未捕获拒绝；
+    // 插件 WebView 刻意不授予该能力，忽略此探针错误避免误杀覆盖层会话。
+    if (typeof message === "string" && message.includes("notification.is_permission_granted")) {
+      event.preventDefault();
+      return;
+    }
+    reportPageError(message, reason && reason.stack ? reason.stack : "");
   });
   // Vite 开发态编译错误会直接挂载 <vite-error-overlay>，未必触发 window.error；
   // 转发给宿主以便覆盖层异常时及时退出，避免全屏透明窗口锁死桌面点击。
@@ -184,7 +188,8 @@
       const declarations = Object.entries(theme.tokens)
         .map(([name, value]) => `${name}:${value};`)
         .join("");
-      style.textContent = `:where(:root){${declarations}color-scheme:${theme.snapshot.appearance};background-color:${transparentRoot ? "transparent" : "var(--background)"};color:var(--foreground);font-family:var(--font-sans);}`;
+      const nextCss = `:where(:root){${declarations}color-scheme:${theme.snapshot.appearance};background-color:${transparentRoot ? "transparent" : "var(--background)"};color:var(--foreground);font-family:var(--font-sans);}`;
+      if (style.textContent !== nextCss) style.textContent = nextCss;
     }
     root.classList.toggle("dark", theme.snapshot.appearance === "dark");
     if (clipped || globalThis.__SOL_TRANSPARENT__) root.style.backgroundColor = "transparent";
@@ -199,8 +204,15 @@
   };
   if (!document.head) {
     const observer = new MutationObserver(() => {
-      if (document.documentElement) applyTheme();
-      if (document.head) observer.disconnect();
+      if (document.head) {
+        observer.disconnect();
+        applyTheme();
+      } else if (
+        document.documentElement &&
+        !document.querySelector("style[data-sol-host-theme]")
+      ) {
+        applyTheme();
+      }
     });
     observer.observe(document, { childList: true, subtree: true });
   }

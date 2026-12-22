@@ -170,7 +170,6 @@ impl Audio {
         };
         unsafe {
             input.setExpectsMediaDataInRealTime(true);
-            input.setMediaTimeScale(48000);
         }
         Ok(Self {
             input,
@@ -234,11 +233,17 @@ pub(in crate::plugins::record) fn decode(sample: &CMSampleBuffer) -> HostResult<
     }
     let mut list = std::mem::MaybeUninit::<Buffers>::zeroed();
     let mut block = std::ptr::null_mut();
+    let planar = description.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0;
+    let list_size = if planar {
+        size_of::<Buffers>()
+    } else {
+        size_of::<AudioBufferList>()
+    };
     if unsafe {
         sample.audio_buffer_list_with_retained_block_buffer(
             std::ptr::null_mut(),
             list.as_mut_ptr().cast(),
-            std::mem::size_of::<Buffers>(),
+            list_size,
             None,
             None,
             0,
@@ -252,7 +257,6 @@ pub(in crate::plugins::record) fn decode(sample: &CMSampleBuffer) -> HostResult<
         CFRetained::from_raw(NonNull::new(block).ok_or_else(|| io("decoded audio buffer missing"))?)
     };
     let list = unsafe { list.assume_init() };
-    let planar = description.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0;
     if list.count != if planar { 2 } else { 1 } {
         return Err(io("decoded audio plane count"));
     }

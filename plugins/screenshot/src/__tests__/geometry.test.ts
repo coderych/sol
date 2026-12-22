@@ -1,9 +1,14 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  buildSnapWindows,
   clampDipRect,
   computeToolbarLayout,
   constrainPoint,
+  findDisplayAtPoint,
   findSnapWindowAt,
+  interpolateDipRect,
+  isSameDipRect,
+  matchDisplaySource,
   normalizeDragRect,
   resizeDipRect,
   rgbToHex,
@@ -63,6 +68,18 @@ describe("screenshot geometry helpers", () => {
     expect(Math.round(snapped.x)).toBe(Math.round(Math.hypot(100, 10)));
   });
 
+  it("keeps the toolbar inside the work area with a bottom or side Dock", () => {
+    const selection = { left: 0, top: 25, width: 1440, height: 805 };
+    const area = { left: 0, top: 25, width: 1440, height: 805 };
+    const bottom = computeToolbarLayout(selection, 1440, 900, 572, 44, 42, area);
+    expect(bottom.top + 44).toBeLessThanOrEqual(820);
+    const side = computeToolbarLayout(selection, 1440, 900, 572, 44, 42, {
+      ...area,
+      width: 1360,
+    });
+    expect(side.left + 572).toBeLessThanOrEqual(1350);
+  });
+
   it("positions toolbar below selection by default and flips when near bottom", () => {
     const normal = computeToolbarLayout(
       { left: 100, top: 100, width: 400, height: 200 },
@@ -101,5 +118,85 @@ describe("screenshot geometry helpers", () => {
       height: 75,
     });
     expect(rgbToHex(15, 165, 255)).toBe("#0FA5FF");
+  });
+
+  it("locates the display under cursor and matches its capture source and snap windows", () => {
+    const displays = [
+      {
+        id: "d0",
+        primary: true,
+        bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+        scaleFactor: 2,
+      },
+      {
+        id: "d1",
+        primary: false,
+        bounds: { x: 1920, y: 248, width: 1280, height: 832 },
+        scaleFactor: 2,
+      },
+    ];
+    const sources = [
+      {
+        id: "src-0",
+        kind: "display" as const,
+        name: "Display 0",
+        bounds: { x: 0, y: 0, width: 3840, height: 2160 },
+      },
+      {
+        id: "src-1",
+        kind: "display" as const,
+        name: "Display 1",
+        bounds: { x: 3840, y: 496, width: 2560, height: 1664 },
+      },
+      {
+        id: "win-1",
+        kind: "window" as const,
+        name: "Editor",
+        bounds: { x: 4040, y: 696, width: 1200, height: 800 },
+      },
+    ];
+
+    const disp = findDisplayAtPoint(displays, { x: 2200, y: 500 });
+    expect(disp?.id).toBe("d1");
+    const matched = matchDisplaySource(disp!, sources);
+    expect(matched?.id).toBe("src-1");
+    expect(buildSnapWindows(disp!, matched!, sources, ["截图"])).toEqual([
+      { id: "win-1", title: "Editor", left: 100, top: 100, width: 600, height: 400 },
+      { id: "src-1:desktop", title: "桌面", left: 0, top: 0, width: 1280, height: 832 },
+    ]);
+  });
+
+  it("snaps to desktop fallback on empty area and interpolates snap transitions smoothly", () => {
+    const disp = {
+      id: "d0",
+      primary: true,
+      bounds: { x: 0, y: 0, width: 1470, height: 956 },
+      scaleFactor: 2,
+    };
+    const src = {
+      id: "disp-0",
+      kind: "display" as const,
+      name: "Display 0",
+      bounds: { x: 0, y: 0, width: 2940, height: 1912 },
+    };
+    const wins = buildSnapWindows(disp, src, [src], ["截图"]);
+    expect(findSnapWindowAt(wins, 10, 10)).toEqual({
+      id: "disp-0:desktop",
+      title: "桌面",
+      left: 0,
+      top: 0,
+      width: 1470,
+      height: 956,
+    });
+    const a = { left: 100, top: 100, width: 200, height: 100 };
+    const b = { left: 0, top: 0, width: 1000, height: 500 };
+    expect(isSameDipRect(a, { ...a })).toBe(true);
+    expect(isSameDipRect(a, b)).toBe(false);
+    expect(interpolateDipRect(a, b, 0)).toEqual(a);
+    expect(interpolateDipRect(a, b, 1)).toEqual(b);
+    const mid = interpolateDipRect(a, b, 0.5);
+    // easeOutCubic(0.5) = 0.875
+    expect(mid.left).toBeCloseTo(12.5, 4);
+    expect(mid.width).toBeCloseTo(900, 4);
   });
 });

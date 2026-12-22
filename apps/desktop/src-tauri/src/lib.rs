@@ -54,6 +54,14 @@ pub fn run() {
         .filter(logging::enabled)
         .build();
 
+    #[cfg(target_os = "macos")]
+    let builder = tauri::Builder::default()
+        .activate_ignoring_other_apps(false)
+        .register_uri_scheme_protocol("sol-plugin", plugins::protocol::response)
+        .plugin(log_plugin)
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init());
+    #[cfg(not(target_os = "macos"))]
     let builder = tauri::Builder::default()
         .register_uri_scheme_protocol("sol-plugin", plugins::protocol::response)
         .plugin(log_plugin)
@@ -82,7 +90,7 @@ pub fn run() {
         );
     let builder = builder.setup(move |app| {
         #[cfg(target_os = "macos")]
-        app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+        crate::platform::set_app_icon();
         let handle = app.handle().clone();
         backup::startup(&paths::root())?;
         let settings = settings::load(&handle)?;
@@ -288,16 +296,19 @@ pub fn run() {
             workspace::workspace_run,
             workspace::workspace_prepare_plugin,
         ]);
-    builder
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut app = builder
         .build(tauri::generate_context!())
-        .expect("无法启动 Sol")
-        .run(|app, event| {
-            if let tauri::RunEvent::ExitRequested { api, .. } = event
-                && let Err(error) = plugins::scroll::ensure_quiescent(app, None)
-                    .and_then(|_| plugins::record::ensure_quiescent(app, None))
-            {
-                api.prevent_exit();
-                log::warn!("退出被未处理的捕获任务阻止：{}", error.message);
-            }
-        });
+        .expect("无法启动 Sol");
+    #[cfg(target_os = "macos")]
+    app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+    app.run(|app, event| {
+        if let tauri::RunEvent::ExitRequested { api, .. } = event
+            && let Err(error) = plugins::scroll::ensure_quiescent(app, None)
+                .and_then(|_| plugins::record::ensure_quiescent(app, None))
+        {
+            api.prevent_exit();
+            log::warn!("退出被未处理的捕获任务阻止：{}", error.message);
+        }
+    });
 }

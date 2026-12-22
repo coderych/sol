@@ -95,7 +95,15 @@ pub fn settings_transfer_get(
 
 /// 唤起只改变可见与焦点，持续置顶仅由设置变更控制。
 pub fn set_main_layer<R: tauri::Runtime>(app: &AppHandle<R>, pinned: bool) -> HostResult<()> {
-    main_window(app)?
+    let window = main_window(app)?;
+    #[cfg(target_os = "macos")]
+    {
+        // 主窗口唤起期间保持浮动层级以覆盖全屏 Space；取消置顶仅在失焦且不隐藏时降回普通层。
+        let floating = pinned || (window.is_visible().unwrap_or(false) && is_focused(&window));
+        crate::platform::set_launcher_level(&window, floating);
+    }
+    #[cfg(not(target_os = "macos"))]
+    window
         .set_always_on_top(pinned)
         .map_err(|error| HostError::with_detail(WINDOW_FAILED, "无法调整窗口层级", error))?;
     crate::plugins::confirm::sync_owner_layer(app, MAIN_LABEL, pinned);
@@ -155,11 +163,7 @@ fn main_window<R: tauri::Runtime>(app: &AppHandle<R>) -> HostResult<tauri::Windo
 
 #[cfg(target_os = "macos")]
 fn cursor_point<R: tauri::Runtime>(_window: &tauri::Window<R>) -> Option<(f64, f64)> {
-    // tao 的 cursor_position 会把逻辑点按主屏缩放换算，而 monitor_from_point
-    // 按全局逻辑点命中，两者跨屏时不一致；直接读取同一坐标系的 Quartz 光标。
-    let event = objc2_core_graphics::CGEvent::new(None)?;
-    let point = objc2_core_graphics::CGEvent::location(Some(&event));
-    Some((point.x, point.y))
+    crate::platform::cursor_logical_point()
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -356,19 +360,10 @@ pub(crate) fn scaled_size<R: tauri::Runtime>(
     )
 }
 
-/// 启动器需要出现在所有 Space 并允许覆盖全屏应用，否则在别的 Space 唤起时会切回桌面。
+/// 启动器需要以非激活面板出现在所有 Space 并允许覆盖全屏应用，否则唤起时会切回桌面。
 #[cfg(target_os = "macos")]
-fn join_all_spaces<R: tauri::Runtime>(window: &tauri::Window<R>) {
-    use objc2_app_kit::{NSWindow, NSWindowCollectionBehavior};
-    let Ok(raw) = window.ns_window() else {
-        return;
-    };
-    let ns_window = unsafe { &*raw.cast::<NSWindow>() };
-    ns_window.setCollectionBehavior(
-        ns_window.collectionBehavior()
-            | NSWindowCollectionBehavior::CanJoinAllSpaces
-            | NSWindowCollectionBehavior::FullScreenAuxiliary,
-    );
+fn configure_launcher_panel<R: tauri::Runtime>(window: &tauri::Window<R>) {
+    crate::platform::configure_launcher_panel(window);
 }
 
 #[cfg(windows)]
@@ -533,6 +528,8 @@ pub fn show_main<R: tauri::Runtime>(app: &AppHandle<R>) {
     #[cfg(windows)]
     set_webview_low_memory(&window, false);
     ensure_transparent(&window);
+    #[cfg(target_os = "macos")]
+    crate::platform::prepare_launcher_for_show(&window);
     clamp_window_to_monitor(app, &window);
     let _ = window.show();
     focus_window(app, MAIN_LABEL);
@@ -946,6 +943,10 @@ pub(crate) fn bring_to_front_on_main_thread<R: tauri::Runtime>(window: &tauri::W
             }
         }
     }
+    #[cfg(target_os = "macos")]
+    if crate::platform::focus_panel_on_main_thread(window) {
+        return;
+    }
     let _ = window.set_focus();
 }
 
@@ -1026,7 +1027,7 @@ pub(crate) fn schedule_blur_hide<R: tauri::Runtime + 'static>(app: &AppHandle<R>
     let label = label.to_owned();
     tauri::async_runtime::spawn(async move {
         // 失焦回调在原生消息泵中执行，读取设置锁也必须放到后台。
-        let (policy, delay) = {
+        let (policy, delay, always_on_top) = {
             let state = handle.state::<AppState>();
             let settings = state
                 .settings
@@ -1035,9 +1036,20 @@ pub(crate) fn schedule_blur_hide<R: tauri::Runtime + 'static>(app: &AppHandle<R>
             (
                 settings.value.blur_policy.clone(),
                 settings.value.blur_delay_ms,
+                settings.value.always_on_top,
             )
         };
         let Some(wait) = blur_delay(&policy, delay) else {
+            #[cfg(target_os = "macos")]
+            if label == MAIN_LABEL
+                && !always_on_top
+                && let Some(window) = handle.get_window(&label)
+                && !is_focused(&window)
+            {
+                crate::platform::set_launcher_level(&window, false);
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = always_on_top;
             return;
         };
         tokio::time::sleep(wait).await;
@@ -1304,7 +1316,7 @@ fn hide_detached_settings<R: tauri::Runtime>(app: &AppHandle<R>, window: &tauri:
 pub fn setup<R: tauri::Runtime>(app: &AppHandle<R>) -> HostResult<()> {
     let window = main_window(app)?;
     #[cfg(target_os = "macos")]
-    join_all_spaces(&window);
+    configure_launcher_panel(&window);
     ensure_transparent(&window);
     install_focus_guard(app, &window);
     let state = app.state::<AppState>();

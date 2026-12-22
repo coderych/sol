@@ -20,8 +20,12 @@ fn session_vault_key(root: &Path) -> String {
 }
 
 pub fn load_session(root: &Path) -> HostResult<Option<AuthSession>> {
+    read_session(root, true)
+}
+
+pub(super) fn read_session(root: &Path, interactive: bool) -> HostResult<Option<AuthSession>> {
     let key = session_vault_key(root);
-    match secrets::vault_read(&key)? {
+    match secrets::vault_read(&key, interactive)? {
         Some(raw) => serde_json::from_str(&raw)
             .map(Some)
             .map_err(|e| HostError::with_detail("SYNC_AUTH", "解析登录会话失败", e)),
@@ -30,10 +34,18 @@ pub fn load_session(root: &Path) -> HostResult<Option<AuthSession>> {
 }
 
 pub fn save_session(root: &Path, session: &AuthSession) -> HostResult<()> {
+    write_session(root, session, true)
+}
+
+pub(super) fn write_session(
+    root: &Path,
+    session: &AuthSession,
+    interactive: bool,
+) -> HostResult<()> {
     let key = session_vault_key(root);
     let raw = serde_json::to_string(session)
         .map_err(|e| HostError::with_detail("SYNC_AUTH", "序列化登录会话失败", e))?;
-    secrets::vault_write(&key, &raw)
+    secrets::vault_write(&key, &raw, interactive)
 }
 
 pub fn clear_session(root: &Path) -> HostResult<()> {

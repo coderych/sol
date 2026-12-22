@@ -8,8 +8,8 @@
     "typecheck": "vue-tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
-    "@sol/sdk": "catalog:",
-    "@sol/ui": "catalog:",
+    "@sol/sdk": "workspace:*",
+    "@sol/ui": "workspace:*",
     "vue": "^3.5.42"
   },
   "devDependencies": {

@@ -178,3 +178,36 @@ it("宿主主题通过 :where(:root) 注入 <head> 首位，不写内联变量�
   expect(root.dataset.solReducedMotion).toBe("true");
   expect(hostStyle?.textContent).toContain("--focus-border:#8a8a8a;");
 });
+
+it("document.head 尚未就绪时应用主题不会触发 MutationObserver 死循环，head 出现后迁移到位", async () => {
+  const fresh = new Window();
+  Object.assign(fresh, { __TAURI_INTERNALS__: { invoke } });
+  fresh.document.head.remove();
+  expect(fresh.document.head).toBeNull();
+  fresh.eval(source);
+  fresh.eval(
+    'globalThis.__SOL_APPLY_THEME__({snapshot:{appearance:"dark",reducedMotion:false,fontScale:1},tokens:{"--background":"#111111"}})',
+  );
+
+  // 让微任务队列充分刷新；若存在死循环会阻塞或持续改写 style 节点。
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const style = fresh.document.querySelector("style[data-sol-host-theme]");
+  expect(style?.parentNode).toBe(fresh.document.documentElement);
+
+  const head = fresh.document.createElement("head");
+  fresh.document.documentElement.prepend(head);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(head.firstChild).toBe(style);
+  await fresh.happyDOM.close();
+});
+
+it("忽略 tauri-plugin-notification 权限探针的未捕获拒绝，不上报为插件错误", () => {
+  const event = new window.Event("unhandledrejection", { cancelable: true }) as Event & {
+    reason: unknown;
+  };
+  event.reason =
+    "notification.is_permission_granted not allowed. Permissions associated with this command: notification:allow-is-permission-granted";
+  window.dispatchEvent(event);
+  expect(event.defaultPrevented).toBe(true);
+  expect(invoke).not.toHaveBeenCalled();
+});

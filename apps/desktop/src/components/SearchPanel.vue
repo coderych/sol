@@ -224,8 +224,9 @@ const expanded = computed(
   () =>
     resultsQuery.value.length > 0 ||
     capsuleItems.value.length > 0 ||
-    showRecentActive.value ||
-    (aggregate.value && visiblePinnedResults.value.length > 0),
+    (aggregate.value &&
+      (visiblePinnedResults.value.length > 0 ||
+        (showRecentActive.value && results.value.length > 0))),
 );
 
 const platform = ref<string | null>(null);
@@ -350,9 +351,6 @@ const hotkeyParts = computed(() =>
     .map((part) => part.trim())
     .filter(Boolean),
 );
-const showRecentEmpty = computed(
-  () => recentOnly.value && status.value === "ready" && currentResults.value.length === 0,
-);
 const visibleRows = computed(() =>
   aggregate.value
     ? aggregateRows(displayGroups.value, expandedGroups.value, columns.value, flatIndex)
@@ -417,8 +415,8 @@ function syncWindowSize(): void {
   const divider = element.querySelector("#sol-search-results")?.parentElement;
   const dividerHeight = divider ? parseFloat(getComputedStyle(divider).borderTopWidth) || 0 : 0;
   const footer = element.querySelector<HTMLElement>("[data-slot='action-bar']");
-  const footerHeight = footer ? footer.getBoundingClientRect().height || 34 : 0;
-  if (expanded.value && contentHeight.value === 0) {
+  const footerHeight = showFooter.value ? footer?.getBoundingClientRect().height || 34 : 0;
+  if (expanded.value && status.value === "ready") {
     measureScroll();
   }
   const expected =
@@ -436,7 +434,10 @@ function measureScroll(): void {
     "#sol-search-results [data-reka-scroll-area-viewport]",
   );
   const content = viewport?.firstElementChild as HTMLElement | null;
-  const measured = content?.getBoundingClientRect().height ?? 0;
+  const measured = Math.max(
+    content?.getBoundingClientRect().height ?? 0,
+    content?.scrollHeight ?? 0,
+  );
   if (measured > 0) {
     contentHeight.value = Math.ceil(measured);
   }
@@ -1612,7 +1613,7 @@ watch(
   },
 );
 watch(
-  [status, results, groups, expandedGroups, columns, aggregate],
+  [status, results, groups, visiblePinnedResults, expandedGroups, columns, aggregate],
   () => {
     if (!expanded.value || status.value !== "ready") {
       contentHeight.value = 0;
@@ -1624,7 +1625,7 @@ watch(
   { flush: "post" },
 );
 watch(
-  [expanded, resultsHeight, columns],
+  [expanded, resultsHeight, columns, showFooter],
   () => {
     syncWindowSize();
   },
@@ -1883,13 +1884,6 @@ onBeforeUnmount(() => {
                 class="flex h-24 items-center justify-center text-center"
               >
                 <p class="text-sm text-muted-foreground">{{ t("search.capsuleEmpty.title") }}</p>
-              </div>
-
-              <div
-                v-else-if="showRecentEmpty"
-                class="flex h-24 items-center justify-center text-center"
-              >
-                <p class="text-sm text-muted-foreground">{{ t("search.recentEmpty.title") }}</p>
               </div>
 
               <div

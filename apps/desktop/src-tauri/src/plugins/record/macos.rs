@@ -195,9 +195,8 @@ pub struct Mp4 {
     adaptor: Retained<AVAssetWriterInputPixelBufferAdaptor>,
     audio: Option<audio::Audio>,
     size: (u32, u32),
-    fps: u32,
     path: PathBuf,
-    frames: u64,
+    frame_ends: Vec<u64>,
     end: u64,
     byte_limit: u64,
 }
@@ -279,24 +278,18 @@ impl Mp4 {
             adaptor,
             audio,
             size,
-            fps,
             path: path.to_path_buf(),
-            frames: 0,
+            frame_ends: Vec::new(),
             end: 0,
             byte_limit: crate::plugins::assets::ASSET_LIMIT,
         })
     }
     pub fn video(&mut self, image: &RgbaImage, timestamp: u64, duration: u64) -> HostResult<bool> {
-        if image.dimensions() != self.size
-            || timestamp != self.end
-            || duration == 0
-            || u128::from(timestamp) + u128::from(duration)
-                != (u128::from(self.frames) + 1) * 10_000_000 / u128::from(self.fps)
-        {
+        if image.dimensions() != self.size || timestamp != self.end || duration == 0 {
             return Err(invalid());
         }
         let end = timestamp.checked_add(duration).ok_or_else(invalid)?;
-        if self.frames > 0 && std::fs::metadata(&self.path).map_err(io)?.len() >= self.byte_limit {
+        if self.end > 0 && std::fs::metadata(&self.path).map_err(io)?.len() >= self.byte_limit {
             return Ok(false);
         }
         self.writer.ready(&self.input, &|| Ok(()))?;
@@ -333,9 +326,14 @@ impl Mp4 {
                 .ok_or_else(|| io("pixel base"))?;
             let bytes =
                 unsafe { std::slice::from_raw_parts_mut(base.as_ptr().cast::<u8>(), length) };
-            bytes.fill(0);
-            for (row, target) in image.rows().zip(bytes.chunks_exact_mut(stride)) {
-                for (source, target) in row.zip(target.as_chunks_mut::<4>().0) {
+            let width = self.size.0 as usize * 4;
+            let rows = image.as_raw().chunks_exact(width);
+            for (row, target) in rows.zip(bytes.chunks_exact_mut(stride)) {
+                let (target, padding) = target.split_at_mut(width);
+                padding.fill(0);
+                let offset = crate::plugins::screen::pixels::swap_opaque(row, target) * 4;
+                let tail = row[offset..].as_chunks::<4>().0;
+                for (source, target) in tail.iter().zip(target[offset..].as_chunks_mut::<4>().0) {
                     for channel in 0..3 {
                         target[channel] =
                             (u32::from(source[2 - channel]) * u32::from(source[3]) / 255) as u8;
@@ -350,7 +348,7 @@ impl Mp4 {
         } {
             return Err(io("append video frame"));
         }
-        self.frames += 1;
+        self.frame_ends.push(end);
         self.end = end;
         Ok(true)
     }
@@ -368,7 +366,7 @@ impl Mp4 {
         if path != self.path {
             return Err(invalid());
         }
-        if self.frames == 0 {
+        if self.frame_ends.is_empty() {
             return Err(HostError::new("NOT_FOUND", "录制没有可保存帧"));
         }
         let mut inputs: Vec<&AVAssetWriterInput> = vec![&self.input];
@@ -385,7 +383,7 @@ impl Mp4 {
                 path.with_file_name(crate::plugins::id(".record"))
                     .with_extension("mp4"),
             );
-            let mut frames = self.frames;
+            let mut frames = self.frame_ends.len() as u64;
             loop {
                 active()?;
                 if frames <= 1 {
@@ -401,7 +399,7 @@ impl Mp4 {
                 let result = prefix(
                     path,
                     &candidate.0,
-                    self.fps,
+                    self.frame_ends[frames as usize - 1],
                     frames,
                     self.audio.is_some(),
                     active,
@@ -523,8 +521,17 @@ impl Reader {
         &self,
         active: &dyn Fn() -> HostResult<()>,
     ) -> HostResult<Option<Retained<CMSampleBuffer>>> {
-        active()?;
-        let sample = unsafe { self.output.copyNextSampleBuffer() };
+        let sample = loop {
+            active()?;
+            let sample = unsafe { self.output.copyNextSampleBuffer() };
+            // 压缩轨道可能先返回没有媒体数据的时间标记。
+            if sample
+                .as_ref()
+                .is_none_or(|s| unsafe { s.num_samples() } != 0)
+            {
+                break sample;
+            }
+        };
         if sample.is_none() && unsafe { self.reader.status() } != AVAssetReaderStatus::Completed {
             return Err(io("decode failed"));
         }
@@ -746,7 +753,7 @@ struct Prefix {
 fn prefix(
     path: &Path,
     destination: &Path,
-    fps: u32,
+    expected_end: u64,
     count: u64,
     audio: bool,
     active: &dyn Fn() -> HostResult<()>,
@@ -768,8 +775,6 @@ fn prefix(
             Some(&hint),
         )
     };
-    let expected_end =
-        u64::try_from(u128::from(count) * 10_000_000 / u128::from(fps)).map_err(io)?;
     let mut audio = if audio {
         AudioCopy::new(path, expected_end, active)?
     } else {
@@ -863,27 +868,42 @@ pub(super) fn trim_mp4(
     let in_segments = |ts: u64| ranges.iter().any(|&(s, e)| ts >= s && ts <= e);
 
     let video_reader = Reader::new(source, Media::Video, true, active)?;
+    // 解码帧没有时长，从同一无 B 帧视频轨道按时间戳匹配原始样本。
+    let timing_reader = Reader::new(source, Media::Video, false, active)?;
     let audio_reader = Reader::new(source, Media::Audio, true, active).ok();
 
     let mut encoder: Option<Mp4> = None;
     let mut out_size = (0u32, 0u32);
-    let mut out_fps = 30u32;
-    let mut written_video = 0u64;
 
     while let Some(sample) = video_reader.next(active)? {
         let ts = ticks(unsafe { sample.presentation_time_stamp() })?;
         if ts > max_end_100ns {
             break;
         }
-        if !in_segments(ts) {
+        let timing = timing_reader
+            .next(active)?
+            .ok_or_else(|| io("missing video timing"))?;
+        if ticks(unsafe { timing.presentation_time_stamp() })? != ts {
+            return Err(io("video timing mismatch"));
+        }
+        let until = ticks(unsafe {
+            timing
+                .presentation_time_stamp()
+                .add(timing.output_duration())
+        })?;
+        let duration: u64 = ranges
+            .iter()
+            .map(|&(start, end)| until.min(end).saturating_sub(ts.max(start)))
+            .sum();
+        if duration == 0 {
             continue;
         }
         let image = decode(&sample)?;
         let enc = match encoder.as_mut() {
             Some(enc) => enc,
             None => {
-                let dur = ticks(unsafe { sample.duration() }).unwrap_or(0);
-                out_fps = 10_000_000u64
+                let dur = until - ts;
+                let out_fps = 10_000_000u64
                     .checked_div(dur)
                     .map_or(30, |fps| fps.clamp(1, 60) as u32);
                 out_size = (image.width().max(2) & !1, image.height().max(2) & !1);
@@ -903,15 +923,12 @@ pub(super) fn trim_mp4(
             }
             fitted
         };
-        let start = written_video * 10_000_000 / u64::from(out_fps);
-        let end = (written_video + 1) * 10_000_000 / u64::from(out_fps);
-        if !enc.video(&frame, start, (end - start).max(1))? {
+        if !enc.video(&frame, enc.end, duration)? {
             return Err(HostError::new(
                 "QUOTA_EXCEEDED",
                 "裁剪后的视频超过 128 MiB 资产上限",
             ));
         }
-        written_video += 1;
     }
 
     let Some(mut encoder) = encoder else {
@@ -987,9 +1004,10 @@ pub(super) fn probe() -> HostResult<()> {
             .next(&|| Ok(()))?
             .ok_or_else(|| io("probe frame missing"))?;
         let image = decode(&sample)?;
+        // H.264 的有损色彩转换会使纯色通道偏移，仍需区分三帧的主色和顺序。
         if image.dimensions() != (64, 48)
             || ticks(unsafe { sample.presentation_time_stamp() })? != index as u64 * 1_000_000
-            || (0..3).any(|channel| image.get_pixel(32, 24)[channel].abs_diff(color[channel]) > 20)
+            || (0..3).any(|channel| image.get_pixel(32, 24)[channel].abs_diff(color[channel]) > 32)
         {
             return Err(io("H.264 probe pixels or timestamp"));
         }
@@ -1108,7 +1126,7 @@ mod tests {
         );
         let original = std::fs::read(&path.0).unwrap();
         assert_eq!(
-            prefix(&path.0, &candidate.0, 10, 2, false, &|| Ok(()))
+            prefix(&path.0, &candidate.0, 2_000_000, 2, false, &|| Ok(()))
                 .unwrap()
                 .end,
             2_000_000
@@ -1121,7 +1139,7 @@ mod tests {
         assert_eq!(std::fs::read(&path.0).unwrap(), original);
         let cancelled = temporary();
         assert_eq!(
-            prefix(&path.0, &cancelled.0, 10, 2, false, &|| Err(
+            prefix(&path.0, &cancelled.0, 2_000_000, 2, false, &|| Err(
                 HostError::new("CANCELLED", "test")
             ))
             .unwrap_err()
@@ -1129,6 +1147,69 @@ mod tests {
             "CANCELLED"
         );
         assert_eq!(std::fs::read(&path.0).unwrap(), original);
+    }
+    #[test]
+    fn late_frames_keep_elapsed_time_in_mp4() {
+        let path = temporary();
+        let mut encoder = Mp4::new(&path.0, (64, 48), 30, false).unwrap();
+        let image = RgbaImage::from_pixel(64, 48, image::Rgba([0, 0, 0, 255]));
+        let mut clock = crate::plugins::record::timeline::Timeline::new(30, 0).unwrap();
+        for now in [5_000_000, 17_000_000, 20_000_000] {
+            let (pts, duration) = clock.next(now).unwrap().unwrap();
+            encoder.video(&image, pts, duration).unwrap();
+            clock.video_written();
+            assert_eq!(clock.end(), now);
+        }
+        encoder.finish(&path.0, &|| Ok(())).unwrap();
+        let reader = Reader::new(&path.0, Media::Video, true, &|| Ok(())).unwrap();
+        for expected in [0, 5_000_000, 17_000_000] {
+            let sample = reader.next(&|| Ok(())).unwrap().unwrap();
+            assert_eq!(
+                ticks(unsafe { sample.presentation_time_stamp() }).unwrap(),
+                expected
+            );
+        }
+        let trimmed = temporary();
+        trim_mp4(&path.0, &trimmed.0, &[(250, 1850)], &|| Ok(())).unwrap();
+        let reader = Reader::new(&trimmed.0, Media::Video, false, &|| Ok(())).unwrap();
+        let mut end = 0;
+        while let Some(sample) = reader.next(&|| Ok(())).unwrap() {
+            end = ticks(unsafe {
+                sample
+                    .presentation_time_stamp()
+                    .add(sample.output_duration())
+            })
+            .unwrap();
+        }
+        assert_eq!(end, 16_000_000);
+    }
+
+    #[test]
+    #[ignore = "手动测量 4K 录屏是否可以实时编码"]
+    fn realtime_mp4() {
+        let path = temporary();
+        let mut encoder = Mp4::new(&path.0, (3840, 2160), 30, false).unwrap();
+        let frame = RgbaImage::from_raw(3840, 2160, [12, 34, 56, 255].repeat(3840 * 2160)).unwrap();
+        let start = Instant::now();
+        for i in 0..6 {
+            let pts = i * 10_000_000 / 30;
+            encoder
+                .video(&frame, pts, (i + 1) * 10_000_000 / 30 - pts)
+                .unwrap();
+        }
+        let elapsed = start.elapsed();
+        eprintln!("6 frames: {elapsed:?}");
+        assert!(elapsed < Duration::from_millis(200));
+    }
+
+    #[test]
+    fn start_mp4_with_audio_does_not_raise_an_objc_exception() {
+        let path = temporary();
+        let encoder = objc2::exception::catch(std::panic::AssertUnwindSafe(|| {
+            Mp4::new(&path.0, (64, 48), 30, true)
+        }))
+        .expect("AVFoundation raised an exception");
+        encoder.unwrap();
     }
     #[test]
     fn aac_probe_decodes_real_stereo_and_invalid_append_keeps_sample_clock() {
@@ -1183,7 +1264,7 @@ mod tests {
         }
         encoder.finish(&path.0, &|| Ok(())).unwrap();
         let source = std::fs::read(&path.0).unwrap();
-        let result = prefix(&path.0, &candidate.0, 10, 2, true, &|| Ok(())).unwrap();
+        let result = prefix(&path.0, &candidate.0, 2_000_000, 2, true, &|| Ok(())).unwrap();
         assert!(result.audio);
         assert_eq!(result.end, 2_000_000);
         verify(&candidate.0, (64, 48), true, &|| Ok(())).unwrap();

@@ -45,7 +45,11 @@ struct DisplayLayout {
     physical_bounds: Rect,
 }
 
-fn raw_from_monitor(monitor: &Monitor, index: usize, primary_name: Option<&str>) -> RawMonitor {
+fn raw_from_monitor(
+    monitor: &Monitor,
+    index: usize,
+    primary_key: Option<(i32, i32, u32, u32)>,
+) -> RawMonitor {
     let scale = monitor.scale_factor().max(1.0);
     let pos = monitor.position();
     let size = monitor.size();
@@ -54,7 +58,8 @@ fn raw_from_monitor(monitor: &Monitor, index: usize, primary_name: Option<&str>)
         .name()
         .cloned()
         .unwrap_or_else(|| format!("Display {}", index + 1));
-    let primary = primary_name.is_some_and(|p| p == name) || (primary_name.is_none() && index == 0);
+    let primary = primary_key.is_some_and(|key| key == (pos.x, pos.y, size.width, size.height))
+        || (primary_key.is_none() && index == 0);
     RawMonitor {
         id: format!("display-{index}"),
         name,
@@ -77,7 +82,8 @@ fn raw_from_monitor(monitor: &Monitor, index: usize, primary_name: Option<&str>)
 
 /// 将多个物理显示器（可能混合 DPI）映射到连续的逻辑 DIP 虚拟桌面坐标系，
 /// 并保留每个显示器的真实物理矩形用于精确的 screen <-> DIP 坐标换算。
-fn build_layouts(raw: &[RawMonitor]) -> Vec<DisplayLayout> {
+/// macOS 上 tao 已把每个显示器的全局逻辑原点分别乘以各自缩放因子，因此可直接按各自缩放还原。
+fn build_layouts(raw: &[RawMonitor], independent_logical_origins: bool) -> Vec<DisplayLayout> {
     if raw.is_empty() {
         return Vec::new();
     }
@@ -88,7 +94,7 @@ fn build_layouts(raw: &[RawMonitor]) -> Vec<DisplayLayout> {
         .all(|m| (m.scale_factor - primary_scale).abs() < f64::EPSILON);
 
     let mut logical_origins: Vec<Option<Point>> = vec![None; raw.len()];
-    if uniform_scale {
+    if independent_logical_origins || uniform_scale {
         for (i, m) in raw.iter().enumerate() {
             logical_origins[i] = Some(Point {
                 x: m.physical_bounds.x / m.scale_factor,
@@ -206,11 +212,11 @@ fn build_layouts(raw: &[RawMonitor]) -> Vec<DisplayLayout> {
 }
 
 fn all_layouts(app: &AppHandle) -> HostResult<Vec<DisplayLayout>> {
-    let primary_name = app
-        .primary_monitor()
-        .ok()
-        .flatten()
-        .and_then(|m| m.name().cloned());
+    let primary_key = app.primary_monitor().ok().flatten().map(|m| {
+        let pos = m.position();
+        let size = m.size();
+        (pos.x, pos.y, size.width, size.height)
+    });
     let monitors = app
         .available_monitors()
         .map_err(|_| HostError::new("IO_ERROR", "无法枚举显示器"))?;
@@ -220,9 +226,9 @@ fn all_layouts(app: &AppHandle) -> HostResult<Vec<DisplayLayout>> {
     let raw: Vec<RawMonitor> = monitors
         .iter()
         .enumerate()
-        .map(|(i, m)| raw_from_monitor(m, i, primary_name.as_deref()))
+        .map(|(i, m)| raw_from_monitor(m, i, primary_key))
         .collect();
-    Ok(build_layouts(&raw))
+    Ok(build_layouts(&raw, cfg!(target_os = "macos")))
 }
 
 fn all_displays(app: &AppHandle) -> HostResult<Vec<DisplayInfo>> {
@@ -337,11 +343,21 @@ fn dip_to_screen_rect(layouts: &[DisplayLayout], rect: Rect) -> Rect {
 }
 
 fn cursor_point(app: &AppHandle) -> HostResult<Point> {
-    let pos = app
-        .cursor_position()
-        .map_err(|_| HostError::new("IO_ERROR", "无法读取鼠标指针位置"))?;
-    let layouts = all_layouts(app)?;
-    Ok(screen_to_dip_point(&layouts, Point { x: pos.x, y: pos.y }))
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app;
+        let (x, y) = crate::platform::cursor_logical_point()
+            .ok_or_else(|| HostError::new("IO_ERROR", "无法读取鼠标指针位置"))?;
+        Ok(Point { x, y })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let pos = app
+            .cursor_position()
+            .map_err(|_| HostError::new("IO_ERROR", "无法读取鼠标指针位置"))?;
+        let layouts = all_layouts(app)?;
+        Ok(screen_to_dip_point(&layouts, Point { x: pos.x, y: pos.y }))
+    }
 }
 
 fn nearest_display(displays: &[DisplayInfo], point: Point) -> DisplayInfo {
@@ -466,44 +482,47 @@ mod tests {
 
     #[test]
     fn mixed_dpi_monitors_convert_points_and_rects_without_overlap() {
-        let layouts = build_layouts(&[
-            RawMonitor {
-                id: "display-0".into(),
-                name: "Primary".into(),
-                primary: true,
-                physical_bounds: Rect {
-                    x: 0.0,
-                    y: 0.0,
-                    width: 1920.0,
-                    height: 1080.0,
+        let layouts = build_layouts(
+            &[
+                RawMonitor {
+                    id: "display-0".into(),
+                    name: "Primary".into(),
+                    primary: true,
+                    physical_bounds: Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 1920.0,
+                        height: 1080.0,
+                    },
+                    physical_work_area: Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 1920.0,
+                        height: 1040.0,
+                    },
+                    scale_factor: 1.0,
                 },
-                physical_work_area: Rect {
-                    x: 0.0,
-                    y: 0.0,
-                    width: 1920.0,
-                    height: 1040.0,
+                RawMonitor {
+                    id: "display-1".into(),
+                    name: "HiDPI".into(),
+                    primary: false,
+                    physical_bounds: Rect {
+                        x: 1920.0,
+                        y: 0.0,
+                        width: 3840.0,
+                        height: 2160.0,
+                    },
+                    physical_work_area: Rect {
+                        x: 1920.0,
+                        y: 0.0,
+                        width: 3840.0,
+                        height: 2080.0,
+                    },
+                    scale_factor: 2.0,
                 },
-                scale_factor: 1.0,
-            },
-            RawMonitor {
-                id: "display-1".into(),
-                name: "HiDPI".into(),
-                primary: false,
-                physical_bounds: Rect {
-                    x: 1920.0,
-                    y: 0.0,
-                    width: 3840.0,
-                    height: 2160.0,
-                },
-                physical_work_area: Rect {
-                    x: 1920.0,
-                    y: 0.0,
-                    width: 3840.0,
-                    height: 2080.0,
-                },
-                scale_factor: 2.0,
-            },
-        ]);
+            ],
+            false,
+        );
 
         assert_eq!(layouts[1].info.bounds.x, 1920.0);
         assert_eq!(layouts[1].info.bounds.width, 1920.0);
@@ -540,5 +559,65 @@ mod tests {
             }
         );
         assert_eq!(dip_to_screen_point(&layouts, dip_pt), phys_pt);
+    }
+
+    #[test]
+    fn macos_independent_scaled_origins_recover_logical_bounds_and_match_physical() {
+        // macOS 上 tao 将每个显示器的逻辑原点乘以各自 scale_factor（1x 主屏旁接 2x 副屏）
+        let layouts = build_layouts(
+            &[
+                RawMonitor {
+                    id: "display-0".into(),
+                    name: "External".into(),
+                    primary: true,
+                    physical_bounds: Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 1920.0,
+                        height: 1080.0,
+                    },
+                    physical_work_area: Rect {
+                        x: 0.0,
+                        y: 25.0,
+                        width: 1920.0,
+                        height: 1055.0,
+                    },
+                    scale_factor: 1.0,
+                },
+                RawMonitor {
+                    id: "display-1".into(),
+                    name: "Built-in".into(),
+                    primary: false,
+                    physical_bounds: Rect {
+                        x: 3840.0,
+                        y: 496.0,
+                        width: 2560.0,
+                        height: 1664.0,
+                    },
+                    physical_work_area: Rect {
+                        x: 3840.0,
+                        y: 570.0,
+                        width: 2560.0,
+                        height: 1590.0,
+                    },
+                    scale_factor: 2.0,
+                },
+            ],
+            true,
+        );
+
+        assert_eq!(
+            layouts[1].info.bounds,
+            Rect {
+                x: 1920.0,
+                y: 248.0,
+                width: 1280.0,
+                height: 832.0,
+            }
+        );
+        assert_eq!(
+            dip_to_screen_rect(&layouts, layouts[1].info.bounds),
+            layouts[1].physical_bounds
+        );
     }
 }

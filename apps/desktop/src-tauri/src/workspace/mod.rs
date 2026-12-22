@@ -87,8 +87,15 @@ pub fn pause_after_restore(root: &Path) -> HostResult<()> {
 }
 
 pub(crate) fn build_status(root: &Path, ws_state: &State) -> HostResult<WorkspaceStatus> {
+    status_for_session(root, ws_state, load_session(root).ok().flatten())
+}
+
+fn status_for_session(
+    root: &Path,
+    ws_state: &State,
+    session: Option<types::AuthSession>,
+) -> HostResult<WorkspaceStatus> {
     let configured = SupabaseClient::configured().is_some();
-    let session = load_session(root).ok().flatten();
     let running = ws_state.running.load(Ordering::Relaxed);
     let error = ws_state
         .last_error

@@ -1,5 +1,5 @@
 use super::client::SupabaseClient;
-use super::store::{AccountPrefs, LocalStore, load_session, save_session};
+use super::store::{AccountPrefs, LocalStore, read_session, write_session};
 use super::types::AuthSession;
 use crate::state::AppState;
 use futures_util::{SinkExt, StreamExt};
@@ -11,7 +11,7 @@ use tokio_tungstenite::tungstenite::Message;
 
 async fn load_session_and_prefs(root: PathBuf) -> Option<(AuthSession, AccountPrefs)> {
     tokio::task::spawn_blocking(move || {
-        let session = load_session(&root).ok()??;
+        let session = read_session(&root, false).ok()??;
         let store = LocalStore::open(&root).ok()?;
         let prefs = store.get_or_create_prefs(&session.user.id).ok()?;
         Some((session, prefs))
@@ -21,8 +21,21 @@ async fn load_session_and_prefs(root: PathBuf) -> Option<(AuthSession, AccountPr
     .flatten()
 }
 
-async fn save_session_async(root: PathBuf, session: AuthSession) {
-    let _ = tokio::task::spawn_blocking(move || save_session(&root, &session)).await;
+async fn refresh_session(
+    client: &SupabaseClient,
+    root: PathBuf,
+    session: AuthSession,
+) -> crate::error::HostResult<AuthSession> {
+    let fresh = client.ensure_fresh_session(session.clone()).await?;
+    if fresh.access_token != session.access_token || fresh.refresh_token != session.refresh_token {
+        let updated = fresh.clone();
+        tokio::task::spawn_blocking(move || write_session(&root, &updated, false))
+            .await
+            .map_err(|e| {
+                crate::error::HostError::with_detail("SYNC_AUTH", "保存同步会话失败", e)
+            })??;
+    }
+    Ok(fresh)
 }
 
 async fn should_pull_remote_seq(root: PathBuf, user_id: String, remote_seq: i64) -> bool {
@@ -71,11 +84,8 @@ pub fn spawn_realtime_loop(app: AppHandle) {
                 continue;
             }
 
-            let session = match client.ensure_fresh_session(session).await {
-                Ok(fresh) => {
-                    save_session_async(root.clone(), fresh.clone()).await;
-                    fresh
-                }
+            let session = match refresh_session(&client, root.clone(), session).await {
+                Ok(fresh) => fresh,
                 Err(_) => {
                     tokio::select! {
                         _ = tokio::time::sleep(Duration::from_secs(backoff_secs)) => {}
@@ -191,10 +201,9 @@ pub fn spawn_realtime_loop(app: AppHandle) {
                                 }
                                 // 刷新过期前的 token 并同步更新 Realtime 通道 token
                                 if let Ok(fresh) =
-                                    client.ensure_fresh_session(cur_session.clone()).await
+                                    refresh_session(&client, root.clone(), cur_session.clone()).await
                                     && fresh.access_token != cur_session.access_token
                                 {
-                                    save_session_async(root.clone(), fresh.clone()).await;
                                     ref_counter += 1;
                                     let refresh_msg = json!({
                                         "topic": topic,
@@ -283,8 +292,7 @@ async fn trigger_auto_sync(app: &AppHandle, client: &SupabaseClient) {
     };
 
     let result = async {
-        let fresh = client.ensure_fresh_session(session).await?;
-        save_session_async(root.clone(), fresh.clone()).await;
+        let fresh = refresh_session(client, root.clone(), session).await?;
         let root_for_store = root.clone();
         let store = tokio::task::spawn_blocking(move || LocalStore::open(&root_for_store))
             .await
@@ -323,7 +331,9 @@ async fn trigger_auto_sync(app: &AppHandle, client: &SupabaseClient) {
         }
     }
 
-    if let Ok(status) = super::build_status(&root, &state.workspace) {
+    if let Ok(session) = read_session(&root, false)
+        && let Ok(status) = super::status_for_session(&root, &state.workspace, session)
+    {
         let _ = app.emit("workspace:status", status);
     }
 }

@@ -663,6 +663,13 @@ body.sol-is-dragging {
   background: var(--accent);
 }
 
+.sol-editor:focus,
+.sol-editor:focus-visible {
+  border-color: transparent;
+  outline: none;
+  box-shadow: none;
+}
+
 /* ---------- Typora 式实时预览编辑 ---------- */
 
 .sol-edit-shell {
@@ -1356,6 +1363,13 @@ body.sol-is-dragging {
   color: var(--muted-foreground);
 }
 
+.sol-find-input:focus,
+.sol-find-input:focus-visible {
+  border-color: transparent;
+  outline: none;
+  box-shadow: none;
+}
+
 .sol-find-count {
   min-width: 38px;
   padding: 0 4px;
@@ -1476,6 +1490,13 @@ body.sol-is-dragging {
 
 .sol-docsearch-input::placeholder {
   color: var(--muted-foreground);
+}
+
+.sol-docsearch-input:focus,
+.sol-docsearch-input:focus-visible {
+  border-color: transparent;
+  outline: none;
+  box-shadow: none;
 }
 
 .sol-docsearch-esc {

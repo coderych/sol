@@ -9,9 +9,6 @@ catalogMode: prefer
 catalog:
   "@phosphor-icons/vue": ^2.2.1
   "@playwright/test": ^1.64.1
-  "@sol/core": workspace:*
-  "@sol/sdk": workspace:*
-  "@sol/ui": workspace:*
   "@tailwindcss/vite": ^4.3.3
   "@tauri-apps/api": ^2.12.4
   "@tauri-apps/cli": ^2.12.4

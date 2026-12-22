@@ -1467,6 +1467,12 @@ fn official_window_icons_keep_transparent_corners() {
 fn window_icon_decodes_svg_icons_into_square_rgba() {
     let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 48"><rect width="24" height="48" fill="#3b82f6"/></svg>"##;
     let icon = sessions::decode_window_icon(svg).expect("SVG 图标应能光栅化为窗口图标");
+    #[cfg(target_os = "macos")]
+    {
+        let native = sessions::miniwindow_image(&icon).expect("应能创建最小化窗口图标");
+        assert_eq!(native.size().width, 256.);
+        assert_eq!(native.size().height, 256.);
+    }
     assert_eq!(icon.width(), 256);
     assert_eq!(icon.height(), 256);
     assert_eq!(icon.rgba().len(), 256 * 256 * 4);

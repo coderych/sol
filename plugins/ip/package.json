@@ -8,7 +8,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
-    "@sol/sdk": "catalog:"
+    "@sol/sdk": "workspace:*"
   },
   "devDependencies": {
     "typescript": "~6.0.0",

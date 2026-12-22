@@ -3360,6 +3360,7 @@ onBeforeUnmount(() => {
                 ref="fileFindInputRef"
                 v-model="fileFindQuery"
                 type="text"
+                data-sol-search-input
                 class="sol-find-input"
                 placeholder="查找…"
                 aria-label="查找内容"
@@ -3602,6 +3603,7 @@ onBeforeUnmount(() => {
             ref="globalSearchInputRef"
             v-model="globalSearchQuery"
             type="text"
+            data-sol-search-input
             class="sol-docsearch-input"
             placeholder="搜索笔记、文件名或正文内容…"
             aria-label="搜索文档"

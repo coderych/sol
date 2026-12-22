@@ -238,7 +238,23 @@ pub fn response(
         Some((bytes, mime)) => (200, bytes, mime),
         None => (403, Vec::new(), "text/plain"),
     };
-    http::Response::builder().status(status).header("Content-Type",mime).header("X-Content-Type-Options","nosniff").header("Cache-Control","no-store").header("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self'; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'").body(bytes).expect("有效协议响应")
+    plugin_page_response(status, mime, bytes)
+}
+
+const PLUGIN_PAGE_CSP: &str = "default-src 'none'; script-src 'self' sol-plugin:; style-src 'self' sol-plugin: 'unsafe-inline'; img-src 'self' sol-plugin: data: blob:; media-src 'self' sol-plugin:; font-src 'self' sol-plugin: data:; connect-src 'self' sol-plugin: ipc: http://ipc.localhost; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+fn plugin_page_response(status: u16, mime: &str, bytes: Vec<u8>) -> http::Response<Vec<u8>> {
+    // WKWebView 下自定义协议 sol-plugin:// 需要显式放行协议源与 CORS，
+    // 否则 Vite 构建的 <script type="module" crossorigin> 与样式表会被拦截。
+    http::Response::builder()
+        .status(status)
+        .header("Content-Type", mime)
+        .header("X-Content-Type-Options", "nosniff")
+        .header("Access-Control-Allow-Origin", "*")
+        .header("Cache-Control", "no-store")
+        .header("Content-Security-Policy", PLUGIN_PAGE_CSP)
+        .body(bytes)
+        .expect("有效协议响应")
 }
 
 #[cfg(test)]
@@ -316,5 +332,19 @@ mod tests {
             asset_response(&post, "video/mp4", vec![1, 2, 3]).status(),
             405
         );
+    }
+
+    #[test]
+    fn plugin_page_response_allows_custom_scheme_modules_and_cors() {
+        let response =
+            plugin_page_response(200, "text/html; charset=utf-8", b"<html></html>".to_vec());
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers()["Access-Control-Allow-Origin"], "*");
+        let csp = response.headers()["Content-Security-Policy"]
+            .to_str()
+            .unwrap();
+        assert!(csp.contains("script-src 'self' sol-plugin:"));
+        assert!(csp.contains("style-src 'self' sol-plugin: 'unsafe-inline'"));
+        assert!(csp.contains("connect-src 'self' sol-plugin: ipc: http://ipc.localhost"));
     }
 }

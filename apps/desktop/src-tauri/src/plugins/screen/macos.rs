@@ -6,7 +6,8 @@ use kit::{SCContentFilter, SCDisplay, SCShareableContent, SCStreamConfiguration,
 use objc2::{AllocAnyThread, rc::Retained};
 use objc2_core_foundation::{CFRetained, CFUUID, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
-    CGDisplayCopyDisplayMode, CGDisplayMode, CGPreflightScreenCaptureAccess, kCGColorSpaceSRGB,
+    CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayMode, CGPreflightScreenCaptureAccess,
+    kCGColorSpaceSRGB,
 };
 use objc2_foundation::{NSArray, NSError, NSOperatingSystemVersion, NSProcessInfo};
 use std::{
@@ -156,8 +157,8 @@ fn display_filter(display: &SCDisplay) -> Retained<SCContentFilter> {
 fn window_filter(window: &SCWindow) -> Retained<SCContentFilter> {
     unsafe { SCContentFilter::initWithDesktopIndependentWindow(SCContentFilter::alloc(), window) }
 }
-fn display_scale(display: &SCDisplay) -> HostResult<f64> {
-    let mode = CGDisplayCopyDisplayMode(unsafe { display.displayID() }).ok_or_else(unavailable)?;
+fn display_scale(id: u32) -> HostResult<f64> {
+    let mode = CGDisplayCopyDisplayMode(id).ok_or_else(unavailable)?;
     let scale =
         CGDisplayMode::pixel_width(Some(&mode)) as f64 / CGDisplayMode::width(Some(&mode)) as f64;
     let vertical =
@@ -184,7 +185,7 @@ fn window_scale(frame: CGRect, displays: &NSArray<SCDisplay>) -> HostResult<f64>
             overlap(left).total_cmp(&overlap(right))
         })
         .ok_or_else(unavailable)?;
-    display_scale(&display)
+    display_scale(unsafe { display.displayID() })
 }
 impl Source {
     fn display(display: &SCDisplay, filter: &SCContentFilter) -> HostResult<Self> {
@@ -193,7 +194,7 @@ impl Source {
         let scale = if at_least(14, 0) {
             f64::from(unsafe { filter.pointPixelScale() })
         } else {
-            display_scale(display)?
+            display_scale(id)?
         };
         Ok(Self {
             kind: Kind::Display,
@@ -297,6 +298,20 @@ impl Source {
         active: impl Fn() -> HostResult<()>,
     ) -> HostResult<()> {
         permission()?;
+        // 显示器可直接核对身份和几何信息。创建流时仍由 ScreenCaptureKit 校验并排除自身窗口。
+        if let Identity::Display { id, ref uuid } = self.identity {
+            active()?;
+            if Instant::now() >= deadline {
+                return Err(timeout());
+            }
+            if display_uuid(id)? != *uuid
+                || CGDisplayBounds(id) != self.frame
+                || display_scale(id)? != self.scale_factor
+            {
+                return Err(unavailable());
+            }
+            return Ok(());
+        }
         let source = self.clone();
         let pending = Pending::new(deadline);
         let callback_pending = pending.clone();
@@ -467,6 +482,32 @@ pub(super) fn sources() -> HostResult<Vec<Source>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "需要屏幕录制权限，仅在内存中测量选区首帧"]
+    fn overlay_first_frame() {
+        let start = Instant::now();
+        let source = sources()
+            .unwrap()
+            .into_iter()
+            .find(|s| s.kind == Kind::Display)
+            .unwrap();
+        let listed = start.elapsed();
+        source.verify().unwrap();
+        source.verify().unwrap();
+        let verified = start.elapsed();
+        let image = source.capture(source.bounds, false, || Ok(())).unwrap();
+        source.verify().unwrap();
+        eprintln!(
+            "{:?} sources={listed:?} verified={verified:?} total={:?}",
+            image.dimensions(),
+            start.elapsed()
+        );
+        assert_eq!(
+            image.dimensions(),
+            (source.bounds.width, source.bounds.height)
+        );
+    }
+
     #[test]
     fn expired_and_cancelled_callbacks_cannot_publish() {
         let pending = Pending::new(Instant::now() - Duration::from_millis(1));

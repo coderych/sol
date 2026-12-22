@@ -81,11 +81,13 @@ pub async fn run_github_oauth(
         .local_addr()
         .map_err(|e| HostError::io("SYNC_OAUTH", "读取回调端口失败", e))?
         .port();
-    let redirect_uri = format!("http://127.0.0.1:{port}/callback");
     let (code_verifier, code_challenge) = generate_pkce()?;
     let state = generate_random_token("生成 OAuth state 随机数失败")?;
+    // Supabase GoTrue 的 /auth/v1/authorize 不会把顶层 state 回传给客户端回调地址，
+    // 但会保留 redirect_to 中附带的查询参数并追加 code，因此将 state 放在 redirect_to 上。
+    let redirect_uri = format!("http://127.0.0.1:{port}/callback?state={state}");
 
-    let auth_url = client.github_authorize_url(&redirect_uri, &code_challenge, &state)?;
+    let auth_url = client.github_authorize_url(&redirect_uri, &code_challenge)?;
     crate::platform::open_path(Path::new(auth_url.as_str()))
         .map_err(|e| HostError::io("SYNC_OAUTH", "无法打开系统浏览器进行登录", e))?;
 

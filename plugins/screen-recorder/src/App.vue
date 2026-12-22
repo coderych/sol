@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import {
   freezeDisplay,
   sol,
@@ -15,6 +15,17 @@ import {
 } from "@sol/sdk";
 import { PhPause as Pause, PhPlay as Play } from "@phosphor-icons/vue";
 import { SelectionBorder } from "@sol/ui";
+import {
+  controlBounds,
+  toolbarPosition,
+  clampHud,
+  findDisplayAtPoint,
+  interpolateSnapRect,
+  isSameSnapRect,
+  matchDisplaySource,
+  HUD_W,
+  HUD_H,
+} from "./controls";
 import HistoryPanel from "./components/HistoryPanel.vue";
 import SelectionToolbar from "./components/SelectionToolbar.vue";
 import PreviewPanel from "./components/PreviewPanel.vue";
@@ -41,7 +52,7 @@ let selectionSeq = 0;
 let frozenFrame: HTMLCanvasElement | null = null;
 const vFrozenFrame = {
   mounted(el: HTMLElement) {
-    if (frozenFrame) el.append(frozenFrame);
+    if (frozenFrame) el.replaceChildren(frozenFrame);
   },
 };
 const error = ref("");
@@ -54,9 +65,133 @@ const viewportW = ref(window.innerWidth);
 const viewportH = ref(window.innerHeight);
 const snapWindows = ref<SnapWindow[]>([]);
 const micDevices = ref<AudioDevice[]>([]);
+let allDisplays: DisplayInfo[] = [];
+let allSources: CaptureSource[] = [];
+let displaySourceMap = new Map<string, CaptureSource>();
+let displayFrames = new Map<string, Promise<HTMLCanvasElement>>();
+let displayWatchTimer: ReturnType<typeof setInterval> | null = null;
+let displaySwitching = false;
+const displaySwitchingMask = ref(false);
+
+function waitPaintFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, 24);
+    requestAnimationFrame(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
 
 // Selection state (in CSS/DIP px relative to display)
+const SNAP_DEBOUNCE_MS = 45;
+const SNAP_TRANSITION_MS = 140;
 const hoveredSnap = ref<SnapWindow | null>(null);
+const animatedSnapRect = ref<DipRect | null>(null);
+let snapDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingSnap: SnapWindow | null = null;
+let snapAnimFrame: number | null = null;
+
+function stopSnapAnimation() {
+  if (snapAnimFrame !== null) {
+    cancelAnimationFrame(snapAnimFrame);
+    snapAnimFrame = null;
+  }
+}
+
+function clearSnapDebounce() {
+  if (snapDebounceTimer) {
+    clearTimeout(snapDebounceTimer);
+    snapDebounceTimer = null;
+  }
+  pendingSnap = null;
+}
+
+function setHoveredSnapImmediate(next: SnapWindow | null) {
+  clearSnapDebounce();
+  stopSnapAnimation();
+  hoveredSnap.value = next;
+  animatedSnapRect.value = next
+    ? { left: next.left, top: next.top, width: next.width, height: next.height }
+    : null;
+}
+
+function animateHoveredSnapFrom(startRect: DipRect | null, next: SnapWindow | null) {
+  clearSnapDebounce();
+  hoveredSnap.value = next;
+  stopSnapAnimation();
+  if (!next) {
+    animatedSnapRect.value = null;
+    return;
+  }
+  const targetRect: DipRect = {
+    left: next.left,
+    top: next.top,
+    width: next.width,
+    height: next.height,
+  };
+  if (!startRect || isSameSnapRect(startRect, targetRect)) {
+    animatedSnapRect.value = targetRect;
+    return;
+  }
+  animatedSnapRect.value = startRect;
+  const startedAt = performance.now();
+  const step = (now: number) => {
+    if (phase.value !== "selecting" || dragMode.value) {
+      snapAnimFrame = null;
+      return;
+    }
+    const progress = (now - startedAt) / SNAP_TRANSITION_MS;
+    if (progress >= 1) {
+      animatedSnapRect.value = targetRect;
+      snapAnimFrame = null;
+      return;
+    }
+    animatedSnapRect.value = interpolateSnapRect(startRect, targetRect, progress);
+    snapAnimFrame = requestAnimationFrame(step);
+  };
+  snapAnimFrame = requestAnimationFrame(step);
+}
+
+function transitionHoveredSnap(next: SnapWindow | null) {
+  if (isSameSnapRect(hoveredSnap.value, next) && hoveredSnap.value?.title === next?.title) {
+    return;
+  }
+  const startRect = animatedSnapRect.value
+    ? { ...animatedSnapRect.value }
+    : hoveredSnap.value
+      ? {
+          left: hoveredSnap.value.left,
+          top: hoveredSnap.value.top,
+          width: hoveredSnap.value.width,
+          height: hoveredSnap.value.height,
+        }
+      : null;
+  animateHoveredSnapFrom(startRect, next);
+}
+
+function scheduleHoveredSnap(next: SnapWindow | null) {
+  if (isSameSnapRect(hoveredSnap.value, next) && hoveredSnap.value?.title === next?.title) {
+    clearSnapDebounce();
+    return;
+  }
+  if (
+    snapDebounceTimer &&
+    isSameSnapRect(pendingSnap, next) &&
+    pendingSnap?.title === next?.title
+  ) {
+    return;
+  }
+  clearSnapDebounce();
+  pendingSnap = next;
+  snapDebounceTimer = setTimeout(() => {
+    const candidate = pendingSnap;
+    snapDebounceTimer = null;
+    pendingSnap = null;
+    if (phase.value !== "selecting" || dragMode.value) return;
+    transitionHoveredSnap(candidate);
+  }, SNAP_DEBOUNCE_MS);
+}
 const activeRect = ref<DipRect | null>(null);
 const dragMode = ref<"" | "draw" | "move" | "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w">("");
 let dragStartX = 0;
@@ -96,18 +231,23 @@ const callOpts = (): CallOptions => ({
 const scale = computed(() => display.value?.scaleFactor || window.devicePixelRatio || 1);
 
 const shownRect = computed<DipRect | null>(() => {
+  if (displaySwitchingMask.value) return null;
   if (phase.value === "locked" || phase.value === "countdown" || phase.value === "recording") {
     return activeRect.value;
   }
   if (dragMode.value === "draw" && drawBox.value) return drawBox.value;
-  if (phase.value === "selecting") return hoveredSnap.value;
+  if (phase.value === "selecting") return animatedSnapRect.value ?? hoveredSnap.value;
   return null;
 });
 
 function toPhysRect(r: DipRect) {
   const s = scale.value;
-  const maxW = Math.round((display.value?.bounds.width || window.innerWidth) * s);
-  const maxH = Math.round((display.value?.bounds.height || window.innerHeight) * s);
+  const maxW =
+    displaySource.value?.bounds.width ||
+    Math.round((display.value?.bounds.width || viewportW.value) * s);
+  const maxH =
+    displaySource.value?.bounds.height ||
+    Math.round((display.value?.bounds.height || viewportH.value) * s);
   const x = Math.max(0, Math.min(maxW - 2, Math.round(r.left * s)));
   const y = Math.max(0, Math.min(maxH - 2, Math.round(r.top * s)));
   const w = Math.max(2, Math.min(maxW - x, Math.floor((r.width * s) / 2) * 2));
@@ -121,8 +261,10 @@ function physToDipRect(px: number, py: number, pw: number, ph: number): DipRect 
 }
 
 const shownPhys = computed(() => {
-  if (!shownRect.value) return { width: 0, height: 0 };
-  return toPhysRect(shownRect.value);
+  const target =
+    phase.value === "selecting" && !drawBox.value ? hoveredSnap.value : shownRect.value;
+  if (!target) return { width: 0, height: 0 };
+  return toPhysRect(target);
 });
 
 const borderOutset = computed(() => {
@@ -156,40 +298,42 @@ const badgeStyle = computed(() => {
   const r = shownRect.value;
   if (!r) return {};
   const top = r.top >= 28 ? r.top - 26 : r.top + 6;
-  const left = Math.max(6, Math.min(window.innerWidth - 110, r.left));
+  const left = Math.max(6, Math.min(viewportW.value - 110, r.left));
   return { left: `${left}px`, top: `${top}px` };
+});
+
+const controlArea = computed(() => {
+  const bounds = { x: 0, y: 0, width: viewportW.value, height: viewportH.value };
+  return controlBounds(display.value ?? { bounds, workArea: bounds });
 });
 
 const toolbarStyle = computed(() => {
   const r = activeRect.value;
   if (!r) return { transform: "none", top: "12px" };
-  const estH = 44;
-  const gap = 10;
-  const vh = window.innerHeight;
-  const right = Math.min(r.left + r.width, viewportW.value - 12);
-  let top = r.top + r.height + gap;
-  if (top + estH > vh - 12) {
-    top = r.top - estH - gap >= 12 ? r.top - estH - gap : Math.max(12, vh - estH - 12);
-  }
-  return { transform: `translateX(max(0px, ${right - 12}px - 100%))`, top: `${top}px` };
+  const area = controlArea.value;
+  const { top, right } = toolbarPosition(area, r);
+  return {
+    transform: `translateX(max(${area.left - 12}px, ${right - 12}px - 100%))`,
+    top: `${top}px`,
+  };
 });
 
 const toolbarOpenUpward = computed(() => {
-  const top = Number.parseFloat(toolbarStyle.value.top || "0");
-  return top > window.innerHeight - 210;
+  const top = Number.parseFloat(toolbarStyle.value.top);
+  return top > controlArea.value.bottom - 210;
 });
 
 const countdownStyle = computed(() => {
   const r = activeRect.value;
   if (!r) return {};
-  const cx = Math.max(56, Math.min(window.innerWidth - 56, r.left + r.width / 2));
-  const cy = Math.max(56, Math.min(window.innerHeight - 56, r.top + r.height / 2));
+  const cx = Math.max(56, Math.min(viewportW.value - 56, r.left + r.width / 2));
+  const cy = Math.max(56, Math.min(viewportH.value - 56, r.top + r.height / 2));
   return { left: `${cx}px`, top: `${cy}px`, transform: "translate(-50%, -50%)" };
 });
 
 function clampDipRect(r: DipRect): DipRect {
-  const vw = window.innerWidth;
-  const vh = window.innerHeight;
+  const vw = viewportW.value;
+  const vh = viewportH.value;
   const w = Math.max(24, Math.min(vw, r.width));
   const h = Math.max(24, Math.min(vh, r.height));
   const left = Math.max(0, Math.min(vw - w, r.left));
@@ -239,8 +383,27 @@ async function restoreSelectionWindow() {
   }
 }
 
+function stopDisplayWatcher() {
+  if (displayWatchTimer) {
+    clearInterval(displayWatchTimer);
+    displayWatchTimer = null;
+  }
+  displaySwitching = false;
+}
+
+function clearDisplaySession() {
+  stopDisplayWatcher();
+  displaySwitchingMask.value = false;
+  setHoveredSnapImmediate(null);
+  allDisplays = [];
+  allSources = [];
+  displaySourceMap.clear();
+  displayFrames.clear();
+}
+
 async function exitPlugin() {
   selectionSeq++;
+  clearDisplaySession();
   frozenFrame = null;
   stopCountdown();
   stopPolling();
@@ -256,8 +419,188 @@ async function exitPlugin() {
   });
 }
 
+function buildSnapList(disp: DisplayInfo, source: CaptureSource): SnapWindow[] {
+  const s = disp.scaleFactor || 1;
+  const dispPhysX = source.bounds.x;
+  const dispPhysY = source.bounds.y;
+  const dispPhysW = source.bounds.width;
+  const dispPhysH = source.bounds.height;
+  const wins: SnapWindow[] = [];
+  for (const item of allSources) {
+    if (item.kind !== "window") continue;
+    if (item.name === "屏幕录制" || item.name === "Screen Recorder") continue;
+    if (item.contentBounds) {
+      const cx1 = Math.max(dispPhysX, item.contentBounds.x);
+      const cy1 = Math.max(dispPhysY, item.contentBounds.y);
+      const cx2 = Math.min(dispPhysX + dispPhysW, item.contentBounds.x + item.contentBounds.width);
+      const cy2 = Math.min(dispPhysY + dispPhysH, item.contentBounds.y + item.contentBounds.height);
+      const cpw = cx2 - cx1;
+      const cph = cy2 - cy1;
+      if (cpw >= 32 && cph >= 32) {
+        wins.push({
+          left: (cx1 - dispPhysX) / s,
+          top: (cy1 - dispPhysY) / s,
+          width: cpw / s,
+          height: cph / s,
+          title: item.name,
+        });
+      }
+    }
+    const rx1 = Math.max(dispPhysX, item.bounds.x);
+    const ry1 = Math.max(dispPhysY, item.bounds.y);
+    const rx2 = Math.min(dispPhysX + dispPhysW, item.bounds.x + item.bounds.width);
+    const ry2 = Math.min(dispPhysY + dispPhysH, item.bounds.y + item.bounds.height);
+    const pw = rx2 - rx1;
+    const ph = ry2 - ry1;
+    if (pw < 32 || ph < 32) continue;
+    wins.push({
+      left: (rx1 - dispPhysX) / s,
+      top: (ry1 - dispPhysY) / s,
+      width: pw / s,
+      height: ph / s,
+      title: item.name,
+    });
+  }
+  const dispW = dispPhysW / s;
+  const dispH = dispPhysH / s;
+  const hasFullDisplay = wins.some(
+    (item) =>
+      Math.abs(item.left) <= 1 &&
+      Math.abs(item.top) <= 1 &&
+      Math.abs(item.width - dispW) <= 1 &&
+      Math.abs(item.height - dispH) <= 1,
+  );
+  if (!hasFullDisplay && dispW >= 32 && dispH >= 32) {
+    wins.push({
+      left: 0,
+      top: 0,
+      width: dispW,
+      height: dispH,
+      title: "桌面",
+    });
+  }
+  return wins;
+}
+
+function ensureDisplayFrame(dispId: string, source: CaptureSource): Promise<HTMLCanvasElement> {
+  const cached = displayFrames.get(dispId);
+  if (cached) return cached;
+  const promise = freezeDisplay(source, callOpts()).catch((cause) => {
+    if (displayFrames.get(dispId) === promise) displayFrames.delete(dispId);
+    throw cause;
+  });
+  displayFrames.set(dispId, promise);
+  return promise;
+}
+
+async function prewarmOtherDisplays(initialId: string, seq: number) {
+  for (const candidate of allDisplays) {
+    if (seq !== selectionSeq || phase.value !== "selecting") return;
+    if (candidate.id === initialId || displayFrames.has(candidate.id)) continue;
+    const source = displaySourceMap.get(candidate.id);
+    if (!source) continue;
+    try {
+      await ensureDisplayFrame(candidate.id, source);
+    } catch {
+      // 某个副屏预冻失败时不阻断当前屏，光标移入时按需重试
+    }
+  }
+}
+
+async function activateDisplay(
+  disp: DisplayInfo,
+  cursor: { x: number; y: number } | null,
+  seq: number,
+  initial = false,
+) {
+  const source = displaySourceMap.get(disp.id);
+  if (!source) throw new Error("未找到可捕获的显示器");
+  const wins = buildSnapList(disp, source);
+  const canvas = await ensureDisplayFrame(disp.id, source);
+  if (seq !== selectionSeq || (!initial && (phase.value !== "selecting" || dragMode.value))) return;
+
+  if (!initial) {
+    displaySwitchingMask.value = true;
+    setHoveredSnapImmediate(null);
+    await nextTick();
+    await waitPaintFrame();
+    if (seq !== selectionSeq || phase.value !== "selecting" || dragMode.value) {
+      displaySwitchingMask.value = false;
+      return;
+    }
+  }
+
+  try {
+    await sol.window.setAlwaysOnTop(true).catch(() => {});
+    await sol.window.setBounds(disp.bounds).catch(() => {});
+    if (seq !== selectionSeq || (!initial && (phase.value !== "selecting" || dragMode.value)))
+      return;
+
+    display.value = disp;
+    displaySource.value = source;
+    frozenFrame = canvas;
+    viewportW.value = disp.bounds.width || window.innerWidth;
+    viewportH.value = disp.bounds.height || window.innerHeight;
+    snapWindows.value = wins;
+    if (cursor && phase.value === "selecting" && !dragMode.value) {
+      const localX = Math.max(0, Math.min(viewportW.value, cursor.x - disp.bounds.x));
+      const localY = Math.max(0, Math.min(viewportH.value, cursor.y - disp.bounds.y));
+      const target = findSnapAt(localX, localY);
+      if (initial) {
+        setHoveredSnapImmediate(target);
+      } else {
+        animateHoveredSnapFrom({ left: localX, top: localY, width: 0, height: 0 }, target);
+      }
+    } else {
+      setHoveredSnapImmediate(null);
+    }
+    suppressOverlay.value = false;
+  } finally {
+    displaySwitchingMask.value = false;
+  }
+  await nextTick();
+}
+
+function startDisplayWatcher(seq: number) {
+  stopDisplayWatcher();
+  if (allDisplays.length <= 1) return;
+  displayWatchTimer = setInterval(async () => {
+    if (seq !== selectionSeq || phase.value !== "selecting") {
+      stopDisplayWatcher();
+      return;
+    }
+    if (dragMode.value || displaySwitching || suppressOverlay.value) return;
+    displaySwitching = true;
+    try {
+      const cursor = await sol.screen.getCursorPoint(callOpts()).catch(() => null);
+      if (seq !== selectionSeq || phase.value !== "selecting" || dragMode.value || !cursor) return;
+      const target = findDisplayAtPoint(allDisplays, cursor);
+      if (target && target.id !== display.value?.id && displaySourceMap.has(target.id)) {
+        await activateDisplay(target, cursor, seq, false);
+      }
+    } catch {
+      // ignore transient cursor/frame errors while switching screens
+    } finally {
+      displaySwitching = false;
+    }
+  }, 32);
+}
+
+watch(phase, (next) => {
+  if (next === "selecting") {
+    if (allDisplays.length > 1 && !suppressOverlay.value) {
+      startDisplayWatcher(selectionSeq);
+    }
+  } else {
+    stopDisplayWatcher();
+    clearSnapDebounce();
+    stopSnapAnimation();
+  }
+});
+
 async function initOverlaySelection() {
   const seq = ++selectionSeq;
+  clearDisplaySession();
   const wasVisible = !suppressOverlay.value;
   frozenFrame = null;
   error.value = "";
@@ -285,90 +628,37 @@ async function initOverlaySelection() {
       sol.screen.getDisplays(callOpts()).catch(() => [] as DisplayInfo[]),
       sol.screen.sources(callOpts()),
     ]);
-    const disp =
-      (cursor
-        ? displays.find(
-            (d) =>
-              cursor.x >= d.bounds.x &&
-              cursor.x < d.bounds.x + d.bounds.width &&
-              cursor.y >= d.bounds.y &&
-              cursor.y < d.bounds.y + d.bounds.height,
-          )
-        : null) ??
-      displays.find((d) => d.primary) ??
-      displays[0] ??
-      (await sol.screen.getPrimaryDisplay(callOpts()));
     if (seq !== selectionSeq) return;
-    display.value = disp;
-
-    const s = disp.scaleFactor || 1;
-    const dispPhysX = Math.round(disp.bounds.x * s);
-    const dispPhysY = Math.round(disp.bounds.y * s);
-    const dispPhysW = Math.round(disp.bounds.width * s);
-    const dispPhysH = Math.round(disp.bounds.height * s);
-
-    displaySource.value =
-      srcList.find(
-        (item) =>
-          item.kind === "display" &&
-          Math.abs(item.bounds.x - dispPhysX) <= 2 &&
-          Math.abs(item.bounds.y - dispPhysY) <= 2,
-      ) ??
-      srcList.find((item) => item.kind === "display") ??
-      null;
-
-    if (!displaySource.value) throw new Error("未找到可捕获的显示器");
-    const [canvas] = await Promise.all([
-      freezeDisplay(displaySource.value, callOpts()),
-      sol.window.setAlwaysOnTop(true).catch(() => {}),
-      sol.window.setBounds(disp.bounds).catch(() => {}),
-    ]);
+    const resolvedDisplays = displays.length
+      ? displays
+      : [await sol.screen.getPrimaryDisplay(callOpts())];
     if (seq !== selectionSeq) return;
-    frozenFrame = canvas;
-    viewportW.value = window.innerWidth || disp.bounds.width;
-    viewportH.value = window.innerHeight || disp.bounds.height;
+    const physBoundsList = await Promise.all(
+      resolvedDisplays.map((d) =>
+        sol.screen.dipToScreenRect(d.bounds, callOpts()).catch(() => null),
+      ),
+    );
+    if (seq !== selectionSeq) return;
 
-    const wins: SnapWindow[] = [];
-    for (const item of srcList) {
-      if (item.kind !== "window") continue;
-      if (item.name === "屏幕录制" || item.name === "Screen Recorder") continue;
-      if (item.contentBounds) {
-        const cx1 = Math.max(dispPhysX, item.contentBounds.x);
-        const cy1 = Math.max(dispPhysY, item.contentBounds.y);
-        const cx2 = Math.min(
-          dispPhysX + dispPhysW,
-          item.contentBounds.x + item.contentBounds.width,
-        );
-        const cy2 = Math.min(
-          dispPhysY + dispPhysH,
-          item.contentBounds.y + item.contentBounds.height,
-        );
-        const cpw = cx2 - cx1;
-        const cph = cy2 - cy1;
-        if (cpw >= 32 && cph >= 32) {
-          wins.push({
-            ...physToDipRect(cx1 - dispPhysX, cy1 - dispPhysY, cpw, cph),
-            title: item.name,
-          });
-        }
-      }
-      const rx1 = Math.max(dispPhysX, item.bounds.x);
-      const ry1 = Math.max(dispPhysY, item.bounds.y);
-      const rx2 = Math.min(dispPhysX + dispPhysW, item.bounds.x + item.bounds.width);
-      const ry2 = Math.min(dispPhysY + dispPhysH, item.bounds.y + item.bounds.height);
-      const pw = rx2 - rx1;
-      const ph = ry2 - ry1;
-      if (pw < 32 || ph < 32) continue;
-      wins.push({
-        ...physToDipRect(rx1 - dispPhysX, ry1 - dispPhysY, pw, ph),
-        title: item.name,
-      });
+    allDisplays = resolvedDisplays;
+    allSources = srcList;
+    displaySourceMap = new Map();
+    resolvedDisplays.forEach((d, index) => {
+      const matched = matchDisplaySource(d, srcList, physBoundsList[index]);
+      if (matched) displaySourceMap.set(d.id, matched);
+    });
+
+    const disp = findDisplayAtPoint(resolvedDisplays, cursor);
+    if (!disp) throw new Error("未找到可捕获的显示器");
+
+    if (resolvedDisplays.length > 1) {
+      void prewarmOtherDisplays(disp.id, seq);
     }
-    snapWindows.value = wins;
-    if (cursor && phase.value === "selecting" && !dragMode.value) {
-      hoveredSnap.value = findSnapAt(cursor.x - disp.bounds.x, cursor.y - disp.bounds.y);
+    await activateDisplay(disp, cursor, seq, true);
+    if (seq !== selectionSeq) return;
+    if (resolvedDisplays.length > 1) {
+      startDisplayWatcher(seq);
     }
-    suppressOverlay.value = false;
   } catch (cause) {
     if (seq !== selectionSeq) return;
     const message = cause instanceof Error ? cause.message : String(cause);
@@ -428,13 +718,15 @@ function onOverlayPointerDown(e: PointerEvent) {
     return;
   }
 
+  clearSnapDebounce();
+  stopSnapAnimation();
   dragMode.value = "draw";
   drawBox.value = null;
 }
 
 function onOverlayPointerMove(e: PointerEvent) {
   if (phase.value === "selecting" && !dragMode.value) {
-    hoveredSnap.value = findSnapAt(e.clientX, e.clientY);
+    scheduleHoveredSnap(findSnapAt(e.clientX, e.clientY));
     return;
   }
   if (dragMode.value === "draw") {
@@ -498,7 +790,7 @@ function onOverlayPointerUp(e: PointerEvent) {
 
   const dist = Math.hypot(e.clientX - dragStartX, e.clientY - dragStartY);
   const snapTarget =
-    !drawBox.value && dist < 5 ? (hoveredSnap.value ?? findSnapAt(e.clientX, e.clientY)) : null;
+    !drawBox.value && dist < 5 ? (findSnapAt(e.clientX, e.clientY) ?? hoveredSnap.value) : null;
   if (snapTarget) {
     activeRect.value = clampDipRect(snapTarget);
     phase.value = "locked";
@@ -574,8 +866,6 @@ function cancelCountdown() {
   phase.value = "locked";
 }
 
-const HUD_W = 252;
-const HUD_H = 50;
 const hudPos = ref<{ x: number; y: number }>({ x: 24, y: 24 });
 let hudDrag: { startX: number; startY: number; origX: number; origY: number } | null = null;
 
@@ -598,27 +888,11 @@ function syncHudInteractiveRect() {
 }
 
 function positionRecordingHud(sel: DipRect) {
-  const disp = display.value;
-  const gap = 12;
-  const baseX = disp?.bounds.x ?? 0;
-  const baseY = disp?.bounds.y ?? 0;
-  const work = disp?.workArea ?? {
-    x: baseX,
-    y: baseY,
-    width: window.innerWidth,
-    height: window.innerHeight,
-  };
-  const minX = Math.max(12, work.x - baseX + 12);
-  const maxX = Math.max(minX, work.x - baseX + work.width - HUD_W - 12);
-  const minY = Math.max(12, work.y - baseY + 12);
-  const maxY = Math.max(minY, work.y - baseY + work.height - HUD_H - 12);
-
-  const belowY = sel.top + sel.height + gap;
-  const aboveY = sel.top - HUD_H - gap;
-
-  const y = belowY <= maxY ? belowY : aboveY >= minY ? aboveY : maxY;
-  const x = Math.max(minX, Math.min(maxX, sel.left));
-  hudPos.value = { x, y };
+  const area = controlArea.value;
+  const below = sel.top + sel.height + 12;
+  const above = sel.top - HUD_H - 12;
+  const y = below + HUD_H <= area.bottom || above < area.top ? below : above;
+  hudPos.value = clampHud(area, sel.left, y);
 }
 
 function onHudPointerDown(e: PointerEvent) {
@@ -633,12 +907,11 @@ function onHudPointerDown(e: PointerEvent) {
 
 function onHudPointerMove(e: PointerEvent) {
   if (!hudDrag) return;
-  const maxX = Math.max(0, window.innerWidth - HUD_W);
-  const maxY = Math.max(0, window.innerHeight - HUD_H);
-  hudPos.value = {
-    x: Math.max(0, Math.min(maxX, hudDrag.origX + (e.clientX - hudDrag.startX))),
-    y: Math.max(0, Math.min(maxY, hudDrag.origY + (e.clientY - hudDrag.startY))),
-  };
+  hudPos.value = clampHud(
+    controlArea.value,
+    hudDrag.origX + e.clientX - hudDrag.startX,
+    hudDrag.origY + e.clientY - hudDrag.startY,
+  );
 }
 
 function onHudPointerUp() {
@@ -668,13 +941,12 @@ async function applyPausedSelection() {
     return;
   }
   const phys = toPhysRect(activeRect.value);
-  const s = scale.value;
-  const dispPhysX = Math.round((display.value?.bounds.x ?? 0) * s);
-  const dispPhysY = Math.round((display.value?.bounds.y ?? 0) * s);
+  const dispPhysX = displaySource.value.bounds.x;
+  const dispPhysY = displaySource.value.bounds.y;
   const width = recordedPhysSize?.width ?? phys.width;
   const height = recordedPhysSize?.height ?? phys.height;
-  const maxX = Math.max(0, (display.value?.bounds.width ?? window.innerWidth) * s - width);
-  const maxY = Math.max(0, (display.value?.bounds.height ?? window.innerHeight) * s - height);
+  const maxX = Math.max(0, displaySource.value.bounds.width - width);
+  const maxY = Math.max(0, displaySource.value.bounds.height - height);
   const x = dispPhysX + Math.min(Math.round(maxX), Math.max(0, phys.x));
   const y = dispPhysY + Math.min(Math.round(maxY), Math.max(0, phys.y));
 
@@ -726,9 +998,8 @@ async function beginRecording() {
     const selDip = activeRect.value;
     const phys = toPhysRect(selDip);
     recordedPhysSize = { width: phys.width, height: phys.height };
-    const s = scale.value;
-    const dispPhysX = Math.round((display.value?.bounds.x ?? 0) * s);
-    const dispPhysY = Math.round((display.value?.bounds.y ?? 0) * s);
+    const dispPhysX = displaySource.value.bounds.x;
+    const dispPhysY = displaySource.value.bounds.y;
     // 先把选区对齐到精确物理边界并切到录制渲染态（隐藏倒计时/徽章、外扩虚线框），
     // 等待两帧合成提交后再开始采集，防止首帧录进倒计时或选区线。
     const alignedDip = physToDipRect(phys.x, phys.y, phys.width, phys.height);
@@ -1028,6 +1299,7 @@ const unsubs = [
   }),
   sol.lifecycle.onLeave(() => {
     selectionSeq++;
+    clearDisplaySession();
     frozenFrame = null;
     stopCountdown();
     stopPolling();
@@ -1060,6 +1332,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  clearDisplaySession();
   stopCountdown();
   stopPolling();
   releasePreview();
@@ -1101,24 +1374,25 @@ onBeforeUnmount(() => {
     @pointercancel="(phase !== 'recording' || isPausedRecording()) && onOverlayPointerUp($event)"
   >
     <div
-      v-if="phase !== 'recording'"
+      v-if="phase !== 'recording' && !displaySwitchingMask"
+      :key="display?.id ?? 'none'"
       v-frozen-frame
       class="pointer-events-none fixed inset-0 [&>canvas]:size-full"
     />
-    <div v-if="!shownRect" class="pointer-events-none fixed inset-0 bg-black/45" />
+    <div v-if="!shownRect" class="pointer-events-none fixed inset-0 bg-black/42" />
 
     <!-- 选区外四面半透明蒙版 -->
     <template v-if="maskCutout">
       <div
-        class="pointer-events-none fixed top-0 right-0 left-0 bg-black/45"
+        class="pointer-events-none fixed top-0 right-0 left-0 bg-black/42"
         :style="{ height: `${Math.max(0, maskCutout.top)}px` }"
       />
       <div
-        class="pointer-events-none fixed right-0 bottom-0 left-0 bg-black/45"
+        class="pointer-events-none fixed right-0 bottom-0 left-0 bg-black/42"
         :style="{ top: `${maskCutout.top + maskCutout.height}px` }"
       />
       <div
-        class="pointer-events-none fixed left-0 bg-black/45"
+        class="pointer-events-none fixed left-0 bg-black/42"
         :style="{
           top: `${maskCutout.top}px`,
           height: `${maskCutout.height}px`,
@@ -1126,7 +1400,7 @@ onBeforeUnmount(() => {
         }"
       />
       <div
-        class="pointer-events-none fixed right-0 bg-black/45"
+        class="pointer-events-none fixed right-0 bg-black/42"
         :style="{
           top: `${maskCutout.top}px`,
           height: `${maskCutout.height}px`,

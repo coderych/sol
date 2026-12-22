@@ -34,7 +34,6 @@ const controller = useHeaderContext();
 const context = computed(() => props.context ?? controller?.context.value ?? EMPTY_CONTEXT);
 const detached = computed(() => context.value.presentation === "detached");
 const chrome = computed(() => context.value.chrome ?? "host");
-const isMac = computed(() => /\bMac/i.test(navigator.userAgent));
 const safeAreaLeft = computed(() => Math.max(0, context.value.safeAreaLeft ?? 0));
 const headerStyle = computed(() =>
   chrome.value === "system" && safeAreaLeft.value > 0
@@ -211,36 +210,6 @@ defineExpose({ focusSearch, insertText, deleteBackward });
     data-tauri-drag-region
     @mousedown="onHeaderMousedown"
   >
-    <div
-      v-if="detached && chrome === 'host' && isMac"
-      class="sol-window-controls flex shrink-0 items-center gap-1 pr-1"
-    >
-      <button
-        type="button"
-        class="sol-icon-button size-7 shrink-0 rounded-md hover:bg-destructive/15 hover:text-destructive"
-        :aria-label="t('window.close')"
-        @click="action('window:close')"
-      >
-        <X class="size-4" aria-hidden="true" />
-      </button>
-      <button
-        type="button"
-        class="sol-icon-button size-7 shrink-0 rounded-md"
-        :aria-label="t('window.minimize')"
-        @click="action('window:minimize')"
-      >
-        <Minus class="size-4" aria-hidden="true" />
-      </button>
-      <button
-        type="button"
-        class="sol-icon-button size-7 shrink-0 rounded-md"
-        :aria-label="t(maximized ? 'window.restore' : 'window.maximize')"
-        @click="action('window:maximize')"
-      >
-        <component :is="maximized ? Minimize : Maximize" class="size-4" aria-hidden="true" />
-      </button>
-    </div>
-
     <div v-if="detached" class="flex min-w-0 items-center gap-2 px-0.5">
       <EntityIcon
         :kind="iconUrl ? 'asset' : 'host'"
@@ -357,7 +326,7 @@ defineExpose({ focusSearch, insertText, deleteBackward });
     </button>
 
     <div
-      v-if="detached && chrome === 'host' && !isMac"
+      v-if="detached && chrome === 'host'"
       class="sol-window-controls flex shrink-0 items-center gap-0.5 pl-1"
     >
       <button

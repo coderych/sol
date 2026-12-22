@@ -688,6 +688,45 @@ pub async fn dispatch(app: &AppHandle, session_id: &str, request: Request) -> Va
     }
 }
 
+#[cfg(any(windows, target_os = "macos", test))]
+fn ignore_pointer(
+    rects: &[(f64, f64, f64, f64)],
+    x: f64,
+    y: f64,
+    ignored: bool,
+    dragging: bool,
+) -> bool {
+    if !ignored && dragging {
+        return false;
+    }
+    !rects
+        .iter()
+        .any(|&(rx, ry, w, h)| x >= rx - 2. && x <= rx + w + 2. && y >= ry - 2. && y <= ry + h + 2.)
+}
+
+#[cfg(target_os = "macos")]
+async fn overlay_pointer(window: &tauri::Window) -> Option<(f64, f64, bool)> {
+    use objc2_core_graphics::{CGEventSource, CGEventSourceStateID, CGMouseButton};
+    let (send, recv) = tokio::sync::oneshot::channel();
+    let owner = window.clone();
+    window
+        .run_on_main_thread(move || {
+            if let Ok(raw) = owner.ns_window() {
+                let native = unsafe { &*raw.cast::<objc2_app_kit::NSWindow>() };
+                // AppKit 使用窗口左下角为原点，WebView 使用左上角。两者均为逻辑点。
+                let point = native.mouseLocationOutsideOfEventStream();
+                let y = native.frame().size.height - point.y;
+                let down = CGEventSource::button_state(
+                    CGEventSourceStateID::CombinedSessionState,
+                    CGMouseButton::Left,
+                );
+                let _ = send.send((point.x, y, down));
+            }
+        })
+        .ok()?;
+    recv.await.ok()
+}
+
 async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostResult<Value> {
     let session = sessions::get(app, session_id)?;
     if let Some(parent) = &session.parent {
@@ -1309,20 +1348,40 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
             let window = app
                 .get_window(&session.window)
                 .ok_or_else(|| HostError::new("INVALID_CONTEXT", "窗口不存在"))?;
-            let scale = window.scale_factor().unwrap_or(1.).max(1.);
-            let pos_matches = window.outer_position().is_ok_and(|pos| {
-                ((f64::from(pos.x) / scale) - x).abs() <= 1.0
-                    && ((f64::from(pos.y) / scale) - y).abs() <= 1.0
-            });
-            let size_matches = window.inner_size().is_ok_and(|size| {
-                ((f64::from(size.width) / scale) - width).abs() <= 1.0
-                    && ((f64::from(size.height) / scale) - height).abs() <= 1.0
-            });
-            if !(pos_matches && size_matches) {
-                window
-                    .set_position(LogicalPosition::new(x, y))
-                    .and_then(|()| window.set_size(LogicalSize::new(width, height)))
-                    .map_err(|_| HostError::new("IO_ERROR", "窗口边界更新失败"))?;
+            #[cfg(target_os = "macos")]
+            {
+                if session.presentation == "overlay" && session.skip_taskbar {
+                    sessions::raise_overlay_above_taskbar(app, &window);
+                }
+                let matches = crate::platform::window_logical_frame(&window).is_some_and(
+                    |(fx, fy, fw, fh)| {
+                        (fx - x).abs() <= 1.0
+                            && (fy - y).abs() <= 1.0
+                            && (fw - width).abs() <= 1.0
+                            && (fh - height).abs() <= 1.0
+                    },
+                );
+                if !matches {
+                    if session.presentation == "overlay" {
+                        let backdrop_rects = sessions::overlay_backdrop_rects_for_frame(
+                            app,
+                            &session,
+                            (x, y, width, height),
+                        );
+                        crate::platform::set_overlay_frame_and_backdrops(
+                            &window,
+                            x,
+                            y,
+                            width,
+                            height,
+                            backdrop_rects,
+                        )?;
+                    } else {
+                        crate::platform::set_window_frame(&window, x, y, width, height)?;
+                    }
+                } else if session.presentation == "overlay" {
+                    sessions::sync_overlay_backdrops(app);
+                }
                 if session.presentation == "overlay"
                     && let Some(view_label) = session.webview.as_deref()
                     && let Some(view) = app.get_webview(view_label)
@@ -1333,8 +1392,35 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
                     });
                 }
             }
-            if session.presentation == "overlay" && session.skip_taskbar {
-                sessions::raise_overlay_above_taskbar(app, &window);
+            #[cfg(not(target_os = "macos"))]
+            {
+                let scale = window.scale_factor().unwrap_or(1.).max(1.);
+                let pos_matches = window.outer_position().is_ok_and(|pos| {
+                    ((f64::from(pos.x) / scale) - x).abs() <= 1.0
+                        && ((f64::from(pos.y) / scale) - y).abs() <= 1.0
+                });
+                let size_matches = window.inner_size().is_ok_and(|size| {
+                    ((f64::from(size.width) / scale) - width).abs() <= 1.0
+                        && ((f64::from(size.height) / scale) - height).abs() <= 1.0
+                });
+                if !(pos_matches && size_matches) {
+                    window
+                        .set_position(LogicalPosition::new(x, y))
+                        .and_then(|()| window.set_size(LogicalSize::new(width, height)))
+                        .map_err(|_| HostError::new("IO_ERROR", "窗口边界更新失败"))?;
+                    if session.presentation == "overlay"
+                        && let Some(view_label) = session.webview.as_deref()
+                        && let Some(view) = app.get_webview(view_label)
+                    {
+                        let _ = view.set_bounds(tauri::Rect {
+                            position: LogicalPosition::new(0., 0.).into(),
+                            size: LogicalSize::new(width, height).into(),
+                        });
+                    }
+                }
+                if session.presentation == "overlay" && session.skip_taskbar {
+                    sessions::raise_overlay_above_taskbar(app, &window);
+                }
             }
             Ok(Value::Null)
         }
@@ -1440,22 +1526,28 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
             };
             if session.presentation == "overlay" {
                 super::overlay_keys::sync(app);
+                sessions::sync_overlay_backdrops(app);
             }
-            #[cfg(target_os = "windows")]
+            #[cfg(any(windows, target_os = "macos"))]
             if value && !interactive_rects.is_empty() {
                 let app_handle = app.clone();
                 let sid = session_id.to_string();
                 let win_label = session.window.clone();
                 tauri::async_runtime::spawn(async move {
-                    use windows_sys::Win32::Foundation::POINT;
-                    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-                        GetAsyncKeyState, VK_LBUTTON,
+                    #[cfg(windows)]
+                    use windows_sys::Win32::{
+                        Foundation::POINT,
+                        UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON},
+                        UI::WindowsAndMessaging::GetCursorPos,
                     };
-                    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
                     let mut current_ignored = true;
                     loop {
-                        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                        tokio::time::sleep(std::time::Duration::from_millis(16)).await;
+                        #[cfg(target_os = "macos")]
+                        let Some((dx, dy, down)) = overlay_pointer(&window).await else {
+                            break;
+                        };
                         let overlay_info = {
                             let state = app_handle.state::<AppState>();
                             let sessions = state
@@ -1477,31 +1569,25 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
                         let Some(win) = app_handle.get_window(&win_label) else {
                             break;
                         };
-                        let Ok(pos) = win.outer_position() else {
-                            continue;
+                        #[cfg(windows)]
+                        let (dx, dy, down) = {
+                            let Ok(pos) = win.outer_position() else {
+                                continue;
+                            };
+                            let scale = win.scale_factor().unwrap_or(1.0).max(0.1);
+                            let mut pt = POINT { x: 0, y: 0 };
+                            if unsafe { GetCursorPos(&mut pt) } == 0 {
+                                continue;
+                            }
+                            let down = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON)) } < 0;
+                            (
+                                f64::from(pt.x - pos.x) / scale,
+                                f64::from(pt.y - pos.y) / scale,
+                                down,
+                            )
                         };
-                        let scale = win.scale_factor().unwrap_or(1.0).max(0.1);
-                        let mut pt = POINT { x: 0, y: 0 };
-                        if unsafe { GetCursorPos(&mut pt) } == 0 {
-                            continue;
-                        }
-                        let dx = f64::from(pt.x - pos.x) / scale;
-                        let dy = f64::from(pt.y - pos.y) / scale;
-                        let inside = interactive_rects.iter().any(|&(rx, ry, rw, rh)| {
-                            dx >= rx - 2.0
-                                && dx <= rx + rw + 2.0
-                                && dy >= ry - 2.0
-                                && dy <= ry + rh + 2.0
-                        });
-                        let lbutton_down = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON)) } < 0;
-                        let should_ignore = if inside {
-                            false
-                        } else if !current_ignored && lbutton_down {
-                            // Keep interactive while dragging the HUD
-                            false
-                        } else {
-                            true
-                        };
+                        let should_ignore =
+                            ignore_pointer(&interactive_rects, dx, dy, current_ignored, down);
                         if should_ignore != current_ignored {
                             current_ignored = should_ignore;
                             if is_overlay {
@@ -1717,6 +1803,7 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
             if session.presentation == "overlay" {
                 sessions::sync_overlay_window_after_tao(app, session_id);
                 super::overlay_keys::sync(app);
+                sessions::sync_overlay_backdrops(app);
             }
             if window.is_minimized().unwrap_or(false)
                 && let Ok(updated) = sessions::get(app, session_id)
@@ -1735,6 +1822,13 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
             let window = app
                 .get_window(&session.window)
                 .ok_or_else(|| HostError::new("INVALID_CONTEXT", "窗口不存在"))?;
+            // tao 只把 NSFloatingWindowLevel 识别为置顶，无法判断菜单栏上方的选区层级。
+            #[cfg(target_os = "macos")]
+            if session.presentation == "overlay" {
+                sessions::set_overlay_level(&window, value)?;
+                sessions::sync_overlay_backdrops(app);
+                return Ok(Value::Null);
+            }
             if window.is_always_on_top().ok() == Some(value) {
                 if session.presentation == "overlay" && value {
                     sessions::raise_overlay_above_taskbar(app, &window);
@@ -1856,6 +1950,15 @@ pub async fn plugin_bridge(app: AppHandle, webview: tauri::Webview, request: Req
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recording_controls_receive_clicks_and_keep_drag_capture() {
+        let hud = [(100., 120., 252., 50.)];
+        assert!(!ignore_pointer(&hud, 300., 140., true, false));
+        assert!(ignore_pointer(&hud, 450., 140., false, false));
+        assert!(!ignore_pointer(&hud, 450., 140., false, true));
+        assert!(ignore_pointer(&hud, 450., 140., true, true));
+    }
 
     #[test]
     fn content_height_maps_to_window_height_with_host_chrome() {

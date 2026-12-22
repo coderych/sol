@@ -21,7 +21,7 @@
     "check": "vp check"
   },
   "dependencies": {
-    "@sol/core": "catalog:"
+    "@sol/core": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "catalog:",

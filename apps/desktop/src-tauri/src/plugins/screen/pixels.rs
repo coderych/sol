@@ -45,6 +45,35 @@ fn rgba_rows(data: &[u8], (width, height): (u32, u32), stride: usize) -> HostRes
     }
     Ok(image)
 }
+// BGRA 与 RGBA 互换。返回不透明前缀的像素数，透明像素和行尾由调用方处理。
+pub(in crate::plugins) fn swap_opaque(row: &[u8], output: &mut [u8]) -> usize {
+    let mut start = 0;
+    const ALPHA: u128 = 0xff000000_ff000000_ff000000_ff000000;
+    fn swap_rb(pixels: u128) -> [u8; 16] {
+        let swap = (pixels ^ (pixels >> 16)) & (ALPHA >> 24);
+        (pixels ^ swap ^ (swap << 16)).to_le_bytes()
+    }
+    let (src, _) = row.as_chunks::<16>();
+    let (dst, _) = output.as_chunks_mut::<16>();
+    let (blocks, _) = src.as_chunks::<4>();
+    let (outputs, _) = dst.as_chunks_mut::<4>();
+    for (input, out) in blocks.iter().zip(outputs) {
+        let a = u128::from_le_bytes(input[0]);
+        let b = u128::from_le_bytes(input[1]);
+        let c = u128::from_le_bytes(input[2]);
+        let d = u128::from_le_bytes(input[3]);
+        if a & b & c & d & ALPHA != ALPHA {
+            break;
+        }
+        out[0] = swap_rb(a);
+        out[1] = swap_rb(b);
+        out[2] = swap_rb(c);
+        out[3] = swap_rb(d);
+        start += 16;
+    }
+    start
+}
+
 pub(in crate::plugins) fn decode(
     bytes: &[u8],
     size: (u32, u32),
@@ -82,9 +111,18 @@ pub(in crate::plugins) fn decode(
         return Err(invalid());
     }
     let mut image = RgbaImage::new(width, height);
+    let bgra = format.bytes_per_pixel == 4
+        && format.little_endian
+        && format.masks == [0xff0000, 0xff00, 0xff, 0xff000000];
     for y in 0..height as usize {
         let row = &bytes[y * format.stride..];
-        for x in 0..width as usize {
+        let start = if bgra {
+            let len = width as usize * 4;
+            swap_opaque(&row[..len], &mut image.as_mut()[y * len..(y + 1) * len])
+        } else {
+            0
+        };
+        for x in start..width as usize {
             let mut word = [0; 4];
             let pixel = &row[x * format.bytes_per_pixel..(x + 1) * format.bytes_per_pixel];
             let value = if format.little_endian {
@@ -123,6 +161,55 @@ pub(in crate::plugins) fn decode(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "手动测量 Retina 整屏转换耗时"]
+    fn retina_frame_latency() {
+        let bytes = [17, 33, 99, 255].repeat(2880 * 1800);
+        let start = std::time::Instant::now();
+        let frame = decode(
+            &bytes,
+            (2880, 1800),
+            Format {
+                bytes_per_pixel: 4,
+                stride: 2880 * 4,
+                little_endian: true,
+                masks: [0xff0000, 0xff00, 0xff, 0xff000000],
+            },
+        )
+        .unwrap();
+        let elapsed = start.elapsed();
+        eprintln!("2880×1800 BGRA → RGBA: {elapsed:?}");
+        assert_eq!(frame.get_pixel(2879, 1799).0, [99, 33, 17, 255]);
+        assert!(elapsed < std::time::Duration::from_millis(100));
+    }
+
+    #[test]
+    fn bgra_blocks_preserve_padding_tails_and_mixed_alpha() {
+        let mut bytes = [17, 33, 99, 255].repeat(36 * 2);
+        bytes[33 * 4..36 * 4].fill(0);
+        bytes[53 * 4..54 * 4].copy_from_slice(&[32, 64, 128, 128]);
+        let image = decode(
+            &bytes,
+            (33, 2),
+            Format {
+                bytes_per_pixel: 4,
+                stride: 36 * 4,
+                little_endian: true,
+                masks: [0xff0000, 0xff00, 0xff, 0xff000000],
+            },
+        )
+        .unwrap();
+        for (x, y, pixel) in image.enumerate_pixels() {
+            let expected = if (x, y) == (17, 1) {
+                [255, 127, 63, 128]
+            } else {
+                [99, 33, 17, 255]
+            };
+            assert_eq!(pixel.0, expected);
+        }
+    }
+
     #[test]
     fn rgba_padding_preserves_straight_alpha_and_allows_unpadded_last_row() {
         let image = rgba_rows(
