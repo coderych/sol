@@ -23,7 +23,7 @@ const helper = fileURLToPath(new URL("../../fixtures/clipboard-content.ps1", imp
 const targetHelper = fileURLToPath(new URL("../../fixtures/clipboard-target.ps1", import.meta.url));
 const lockHelper = fileURLToPath(new URL("../../fixtures/clipboard-lock.ps1", import.meta.url));
 const image = fileURLToPath(
-  new URL("../../../apps/desktop/src-tauri/icons/Square30x30Logo.png", import.meta.url),
+  new URL("../../../apps/desktop/src-tauri/icons/32x32.png", import.meta.url),
 );
 const execute = promisify(execFile);
 const pluginId = "com.sol.clipboard-test";
@@ -838,7 +838,7 @@ test("原文件删除后回贴文件对象并保持原名和字节；历史删�
       text: "file and image",
       html: expect.stringContaining("<b>file and image</b>"),
       rtf: expect.stringContaining("\\b file and image"),
-      image: { width: 30, height: 30 },
+      image: { width: 32, height: 32 },
     });
     expect(received.files).toMatchObject([
       { name: "original.txt", bytes: bytes.toString("base64"), directory: false },
@@ -881,8 +881,8 @@ test("图像、文本和富格式同时写入，实际目标接收富文本与�
     .toBe("ready");
   expect(item!.content.primary).toMatchObject({
     kind: "image",
-    width: 30,
-    height: 30,
+    width: 32,
+    height: 32,
     byteSize: expect.any(Number),
   });
   expect(item!.content.alternatives).toEqual([
@@ -899,11 +899,11 @@ test("图像、文本和富格式同时写入，实际目标接收富文本与�
       text: "image and text",
       html: expect.stringContaining("<b>image and text</b>"),
       rtf: expect.stringContaining("\\b image and text"),
-      image: { width: 30, height: 30 },
+      image: { width: 32, height: 32 },
     });
     expect(await current()).toMatchObject({
       text: "image and text",
-      image: { width: 30, height: 30 },
+      image: { width: 32, height: 32 },
     });
   } finally {
     await stop();
@@ -922,8 +922,8 @@ test("单图片文件按图片入库并可回贴图像，不保留临时文件�
     .toBe("ready");
   expect(item!.content.primary).toMatchObject({
     kind: "image",
-    width: 30,
-    height: 30,
+    width: 32,
+    height: 32,
     byteSize: expect.any(Number),
   });
   expect(item!.content.alternatives).toEqual([]);
@@ -941,7 +941,7 @@ test("单图片文件按图片入库并可回贴图像，不保留临时文件�
       return written?.snapshotState;
     })
     .toBe("ready");
-  expect(written!.content.primary).toMatchObject({ kind: "image", width: 30, height: 30 });
+  expect(written!.content.primary).toMatchObject({ kind: "image", width: 32, height: 32 });
   const stop = await target(native);
   try {
     const restored = await open(page, native);
@@ -949,8 +949,8 @@ test("单图片文件按图片入库并可回贴图像，不保留临时文件�
       itemId: item!.id,
     });
     expect(result, result.reason).toMatchObject({ pasted: true, clipboardRestored: true });
-    expect(await pasted(native)).toMatchObject({ image: { width: 30, height: 30 } });
-    expect(await current()).toMatchObject({ files: [], image: { width: 30, height: 30 } });
+    expect(await pasted(native)).toMatchObject({ image: { width: 32, height: 32 } });
+    expect(await current()).toMatchObject({ files: [], image: { width: 32, height: 32 } });
   } finally {
     await stop();
   }
@@ -968,8 +968,8 @@ test("同时提供图片与临时文件的复制（如微信）仍按图片入�
     .toBe("ready");
   expect(item!.content.primary).toMatchObject({
     kind: "image",
-    width: 30,
-    height: 30,
+    width: 32,
+    height: 32,
     byteSize: expect.any(Number),
   });
   expect(item!.content.alternatives).toEqual([]);
@@ -980,8 +980,8 @@ test("同时提供图片与临时文件的复制（如微信）仍按图片入�
       itemId: item!.id,
     });
     expect(result, result.reason).toMatchObject({ pasted: true, clipboardRestored: true });
-    expect(await pasted(native)).toMatchObject({ image: { width: 30, height: 30 } });
-    expect(await current()).toMatchObject({ files: [], image: { width: 30, height: 30 } });
+    expect(await pasted(native)).toMatchObject({ image: { width: 32, height: 32 } });
+    expect(await current()).toMatchObject({ files: [], image: { width: 32, height: 32 } });
   } finally {
     await stop();
   }
@@ -1153,7 +1153,7 @@ test("持久文件与图像历史进入备份，恢复并重新授权后资产�
     { itemId: picture!.id },
   );
   await ok(view, invocationId, "clipboard.write", { content: restoredImage.content });
-  expect((await current()).image).toMatchObject({ width: 30, height: 30 });
+  expect((await current()).image).toMatchObject({ width: 32, height: 32 });
 });
 
 test("真实剪贴板插件的分离窗口可以直接回贴", async ({ page, native }) => {

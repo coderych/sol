@@ -10,7 +10,7 @@ import { expect, invoke, powershell, test, type NativeSession } from "../support
 const fixture = fileURLToPath(new URL("../../fixtures/test-toolbox/", import.meta.url));
 const sdkPath = fileURLToPath(new URL("../../../packages/sdk/dist/index.mjs", import.meta.url));
 const icon = fileURLToPath(
-  new URL("../../../apps/desktop/src-tauri/icons/Square30x30Logo.png", import.meta.url),
+  new URL("../../../apps/desktop/src-tauri/icons/32x32.png", import.meta.url),
 );
 const picker = fileURLToPath(new URL("../../fixtures/select-folder.ps1", import.meta.url));
 const execute = promisify(execFile);

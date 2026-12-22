@@ -8,7 +8,7 @@ import { searchInput, searchResults } from "../support/ui";
 
 const fixture = fileURLToPath(new URL("../../fixtures/test-toolbox/", import.meta.url));
 const icon = fileURLToPath(
-  new URL("../../../apps/desktop/src-tauri/icons/Square30x30Logo.png", import.meta.url),
+  new URL("../../../apps/desktop/src-tauri/icons/32x32.png", import.meta.url),
 );
 const commandId = "com.sol.test-toolbox:inspect";
 type Reply = { ok: boolean; result?: unknown; error?: { code: string } };
@@ -73,8 +73,8 @@ test.describe("真实输入转授", () => {
     const first = await context(view);
     expect(first.input).toMatchObject({
       kind: "image",
-      width: 30,
-      height: 30,
+      width: 32,
+      height: 32,
       mimeType: "image/png",
     });
     if (first.input?.kind !== "image") throw new Error("missing image input");
@@ -100,7 +100,7 @@ test.describe("真实输入转授", () => {
       invoke(page, "plugins_run", {
         request: {
           commandId,
-          input: { kind: "image", assetId, mimeType: "image/png", width: 30, height: 30 },
+          input: { kind: "image", assetId, mimeType: "image/png", width: 32, height: 32 },
         },
       }),
     ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });

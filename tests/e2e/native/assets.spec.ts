@@ -8,16 +8,16 @@ import { test, expect, invoke } from "../support/native-host";
 import { pluginManifest } from "../support/plugin-manifest";
 
 const icon = fileURLToPath(
-  new URL("../../../apps/desktop/src-tauri/icons/Square30x30Logo.png", import.meta.url),
+  new URL("../../../apps/desktop/src-tauri/icons/32x32.png", import.meta.url),
 );
 const fixture = fileURLToPath(new URL("../../fixtures/test-toolbox/", import.meta.url));
 const execute = promisify(execFile);
 const saveDialog = fileURLToPath(new URL("../../fixtures/select-folder.ps1", import.meta.url));
 type Reply = { ok: boolean; result?: unknown; error?: { code: string } };
 let sequence = 0;
-function call(view: Page, method: string, params: object = {}) {
+function call(view: Page, method: string, params: object = {}, invocationId?: string) {
   return invoke<Reply>(view, "plugin_bridge", {
-    request: { requestId: `asset-${++sequence}`, method, params },
+    request: { requestId: `asset-${++sequence}`, method, params, invocationId },
   });
 }
 async function binary(
@@ -59,7 +59,7 @@ test("真实 UI 资产字节往返、URL 独立回收与跨页面访问隔离", 
   );
   expect(uploaded.ok).toBe(true);
   const image = uploaded.result as { assetId: string; width: number; height: number };
-  expect(image).toMatchObject({ width: 30, height: 30 });
+  expect(image).toMatchObject({ width: 32, height: 32 });
   expect(await binary(view, "assets.read", { assetId: image.assetId })).toMatchObject({
     ok: true,
     result: Array.from(bytes),
@@ -172,7 +172,7 @@ test("真实 UI 资产字节往返、URL 独立回收与跨页面访问隔离", 
 });
 
 test("图像编辑的原生预览、取色与转码导出使用相同像素", async ({ page, native }) => {
-  await invoke(page, "plugins_run", {
+  const { invocationId } = await invoke<{ invocationId: string }>(page, "plugins_run", {
     request: { commandId: "com.sol.sdk-demo:demo", query: "sdk" },
   });
   const view = native.browser
@@ -237,10 +237,20 @@ test("图像编辑的原生预览、取色与转码导出使用相同像素", as
     [0, 0, 255, 255],
   ]);
   expect(
-    await call(view, "screen.pickColor", { assetId: edited.assetId, point: { x: 20, y: 20 } }),
+    await call(
+      view,
+      "screen.pickColor",
+      { assetId: edited.assetId, point: { x: 20, y: 20 } },
+      invocationId,
+    ),
   ).toMatchObject({ ok: true, result: { r: 0, g: 0, b: 255, a: 1, hex: "#0000ff" } });
   expect(
-    await call(view, "screen.pickColor", { assetId: edited.assetId, point: { x: 60, y: 20 } }),
+    await call(
+      view,
+      "screen.pickColor",
+      { assetId: edited.assetId, point: { x: 60, y: 20 } },
+      invocationId,
+    ),
   ).toMatchObject({ ok: false, error: { code: "INVALID_ARGUMENT" } });
   expect(
     await call(view, "assets.editImage", {
@@ -276,9 +286,14 @@ test("图像编辑的原生预览、取色与转码导出使用相同像素", as
     );
     expect(decoded).toMatchObject({ ok: true, result: { width: 60, height: 40 } });
     const exported = decoded.result as { assetId: string };
-    const color = (
-      await call(view, "screen.pickColor", { assetId: exported.assetId, point: { x: 48, y: 8 } })
-    ).result as { r: number; g: number; b: number };
+    const sampled = await call(
+      view,
+      "screen.pickColor",
+      { assetId: exported.assetId, point: { x: 48, y: 8 } },
+      invocationId,
+    );
+    expect(sampled).toMatchObject({ ok: true });
+    const color = sampled.result as { r: number; g: number; b: number };
     expect(color.g).toBeGreaterThan(245);
     expect(color.r).toBeLessThan(10);
     expect(color.b).toBeLessThan(10);

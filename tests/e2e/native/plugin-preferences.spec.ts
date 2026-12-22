@@ -300,7 +300,7 @@ test("菜单重载重新转授图片与文件输入，旧授权失效且文件�
   await mkdir(directory, { recursive: true });
   const imagePath = join(directory, "reload-image.png");
   const icon = fileURLToPath(
-    new URL("../../../apps/desktop/src-tauri/icons/Square30x30Logo.png", import.meta.url),
+    new URL("../../../apps/desktop/src-tauri/icons/32x32.png", import.meta.url),
   );
   await cp(icon, imagePath);
   const [imageGrant] = await invoke<Array<{ token: string }>>(page, "paths_inspect", {
@@ -322,8 +322,8 @@ test("菜单重载重新转授图片与文件输入，旧授权失效且文件�
   expect(fresh.input).toMatchObject({
     kind: "image",
     mimeType: "image/png",
-    width: 30,
-    height: 30,
+    width: 32,
+    height: 32,
   });
   expect(fresh.input.assetId).not.toBe(original.input.assetId);
   const bytes = await current.evaluate(async (assetId) => {
