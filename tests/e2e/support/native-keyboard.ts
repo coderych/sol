@@ -27,6 +27,7 @@ public static class SolKeyInput {
   [DllImport("user32.dll")] static extern bool AttachThreadInput(uint attach, uint attachTo, bool enabled);
   [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr window);
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+  [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(uint processId);
   [DllImport("user32.dll")] static extern void SwitchToThisWindow(IntPtr window, bool altTab);
   [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, uint flags);
   [DllImport("user32.dll")] static extern bool IsWindow(IntPtr window);
@@ -38,8 +39,6 @@ public static class SolKeyInput {
   [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr window, StringBuilder name, int count);
   [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
-  [StructLayout(LayoutKind.Sequential)] struct RECT { public int left, top, right, bottom; }
-  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out RECT rect);
   [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
   static extern IntPtr CreateWindowExW(uint exStyle, string className, string windowName, uint style, int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
   static IntPtr previousForeground;
@@ -88,30 +87,8 @@ public static class SolKeyInput {
     IntPtr lParam = (IntPtr)(long)((vk << 16) | 7u);
     return PostMessageW(hotkeyTarget, 0x0312u, (IntPtr)id, lParam);
   }
-  static uint focusOwnerPid;
-  static IntPtr focusTarget;
-  static long focusArea;
-  static bool FindVisibleOwned(IntPtr hwnd, IntPtr lParam) {
-    uint pid;
-    GetWindowThreadProcessId(hwnd, out pid);
-    if (pid != focusOwnerPid || !IsWindowVisible(hwnd)) return true;
-    RECT rect;
-    if (!GetWindowRect(hwnd, out rect)) return true;
-    long area = (long)(rect.right - rect.left) * (long)(rect.bottom - rect.top);
-    if (area <= 0 || area <= focusArea) return true;
-    focusArea = area;
-    focusTarget = hwnd;
-    return true;
-  }
-  public static void FocusOwnedWindow(uint ownerPid) {
-    focusOwnerPid = ownerPid;
-    focusTarget = IntPtr.Zero;
-    focusArea = 0;
-    EnumWindows(FindVisibleOwned, IntPtr.Zero);
-    if (focusTarget != IntPtr.Zero) {
-      BringWindowToTop(focusTarget);
-      SetForegroundWindow(focusTarget);
-    }
+  public static void AllowForeground(uint ownerPid) {
+    AllowSetForegroundWindow(ownerPid);
   }
   public static IntPtr Prepare(uint ownerPid) {
     if (OwnedBy(ownerPid)) return IntPtr.Zero;
@@ -159,6 +136,7 @@ ${body}
 export const sendGlobalShortcut = (functionKey: number, ownerPid: number) =>
   sendInputScript(`
 $inputWindow = [SolKeyInput]::Prepare([uint32]${ownerPid})
+[SolKeyInput]::AllowForeground([uint32]${ownerPid})
 try {
 $posted = [SolKeyInput]::TriggerHotkey([uint32]${ownerPid}, ${functionKey})
 if (-not $posted) {
@@ -172,10 +150,6 @@ Start-Sleep -Milliseconds 20
 [SolKeyInput]::Key(0x10, $true)
 [SolKeyInput]::Key(0x12, $true)
 [SolKeyInput]::Key(0x11, $true)
-} else {
-Start-Sleep -Milliseconds 160
-[SolKeyInput]::FocusOwnedWindow([uint32]${ownerPid})
-Start-Sleep -Milliseconds 80
 }
 } finally {
 [SolKeyInput]::Release($inputWindow)

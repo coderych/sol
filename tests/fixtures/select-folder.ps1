@@ -13,6 +13,7 @@ public static class FolderDialogInput {
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr window, int id);
     [DllImport("user32.dll", EntryPoint="SendMessageW")] public static extern IntPtr Click(IntPtr window, uint message, IntPtr wparam, IntPtr lparam);
+    [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, IntPtr extraInfo);
 }
 '@
 $deadline = [DateTime]::UtcNow.AddSeconds(12)
@@ -52,6 +53,21 @@ function Get-EditLabel([System.Windows.Automation.AutomationElement]$candidate, 
 }
 $edit = $null
 $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+# The file name field receives keyboard focus by default; Alt+N reliably focuses it across old and new dialog layouts.
+$dialogHandle = [IntPtr]$dialog.Current.NativeWindowHandle
+[void][FolderDialogInput]::SetForegroundWindow($dialogHandle)
+Start-Sleep -Milliseconds 120
+[FolderDialogInput]::keybd_event(0x12, 0, 0, [IntPtr]::Zero)
+[FolderDialogInput]::keybd_event(0x4E, 0, 0, [IntPtr]::Zero)
+[FolderDialogInput]::keybd_event(0x4E, 0, 2, [IntPtr]::Zero)
+[FolderDialogInput]::keybd_event(0x12, 0, 2, [IntPtr]::Zero)
+Start-Sleep -Milliseconds 100
+try {
+    $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+    if ($focused -and $focused.Current.ProcessId -eq $ProcessId -and ($focused.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit -or $focused.Current.ClassName -eq 'Edit')) {
+        $edit = $focused
+    }
+} catch { }
 # Modern dialogs expose virtualized list cells as Edit control types without an HWND; only real edit windows accept input.
 $editCondition = [System.Windows.Automation.OrCondition]::new(
     [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit),

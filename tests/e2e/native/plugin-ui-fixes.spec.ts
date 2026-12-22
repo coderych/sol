@@ -32,6 +32,8 @@ async function open(page: Page, native: NativeSession, code = "demo") {
   await expect(
     content!.getByRole("heading", { name: "SDK 场景实验室", exact: true }),
   ).toBeVisible();
+  await expect.poll(() => content!.evaluate(() => document.visibilityState)).toBe("visible");
+  await expect.poll(() => content!.evaluate(() => document.hasFocus())).toBe(true);
   return { ...result, content: content! };
 }
 /**
