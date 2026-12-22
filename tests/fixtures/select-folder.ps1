@@ -64,10 +64,17 @@ Start-Sleep -Milliseconds 120
 Start-Sleep -Milliseconds 100
 try {
     $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
-    if ($focused -and $focused.Current.ProcessId -eq $ProcessId -and ($focused.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit -or $focused.Current.ClassName -eq 'Edit')) {
-        $edit = $focused
+    if ($focused) {
+        $fc = $focused.Current
+        $flabel = Get-EditLabel $focused $walker
+        Write-Output ("FOCUS: pid=" + $fc.ProcessId + "; name=" + $fc.Name + "; class=" + $fc.ClassName + "; type=" + $fc.ControlType.ProgrammaticName + "; id=" + $fc.AutomationId + "; hwnd=" + $fc.NativeWindowHandle + "; label=" + $flabel)
+        $searchKey = ([string][char]0x641C) + ([string][char]0x7D22)
+        $focusedId = [string]$fc.AutomationId
+        if ($fc.ProcessId -eq $ProcessId -and ([string]$fc.ClassName -ne 'UIProperty') -and ($focusedId -notmatch '^System\.') -and ($fc.ControlType -eq [System.Windows.Automation.ControlType]::Edit -or $fc.ClassName -eq 'Edit') -and -not ($flabel -match '(?i)search' -or $flabel.Contains($searchKey))) {
+            $edit = $focused
+        }
     }
-} catch { }
+} catch { Write-Output ("FOCUS error: " + $_.Exception.Message) }
 # Modern dialogs expose virtualized list cells as Edit control types without an HWND; only real edit windows accept input.
 $editCondition = [System.Windows.Automation.OrCondition]::new(
     [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit),
@@ -107,9 +114,18 @@ while ([DateTime]::UtcNow -lt $deadline -and -not $edit) {
     if (-not $edit) { Start-Sleep -Milliseconds 100 }
 }
 if (-not $edit) {
-    $diagnostics | ForEach-Object { Write-Output $_ }
+    $allEdits = $dialog.FindAll([System.Windows.Automation.TreeScope]::Descendants, $editCondition)
+    Write-Output ("DIALOG: " + $dialog.Current.Name + "; edits=" + $allEdits.Count)
+    foreach ($anyEdit in $allEdits) {
+        try {
+            $ac = $anyEdit.Current
+            $ar = $ac.BoundingRectangle
+            Write-Output ("ANY: name=" + $ac.Name + "; class=" + $ac.ClassName + "; type=" + $ac.ControlType.ProgrammaticName + "; id=" + $ac.AutomationId + "; hwnd=" + $ac.NativeWindowHandle + "; rect=" + $ar.Left + "," + $ar.Top + "," + $ar.Width + "," + $ar.Height + "; off=" + $ac.IsOffscreen + "; en=" + $ac.IsEnabled)
+        } catch { }
+    }
     throw 'Native folder name field not found'
 }
+Write-Output ("CHOSEN: name=" + $edit.Current.Name + "; class=" + $edit.Current.ClassName + "; id=" + $edit.Current.AutomationId + "; hwnd=" + $edit.Current.NativeWindowHandle + "; rectTop=" + $edit.Current.BoundingRectangle.Top + "; rectHeight=" + $edit.Current.BoundingRectangle.Height)
 $dialogWindow = [IntPtr]$dialog.Current.NativeWindowHandle
 $editWindow = [IntPtr]$edit.Current.NativeWindowHandle
 function Read-EditValue {
@@ -158,4 +174,7 @@ while ([DateTime]::UtcNow -lt $deadline -and [FolderDialogInput]::IsWindow($dial
     [void][FolderDialogInput]::Click($buttonWindow, 245, [IntPtr]::Zero, [IntPtr]::Zero)
     Start-Sleep -Milliseconds 300
 }
-if ([FolderDialogInput]::IsWindow($dialogWindow)) { throw 'Native folder selection did not complete' }
+if ([FolderDialogInput]::IsWindow($dialogWindow)) {
+    $diagnostics | ForEach-Object { Write-Output $_ }
+    throw 'Native folder selection did not complete'
+}

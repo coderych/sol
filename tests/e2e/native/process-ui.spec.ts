@@ -55,15 +55,18 @@ test("进程列宽对齐，选中与悬停背景有留白和圆角", async ({ pa
   const hovered = view.locator('tbody tr:not([data-state="selected"])').first();
   await hovered.hover();
   for (const row of [selected, hovered]) {
-    const style = await row.locator("td:first-child").evaluate((node) => {
-      const background = getComputedStyle(node, "::before");
-      return [
-        background.left,
-        background.right,
-        background.borderRadius,
-        background.backgroundColor,
-      ];
-    });
+    const readStyle = () =>
+      row.locator("td:first-child").evaluate((node) => {
+        const background = getComputedStyle(node, "::before");
+        return [
+          background.left,
+          background.right,
+          background.borderRadius,
+          background.backgroundColor,
+        ];
+      });
+    await expect.poll(async () => (await readStyle())[3]).not.toBe("rgba(0, 0, 0, 0)");
+    const style = await readStyle();
     expect(style.slice(0, 2)).toEqual(["8px", "8px"]);
     expect(parseFloat(style[2]!)).toBeGreaterThan(0);
     expect(style[3]).not.toBe("rgba(0, 0, 0, 0)");
