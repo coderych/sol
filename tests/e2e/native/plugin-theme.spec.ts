@@ -49,10 +49,12 @@ async function install(page: Page, native: NativeSession) {
       const root = document.documentElement;
       const declarations = document.querySelector('style[data-sol-host-theme]')?.sheet?.cssRules[0]?.style;
       const computed = getComputedStyle(root);
+      const names = Array.from(declarations ?? []).filter(name => name.startsWith('--'));
       return {
         dark: root.classList.contains('dark'),
         background: getComputedStyle(document.body ?? root).backgroundColor,
-        tokens: Object.fromEntries(Array.from(declarations ?? []).filter(name => name.startsWith('--')).map(name => [name, declarations.getPropertyValue(name).trim()])),
+        tokens: Object.fromEntries(names.map(name => [name, computed.getPropertyValue(name).trim()])),
+        rawTokens: Object.fromEntries(names.map(name => [name, declarations.getPropertyValue(name).trim()])),
       };
     };
     globalThis.first = readTheme();
@@ -173,35 +175,62 @@ for (const theme of ["light", "dark"] as const) {
       .poll(() => session.content.evaluate(() => (globalThis as any).firstPaint))
       .toMatchObject(expected);
     expect(Object.keys(first.tokens).length).toBeGreaterThan(80);
-    const comparisons = await page.evaluate((tokens: Record<string, string>) => {
-      const style = getComputedStyle(document.documentElement);
-      const canvas = document.createElement("canvas");
-      canvas.width = canvas.height = 1;
-      const context = canvas.getContext("2d")!;
-      const color = (value: string) => {
-        context.clearRect(0, 0, 1, 1);
-        context.fillStyle = value;
-        context.fillRect(0, 0, 1, 1);
-        return Array.from(context.getImageData(0, 0, 1, 1).data);
-      };
-      const normalize = (name: string, value: string) => {
-        const element = document.createElement("div");
-        if (name.startsWith("--font")) {
-          element.style.fontFamily = value;
-          return element.style.fontFamily;
-        }
-        element.style.left = value;
-        return element.style.left || value.replace(/\s+/g, " ");
-      };
-      return Object.entries(tokens)
-        .filter(([, value]) => !value.includes("var("))
-        .map(([name, value]) => {
-          const expected = style.getPropertyValue(name).trim();
-          return CSS.supports("color", value) && CSS.supports("color", expected)
-            ? { name, actual: color(value), expected: color(expected) }
-            : { name, actual: normalize(name, value), expected: normalize(name, expected) };
-        });
-    }, first.tokens);
+    const comparisons = await page.evaluate(
+      ({
+        tokens,
+        rawTokens,
+      }: {
+        tokens: Record<string, string>;
+        rawTokens: Record<string, string>;
+      }) => {
+        const style = getComputedStyle(document.documentElement);
+        const canvas = document.createElement("canvas");
+        canvas.width = canvas.height = 1;
+        const context = canvas.getContext("2d")!;
+        const color = (value: string) => {
+          context.clearRect(0, 0, 1, 1);
+          context.fillStyle = value;
+          context.fillRect(0, 0, 1, 1);
+          return Array.from(context.getImageData(0, 0, 1, 1).data);
+        };
+        const normalize = (name: string, value: string) => {
+          const element = document.createElement("div");
+          if (name.startsWith("--font")) {
+            element.style.fontFamily = value;
+            return element.style.fontFamily;
+          }
+          if (name.includes("shadow") || name === "--specular-top") {
+            element.style.boxShadow = value;
+            return element.style.boxShadow.replace(
+              /rgba?\([^)]*\)|#[0-9a-f]{3,8}\b|oklch\([^)]*\)/gi,
+              (token) => {
+                const [r, g, b, a] = color(token);
+                return `rgba(${r},${g},${b},${a})`;
+              },
+            );
+          }
+          if (name.includes("easing")) {
+            element.style.transitionTimingFunction = value;
+            return element.style.transitionTimingFunction;
+          }
+          if (name.includes("duration") || name === "--motion-fast") {
+            element.style.transitionDuration = value;
+            return element.style.transitionDuration;
+          }
+          element.style.left = value;
+          return element.style.left || value.replace(/\s+/g, " ");
+        };
+        return Object.entries(tokens)
+          .filter(([name]) => !rawTokens[name]?.includes("var("))
+          .map(([name, value]) => {
+            const expected = style.getPropertyValue(name).trim();
+            return CSS.supports("color", value) && CSS.supports("color", expected)
+              ? { name, actual: color(value), expected: color(expected) }
+              : { name, actual: normalize(name, value), expected: normalize(name, expected) };
+          });
+      },
+      { tokens: first.tokens, rawTokens: first.rawTokens },
+    );
     for (const { name, actual, expected: host } of comparisons) {
       // CSS 构建会压缩色值和量化 alpha，比较实际通道，允许一个 8 位步长。
       if (Array.isArray(actual) && Array.isArray(host))
