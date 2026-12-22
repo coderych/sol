@@ -5,8 +5,28 @@ Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type @'
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 public static class FolderDialogInput {
+    [StructLayout(LayoutKind.Sequential)] public struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
+    [StructLayout(LayoutKind.Sequential)] public struct MOUSEINPUT { public int dx, dy; public uint mouseData, dwFlags, time; public IntPtr dwExtraInfo; }
+    [StructLayout(LayoutKind.Explicit)] public struct INPUTUNION { [FieldOffset(0)] public KEYBDINPUT ki; [FieldOffset(0)] public MOUSEINPUT mi; }
+    [StructLayout(LayoutKind.Sequential)] public struct INPUT { public uint type; public INPUTUNION U; }
+    [DllImport("user32.dll", SetLastError=true)] static extern uint SendInput(uint n, INPUT[] inputs, int size);
+    public static void TypeText(string text) {
+        foreach (char ch in text) {
+            var inputs = new INPUT[2];
+            inputs[0].type = 1;
+            inputs[0].U.ki.wScan = ch;
+            inputs[0].U.ki.dwFlags = 4;
+            inputs[1].type = 1;
+            inputs[1].U.ki.wScan = ch;
+            inputs[1].U.ki.dwFlags = 6;
+            if (SendInput(2, inputs, Marshal.SizeOf(typeof(INPUT))) != 2)
+                throw new InvalidOperationException("Windows did not accept test keyboard text");
+            System.Threading.Thread.Sleep(8);
+        }
+    }
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr SendMessageW(IntPtr window, uint message, IntPtr wparam, string text);
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr window);
     [DllImport("user32.dll", EntryPoint="SendMessageW", CharSet=CharSet.Unicode)] public static extern IntPtr ReadText(IntPtr window, uint message, IntPtr count, System.Text.StringBuilder text);
@@ -14,6 +34,7 @@ public static class FolderDialogInput {
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr window, int id);
     [DllImport("user32.dll", EntryPoint="SendMessageW")] public static extern IntPtr Click(IntPtr window, uint message, IntPtr wparam, IntPtr lparam);
     [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, IntPtr extraInfo);
+    [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr window, uint message, IntPtr wparam, IntPtr lparam);
 }
 '@
 $deadline = [DateTime]::UtcNow.AddSeconds(12)
@@ -149,30 +170,31 @@ if ($buttonWindow -eq [IntPtr]::Zero) { throw 'Native selection button not found
 while ([DateTime]::UtcNow -lt $deadline -and [FolderDialogInput]::IsWindow($dialogWindow)) {
     [void][FolderDialogInput]::SetForegroundWindow($dialogWindow)
     try { $edit.SetFocus() } catch { }
-    $valuePattern = $null
-    $assigned = $false
-    try {
-        if ($edit.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$valuePattern)) {
-            $valuePattern.SetValue($Directory)
-            $assigned = $true
-        }
-    } catch { }
-    if (-not $assigned -and $editWindow -ne [IntPtr]::Zero) {
-        [void][FolderDialogInput]::SendMessageW($editWindow, 12, [IntPtr]::Zero, $Directory)
-    }
-    $actual = Read-EditValue
-    if ($actual -ne $Directory) {
-        if ($editWindow -ne [IntPtr]::Zero) {
-            [void][FolderDialogInput]::SendMessageW($editWindow, 12, [IntPtr]::Zero, $Directory)
-        }
+    Start-Sleep -Milliseconds 80
+    $actual = ''
+    for ($attempt = 0; $attempt -lt 3; $attempt++) {
+        [FolderDialogInput]::keybd_event(0x11, 0, 0, [IntPtr]::Zero)
+        Start-Sleep -Milliseconds 30
+        [FolderDialogInput]::keybd_event(0x41, 0, 0, [IntPtr]::Zero)
+        Start-Sleep -Milliseconds 30
+        [FolderDialogInput]::keybd_event(0x41, 0, 2, [IntPtr]::Zero)
+        Start-Sleep -Milliseconds 30
+        [FolderDialogInput]::keybd_event(0x11, 0, 2, [IntPtr]::Zero)
+        Start-Sleep -Milliseconds 50
+        [FolderDialogInput]::TypeText($Directory)
+        Start-Sleep -Milliseconds 300
         $actual = Read-EditValue
-        if ($actual -ne $Directory) {
-            $diagnostics | ForEach-Object { Write-Output $_ }
-            throw ('Native edit did not accept directory, value=' + $actual)
-        }
+        Write-Output ("TRY: attempt=" + $attempt + "; actual=[" + $actual + "]")
+        if ($actual -eq $Directory) { break }
     }
-    [void][FolderDialogInput]::Click($buttonWindow, 245, [IntPtr]::Zero, [IntPtr]::Zero)
-    Start-Sleep -Milliseconds 300
+    if ($actual -ne $Directory) {
+        $diagnostics | ForEach-Object { Write-Output $_ }
+        throw ('Native edit did not accept directory, value=' + $actual)
+    }
+    [void][FolderDialogInput]::PostMessageW($buttonWindow, 245, [IntPtr]::Zero, [IntPtr]::Zero)
+    for ($wait = 0; $wait -lt 20 -and [FolderDialogInput]::IsWindow($dialogWindow); $wait++) {
+        Start-Sleep -Milliseconds 100
+    }
 }
 if ([FolderDialogInput]::IsWindow($dialogWindow)) {
     $diagnostics | ForEach-Object { Write-Output $_ }
