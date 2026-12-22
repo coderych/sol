@@ -325,16 +325,17 @@ export const test = base.extend<
             if (child?.exitCode !== null) throw new Error(`Sol 启动退出：${logs}`);
             try {
               browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`, {
-                timeout: 1000,
+                noDefaults: true,
+                timeout: 5000,
               });
-              return true;
-            } catch {
-              return false;
+              return "connected";
+            } catch (error) {
+              return error instanceof Error ? error.message : String(error);
             }
           },
           { timeout: 40_000, intervals: [200, 500, 1000], message: "连接真实 Sol WebView2" },
         )
-        .toBe(true);
+        .toBe("connected");
       const context = browser!.contexts()[0]!;
       context.on("page", (page) => page.on("pageerror", (error) => errors.push(error.message)));
       await expect.poll(() => context.pages().length).toBeGreaterThan(0);

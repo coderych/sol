@@ -131,8 +131,9 @@ jobs:
         with:
           rust: "true"
           rust-cache-key: ci
-      - run: vp run tauri build --no-bundle
       - run: vp run test:e2e:native
+        env:
+          NO_PROXY: 127.0.0.1,localhost,::1
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
