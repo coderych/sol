@@ -37,29 +37,44 @@ if ($ButtonId -eq 2) {
     [void][FolderDialogInput]::Click($cancelWindow, 245, [IntPtr]::Zero, [IntPtr]::Zero)
     exit 0
 }
+function Get-EditLabel([System.Windows.Automation.AutomationElement]$candidate, [System.Windows.Automation.TreeWalker]$walker) {
+    $names = New-Object System.Collections.Generic.List[string]
+    try { $names.Add([string]$candidate.Current.Name) } catch { }
+    try { $names.Add([string]$candidate.Current.AutomationId) } catch { }
+    try { $names.Add([string]$candidate.Current.ClassName) } catch { }
+    $node = $candidate
+    for ($depth = 0; $depth -lt 6; $depth++) {
+        try { $node = $walker.GetParent($node) } catch { break }
+        if (-not $node) { break }
+        try { $names.Add([string]$node.Current.Name) } catch { }
+    }
+    return ($names -join ' ')
+}
 $edit = $null
-$editClass = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ClassNameProperty, 'Edit')
-# 对话框布局完成前搜索框可能先出现；短暂等待按名称命中文件名输入框，超时后回退到最下方可见输入框。
-$fallbackDeadline = [DateTime]::UtcNow.AddMilliseconds(1200)
 $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+# Modern dialogs expose virtualized list cells as Edit control types without an HWND; only real edit windows accept input.
+$editCondition = [System.Windows.Automation.OrCondition]::new(
+    [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit),
+    [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ClassNameProperty, 'Edit'))
+$fallbackDeadline = [DateTime]::UtcNow.AddMilliseconds(1200)
+$diagnostics = New-Object System.Collections.Generic.List[string]
 while ([DateTime]::UtcNow -lt $deadline -and -not $edit) {
-    $edits = $dialog.FindAll([System.Windows.Automation.TreeScope]::Descendants, $editClass)
+    $edits = $dialog.FindAll([System.Windows.Automation.TreeScope]::Descendants, $editCondition)
     $fallback = $null
     $bestBottom = [double]::NegativeInfinity
+    $diagnostics.Clear()
     foreach ($candidate in $edits) {
         try {
             $current = $candidate.Current
+            if ($current.NativeWindowHandle -eq 0) { continue }
             $rect = $current.BoundingRectangle
+            $label = Get-EditLabel $candidate $walker
+            $diagnostics.Add(("name={0}; class={1}; id={2}; hwnd={3}; rect={4},{5},{6},{7}; label={8}" -f $current.Name, $current.ClassName, $current.AutomationId, $current.NativeWindowHandle, $rect.Left, $rect.Top, $rect.Width, $rect.Height, $label))
             if (-not $current.IsEnabled -or $current.IsOffscreen -or $rect.Width -le 40 -or $rect.Height -le 8) { continue }
-            $name = [string]$current.Name
-            $id = [string]$current.AutomationId
-            if ($name -match '(?i)search|搜索' -or $id -match '(?i)search') { continue }
-            $label = $name
-            try {
-                $parent = $walker.GetParent($candidate)
-                if ($parent) { $label = ([string]$parent.Current.Name) + ' ' + $label }
-            } catch { }
-            if ($label -match '(?i)文件名|file name' -or @('1001', '1148', '1152') -contains $id) {
+            $searchKey = ([string][char]0x641C) + ([string][char]0x7D22)
+            $fileNameKey = ([string][char]0x6587) + ([string][char]0x4EF6) + ([string][char]0x540D)
+            if ($label -match '(?i)search' -or $label.Contains($searchKey)) { continue }
+            if ($label -match '(?i)file name' -or $label.Contains($fileNameKey) -or @('1001', '1148', '1152') -contains ([string]$current.AutomationId)) {
                 $edit = $candidate
                 break
             }
@@ -73,11 +88,24 @@ while ([DateTime]::UtcNow -lt $deadline -and -not $edit) {
     if (-not $edit) { Start-Sleep -Milliseconds 100 }
 }
 if (-not $edit) {
-    $dialog.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { Write-Output ($_.Current.Name + ' class=' + $_.Current.ClassName + ' id=' + $_.Current.AutomationId) }
+    $diagnostics | ForEach-Object { Write-Output $_ }
     throw 'Native folder name field not found'
 }
 $dialogWindow = [IntPtr]$dialog.Current.NativeWindowHandle
 $editWindow = [IntPtr]$edit.Current.NativeWindowHandle
+function Read-EditValue {
+    $buffer = New-Object System.Text.StringBuilder 4096
+    [void][FolderDialogInput]::ReadText($editWindow, 13, [IntPtr]4096, $buffer)
+    $value = $buffer.ToString()
+    if ($value.Length -gt 0) { return $value }
+    try {
+        $pattern = $null
+        if ($edit.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
+            return [string]$pattern.Current.Value
+        }
+    } catch { }
+    return $value
+}
 # List items also use AutomationId=1. IDOK must be the native dialog child.
 $buttonWindow = [FolderDialogInput]::GetDlgItem($dialogWindow, $ButtonId)
 if ($buttonWindow -eq [IntPtr]::Zero) { throw 'Native selection button not found' }
@@ -95,13 +123,14 @@ while ([DateTime]::UtcNow -lt $deadline -and [FolderDialogInput]::IsWindow($dial
     if (-not $assigned) {
         [void][FolderDialogInput]::SendMessageW($editWindow, 12, [IntPtr]::Zero, $Directory)
     }
-    $actual = New-Object System.Text.StringBuilder 4096
-    [void][FolderDialogInput]::ReadText($editWindow, 13, [IntPtr]4096, $actual)
-    if ($actual.ToString() -ne $Directory) {
+    $actual = Read-EditValue
+    if ($actual -ne $Directory) {
         [void][FolderDialogInput]::SendMessageW($editWindow, 12, [IntPtr]::Zero, $Directory)
-        $actual = New-Object System.Text.StringBuilder 4096
-        [void][FolderDialogInput]::ReadText($editWindow, 13, [IntPtr]4096, $actual)
-        if ($actual.ToString() -ne $Directory) { throw ('Native edit did not accept directory, value=' + $actual.ToString()) }
+        $actual = Read-EditValue
+        if ($actual -ne $Directory) {
+            $diagnostics | ForEach-Object { Write-Output $_ }
+            throw ('Native edit did not accept directory, value=' + $actual)
+        }
     }
     [void][FolderDialogInput]::Click($buttonWindow, 245, [IntPtr]::Zero, [IntPtr]::Zero)
     Start-Sleep -Milliseconds 300

@@ -389,18 +389,14 @@ pub async fn read(
     }
 }
 
-pub fn change(
+pub async fn change(
     app: &AppHandle,
     plugin_id: &str,
     field: &str,
     value: Option<&str>,
 ) -> HostResult<Value> {
     let state = app.state::<AppState>();
-    let _mutation = state
-        .plugins
-        .mutation
-        .try_lock()
-        .map_err(|_| HostError::new("CONFLICT", "正在更改插件，请稍后保存凭据"))?;
+    let _mutation = state.plugins.mutation.lock().await;
     super::recover_settings(app, plugin_id)?;
     let plugin = super::installed(app, plugin_id)?;
     let document = save(
@@ -438,17 +434,20 @@ pub async fn plugins_secret(
     super::host_only(&webview)?;
     match action {
         Action::Has => read(&app, &plugin_id, &field, false).await,
-        Action::Set => change(
-            &app,
-            &plugin_id,
-            &field,
-            Some(
-                value
-                    .as_deref()
-                    .ok_or_else(|| HostError::new("INVALID_ARGUMENT", "缺少凭据值"))?,
-            ),
-        ),
-        Action::Remove => change(&app, &plugin_id, &field, None),
+        Action::Set => {
+            change(
+                &app,
+                &plugin_id,
+                &field,
+                Some(
+                    value
+                        .as_deref()
+                        .ok_or_else(|| HostError::new("INVALID_ARGUMENT", "缺少凭据值"))?,
+                ),
+            )
+            .await
+        }
+        Action::Remove => change(&app, &plugin_id, &field, None).await,
     }
 }
 

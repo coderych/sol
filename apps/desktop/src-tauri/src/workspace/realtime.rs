@@ -280,16 +280,16 @@ async fn trigger_auto_sync(app: &AppHandle, client: &SupabaseClient) {
     let state = app.state::<AppState>();
     let root = crate::paths::root();
 
+    // 先占用运行标记再读取会话与偏好，登出会等待本次同步结束，避免登出后残留旧账号同步。
+    let Some(running_guard) = state.workspace.try_acquire_running() else {
+        return;
+    };
     let Some((session, mut prefs)) = load_session_and_prefs(root.clone()).await else {
         return;
     };
     if !prefs.enabled || !prefs.auto || prefs.scopes.is_empty() {
         return;
     }
-
-    let Some(running_guard) = state.workspace.try_acquire_running() else {
-        return;
-    };
 
     let result = async {
         let fresh = refresh_session(client, root.clone(), session).await?;

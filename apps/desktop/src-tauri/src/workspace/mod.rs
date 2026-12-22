@@ -238,6 +238,13 @@ pub async fn workspace_cancel_github(
 #[tauri::command]
 pub async fn workspace_sign_out(app: AppHandle, state: TauriState<'_, AppState>) -> HostResult<()> {
     let root = crate::paths::root();
+    // 等待正在进行的同步结束，避免登出后后台同步仍以旧账号写入或发起请求。
+    let guard = loop {
+        if let Some(guard) = state.workspace.try_acquire_running() {
+            break guard;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    };
     if let (Some(client), Ok(Some(session))) = (SupabaseClient::configured(), load_session(&root)) {
         client.sign_out(&session.access_token).await;
     }
@@ -247,6 +254,7 @@ pub async fn workspace_sign_out(app: AppHandle, state: TauriState<'_, AppState>)
         *err = None;
     }
     emit_status(&app, &root, &state.workspace);
+    drop(guard);
     Ok(())
 }
 
@@ -316,12 +324,11 @@ pub async fn workspace_run(
     let client = SupabaseClient::configured()
         .ok_or_else(|| HostError::new("SYNC_NOT_CONFIGURED", "未配置 Supabase 同步服务"))?;
     let root = crate::paths::root();
-    let session = load_session(&root)?
-        .ok_or_else(|| HostError::new("SYNC_UNAUTHORIZED", "请先登录同步账号"))?;
-
     let Some(running_guard) = state.workspace.try_acquire_running() else {
         return build_status(&root, &state.workspace);
     };
+    let session = load_session(&root)?
+        .ok_or_else(|| HostError::new("SYNC_UNAUTHORIZED", "请先登录同步账号"))?;
 
     emit_status(&app, &root, &state.workspace);
 

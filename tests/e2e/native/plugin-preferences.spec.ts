@@ -498,6 +498,11 @@ test("插件管理配置运行偏好，重启保留，纯 script 隐藏控件", 
   await card.getByRole("tab", { name: "设置", exact: true }).click();
   await expect(card.getByRole("heading", { name: "插件行为", exact: true })).toBeVisible();
   await card.getByRole("switch", { name: "跟随启动", exact: true }).click();
+  await expect
+    .poll(
+      async () => (await nativeSettings(page)).value.pluginPreferences[pluginId]?.launchAtStartup,
+    )
+    .toBe(true);
   await card.getByRole("combobox", { name: "保活时长", exact: true }).click();
   await page.getByRole("option", { name: "不回收", exact: true }).click();
   await expect
@@ -858,6 +863,7 @@ test("完成策略和 Esc 保留失败、独立页、插件弹层与 IME", async
       ((globalThis as any).consume = (event: KeyboardEvent) => event.preventDefault()),
     );
   });
+  await failed.content.locator("body").click();
   await failed.content.keyboard.press("Escape");
   expect(failed.content.isClosed()).toBe(false);
   await failed.content.evaluate(() => {
@@ -865,6 +871,7 @@ test("完成策略和 Esc 保留失败、独立页、插件弹层与 IME", async
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", isComposing: true }));
   });
   expect(failed.content.isClosed()).toBe(false);
+  await failed.content.locator("body").click();
   await failed.content.keyboard.press("Escape");
   // embedded 的 Esc 隐藏内容页并返回搜索，会话保留给空闲回收。
   expect(failed.content.isClosed()).toBe(false);
@@ -873,6 +880,7 @@ test("完成策略和 Esc 保留失败、独立页、插件弹层与 IME", async
   // 复用未完成的会话。
   const hidden = await open(page, native, "other");
   await expect.poll(() => hidden.content.evaluate(() => document.visibilityState)).toBe("visible");
+  await hidden.content.locator("body").click();
   await hidden.content.keyboard.press("Escape");
   await expect.poll(() => invoke(page, "plugin:window|is_visible", { label: "main" })).toBe(false);
   expect(hidden.content.isClosed()).toBe(false);

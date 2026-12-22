@@ -26,8 +26,13 @@ public static class SolKeyInput {
   [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr window);
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
   [DllImport("user32.dll")] static extern void SwitchToThisWindow(IntPtr window, bool altTab);
+  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, uint flags);
   [DllImport("user32.dll")] static extern bool IsWindow(IntPtr window);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
   [DllImport("user32.dll")] static extern bool DestroyWindow(IntPtr window);
+  [StructLayout(LayoutKind.Sequential)] struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam; public IntPtr lParam; public uint time; public int ptX; public int ptY; }
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern bool PeekMessageW(out MSG msg, IntPtr hwnd, uint min, uint max, uint remove);
+  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window, int command);
   [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
   static extern IntPtr CreateWindowExW(uint exStyle, string className, string windowName, uint style, int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
   static IntPtr previousForeground;
@@ -39,36 +44,55 @@ public static class SolKeyInput {
     if (SendInput(1, i, Marshal.SizeOf(typeof(INPUT))) != 1)
       throw new InvalidOperationException("Windows did not accept test keyboard input");
   }
-  public static IntPtr Prepare(uint ownerPid) {
+  static bool OwnedBy(uint pid) {
     var foreground = GetForegroundWindow();
-    if (foreground != IntPtr.Zero) {
-      uint foregroundPid;
-      GetWindowThreadProcessId(foreground, out foregroundPid);
-      if (foregroundPid == ownerPid) return IntPtr.Zero;
-    }
+    if (foreground == IntPtr.Zero) return false;
+    // WebView2 焦点窗口属于渲染子进程；按根窗口归属判断是否已是 Sol 前台。
+    var root = GetAncestor(foreground, 2u);
+    if (root == IntPtr.Zero) root = foreground;
+    uint foregroundPid;
+    GetWindowThreadProcessId(root, out foregroundPid);
+    return foregroundPid == pid;
+  }
+  public static IntPtr Prepare(uint ownerPid) {
+    if (OwnedBy(ownerPid)) return IntPtr.Zero;
+    // 先创建消息队列，AttachThreadInput 依赖当前线程拥有消息队列才能生效。
+    MSG peek;
+    PeekMessageW(out peek, IntPtr.Zero, 0, 0, 0);
+    var foreground = GetForegroundWindow();
     var window = CreateWindowExW(8u | 128u, "STATIC", "Sol E2E input", 0x80000000u | 0x10000000u, -32000, -32000, 1, 1, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
     if (window == IntPtr.Zero) return IntPtr.Zero;
+    ShowWindow(window, 5);
     previousForeground = foreground;
     uint ignoredPid;
     uint foregroundThread = foreground == IntPtr.Zero ? 0 : GetWindowThreadProcessId(foreground, out ignoredPid);
     uint currentThread = GetCurrentThreadId();
-    if (foregroundThread != 0 && foregroundThread != currentThread)
-      AttachThreadInput(currentThread, foregroundThread, true);
-    BringWindowToTop(window);
-    SetForegroundWindow(window);
-    if (foregroundThread != 0 && foregroundThread != currentThread)
-      AttachThreadInput(currentThread, foregroundThread, false);
-    if (GetForegroundWindow() != window) SwitchToThisWindow(window, true);
+    for (var attempt = 0; attempt < 8 && GetForegroundWindow() != window; attempt++) {
+      if (foregroundThread != 0 && foregroundThread != currentThread)
+        AttachThreadInput(currentThread, foregroundThread, true);
+      BringWindowToTop(window);
+      SetForegroundWindow(window);
+      if (foregroundThread != 0 && foregroundThread != currentThread)
+        AttachThreadInput(currentThread, foregroundThread, false);
+      if (GetForegroundWindow() != window) SwitchToThisWindow(window, true);
+      if (GetForegroundWindow() != window) Thread.Sleep(30);
+    }
     Thread.Sleep(80);
+    if (GetForegroundWindow() != window) {
+      DestroyWindow(window);
+      previousForeground = IntPtr.Zero;
+      return IntPtr.Zero;
+    }
     return window;
   }
   public static void Release(IntPtr window) {
     if (window == IntPtr.Zero) return;
     Thread.Sleep(80);
-    // 快捷键唤起了 Sol 窗口时前景已切走，不能把焦点还给测试前的应用。
+    // 快捷键唤起了 Sol 窗口时前景已切走，不能把焦点还给测试前的应用或隐藏窗口。
     if (GetForegroundWindow() == window
       && previousForeground != IntPtr.Zero
-      && IsWindow(previousForeground))
+      && IsWindow(previousForeground)
+      && IsWindowVisible(previousForeground))
       SetForegroundWindow(previousForeground);
     DestroyWindow(window);
     previousForeground = IntPtr.Zero;

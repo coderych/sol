@@ -1098,7 +1098,8 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
             } else {
                 None
             };
-            super::secrets::change(app, &session.plugin_id, string(params, "field")?, value)?;
+            super::secrets::change(app, &session.plugin_id, string(params, "field")?, value)
+                .await?;
             Ok(Value::Null)
         }
         method if method.starts_with("storage.file") => {
