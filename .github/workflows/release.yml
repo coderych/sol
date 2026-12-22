@@ -135,7 +135,7 @@ jobs:
           APP="apps/desktop/src-tauri/target/${RUST_TARGET}/release/bundle/macos/Sol.app"
           ARCH="${RUST_TARGET%%-*}"
           EXECUTABLE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "${APP}/Contents/Info.plist")
-          lipo -verify_arch "${ARCH/aarch64/arm64}" "${APP}/Contents/MacOS/${EXECUTABLE}"
+          lipo "${APP}/Contents/MacOS/${EXECUTABLE}" -verify_arch "${ARCH/aarch64/arm64}"
           codesign --force --deep --sign - "${APP}"
           codesign --verify --deep --strict --verbose=2 "${APP}"
           mkdir -p dist-installers
