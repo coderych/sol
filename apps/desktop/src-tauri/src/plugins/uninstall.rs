@@ -172,13 +172,14 @@ fn checked(root: &Path, journal: &Journal) -> HostResult<()> {
         return Err(HostError::new("INVALID_ARGUMENT", "插件卸载恢复记录无效"));
     }
     let root_path = super::files::checked(root)?;
+    let removed = trash(root, journal);
     for target in [
         root.join("plugins"),
         root.join("plugins/.staging"),
         crate::paths::plugin_settings_dir(root),
         crate::paths::plugin_data_dir(root).join(&journal.plugin_id),
         root.join("plugins").join(&journal.plugin_id),
-        trash(root, journal),
+        removed.clone(),
         path(root, &journal.plugin_id),
     ]
     .into_iter()
@@ -193,6 +194,8 @@ fn checked(root: &Path, journal: &Journal) -> HostResult<()> {
             }
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error)
+                if target == removed && error.kind() == std::io::ErrorKind::NotADirectory => {}
             Err(error) => return Err(io(error)),
         }
     }
@@ -281,10 +284,12 @@ fn rollback(
     }
     let source = root.join("plugins").join(&journal.plugin_id);
     let removed = trash(root, journal);
-    match (
-        source.try_exists().map_err(io)?,
-        removed.try_exists().map_err(io)?,
-    ) {
+    let removed_exists = match removed.try_exists() {
+        Ok(exists) => exists,
+        Err(error) if error.kind() == std::io::ErrorKind::NotADirectory => false,
+        Err(error) => return Err(io(error)),
+    };
+    match (source.try_exists().map_err(io)?, removed_exists) {
         (true, false) => identified(&source.join(&journal.directory), journal)?,
         (false, true) => {
             let directory = removed.join(&journal.directory);

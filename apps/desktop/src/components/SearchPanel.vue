@@ -222,6 +222,7 @@ const aggregateResults = computed<SearchResult[]>(() =>
 const currentResults = computed(() => (aggregate.value ? aggregateResults.value : results.value));
 const expanded = computed(
   () =>
+    status.value === "error" ||
     resultsQuery.value.length > 0 ||
     capsuleItems.value.length > 0 ||
     (aggregate.value &&

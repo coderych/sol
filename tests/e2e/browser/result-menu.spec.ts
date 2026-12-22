@@ -60,7 +60,7 @@ test("最近使用记录可以从菜单删除", async ({ page }) => {
   await expect(recent.getByRole("option")).toHaveCount(1);
   await recent.getByRole("option").click({ button: "right" });
   await page.getByRole("menuitem", { name: "从使用记录删除", exact: true }).click();
-  await expect(searchResults(page)).toContainText("暂无最近使用");
+  await expect(searchResults(page)).toBeHidden();
   await expect
     .poll(() => calls(page, "usage_remove"))
     .toEqual([{ command: "usage_remove", args: { key: "app:chrome" } }]);

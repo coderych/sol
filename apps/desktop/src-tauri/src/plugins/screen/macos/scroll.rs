@@ -481,25 +481,18 @@ mod tests {
     #[test]
     fn fractional_scroll_is_recorded_only_for_the_selected_window() {
         let mut watch = watch();
-        let event = CGEvent::new(None).unwrap();
+        let event =
+            CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 1, 1, 0, 0).unwrap();
         CGEvent::set_location(Some(&event), CGPoint::new(50.0, 50.0));
-        CGEvent::set_integer_value_field(
-            Some(&event),
-            CGEventField::ScrollWheelEventPointDeltaAxis1,
-            1,
-        );
-        CGEvent::set_integer_value_field(
+        // WindowServer supplies the target window on real events.
+        let window = CGEvent::integer_value_field(
             Some(&event),
             CGEventField::MouseEventWindowUnderMousePointerThatCanHandleThisEvent,
-            99,
-        );
+        ) as u32;
+        watch.target.window = window.wrapping_add(1);
         notify(&mut watch, &event, CGEventType::ScrollWheel);
         assert!(!watch.signals.changed.load(Ordering::Acquire));
-        CGEvent::set_integer_value_field(
-            Some(&event),
-            CGEventField::MouseEventWindowUnderMousePointerThatCanHandleThisEvent,
-            42,
-        );
+        watch.target.window = window;
         notify(&mut watch, &event, CGEventType::ScrollWheel);
         assert!(watch.signals.changed.swap(false, Ordering::AcqRel));
         CGEvent::set_location(Some(&event), CGPoint::new(101.0, 50.0));
@@ -509,7 +502,7 @@ mod tests {
     #[test]
     fn typing_and_shortcuts_are_ignored_while_escape_and_tap_failure_are_observed() {
         let mut watch = watch();
-        let event = CGEvent::new(None).unwrap();
+        let event = CGEvent::new_keyboard_event(None, 0, true).unwrap();
         CGEvent::set_integer_value_field(Some(&event), CGEventField::EventTargetUnixProcessID, 7);
         CGEvent::set_integer_value_field(Some(&event), CGEventField::KeyboardEventKeycode, 0);
         notify(&mut watch, &event, CGEventType::KeyDown);

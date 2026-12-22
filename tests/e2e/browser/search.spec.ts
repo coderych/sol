@@ -2,10 +2,10 @@ import { DEFAULT_SETTINGS } from "@sol/core";
 import { test, expect, apps, calls, emitHost } from "../support/browser-host";
 import { searchInput, searchResults } from "../support/ui";
 
-test("启动后聚焦搜索框，空输入显示最近使用空态", async ({ page }) => {
+test("启动后聚焦搜索框，没有最近使用记录时收起结果区", async ({ page }) => {
+  await expect(searchInput(page)).toBeFocused();
   await expect(searchInput(page)).toHaveValue("");
-  await expect(searchResults(page)).toContainText("暂无最近使用");
-  await expect(searchResults(page).getByRole("option")).toHaveCount(0);
+  await expect(searchResults(page)).toBeHidden();
 });
 
 for (const { query, title } of [
@@ -35,7 +35,7 @@ test("关闭内置命令后无匹配显示空态，Esc 清空查询，再次 Esc
   await expect(searchResults(page)).toContainText("未找到匹配结果");
   await searchInput(page).press("Escape");
   await expect(searchInput(page)).toHaveValue("");
-  await expect(searchResults(page)).toContainText("暂无最近使用");
+  await expect(searchResults(page)).toBeHidden();
   await expect.poll(() => calls(page, "window_escape")).toHaveLength(0);
   await searchInput(page).press("Escape");
   await expect.poll(() => page.evaluate(() => window.__SOL_E2E__.state.visible)).toBe(false);
@@ -154,7 +154,7 @@ test("搜索失败可重试，启动失败保留输入并通知用户", async ({
   await emitHost(page, "window:shown");
   await expect(page.getByRole("button", { name: "重试", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "重试", exact: true }).click();
-  await expect(searchResults(page)).toContainText("暂无最近使用");
+  await expect(searchResults(page)).toBeHidden();
   await searchInput(page).fill("chrome");
   const result = searchResults(page).getByRole("option", { name: "Google Chrome" }).first();
   await expect(result).toBeVisible();
