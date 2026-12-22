@@ -92,6 +92,8 @@ test("分离插件 ESC 最小化，恢复后保持分离状态和页面", async 
     .contexts()[0]!
     .pages()
     .find((candidate) => candidate.url().includes("com.sol.clipboard/dist/index.html"))!;
+  // 启动器唤起后的三秒内 Escape 会返回搜索。这里验证超出该窗口后的系统最小化。
+  await content.waitForTimeout(3100);
   await content.keyboard.press("Escape");
   await expect
     .poll(() => invoke<boolean>(page, "plugin:window|is_minimized", { label }))
@@ -107,6 +109,7 @@ test("分离插件 ESC 最小化，恢复后保持分离状态和页面", async 
     presentation: "detached",
   });
   await expect.poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label })).toBe(true);
+  await shell!.waitForTimeout(3100);
   await shell!.keyboard.press("Escape");
   await expect
     .poll(() => invoke<boolean>(page, "plugin:window|is_minimized", { label }))

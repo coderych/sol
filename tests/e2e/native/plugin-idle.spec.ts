@@ -21,14 +21,20 @@ async function install(page: Page, root: string) {
   const manifest = JSON.parse(await readFile(join(path, "sol.plugin.json"), "utf8"));
   manifest.commands = [
     { ...manifest.commands[1], code: "idle", name: "空闲嵌入页面" },
-    ...["busy", "visible", "minimized"].map((code) => ({
+    ...["busy", "hold", "visible", "minimized"].map((code) => ({
       ...manifest.commands[1],
       code,
       name: code,
       presentation: "detached",
       detachable: undefined,
+      ...(code === "hold" && {
+        argsSchema: { type: "object" },
+        resultSchema: { type: "object" },
+      }),
     })),
   ];
+  manifest.permissions = ["commands:call"];
+  manifest.scopes = { commands: [`${pluginId}:hold`] };
   await writeFile(join(path, "sol.plugin.json"), JSON.stringify(manifest));
   await writeFile(
     join(path, "dist/index.html"),
@@ -39,7 +45,12 @@ async function install(page: Page, root: string) {
     `
     import { sol } from './sdk.mjs';
     let sessionId;
-    sol.lifecycle.onEnter(context => { sessionId = context.sessionId; document.querySelector('pre').textContent = context.invocationId; });
+    sol.lifecycle.onEnter(context => {
+      sessionId = context.sessionId;
+      const output = document.querySelector('pre');
+      output.dataset.command = context.commandCode;
+      output.textContent = context.invocationId;
+    });
     sol.lifecycle.onLeave(reason => localStorage.setItem('leave:' + sessionId, reason));
     sol.lifecycle.onDispose(() => {
       const key = 'disposed:' + sessionId;
@@ -49,7 +60,7 @@ async function install(page: Page, root: string) {
   `,
   );
   const draft = await invoke<{ token: string }>(page, "plugins_prepare", { path });
-  await invoke(page, "plugins_install", { token: draft.token, permissions: [] });
+  await invoke(page, "plugins_install", { token: draft.token, permissions: manifest.permissions });
 }
 
 async function limit(page: Page, minutes: number) {
@@ -86,7 +97,9 @@ async function disposals(observer: Page, sessionId: string) {
   return observer.evaluate((id) => Number(localStorage.getItem("disposed:" + id)), sessionId);
 }
 
-async function complete(session: Awaited<ReturnType<typeof open>>) {
+async function complete(
+  session: Pick<Awaited<ReturnType<typeof open>>, "content" | "invocationId">,
+) {
   expect(
     await invoke(session.content, "plugin_bridge", {
       request: {
@@ -115,6 +128,27 @@ test("真实空闲回收不受轮询保活，调低即时生效，保护可见�
   await complete(idle);
   await hide(idle);
   const busy = await open(page, native, "busy");
+  const heldCall = invoke(busy.content, "plugin_bridge", {
+    request: {
+      requestId: "hold",
+      invocationId: busy.invocationId,
+      method: "commands.call",
+      params: { commandId: `${pluginId}:hold`, call: { args: {} } },
+      timeoutMs: 120_000,
+    },
+  }).catch((error: unknown) => ({ error }));
+  let held: Page | undefined;
+  await expect
+    .poll(async () => {
+      for (const content of native.browser.contexts()[0]!.pages()) {
+        if (await content.locator('pre[data-command="hold"]').count()) {
+          held = content;
+          return true;
+        }
+      }
+      return false;
+    })
+    .toBe(true);
   await hide(busy);
   const visible = await open(page, native, "visible");
   await complete(visible);
@@ -169,9 +203,9 @@ test("真实空闲回收不受轮询保活，调低即时生效，保护可见�
   expect(idle.content.isClosed()).toBe(false);
   await limit(page, 1);
   await expect.poll(() => idle.content.isClosed()).toBe(true);
-  await expect.poll(() => minimized.content.isClosed()).toBe(true);
+  expect(minimized.content.isClosed()).toBe(false);
   expect(await disposals(visible.content, idle.sessionId)).toBe(1);
-  expect(await disposals(visible.content, minimized.sessionId)).toBe(1);
+  expect(await disposals(visible.content, minimized.sessionId)).toBe(0);
   expect(busy.content.isClosed()).toBe(false);
   expect(visible.content.isClosed()).toBe(false);
   expect(settings.isClosed()).toBe(false);
@@ -184,7 +218,11 @@ test("真实空闲回收不受轮询保活，调低即时生效，保护可见�
   expect(reopened.sessionId).not.toBe(idle.sessionId);
   await complete(reopened);
   // 活动调用结束后从此刻计时，先前隐藏时间不能直接用于回收。
-  await complete(busy);
+  await complete({
+    content: held!,
+    invocationId: (await held!.locator('pre[data-command="hold"]').textContent())!,
+  });
+  expect(await heldCall).toMatchObject({ ok: true });
   await expect
     .poll(() => busy.content.isClosed(), { timeout: 65_000, intervals: [1000] })
     .toBe(true);

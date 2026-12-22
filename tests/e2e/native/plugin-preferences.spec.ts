@@ -857,28 +857,31 @@ test("分离页面按 Esc 保留窗口、会话与草稿，显式关闭仍生效
   await install(page, native);
   const detached = await open(page, native, "detached");
   const draft = detached.content.getByLabel("草稿");
+  const label = `plugin-window-${detached.sessionId}`;
+  const minimized = () => invoke<boolean>(page, "plugin:window|is_minimized", { label });
   await draft.fill("分离 Esc 保留");
   await draft.focus();
+  await detached.content.waitForTimeout(3100);
   await detached.content.keyboard.press("Escape");
-  await page.waitForTimeout(300); // 超过失焦处理延迟，确认内容页的 Esc 不会关闭窗口。
+  await expect.poll(minimized).toBe(true);
   expect(detached.content.isClosed()).toBe(false);
-  await expect(draft).toHaveValue("分离 Esc 保留");
   const header = shell(native, detached.sessionId);
+  expect(await open(page, native, "detached")).toMatchObject({
+    sessionId: detached.sessionId,
+    reused: true,
+  });
+  await expect.poll(minimized).toBe(false);
+  await expect(draft).toHaveValue("分离 Esc 保留");
   expect(await invoke(header, "plugin_session", { sessionId: detached.sessionId })).toMatchObject({
     sessionId: detached.sessionId,
     presentation: "detached",
   });
-  // 宿主外壳的 Esc 同样只收起菜单，不取消分离。
   await header.locator("header").click();
+  await header.waitForTimeout(3100);
   await header.keyboard.press("Escape");
-  await page.waitForTimeout(300);
+  await expect.poll(minimized).toBe(true);
   expect(header.isClosed()).toBe(false);
   expect(detached.content.isClosed()).toBe(false);
-  expect(
-    await invoke(page, "plugin:window|is_visible", {
-      label: `plugin-window-${detached.sessionId}`,
-    }),
-  ).toBe(true);
   // 显式关闭入口仍然生效；关闭会销毁外壳页面，允许 CDP 在响应前断开。
   await invoke(header, "plugin_control", { sessionId: detached.sessionId, action: "close" }).catch(
     (cause) => {
