@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Manager};
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(not(target_os = "macos"), not(windows)))]
 use tauri_plugin_notification::NotificationExt;
 
 #[cfg(target_os = "macos")]
@@ -18,13 +18,43 @@ use tauri_plugin_notification::NotificationExt;
 mod macos;
 
 /// 系统通知统一入口：macOS 在主线程调用原生 AppKit 接口，
-/// 其余平台继续使用 tauri-plugin-notification。
+/// Windows 在开发构建下使用默认应用标识，其余平台继续使用 tauri-plugin-notification。
 pub(crate) fn show_system(app: &AppHandle, title: &str, body: &str) -> HostResult<()> {
     #[cfg(target_os = "macos")]
     {
         macos::show(app, title.to_owned(), body.to_owned())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        let mut notification = notify_rust::Notification::new();
+        notification.summary(title).body(body);
+        let in_target = std::env::current_exe().ok().is_some_and(|path| {
+            let mut parts = path.components().rev();
+            let _exe = parts.next();
+            let profile = parts
+                .next()
+                .map(|part| part.as_os_str().to_string_lossy().into_owned());
+            let target = parts
+                .next()
+                .map(|part| part.as_os_str().to_string_lossy().into_owned());
+            target
+                .as_deref()
+                .is_some_and(|name| name.eq_ignore_ascii_case("target"))
+                && profile.as_deref().is_some_and(|name| {
+                    ["debug", "release", "e2e"]
+                        .iter()
+                        .any(|candidate| name.eq_ignore_ascii_case(candidate))
+                })
+        });
+        if !in_target {
+            notification.app_id(&app.config().identifier);
+        }
+        notification
+            .show()
+            .map_err(|_| HostError::new("IO_ERROR", "系统通知发送失败"))?;
+        Ok(())
+    }
+    #[cfg(all(not(target_os = "macos"), not(windows)))]
     {
         app.notification()
             .builder()

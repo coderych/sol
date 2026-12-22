@@ -74,6 +74,7 @@ netstat2 = "0.11.2"
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39.1"
+notify-rust = "4.18"
 webview-core = { package = "windows-core", version = "0.62" }
 windows = { version = "0.59", features = [
   "Foundation",

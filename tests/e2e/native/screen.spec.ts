@@ -323,7 +323,7 @@ test.describe("连续截图", () => {
       await expect(toggle).toHaveAttribute("aria-pressed", "true");
       await confirm.click();
       await expect(view.getByText("已截 2 张")).toBeVisible({ timeout: 2500 });
-      sendGlobalShortcut(9);
+      sendGlobalShortcut(9, native.pid);
       await select();
       expect(Number(await view.locator("body").getAttribute("data-leave-height"))).toBeLessThan(60);
       await expect(toggle).toHaveAttribute("aria-pressed", "true");

@@ -158,7 +158,10 @@ pub fn commit(
     if std::fs::remove_file(file).is_err() {
         log::warn!("插件已激活，恢复记录将在重启时清理");
     }
-    if upgrade.previous.is_none()
+    if upgrade
+        .previous
+        .as_ref()
+        .is_none_or(|previous| previous.secret_refs != upgrade.document.secret_refs)
         && let Err(error) = super::secrets::cleanup(root, &upgrade.document)
     {
         log::warn!("插件配置已重置，旧凭据清理失败：{}", error.code);

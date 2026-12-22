@@ -720,10 +720,20 @@ pub(crate) fn ensure_quiescent(app: &AppHandle, owner: Option<&str>) -> HostResu
         .filter(|task| owner.is_none_or(|owner| task.owner == owner))
         .cloned()
         .collect();
-    if tasks.iter().any(|task| !*task.done.borrow()) {
+    if tasks.iter().any(|task| {
+        !*task.done.borrow()
+            || (!task.saved.load(Ordering::Acquire)
+                && !matches!(
+                    task.snapshot
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .state,
+                    "failed" | "cancelled"
+                ))
+    }) {
         return Err(HostError::new(
             "CONFLICT",
-            "请先停止正在进行的长图任务，再管理插件或退出",
+            "请先停止并保存或取消长图任务，再管理插件或退出",
         ));
     }
     Ok(())

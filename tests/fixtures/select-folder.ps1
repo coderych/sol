@@ -38,23 +38,20 @@ if ($ButtonId -eq 2) {
     exit 0
 }
 $edit = $null
-$editCondition = [System.Windows.Automation.AndCondition]::new(
-    [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ClassNameProperty, 'Edit'),
-    [System.Windows.Automation.OrCondition]::new(
-        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty, '1152'),
-        [System.Windows.Automation.OrCondition]::new(
-            [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty, '1001'),
-            [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty, '1148'))))
-$fileNameCondition = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty, '1148')
 $editClass = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ClassNameProperty, 'Edit')
 while ([DateTime]::UtcNow -lt $deadline -and -not $edit) {
-    $fileName = $dialog.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $fileNameCondition)
-    if ($fileName) {
-        $edit = if ($fileName.Current.ClassName -eq 'Edit') { $fileName } else {
-            $fileName.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $editClass)
-        }
+    $edits = $dialog.FindAll([System.Windows.Automation.TreeScope]::Descendants, $editClass)
+    $bestBottom = [double]::NegativeInfinity
+    foreach ($candidate in $edits) {
+        try {
+            $current = $candidate.Current
+            $rect = $current.BoundingRectangle
+            if ($current.IsEnabled -and -not $current.IsOffscreen -and $rect.Width -gt 40 -and $rect.Height -gt 8 -and $rect.Top -gt $bestBottom) {
+                $edit = $candidate
+                $bestBottom = $rect.Top
+            }
+        } catch { }
     }
-    if (-not $edit) { $edit = $dialog.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $editCondition) }
     if (-not $edit) { Start-Sleep -Milliseconds 100 }
 }
 if (-not $edit) {

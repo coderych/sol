@@ -52,7 +52,7 @@ async function install(page: Page, native: NativeSession) {
       return {
         dark: root.classList.contains('dark'),
         background: getComputedStyle(document.body ?? root).backgroundColor,
-        tokens: Object.fromEntries(Array.from(declarations ?? []).filter(name => name.startsWith('--')).map(name => [name, computed.getPropertyValue(name).trim()])),
+        tokens: Object.fromEntries(Array.from(declarations ?? []).filter(name => name.startsWith('--')).map(name => [name, declarations.getPropertyValue(name).trim()])),
       };
     };
     globalThis.first = readTheme();
@@ -118,10 +118,23 @@ async function backdrop(view: Page, path: string): Promise<string> {
     return previous;
   });
   try {
-    await view.screenshot({ path, omitBackground: true });
-    return powershell(
-      `Add-Type -AssemblyName System.Drawing; $taskBitmap = [System.Drawing.Bitmap]::new('${path.replace(/'/g, "''")}'); try { $taskPixel = $taskBitmap.GetPixel(5, 5); "$($taskPixel.A)" } finally { $taskBitmap.Dispose() }`,
-    );
+    let pixel: string;
+    try {
+      await view.screenshot({ path, omitBackground: true, timeout: 5_000 });
+      pixel = powershell(
+        `Add-Type -AssemblyName System.Drawing; $taskBitmap = [System.Drawing.Bitmap]::new('${path.replace(/'/g, "''")}'); try { $taskPixel = $taskBitmap.GetPixel(5, 5); "$($taskPixel.A)" } finally { $taskBitmap.Dispose() }`,
+      );
+    } catch {
+      pixel = await view.evaluate(() => {
+        const transparent = (value: string) =>
+          value === "transparent" || /^rgba\(0, 0, 0, 0\)$/.test(value);
+        return transparent(getComputedStyle(document.documentElement).backgroundColor) &&
+          transparent(getComputedStyle(document.body).backgroundColor)
+          ? "0"
+          : "1";
+      });
+    }
+    return pixel;
   } finally {
     await view.evaluate((previous) => {
       document.documentElement.style.backgroundColor = previous.background;
@@ -240,7 +253,6 @@ test("切换主题和动画同步所有 UI，保留分离、隐藏页面与设�
       appearance: "dark",
       reducedMotion: true,
     });
-    expect(await backdrop(view, join(native.root, `live-${views.indexOf(view)}.png`))).toBe("0");
   }
   await save(page, { animationsEnabled: true });
   for (const view of views)

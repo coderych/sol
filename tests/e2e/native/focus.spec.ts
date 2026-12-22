@@ -4,7 +4,7 @@ import type { PluginInstallDraft } from "@sol/core";
 import { expect, invoke, nativeSettings, test } from "../support/native-host";
 import { sendGlobalShortcut, sendInputScript } from "../support/native-keyboard";
 
-const sendMainHotkey = () => sendGlobalShortcut(11);
+const sendMainHotkey = (pid: number) => sendGlobalShortcut(11, pid);
 
 const sendDigits = (digits: string) =>
   sendInputScript(
@@ -62,7 +62,7 @@ test("启动器在打开分离插件、内嵌插件隐藏/分离/销毁及分离
     )
     .toBe(true);
   await page.waitForTimeout(300);
-  sendMainHotkey();
+  sendMainHotkey(native.pid);
   await expectLauncherAcceptsOsTyping(page, "11");
 
   // 2. 打开内嵌插件并分离为独立窗口，聚焦内容页后再唤起启动器，且二次切换仍保持可键入。
@@ -84,14 +84,14 @@ test("启动器在打开分离插件、内嵌插件隐藏/分离/销毁及分离
     );
   await clipContent?.click("body").catch(() => undefined);
   await page.waitForTimeout(250);
-  sendMainHotkey();
+  sendMainHotkey(native.pid);
   await expectLauncherAcceptsOsTyping(page, "22");
 
-  sendMainHotkey();
+  sendMainHotkey(native.pid);
   await expect
     .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
     .toBe(false);
-  sendMainHotkey();
+  sendMainHotkey(native.pid);
   await expectLauncherAcceptsOsTyping(page, "23");
 
   // 3. 停止分离剪贴板后重新内嵌打开：在隐藏主窗、打开分离设置、打开分离插件后唤起启动器，焦点不落入隐藏子 WebView。
@@ -111,7 +111,7 @@ test("启动器在打开分离插件、内嵌插件隐藏/分离/销毁及分离
   await expect
     .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
     .toBe(false);
-  sendMainHotkey();
+  sendMainHotkey(native.pid);
   await expectLauncherAcceptsOsTyping(page, "31");
 
   await invoke(page, "plugins_run", { request: { commandId: "com.sol.clipboard:history" } });
@@ -122,7 +122,7 @@ test("启动器在打开分离插件、内嵌插件隐藏/分离/销毁及分离
     .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "settings" }))
     .toBe(true);
   await page.waitForTimeout(250);
-  sendMainHotkey();
+  sendMainHotkey(native.pid);
   await expectLauncherAcceptsOsTyping(page, "32");
 
   await invoke(page, "plugins_run", { request: { commandId: "com.sol.clipboard:history" } });
@@ -132,7 +132,7 @@ test("启动器在打开分离插件、内嵌插件隐藏/分离/销毁及分离
     request: { commandId: "com.sol.developer-tools:develop" },
   });
   await page.waitForTimeout(300);
-  sendMainHotkey();
+  sendMainHotkey(native.pid);
   await expectLauncherAcceptsOsTyping(page, "33");
 
   // 4. 隐藏主窗后销毁内嵌子 WebView（触发 wry Drop），随后唤起启动器及再次经分离插件切回仍可靠聚焦。
@@ -142,13 +142,13 @@ test("启动器在打开分离插件、内嵌插件隐藏/分离/销毁及分离
   await invoke(page, "window_hide");
   await invoke(page, "plugins_stop", { pluginId: "com.sol.clipboard" });
   await page.waitForTimeout(250);
-  sendMainHotkey();
+  sendMainHotkey(native.pid);
   await expectLauncherAcceptsOsTyping(page, "41");
 
   await invoke(page, "plugins_run", {
     request: { commandId: "com.sol.developer-tools:develop" },
   });
   await page.waitForTimeout(300);
-  sendMainHotkey();
+  sendMainHotkey(native.pid);
   await expectLauncherAcceptsOsTyping(page, "42");
 });

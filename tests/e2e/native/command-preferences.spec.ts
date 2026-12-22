@@ -34,7 +34,7 @@ const hotkeyState = () =>
     ["-NoProfile", "-NonInteractive", "-File", hotkeyHelper, "-Probe"],
     { windowsHide: true, encoding: "utf8", timeout: 15000 },
   ).trim();
-const sendKey = () => sendGlobalShortcut(10);
+const sendKey = (pid: number) => sendGlobalShortcut(10, pid);
 const run = (page: Page, commandId: string, query = "") =>
   invoke(page, "plugins_run", { request: { commandId, query } });
 const usage = (page: Page, id: string) =>
@@ -166,7 +166,7 @@ test("真实插件快捷键调用 script/ui，停用删除卸载后不注册并�
   const path = await install(page, native);
   await save(page, { quickActions: [binding(b, "快捷键输入")] });
   await invoke(page, "window_hide");
-  sendKey();
+  sendKey(native.pid);
   await expect.poll(() => powershell("Get-Clipboard -Raw")).toBe("快捷键输入");
   await expect.poll(() => usage(page, b)).toBe(1);
   await save(page, { commandPreferences: { [b]: { enabled: false } } });
@@ -178,23 +178,23 @@ test("真实插件快捷键调用 script/ui，停用删除卸载后不注册并�
   expect(hotkeyState()).toBe("free");
   await expect(run(page, b)).rejects.toMatchObject({ code: "NOT_FOUND" });
   await configure(page, engines);
-  sendKey();
+  sendKey(native.pid);
   await expect.poll(() => usage(page, b)).toBe(2);
   await invoke(page, "plugins_enable", { pluginId, enabled: false });
   expect(hotkeyState()).toBe("free");
   await expect(run(page, b)).rejects.toMatchObject({ code: "NOT_FOUND" });
   await invoke(page, "plugins_enable", { pluginId, enabled: true });
-  sendKey();
+  sendKey(native.pid);
   await expect.poll(() => usage(page, b)).toBe(3);
   await invoke(page, "plugins_uninstall", { pluginId, removeData: false });
   expect(hotkeyState()).toBe("free");
   expect((await nativeSettings(page)).value.quickActions[0]!.commandId).toBe(b);
   const draft = await invoke<PluginInstallDraft>(page, "plugins_prepare", { path });
   await invoke(page, "plugins_install", { token: draft.token, permissions: ["clipboard:write"] });
-  sendKey();
+  sendKey(native.pid);
   await expect.poll(() => usage(page, b)).toBe(4);
   await save(page, { quickActions: [binding(inspect, "快捷键页面")] });
-  sendKey();
+  sendKey(native.pid);
   const context = native.browser.contexts()[0]!;
   await expect
     .poll(() => context.pages().some((tab) => tab.url().includes("sol-plugin.localhost")))
@@ -213,7 +213,7 @@ test("快捷动作再次按下隐藏已聚焦的分离窗口，第三次恢复",
   await install(page, native, { detachedInspect: true });
   await save(page, { quickActions: [binding(inspect, "分离窗口")] });
   const context = native.browser.contexts()[0]!;
-  sendKey();
+  sendKey(native.pid);
   let view: Page | undefined;
   await expect
     .poll(() => {
@@ -230,9 +230,9 @@ test("快捷动作再次按下隐藏已聚焦的分离窗口，第三次恢复",
     });
   await expect.poll(async () => (await state()).visible).toBe(true);
   await expect.poll(async () => (await state()).focused).toBe(true);
-  sendKey();
+  sendKey(native.pid);
   await expect.poll(async () => (await state()).visible).toBe(false);
-  sendKey();
+  sendKey(native.pid);
   await expect.poll(async () => (await state()).visible).toBe(true);
 });
 
@@ -301,7 +301,7 @@ test("系统快捷键冲突拒绝设置并保留原绑定，恢复失败仍注�
     ).rejects.toMatchObject({ code: "hotkey_conflict" });
     expect((await nativeSettings(page)).revision).toBe(active.revision);
     expect((await nativeSettings(page)).value.quickActions[0]).toEqual(previous);
-    sendGlobalShortcut(9);
+    sendGlobalShortcut(9, native.pid);
     await expect.poll(() => powershell("Get-Clipboard -Raw")).toBe("旧绑定仍有效");
     await expect.poll(() => usage(page, b)).toBe(1);
   } finally {
@@ -312,7 +312,7 @@ test("系统快捷键冲突拒绝设置并保留原绑定，恢复失败仍注�
     }
   }
   await save(page, { quickActions: [binding(b, "冲突回滚")] });
-  sendKey();
+  sendKey(native.pid);
   await expect.poll(() => powershell("Get-Clipboard -Raw")).toBe("冲突回滚");
   await expect.poll(() => usage(page, b)).toBe(2);
 });

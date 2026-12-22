@@ -86,7 +86,7 @@ test("搜索与设置整窗边框在收起、展开及分离后完整", async ({
     ).toBeVisible();
     await checkWindowFrame(page, native.pid, `${theme}-expanded-search`, ".sol-search-surface");
     await openSettings(page);
-    await page.locator("header:visible").click();
+    await page.locator("header[data-tauri-drag-region]:visible").click();
     await checkWindowFrame(page, native.pid, `${theme}-settings`, ".settings-panel");
     await page.getByRole("button", { name: "分离窗口", exact: true }).click();
     let detached: Page | undefined;
@@ -97,7 +97,7 @@ test("搜索与设置整窗边框在收起、展开及分离后完整", async ({
       })
       .toBe(true);
     await expect(detached!.getByRole("navigation", { name: "设置", exact: true })).toBeVisible();
-    await detached!.locator("header").click();
+    await detached!.locator("header[data-tauri-drag-region]").click();
     await checkWindowFrame(detached!, native.pid, `${theme}-detached-settings`, ".settings-panel");
     await detached!.getByRole("button", { name: "取消分离", exact: true }).click();
     await expect(page.getByRole("navigation", { name: "设置", exact: true })).toBeVisible();
@@ -238,7 +238,7 @@ test("Header 只保留分离与收回按钮，保留草稿与会话", async ({ p
   await session.content.getByPlaceholder("子调用消息", { exact: true }).fill("直接操作保留草稿");
   await expect(page.getByRole("button", { name: "更多", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "分离窗口", exact: true })).toBeVisible();
-  await expect(page.locator("header:visible button[title]")).toHaveCount(1);
+  await expect(page.locator("header[data-tauri-drag-region] button[title]")).toHaveCount(2);
   await expect(page.getByRole("button", { name: "退出到后台", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "结束运行", exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "分离窗口", exact: true }).click();
@@ -252,7 +252,7 @@ test("Header 只保留分离与收回按钮，保留草稿与会话", async ({ p
     })
     .toBe(true);
   await expect(shell!.getByRole("button", { name: "取消分离", exact: true })).toBeVisible();
-  await expect(shell!.locator("header button[title]")).toHaveCount(1);
+  await expect(shell!.locator("header button[title]")).toHaveCount(3);
   await expect(shell!.getByRole("button", { name: "结束运行", exact: true })).toHaveCount(0);
   await expect(shell!.getByRole("button", { name: "关闭", exact: true })).toBeVisible();
   await shell!.screenshot({ path: test.info().outputPath("direct-header.png") });

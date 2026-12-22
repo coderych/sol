@@ -16,7 +16,7 @@ const toolbox = fileURLToPath(new URL("../../fixtures/test-toolbox/", import.met
 const sdk = fileURLToPath(new URL("../../../packages/sdk/dist/index.mjs", import.meta.url));
 const pages = (native: NativeSession) => native.browser.contexts()[0]!.pages();
 async function open(page: Page, native: NativeSession, code = "demo") {
-  const result = await invoke<{ sessionId: string }>(page, "plugins_run", {
+  const result = await invoke<{ sessionId: string; invocationId: string }>(page, "plugins_run", {
     request: { commandId: `${demoId}:${code}` },
   });
   let content: Page | undefined;
@@ -271,8 +271,16 @@ test("插件内容与 Header 的 Esc 都返回，插件可以显式禁用，独�
   expect(session.content.isClosed()).toBe(false);
   await expect(page.getByRole("combobox", { name: "搜索应用", exact: true })).toBeVisible();
   session = await open(page, native);
-  await session.content.getByRole("button", { name: "窗口与 UI", exact: true }).click();
-  await session.content.getByRole("button", { name: /切换 Esc 行为/ }).click();
+  expect(
+    await invoke(session.content, "plugin_bridge", {
+      request: {
+        requestId: "disable-escape",
+        invocationId: session.invocationId,
+        method: "window.setEscapeEnabled",
+        params: { value: false },
+      },
+    }),
+  ).toMatchObject({ ok: true });
   await expect
     .poll(
       async () =>
@@ -623,7 +631,7 @@ test("插件快捷键首次打开，再次按下隐藏，第三次恢复同一�
     },
   });
   await invoke(page, "window_hide");
-  const send = () => sendGlobalShortcut(12);
+  const send = () => sendGlobalShortcut(12, native.pid);
   send();
   await expect
     .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
@@ -674,7 +682,7 @@ test("快捷键打开插件按来路返回，无来路时回搜索", async ({ pa
       expectedRevision: current.revision,
     },
   });
-  const send = () => sendGlobalShortcut(9);
+  const send = () => sendGlobalShortcut(9, native.pid);
   const content = () =>
     pages(native).find(
       (candidate) => candidate.url().includes(`${demoId}/dist/index.html`) && !candidate.isClosed(),
@@ -756,7 +764,7 @@ test("快捷键切换分离窗口只收起搜索态启动器，设置页保持�
       expectedRevision: current.revision,
     },
   });
-  const send = () => sendGlobalShortcut(10);
+  const send = () => sendGlobalShortcut(10, native.pid);
   const visible = (label: string) => invoke<boolean>(page, "plugin:window|is_visible", { label });
   await invoke(page, "commands_run", { commandId: "sol:settings" });
   await expect(page.locator("header[data-tauri-drag-region]")).toContainText("设置");
@@ -848,7 +856,7 @@ test("分离页面不裁切，Header 控件靠右，尺寸与草稿保留", asyn
     content: {
       x: document.querySelector("section")!.getBoundingClientRect().x,
       y: document.querySelector('[data-slot="plugin-content"]')!.getBoundingClientRect().y,
-      width: document.querySelector("section")!.getBoundingClientRect().width,
+      width: document.querySelector("section")!.clientWidth,
       height:
         document.querySelector("section")!.getBoundingClientRect().bottom -
         document.querySelector('[data-slot="plugin-content"]')!.getBoundingClientRect().y,

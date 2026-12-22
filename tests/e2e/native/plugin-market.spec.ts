@@ -517,12 +517,12 @@ test("市场常驻列表、插件详情和已安装功能使用真实清单，�
   await expect(page.getByRole("heading", { name: "安装插件", exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "安装", exact: true }).click();
   await page.getByRole("button", { name: "安装并授权", exact: true }).click();
-  await page.getByRole("tab", { name: "指令", exact: true }).click();
   await expect(
     list
       .getByRole("region", { name: "已安装", exact: true })
       .getByRole("button", { name: "插件测试工具箱", exact: true }),
   ).toHaveAttribute("aria-current", "true");
+  await page.getByRole("tab", { name: "指令", exact: true }).click();
   await expect(
     list
       .getByRole("region", { name: "可安装", exact: true })

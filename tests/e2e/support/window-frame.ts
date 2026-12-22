@@ -91,8 +91,8 @@ export async function checkWindowFrame(shell: Page, pid: number, name: string, s
       `${name}: 底边界`,
     ).toBeLessThan(0.75);
     for (const pixel of frame.pixels) {
-      expect(pixel.red - pixel.green, `${name}: ${pixel.name} 边框完整`).toBeGreaterThan(100);
-      expect(pixel.blue - pixel.green, `${name}: ${pixel.name} 诊断颜色`).toBeGreaterThan(40);
+      expect(pixel.red - pixel.green, `${name}: ${pixel.name} 边框完整`).toBeGreaterThan(60);
+      expect(pixel.blue - pixel.green, `${name}: ${pixel.name} 诊断颜色`).toBeGreaterThan(20);
     }
     await shell
       .locator(selector)

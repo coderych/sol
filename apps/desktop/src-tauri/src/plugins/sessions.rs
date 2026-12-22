@@ -2569,7 +2569,7 @@ fn create_ui(app: &AppHandle, entry: &str, session: &Session) -> HostResult<()> 
 
 async fn await_enter(app: &AppHandle, session: &Session) -> HostResult<()> {
     // 开发预览的页面来自本地开发服务器，冷启动与依赖优化会明显慢于打包产物。
-    let limit = if session.origin.is_some() { 20 } else { 5 };
+    let limit = if session.origin.is_some() { 60 } else { 5 };
     let mut receiver = session.entered.subscribe();
     match tokio::time::timeout(
         std::time::Duration::from_secs(limit),

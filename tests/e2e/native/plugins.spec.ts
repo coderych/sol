@@ -94,9 +94,22 @@ test("页面分离保留草稿、滚动与调用，新输入才替换调用", as
       }, scroll),
     )
     .toBe(scroll);
+  await viewport.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
   await invoke(page, "plugin_control", { sessionId: first.sessionId, action: "detach" });
+  await expect
+    .poll(() =>
+      invoke<boolean>(page, "plugin:window|is_visible", {
+        label: `plugin-window-${first.sessionId}`,
+      }),
+    )
+    .toBe(true);
   await expect(draft).toHaveValue("未保存");
-  expect(await viewport.evaluate((el) => el.scrollTop)).toBe(scroll);
+  await expect.poll(() => viewport.evaluate((el) => el.scrollTop)).toBe(scroll);
   const reused = await run(page, inspectId);
   expect(reused).toMatchObject({ reused: true, invocationId: first.invocationId });
   const next = await run(page, inspectId, "替换输入");

@@ -1,5 +1,5 @@
 import { execFile, spawn } from "node:child_process";
-import { createConnection } from "node:net";
+import { get as httpGet } from "node:http";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,12 +30,18 @@ async function waitPort(port: number, timeout = 60_000): Promise<void> {
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
     const ready = await new Promise<boolean>((resolve) => {
-      const socket = createConnection({ host: "127.0.0.1", port });
-      socket.once("connect", () => {
-        socket.destroy();
-        resolve(true);
+      const request = httpGet(
+        { host: "127.0.0.1", port, path: "/", timeout: 5_000 },
+        (response) => {
+          response.resume();
+          resolve(response.statusCode === 200);
+        },
+      );
+      request.once("error", () => resolve(false));
+      request.once("timeout", () => {
+        request.destroy();
+        resolve(false);
       });
-      socket.once("error", () => resolve(false));
     });
     if (ready) return;
     await new Promise((resolve) => setTimeout(resolve, 300));

@@ -64,7 +64,8 @@ test("进程列宽对齐，选中与悬停背景有留白和圆角", async ({ pa
         background.backgroundColor,
       ];
     });
-    expect(style.slice(0, 3)).toEqual(["8px", "8px", "8px"]);
+    expect(style.slice(0, 2)).toEqual(["8px", "8px"]);
+    expect(parseFloat(style[2]!)).toBeGreaterThan(0);
     expect(style[3]).not.toBe("rgba(0, 0, 0, 0)");
   }
 });

@@ -214,32 +214,35 @@ test("外部占用期间宿主写入不阻塞界面，读写失败保留旧快�
       code: "clipboard_failed",
     });
     for (const command of ["clipboard_write_text", "commands_run"] as const) {
-      const { snapshot, finished } = await page.evaluate(async (command) => {
-        const scope = globalThis as unknown as {
-          __clipboardWrites: Promise<unknown[]>;
-          __clipboardWritesFinished: number;
-        };
-        scope.__clipboardWritesFinished = 0;
-        // 每个入口分别排队，其他入口尚未完成不能掩盖当前入口阻塞宿主的回归。
-        scope.__clipboardWrites = Promise.all(
-          Array.from({ length: 32 }, () =>
-            window.__TAURI_INTERNALS__
-              .invoke(
-                command,
-                command === "clipboard_write_text"
-                  ? { text: "blocked host write" }
-                  : { commandId: "sol:copy-text", query: "blocked host action" },
-              )
-              .then(
-                () => ({ ok: true }),
-                (error: unknown) => ({ ok: false, error }),
-              )
-              .finally(() => scope.__clipboardWritesFinished++),
-          ),
-        );
-        const snapshot = await window.__TAURI_INTERNALS__.invoke("clipboard_latest");
-        return { snapshot, finished: scope.__clipboardWritesFinished };
-      }, command);
+      const { snapshot, finished } = await page.evaluate(
+        async ({ command, copyPath }) => {
+          const scope = globalThis as unknown as {
+            __clipboardWrites: Promise<unknown[]>;
+            __clipboardWritesFinished: number;
+          };
+          scope.__clipboardWritesFinished = 0;
+          // 每个入口分别排队，其他入口尚未完成不能掩盖当前入口阻塞宿主的回归。
+          scope.__clipboardWrites = Promise.all(
+            Array.from({ length: 32 }, () =>
+              window.__TAURI_INTERNALS__
+                .invoke(
+                  command,
+                  command === "clipboard_write_text"
+                    ? { text: "blocked host write" }
+                    : { commandId: "sol:copy-path", query: copyPath },
+                )
+                .then(
+                  () => ({ ok: true }),
+                  (error: unknown) => ({ ok: false, error }),
+                )
+                .finally(() => scope.__clipboardWritesFinished++),
+            ),
+          );
+          const snapshot = await window.__TAURI_INTERNALS__.invoke("clipboard_latest");
+          return { snapshot, finished: scope.__clipboardWritesFinished };
+        },
+        { command, copyPath: join(native.files, "项目计划.txt") },
+      );
       expect(snapshot).toMatchObject({ text: "previous snapshot" });
       expect(finished).toBeLessThan(32);
       expect(await ok(view, invocationId, "host.getInfo")).toMatchObject({ sdkVersion: "0.1.0" });
@@ -1200,7 +1203,7 @@ test("真实剪贴板插件的分离窗口可以直接回贴", async ({ page, na
   const stop = await target(native);
   try {
     await page.waitForTimeout(600); // 让后台跟踪记录回贴目标。
-    await item.click();
+    await item.evaluate((node) => (node as HTMLButtonElement).click());
     await expect
       .poll(async () => {
         try {
@@ -1284,7 +1287,8 @@ test("剪贴板记录可拖入自定义分组，并可拖到垃圾桶删除", as
     steps: 8,
   });
   await view!.mouse.up();
-  await tab.click();
+  const groupedTab = view!.getByRole("button", { name: /^临时分组/ });
+  await groupedTab.click();
   await expect(row).toBeVisible();
 
   const grouped = (await row.boundingBox())!;
@@ -1335,7 +1339,7 @@ test("剪贴板快捷键直接唤起后 ESC 隐藏启动器", async ({ page, nat
   await expect
     .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
     .toBe(false);
-  sendGlobalShortcut(8);
+  sendGlobalShortcut(8, native.pid);
   await expect
     .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
     .toBe(true);
@@ -1358,7 +1362,7 @@ test("剪贴板快捷键直接唤起后 ESC 隐藏启动器", async ({ page, nat
     .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
     .toBe(false);
   // 再次快捷键唤起：内容页必须重新可见，不能只显示外壳（白屏）。
-  sendGlobalShortcut(8);
+  sendGlobalShortcut(8, native.pid);
   await expect
     .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
     .toBe(true);
@@ -1383,7 +1387,7 @@ test("剪贴板快捷键直接唤起后 ESC 隐藏启动器", async ({ page, nat
   await expect
     .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
     .toBe(false);
-  sendGlobalShortcut(8);
+  sendGlobalShortcut(8, native.pid);
   await expect.poll(() => view!.evaluate(() => document.visibilityState)).toBe("visible");
   // 旧版插件还在隐藏输入框的 target 阶段消费 ESC，宿主必须先决定导航。
   await view!.evaluate(() => {
@@ -1438,7 +1442,7 @@ test("窗口交互按直觉退栈、重置并按隐藏来源恢复", async ({ pa
       expectedRevision: snapshot.revision,
     },
   });
-  const shortcut = () => sendGlobalShortcut(8);
+  const shortcut = () => sendGlobalShortcut(8, native.pid);
   const visible = (label: string) => invoke<boolean>(page, "plugin:window|is_visible", { label });
   const minimized = (label: string) =>
     invoke<boolean>(page, "plugin:window|is_minimized", { label });
@@ -1452,7 +1456,7 @@ test("窗口交互按直觉退栈、重置并按隐藏来源恢复", async ({ pa
       );
   const hasContent = () => content() !== undefined;
   const searchBox = page.getByRole("combobox", { name: "搜索应用", exact: true });
-  const mainShortcut = () => sendGlobalShortcut(11);
+  const mainShortcut = () => sendGlobalShortcut(11, native.pid);
   const ready = async () => {
     await expect.poll(hasContent).toBe(true);
     await expect.poll(() => visible("main")).toBe(true);

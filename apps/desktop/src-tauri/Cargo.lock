@@ -143,6 +143,7 @@ dependencies = [
  "netstat2",
  "node-semver",
  "notify",
+ "notify-rust",
  "objc2",
  "objc2-app-kit",
  "objc2-application-services",

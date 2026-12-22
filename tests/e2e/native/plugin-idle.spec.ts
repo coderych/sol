@@ -106,7 +106,7 @@ async function complete(
         requestId: "complete",
         invocationId: session.invocationId,
         method: "commands.complete",
-        params: { result: {} },
+        params: { result: { data: {} } },
       },
     }),
   ).toMatchObject({ ok: true });

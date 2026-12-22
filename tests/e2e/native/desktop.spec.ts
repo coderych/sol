@@ -30,7 +30,6 @@ test("真实宿主扫描快捷方式和文件，排除 node_modules", async ({ p
   await searchInput(page).fill("项目资料");
   await expect(searchResults(page).getByRole("option", { name: "项目资料" }).first()).toBeVisible();
   await searchInput(page).fill("必须忽略");
-  await expect(searchResults(page).getByRole("option", { name: /复制文本/ })).toBeVisible();
   await expect(searchResults(page).getByRole("option", { name: /必须忽略/ })).toHaveCount(0);
   expect((await invoke<FileIndexSnapshot>(page, "files_state")).roots).toEqual([native.files]);
 });
@@ -156,20 +155,20 @@ test("固定结果保存到 SQLite，重启后可取消固定", async ({ page, n
     .toBe(0);
 });
 
-test("真实全局快捷键可从系统唤起隐藏窗口", async ({ page }) => {
+test("真实全局快捷键可从系统唤起隐藏窗口", async ({ page, native }) => {
   expect((await nativeSettings(page)).hotkey.registered).toBe(true);
   await invoke(page, "window_hide");
   await expect
     .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
     .toBe(false);
-  sendGlobalShortcut(11);
+  sendGlobalShortcut(11, native.pid);
   await expect
     .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
     .toBe(true);
   await expect(searchInput(page)).toBeFocused();
 });
 
-test("快捷中心录制的真实组合键唤起窗口并带入查询", async ({ page }) => {
+test("快捷中心录制的真实组合键唤起窗口并带入查询", async ({ page, native }) => {
   await openSettings(page);
   await page
     .getByRole("navigation", { name: "设置", exact: true })
@@ -192,7 +191,7 @@ test("快捷中心录制的真实组合键唤起窗口并带入查询", async ({
     .toBe("Sol E2E Probe");
   await page.getByRole("button", { name: "返回上一页", exact: true }).click();
   await invoke(page, "window_hide");
-  sendGlobalShortcut(10);
+  sendGlobalShortcut(10, native.pid);
   await expect
     .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
     .toBe(true);
@@ -433,9 +432,12 @@ test.describe("系统剪贴板", () => {
     const text = "第一行原生内容\n第二行原生内容".repeat(3);
     await invoke(page, "clipboard_write_text", { text });
     await searchInput(page).press("Control+v");
-    await expect(page.getByRole("button", { name: "转换为输入内容", exact: true })).toBeVisible();
-    await searchResults(page).getByRole("option", { name: "复制文本" }).first().click();
-    await expect.poll(() => powershell("Get-Clipboard -Raw")).toBe(text);
+    const capsule = page.getByRole("button", { name: "转换为输入内容", exact: true }).locator("..");
+    await expect(capsule).toBeVisible();
+    await expect(capsule).toHaveAttribute("title", text);
+    await capsule.getByRole("button", { name: "转换为输入内容", exact: true }).click();
+    await expect(page.getByRole("button", { name: "转换为输入内容", exact: true })).toHaveCount(0);
+    await expect(searchInput(page)).toHaveValue(text.replace(/\r?\n/g, ""));
   });
 });
 

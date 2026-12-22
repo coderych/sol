@@ -421,7 +421,7 @@ test("手动配置经校验刷新动态指令，损坏内容保留且替换目�
     },
   };
   await writeFile(file, JSON.stringify(duplicate));
-  await expect.poll(async () => (await summary()).settingsError).toBe("动态指令 id 重复");
+  await expect.poll(async () => (await summary()).settingsError).toBe("列表项稳定 ID 不能重复");
   expect(await snapshot(page)).toEqual(accepted);
   await writeFile(file, JSON.stringify({ ...external, secretRefs: {} }));
   await expect

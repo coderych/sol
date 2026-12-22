@@ -3,6 +3,7 @@ import { computed, ref } from "vue";
 import { PhPlus as Plus, PhTrash as Trash2 } from "@phosphor-icons/vue";
 import {
   canonicalAccelerator,
+  isPluginCommandId,
   quickActionConflicts,
   type QuickAction,
   type QuickActionKind,
@@ -104,7 +105,8 @@ function applySelection(
       ? option.target
       : null;
   action.title = builtin ? null : option.title;
-  action.query = option.kind === "search" ? (action.query ?? "") : null;
+  const command = option.kind === "command" && isPluginCommandId(option.target ?? "");
+  action.query = option.kind === "search" || command ? (action.query ?? "") : null;
   emit("commit");
 }
 
@@ -187,7 +189,10 @@ function startRecording(action: QuickAction): void {
                   @select="(option) => applySelection(action, option)"
                 />
                 <Input
-                  v-if="action.kind === 'search'"
+                  v-if="
+                    action.kind === 'search' ||
+                    (action.kind === 'command' && isPluginCommandId(action.commandId ?? ''))
+                  "
                   :model-value="action.query ?? ''"
                   maxlength="200"
                   class="mt-2 h-8 w-full"

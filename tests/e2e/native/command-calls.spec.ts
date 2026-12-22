@@ -627,9 +627,24 @@ test("安装授权页面展示精确指令范围，取消预览不授予调用�
     ],
     { windowsHide: true, timeout: 15000 },
   );
-  const scopes = page.getByLabel("允许调用的插件指令", { exact: true }).getByRole("list");
-  await expect(scopes).toBeVisible();
-  await expect(scopes.getByRole("listitem")).toHaveText([...targets, `${sourceId}:page`]);
+  const dialog = page.getByRole("dialog", { name: "安装插件" });
+  const scopes = dialog.locator("span[title]");
+  await expect(scopes).toHaveCount([...targets, `${sourceId}:page`].length);
+  expect(
+    await scopes.evaluateAll((nodes) =>
+      nodes.map((node) => ({
+        id: node.getAttribute("title"),
+        name: node.textContent?.trim(),
+      })),
+    ),
+  ).toEqual([
+    { id: `${targetId}:echo`, name: "script 返回" },
+    { id: `${targetId}:ask`, name: "ui 返回" },
+    { id: `${targetId}:hang`, name: "等待取消" },
+    { id: `${targetId}:missing`, name: `${targetId}:missing` },
+    ...nodes.map((id) => ({ id, name: id })),
+    { id: `${sourceId}:page`, name: "调用页面" },
+  ]);
   await expect(
     page.getByRole("checkbox", { name: "commands:call", exact: true }),
   ).not.toBeChecked();
