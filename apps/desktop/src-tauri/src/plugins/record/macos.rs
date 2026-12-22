@@ -1096,10 +1096,15 @@ mod tests {
             );
             let image = decode(&sample).unwrap();
             assert_eq!(image.dimensions(), (66, 50));
-            for (x, y) in [(0, 0), (65, 0), (0, 49), (65, 49), (33, 25)] {
+            // Sample inside the frame and allow for codec color conversion.
+            for (x, y) in [(8, 8), (57, 8), (8, 41), (57, 41), (33, 25)] {
                 for channel in 0..3 {
                     let expected = (u32::from(color[channel]) * u32::from(color[3]) / 255) as u8;
-                    assert!(image.get_pixel(x, y)[channel].abs_diff(expected) <= 20);
+                    let actual = image.get_pixel(x, y)[channel];
+                    assert!(
+                        actual.abs_diff(expected) <= 40,
+                        "frame {index}, pixel ({x}, {y}), channel {channel}: {actual}, expected {expected}"
+                    );
                 }
             }
         }

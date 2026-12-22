@@ -95,7 +95,7 @@ jobs:
             target: aarch64-apple-darwin
             artifact: sol-macos-arm64
           - id: macos-x64
-            os: macos-latest
+            os: macos-26-intel
             target: x86_64-apple-darwin
             artifact: sol-macos-x64
           - id: linux-x64
