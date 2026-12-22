@@ -214,8 +214,8 @@ for (const theme of ["light", "dark"] as const) {
             return element.style.transitionTimingFunction;
           }
           if (name.includes("duration") || name === "--motion-fast") {
-            element.style.transitionDuration = value;
-            return element.style.transitionDuration;
+            const match = /^([\d.]+)(ms|s)$/.exec(value.trim());
+            return match ? `${Number(match[1]) * (match[2] === "s" ? 1000 : 1)}ms` : value;
           }
           element.style.left = value;
           return element.style.left || value.replace(/\s+/g, " ");
