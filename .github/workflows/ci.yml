@@ -119,7 +119,7 @@ jobs:
 
   windows-e2e:
     name: Windows Native E2E
-    needs: [frontend, rust]
+    needs: frontend
     runs-on: windows-latest
     timeout-minutes: 45
     defaults:

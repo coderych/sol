@@ -137,7 +137,18 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "${APP}"
           mkdir -p dist-installers
           ditto -c -k --keepParent "${APP}" "dist-installers/Sol-${APP_VERSION}-${BUILD_ID}.app.zip"
-          hdiutil create -volname Sol -srcfolder "${APP}" -ov -format UDZO "dist-installers/Sol-${APP_VERSION}-${BUILD_ID}.dmg"
+          DMG="dist-installers/Sol-${APP_VERSION}-${BUILD_ID}.dmg"
+          for attempt in 1 2 3; do
+            if output=$(hdiutil create -volname Sol -srcfolder "${APP}" -ov -format UDZO "${DMG}" 2>&1); then
+              printf '%s\n' "${output}"
+              break
+            fi
+            printf '%s\n' "${output}" >&2
+            if [[ "${attempt}" == 3 || "${output}" != *"Resource busy"* ]]; then
+              exit 1
+            fi
+            sleep 5
+          done
 
       - name: Build Linux installers (deb + AppImage)
         if: runner.os == 'Linux'
