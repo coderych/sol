@@ -16,13 +16,19 @@ impl Idle {
         self.since = None;
     }
 
-    fn expired(&mut self, now: Instant, visible: bool, busy: bool, minutes: i64) -> bool {
+    fn expired(&mut self, now: Instant, visible: bool, busy: bool, policy: IdlePolicy) -> bool {
         if visible || busy {
             self.reset();
             return false;
         }
         let since = *self.since.get_or_insert(now);
-        minutes > 0 && now.duration_since(since) >= Duration::from_secs(minutes as u64 * 60)
+        match policy {
+            IdlePolicy::Never => false,
+            IdlePolicy::Immediate => true,
+            IdlePolicy::Minutes(minutes) => {
+                now.duration_since(since) >= Duration::from_secs(minutes as u64 * 60)
+            }
+        }
     }
 }
 
@@ -199,19 +205,13 @@ async fn collect(app: &AppHandle) {
                 // 启动预热的 overlay 若未手动开启 launch_at_startup，在达到空闲分钟数后自动回收释放内存。
                 if preference.launch_at_startup {
                     false
-                } else if let IdlePolicy::Minutes(minutes) = policy {
-                    current.idle.expired(Instant::now(), visible, busy, minutes)
+                } else if matches!(policy, IdlePolicy::Minutes(_)) {
+                    current.idle.expired(Instant::now(), visible, busy, policy)
                 } else {
                     false
                 }
             } else {
-                match policy {
-                    IdlePolicy::Never => false,
-                    IdlePolicy::Immediate => !visible && !busy,
-                    IdlePolicy::Minutes(minutes) => {
-                        current.idle.expired(Instant::now(), visible, busy, minutes)
-                    }
-                }
+                current.idle.expired(Instant::now(), visible, busy, policy)
             };
             if expire {
                 current.idle.disposing = true;
@@ -244,13 +244,43 @@ mod tests {
     fn visible_or_busy_time_is_not_idle_and_each_return_resets_the_clock() {
         let now = Instant::now();
         let mut idle = Idle::default();
-        assert!(!idle.expired(now, false, false, 1));
-        assert!(!idle.expired(now + Duration::from_secs(60), true, false, 1));
-        assert!(!idle.expired(now + Duration::from_secs(61), false, false, 1));
-        assert!(!idle.expired(now + Duration::from_secs(121), false, true, 1));
-        assert!(!idle.expired(now + Duration::from_secs(122), false, false, 1));
-        assert!(!idle.expired(now + Duration::from_secs(181), false, false, 1));
-        assert!(idle.expired(now + Duration::from_secs(182), false, false, 1));
+        assert!(!idle.expired(now, false, false, IdlePolicy::Minutes(1)));
+        assert!(!idle.expired(
+            now + Duration::from_secs(60),
+            true,
+            false,
+            IdlePolicy::Minutes(1)
+        ));
+        assert!(!idle.expired(
+            now + Duration::from_secs(61),
+            false,
+            false,
+            IdlePolicy::Minutes(1)
+        ));
+        assert!(!idle.expired(
+            now + Duration::from_secs(121),
+            false,
+            true,
+            IdlePolicy::Minutes(1)
+        ));
+        assert!(!idle.expired(
+            now + Duration::from_secs(122),
+            false,
+            false,
+            IdlePolicy::Minutes(1)
+        ));
+        assert!(!idle.expired(
+            now + Duration::from_secs(181),
+            false,
+            false,
+            IdlePolicy::Minutes(1)
+        ));
+        assert!(idle.expired(
+            now + Duration::from_secs(182),
+            false,
+            false,
+            IdlePolicy::Minutes(1)
+        ));
     }
 
     #[test]
@@ -283,11 +313,31 @@ mod tests {
         let now = Instant::now();
         let mut idle = Idle::default();
         for second in 0..=70 {
-            assert!(!idle.expired(now + Duration::from_secs(second), false, false, 0));
+            assert!(!idle.expired(
+                now + Duration::from_secs(second),
+                false,
+                false,
+                IdlePolicy::Never
+            ));
         }
-        assert!(!idle.expired(now + Duration::from_secs(71), false, false, 2));
-        assert!(idle.expired(now + Duration::from_secs(72), false, false, 1));
+        assert!(!idle.expired(
+            now + Duration::from_secs(71),
+            false,
+            false,
+            IdlePolicy::Minutes(2)
+        ));
+        assert!(idle.expired(
+            now + Duration::from_secs(72),
+            false,
+            false,
+            IdlePolicy::Minutes(1)
+        ));
         idle.reset();
-        assert!(!idle.expired(now + Duration::from_secs(73), false, false, 1));
+        assert!(!idle.expired(
+            now + Duration::from_secs(73),
+            false,
+            false,
+            IdlePolicy::Minutes(1)
+        ));
     }
 }
