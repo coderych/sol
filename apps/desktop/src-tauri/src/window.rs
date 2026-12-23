@@ -462,6 +462,7 @@ fn position_main_with<R: tauri::Runtime>(
         .unwrap_or_else(|error| error.into_inner())
         .clone();
     let position = area.position(size, if remember { saved.as_ref() } else { None }, top);
+    cancel_nudge();
     let _ = window.set_position(scaled_position(window, position, area.scale));
 }
 
@@ -1383,11 +1384,9 @@ pub async fn window_toggle(app: AppHandle) {
 }
 
 static NUDGE_GENERATION: AtomicU64 = AtomicU64::new(0);
-static NUDGE_BASE: std::sync::Mutex<Option<(i32, i32)>> = std::sync::Mutex::new(None);
 
 fn cancel_nudge() {
     NUDGE_GENERATION.fetch_add(1, Ordering::SeqCst);
-    *NUDGE_BASE.lock().unwrap_or_else(|error| error.into_inner()) = None;
 }
 
 /// 透明窗口仅改尺寸时 WebView2 可能不提交新帧（录制/点击强制重绘后才恢复）。
@@ -1401,20 +1400,10 @@ fn nudge_composition<R: tauri::Runtime>(window: tauri::Window<R>) {
         if NUDGE_GENERATION.load(Ordering::SeqCst) != generation {
             return;
         }
-        let base = {
-            let mut slot = NUDGE_BASE.lock().unwrap_or_else(|error| error.into_inner());
-            match *slot {
-                Some(base) => base,
-                None => {
-                    let Ok(position) = window.outer_position() else {
-                        return;
-                    };
-                    let base = (position.x, position.y);
-                    *slot = Some(base);
-                    base
-                }
-            }
+        let Ok(position) = window.outer_position() else {
+            return;
         };
+        let base = (position.x, position.y);
         let mover = window.clone();
         let _ = window.run_on_main_thread(move || {
             if NUDGE_GENERATION.load(Ordering::SeqCst) == generation {
@@ -1427,8 +1416,13 @@ fn nudge_composition<R: tauri::Runtime>(window: tauri::Window<R>) {
             if NUDGE_GENERATION.load(Ordering::SeqCst) != generation {
                 return;
             }
-            let _ = restorer.set_position(PhysicalPosition::new(base.0, base.1));
-            *NUDGE_BASE.lock().unwrap_or_else(|error| error.into_inner()) = None;
+            // 仅在窗口仍停留在本次临时偏移时恢复，避免覆盖期间显式设置的新位置。
+            if let Ok(current) = restorer.outer_position()
+                && current.x == base.0 + 1
+                && current.y == base.1
+            {
+                let _ = restorer.set_position(PhysicalPosition::new(base.0, base.1));
+            }
         });
     });
 }
