@@ -54,7 +54,6 @@ test("进程列宽对齐，选中与悬停背景有留白和圆角", async ({ pa
   expect(dividers.header).toBeGreaterThan(0);
   const selected = view.locator('tbody tr[data-state="selected"]');
   const hovered = view.locator('tbody tr:not([data-state="selected"])').first();
-  await hovered.hover();
   for (const row of [selected, hovered]) {
     const readStyle = () =>
       row.locator("td:first-child").evaluate((node) => {
@@ -66,7 +65,13 @@ test("进程列宽对齐，选中与悬停背景有留白和圆角", async ({ pa
           background.backgroundColor,
         ];
       });
-    await expect.poll(async () => (await readStyle())[3]).not.toBe("rgba(0, 0, 0, 0)");
+    await expect
+      .poll(async () => {
+        // 自动刷新会重新排序进程行，每轮先重新悬停，避免鼠标落在被换走的旧行位置。
+        if (row === hovered) await hovered.hover();
+        return (await readStyle())[3];
+      })
+      .not.toBe("rgba(0, 0, 0, 0)");
     const style = await readStyle();
     expect(style.slice(0, 2)).toEqual(["8px", "8px"]);
     expect(parseFloat(style[2]!)).toBeGreaterThan(0);
