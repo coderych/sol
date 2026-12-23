@@ -714,56 +714,44 @@ body.sol-is-dragging {
   white-space: nowrap;
   text-overflow: ellipsis;
   color: var(--muted-foreground);
-  opacity: 0.65;
-  pointer-events: none;
-  user-select: none;
-}
-
-.sol-hint-anchor {
-  position: absolute;
-  max-width: 100%;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  color: var(--muted-foreground);
-  opacity: 0.65;
+  opacity: 0.52;
   pointer-events: none;
   user-select: none;
 }
 
 .sol-line-hint::before {
-  content: "输入或粘贴 Markdown…";
+  content: "输入内容，或键入 / 快速插入块…";
 }
 
 .editor:not(.ProseMirror-focused) .sol-line-hint:not(.is-empty-document)::before {
   visibility: hidden;
 }
 
-/* Typora 式活动标题前缀 `# ` */
-.editor.ProseMirror-focused .sol-heading-active::before {
-  content: attr(data-heading-marker) " ";
-  color: var(--muted-foreground);
-  opacity: 0.5;
-  font-weight: 400;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Cascadia Mono", monospace;
-  font-size: 0.78em;
-  letter-spacing: -0.02em;
-  margin-right: 0.1em;
+/* MarkText 专注模式：柔和弱化非活动顶层块，保持当前编辑块清晰聚焦 */
+.sol-edit-shell.is-focus-mode .ProseMirror > * {
+  opacity: 0.32;
+  transition: opacity 180ms ease;
 }
 
-/* Typora 式行内 Markdown 语法标记与就地源码编辑 */
+.sol-edit-shell.is-focus-mode .ProseMirror > .sol-block-active,
+.sol-edit-shell.is-focus-mode .ProseMirror > *:hover {
+  opacity: 1;
+}
+
+/* MarkText 行内 Markdown 语法标记（无侵入式展示，点击移除格式） */
 .sol-inline-marker {
   display: inline;
   color: var(--muted-foreground);
-  opacity: 0.72;
+  opacity: 0.62;
   font-weight: 400;
   font-style: normal;
   text-decoration: none;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Cascadia Mono", monospace;
-  font-size: 0.88em;
-  cursor: text;
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  cursor: pointer;
   user-select: none;
   border-radius: 3px;
+  padding: 0 1px;
   transition:
     color 100ms ease,
     opacity 100ms ease,
@@ -771,111 +759,298 @@ body.sol-is-dragging {
 }
 
 .sol-inline-marker:hover {
-  color: var(--primary);
+  color: var(--destructive);
   opacity: 1;
   background: var(--hover-background);
 }
 
-.sol-inline-editing-hidden {
-  display: none;
-}
+/* ---------- MarkText 左侧块手柄与拖拽重排 ---------- */
 
-.sol-inline-source {
-  display: inline-block;
-  min-width: 4ch;
-  max-width: 100%;
-  padding: 0 4px;
-  margin: 0 1px;
-  border: 1px solid var(--focus-border, var(--primary));
-  border-radius: 4px;
-  background: var(--muted);
-  color: var(--foreground);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Cascadia Mono", monospace;
-  font-size: 0.9em;
-  line-height: 1.45;
-  outline: none;
-  vertical-align: baseline;
-}
-
-/* 代码块：Typora 式右下角语言标签 + 实时语法高亮。 */
-.sol-code-wrap {
-  position: relative;
-  margin: 0.75em 0;
-}
-
-.sol-code-wrap > pre {
-  margin: 0;
-  padding-bottom: 24px;
-}
-
-.sol-code-lang {
+.sol-block-gutter {
   position: absolute;
-  right: 8px;
-  bottom: 5px;
-  width: 72px;
-  padding: 1px 6px;
-  border: 1px solid transparent;
-  border-radius: 4px;
-  background: transparent;
-  box-shadow: none;
-  appearance: none;
-  color: var(--muted-foreground);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Cascadia Mono", monospace;
-  font-size: 11px;
-  line-height: 1.4;
-  text-align: right;
-  outline: none;
-  opacity: 0.72;
+  z-index: 15;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 22px;
+  user-select: none;
+  opacity: 0.45;
+  transition:
+    opacity 140ms ease,
+    top 80ms ease;
 }
 
-.sol-code-lang::placeholder {
-  color: var(--muted-foreground);
-  opacity: 0;
-}
-
-.sol-code-wrap:hover .sol-code-lang::placeholder,
-.sol-code-lang:focus::placeholder {
-  opacity: 0.6;
-}
-
-.sol-code-wrap:hover .sol-code-lang,
-.sol-code-lang:focus {
+.sol-block-gutter:hover,
+.sol-block-gutter:has(.is-open) {
   opacity: 1;
 }
 
-.sol-code-lang:focus {
-  border-color: var(--focus-border, var(--border));
-  background: var(--background);
+.sol-gutter-btn,
+.sol-gutter-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted-foreground);
+  outline: none;
+  cursor: pointer;
+  transition:
+    background-color 110ms ease,
+    color 110ms ease,
+    border-color 110ms ease;
+}
+
+.sol-gutter-btn {
+  width: 18px;
+}
+
+.sol-gutter-handle {
+  min-width: 20px;
+  padding: 0 3px;
+  cursor: grab;
+}
+
+.sol-gutter-handle:active {
+  cursor: grabbing;
+}
+
+.sol-gutter-btn:hover,
+.sol-gutter-handle:hover,
+.sol-gutter-handle.is-open {
+  background: var(--hover-background);
+  border-color: var(--border-subtle);
   color: var(--foreground);
 }
 
-/* 表格浮动工具条 */
-.sol-table-bar {
+.sol-gutter-badge {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -0.02em;
+}
+
+.sol-block-popover {
   position: absolute;
-  z-index: 20;
+  top: 26px;
+  left: 0;
+  z-index: 40;
+  width: 224px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: var(--shadow-popover);
+}
+
+.sol-block-section-title {
+  padding: 2px 6px 5px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+
+.sol-block-turn-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2px;
+}
+
+.sol-block-turn-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 5px 4px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 11px;
+  line-height: 1.2;
+  cursor: pointer;
+  outline: none;
+  transition: background-color 100ms ease;
+}
+
+.sol-block-turn-btn:hover {
+  background: var(--hover-background);
+}
+
+.sol-block-turn-hint {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--muted-foreground);
+}
+
+.sol-block-divider {
+  height: 1px;
+  margin: 5px 4px;
+  background: var(--border);
+}
+
+.sol-block-action-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 27px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+}
+
+.sol-block-action-item:hover:not(:disabled) {
+  background: var(--hover-background);
+}
+
+.sol-block-action-item:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.sol-block-action-item.is-danger {
+  color: var(--destructive);
+}
+
+.sol-block-drop-line {
+  position: absolute;
+  z-index: 35;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--primary);
+  pointer-events: none;
+}
+
+/* ---------- MarkText `/` 快速插入菜单 ---------- */
+
+.sol-quick-insert {
+  position: absolute;
+  z-index: 35;
+  width: 236px;
+  max-height: 310px;
+  overflow-y: auto;
+  padding: 5px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: var(--shadow-popover);
+}
+
+.sol-quick-empty {
+  padding: 14px 10px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+
+.sol-quick-group + .sol-quick-group {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.sol-quick-group-title {
+  padding: 2px 8px 4px;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+
+.sol-quick-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+  transition: background-color 80ms ease;
+}
+
+.sol-quick-item.is-active {
+  background: var(--accent);
+}
+
+.sol-quick-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: var(--card);
+  color: var(--muted-foreground);
+  flex-shrink: 0;
+}
+
+.sol-quick-item.is-active .sol-quick-icon {
+  color: var(--foreground);
+  border-color: var(--border);
+}
+
+.sol-quick-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sol-quick-hint {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted-foreground);
+  opacity: 0.75;
+}
+
+/* ---------- MarkText 浮动格式工具条 ---------- */
+
+.sol-format-bar {
+  position: absolute;
+  z-index: 30;
   transform: translateX(-50%);
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  padding: 2px 4px;
+  padding: 3px 4px;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 9px;
   background: var(--popover);
   color: var(--popover-foreground);
+  box-shadow: var(--shadow-popover);
 }
 
-.sol-table-btn {
+.sol-format-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 22px;
-  padding: 0 6px;
+  width: 26px;
+  height: 26px;
   border: 0;
-  border-radius: 4px;
+  border-radius: 6px;
   background: transparent;
   color: var(--muted-foreground);
-  font-size: 11px;
-  line-height: 1;
   cursor: pointer;
   outline: none;
   transition:
@@ -883,8 +1058,1178 @@ body.sol-is-dragging {
     color 100ms ease;
 }
 
+.sol-format-btn:hover {
+  background: var(--hover-background);
+  color: var(--foreground);
+}
+
+.sol-format-btn.is-active {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.sol-format-btn.is-danger:hover {
+  color: var(--destructive);
+}
+
+.sol-format-sep {
+  width: 1px;
+  height: 14px;
+  margin: 0 2px;
+  background: var(--border);
+}
+
+/* ---------- MarkText 行内链接 & 图片悬浮编辑卡 ---------- */
+
+.sol-link-popover {
+  position: absolute;
+  z-index: 32;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 340px;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: var(--shadow-popover);
+}
+
+.sol-link-popover.is-editing {
+  display: block;
+  width: 300px;
+  padding: 10px;
+}
+
+.sol-link-url {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 200px;
+  height: 26px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 12px;
+  cursor: pointer;
+  outline: none;
+}
+
+.sol-link-url:hover {
+  background: var(--hover-background);
+}
+
+.sol-link-form {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.sol-link-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+
+.sol-link-field > span {
+  width: 28px;
+  flex-shrink: 0;
+}
+
+.sol-link-input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 12px;
+  outline: none;
+}
+
+.sol-link-input:focus {
+  border-color: var(--focus-border);
+}
+
+.sol-link-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.sol-link-btn {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.sol-link-btn:hover {
+  background: var(--hover-background);
+}
+
+.sol-link-btn.is-primary {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+
+.sol-link-btn.is-danger {
+  color: var(--destructive);
+}
+
+/* ---------- 富交互图片（8 向缩放 / 拖拽移动 / 交互式裁剪 / 对齐 / 样式 / 描述 / 浮动工具栏） ---------- */
+
+body.sol-is-resizing-img,
+body.sol-is-resizing-img * {
+  user-select: none !important;
+}
+
+.sol-image-node {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  max-width: 100%;
+  vertical-align: top;
+  user-select: none;
+}
+
+.sol-image-node.is-block {
+  display: flex;
+  width: 100%;
+  margin: 0;
+}
+
+.sol-markdown p:has(> .sol-image-node.is-block) {
+  margin: 0.5em 0;
+  line-height: 0;
+}
+
+.sol-markdown p:has(> .sol-image-node.is-block) > br.ProseMirror-trailingBreak {
+  display: none;
+}
+
+.sol-image-node[data-align="left"],
+.sol-img-figure[data-align="left"] {
+  align-items: flex-start;
+}
+
+.sol-image-node[data-align="center"],
+.sol-img-figure[data-align="center"] {
+  align-items: center;
+}
+
+.sol-image-node[data-align="right"],
+.sol-img-figure[data-align="right"] {
+  align-items: flex-end;
+}
+
+.sol-img-box {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: stretch;
+  max-width: 100%;
+}
+
+.sol-img-stage {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  line-height: 0;
+  border-radius: 6px;
+  cursor: grab;
+  transition:
+    box-shadow 140ms ease,
+    border-color 140ms ease;
+}
+
+.sol-img-stage:active {
+  cursor: grabbing;
+}
+
+.sol-image-node[data-cropping="true"] .sol-img-stage {
+  cursor: default;
+}
+
+.sol-img-stage > .sol-img-el,
+.sol-img-frame > .sol-img-el,
+.sol-img-frame > .sol-img-link > .sol-img-el {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-width: 100%;
+  border-radius: 6px;
+}
+
+.sol-img-stage[data-has-height="true"] > .sol-img-el {
+  height: 100%;
+  object-fit: fill;
+}
+
+.sol-image-node:hover .sol-img-stage {
+  outline: 1.5px solid color-mix(in srgb, #3b82f6 55%, transparent);
+  outline-offset: 1px;
+}
+
+.sol-image-node[data-selected="true"] .sol-img-stage {
+  outline: 1.5px dashed #3b82f6;
+  outline-offset: 1px;
+}
+
+.sol-image-node[data-style="border"] .sol-img-stage,
+.sol-img-figure[data-style="border"] .sol-img-frame {
+  border: 1px solid var(--border);
+  padding: 3px;
+  background: var(--card);
+  border-radius: 8px;
+}
+
+.sol-image-node[data-style="shadow"] .sol-img-stage,
+.sol-img-figure[data-style="shadow"] .sol-img-frame {
+  box-shadow:
+    0 12px 28px -8px rgba(0, 0, 0, 0.24),
+    0 4px 10px -4px rgba(0, 0, 0, 0.14);
+  border-radius: 8px;
+}
+
+/* 8 向缩放蓝柄（仅选中且非裁剪模式展示） */
+.sol-img-handle {
+  position: absolute;
+  z-index: 8;
+  display: none;
+  box-sizing: border-box;
+  pointer-events: auto;
+}
+
+.sol-image-node[data-selected="true"][data-cropping="false"] .sol-img-handle {
+  display: block;
+}
+
+/* 四个 L 形直角手柄 */
+.sol-img-handle.is-nw,
+.sol-img-handle.is-ne,
+.sol-img-handle.is-sw,
+.sol-img-handle.is-se,
+.sol-img-crop-handle.is-nw,
+.sol-img-crop-handle.is-ne,
+.sol-img-crop-handle.is-sw,
+.sol-img-crop-handle.is-se {
+  width: 16px;
+  height: 16px;
+  border-color: #3b82f6;
+  border-style: solid;
+  border-width: 0;
+  filter: drop-shadow(0 0 1.5px rgba(255, 255, 255, 0.92));
+}
+
+.sol-img-handle.is-nw,
+.sol-img-crop-handle.is-nw {
+  top: -3px;
+  left: -3px;
+  border-top-width: 3.5px;
+  border-left-width: 3.5px;
+  border-top-left-radius: 3px;
+  cursor: nwse-resize;
+}
+
+.sol-img-handle.is-ne,
+.sol-img-crop-handle.is-ne {
+  top: -3px;
+  right: -3px;
+  border-top-width: 3.5px;
+  border-right-width: 3.5px;
+  border-top-right-radius: 3px;
+  cursor: nesw-resize;
+}
+
+.sol-img-handle.is-sw,
+.sol-img-crop-handle.is-sw {
+  bottom: -3px;
+  left: -3px;
+  border-bottom-width: 3.5px;
+  border-left-width: 3.5px;
+  border-bottom-left-radius: 3px;
+  cursor: nesw-resize;
+}
+
+.sol-img-handle.is-se,
+.sol-img-crop-handle.is-se {
+  bottom: -3px;
+  right: -3px;
+  border-bottom-width: 3.5px;
+  border-right-width: 3.5px;
+  border-bottom-right-radius: 3px;
+  cursor: nwse-resize;
+}
+
+/* 四条边中点拉条手柄 */
+.sol-img-handle.is-n,
+.sol-img-handle.is-s,
+.sol-img-crop-handle.is-n,
+.sol-img-crop-handle.is-s {
+  left: 50%;
+  width: 28px;
+  height: 5px;
+  transform: translateX(-50%);
+  border-radius: 999px;
+  background: #3b82f6;
+  box-shadow: 0 0 0 1.25px rgba(255, 255, 255, 0.9);
+  cursor: ns-resize;
+}
+
+.sol-img-handle.is-n,
+.sol-img-crop-handle.is-n {
+  top: -3px;
+}
+
+.sol-img-handle.is-s,
+.sol-img-crop-handle.is-s {
+  bottom: -3px;
+}
+
+.sol-img-handle.is-w,
+.sol-img-handle.is-e,
+.sol-img-crop-handle.is-w,
+.sol-img-crop-handle.is-e {
+  top: 50%;
+  width: 5px;
+  height: 28px;
+  transform: translateY(-50%);
+  border-radius: 999px;
+  background: #3b82f6;
+  box-shadow: 0 0 0 1.25px rgba(255, 255, 255, 0.9);
+  cursor: ew-resize;
+}
+
+.sol-img-handle.is-w,
+.sol-img-crop-handle.is-w {
+  left: -3px;
+}
+
+.sol-img-handle.is-e,
+.sol-img-crop-handle.is-e {
+  right: -3px;
+}
+
+.sol-img-size-badge {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  z-index: 12;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgba(15, 23, 42, 0.82);
+  color: #f8fafc;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.4;
+  pointer-events: none;
+}
+
+/* 交互式裁剪覆盖层 */
+.sol-img-crop-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 14;
+  overflow: hidden;
+  border-radius: 6px;
+}
+
+.sol-img-crop-box {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1.5px dashed #3b82f6;
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.46);
+  cursor: move;
+}
+
+.sol-img-crop-grid {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.28) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.28) 1px, transparent 1px);
+  background-size: 33.333% 33.333%;
+  background-position: -1px -1px;
+}
+
+.sol-img-crop-handle {
+  position: absolute;
+  z-index: 2;
+  box-sizing: border-box;
+}
+
+.sol-img-crop-actions {
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  z-index: 16;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--popover) 94%, transparent);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.24);
+  line-height: 1;
+}
+
+.sol-img-crop-btn {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.sol-img-crop-btn:hover {
+  background: var(--accent);
+}
+
+.sol-img-crop-btn.is-primary {
+  border-color: #2563eb;
+  background: #2563eb;
+  color: #ffffff;
+}
+
+.sol-img-crop-btn.is-primary:hover {
+  background: #1d4ed8;
+}
+
+/* 图片描述 */
+.sol-img-caption-wrap {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  line-height: 1.5;
+}
+
+.sol-img-caption-input {
+  width: 100%;
+  min-width: 120px;
+  padding: 2px 6px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+  line-height: 1.5;
+  text-align: center;
+  outline: none;
+  transition:
+    border-color 120ms ease,
+    background 120ms ease,
+    color 120ms ease;
+}
+
+.sol-image-node[data-align="left"] .sol-img-caption-input {
+  text-align: left;
+}
+
+.sol-image-node[data-align="right"] .sol-img-caption-input {
+  text-align: right;
+}
+
+.sol-img-caption-input:hover,
+.sol-img-caption-input:focus {
+  border-color: var(--border);
+  background: var(--card);
+  color: var(--foreground);
+}
+
+/* 阅读模式图片容器 */
+.sol-img-figure {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  margin: 0.7em 0;
+}
+
+.sol-img-frame {
+  display: inline-block;
+  max-width: 100%;
+  line-height: 0;
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.sol-img-link {
+  display: block;
+  line-height: 0;
+}
+
+.sol-img-caption {
+  display: block;
+  margin-top: 6px;
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+/* 图片浮动工具栏（参考图 2） */
+.sol-img-toolbar {
+  position: absolute;
+  z-index: 48;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow:
+    0 10px 28px -6px rgba(0, 0, 0, 0.2),
+    0 2px 8px rgba(0, 0, 0, 0.08);
+  font-family: var(--font-sans);
+  user-select: none;
+  white-space: nowrap;
+}
+
+.sol-img-tb-group {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.sol-img-tb-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 28px;
+  min-width: 28px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition:
+    background 110ms ease,
+    color 110ms ease;
+}
+
+.sol-img-tb-btn:hover {
+  background: var(--accent);
+}
+
+.sol-img-tb-btn.is-active {
+  background: color-mix(in srgb, var(--accent) 90%, var(--border));
+  color: var(--foreground);
+}
+
+.sol-img-tb-btn.is-danger {
+  color: var(--muted-foreground);
+}
+
+.sol-img-tb-btn.is-danger:hover {
+  background: color-mix(in srgb, var(--destructive) 14%, transparent);
+  color: var(--destructive);
+}
+
+.sol-img-tb-btn > svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.sol-img-tb-caret {
+  width: 11px !important;
+  height: 11px !important;
+  opacity: 0.65;
+  margin-left: -1px;
+}
+
+.sol-img-tb-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: var(--border);
+  flex-shrink: 0;
+}
+
+.sol-img-tb-dropdown {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 52;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow:
+    0 14px 32px -6px rgba(0, 0, 0, 0.24),
+    0 4px 10px rgba(0, 0, 0, 0.1);
+}
+
+.sol-img-tb-dropdown.is-right {
+  left: auto;
+  right: 0;
+}
+
+.sol-img-tb-dropdown.is-menu {
+  min-width: 124px;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sol-img-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.sol-img-menu-item.no-check {
+  padding: 0 12px;
+}
+
+.sol-img-menu-item:hover {
+  background: var(--accent);
+}
+
+.sol-img-menu-item.is-selected {
+  font-weight: 500;
+}
+
+.sol-img-menu-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  font-size: 13px;
+  color: var(--foreground);
+}
+
+.sol-img-tb-dropdown.is-size {
+  width: 244px;
+  padding: 10px;
+}
+
+.sol-img-size-form,
+.sol-img-link-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sol-img-size-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.sol-img-size-field,
+.sol-img-link-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+
+.sol-img-size-field > span,
+.sol-img-link-field > span {
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+
+.sol-img-size-field > input,
+.sol-img-link-field > input {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.sol-img-size-field > input:focus,
+.sol-img-link-field > input:focus {
+  border-color: var(--focus-border);
+}
+
+.sol-img-lock-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.sol-img-lock-btn.is-locked {
+  color: var(--foreground);
+  background: var(--accent);
+}
+
+.sol-img-lock-btn > svg {
+  width: 14px;
+  height: 14px;
+}
+
+.sol-img-size-presets {
+  display: flex;
+  gap: 4px;
+}
+
+.sol-img-size-presets > button {
+  flex: 1;
+  height: 24px;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--card);
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.sol-img-size-presets > button:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.sol-img-tb-dropdown.is-link {
+  width: 268px;
+  padding: 10px;
+}
+
+.sol-img-panel-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.sol-img-panel-btn {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.sol-img-panel-btn:hover {
+  background: var(--accent);
+}
+
+.sol-img-panel-btn.is-primary {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+
+.sol-img-panel-btn.is-danger {
+  margin-right: auto;
+  color: var(--destructive);
+}
+
+/* ---------- 可折叠代码块卡片（编辑模式 & 阅读模式共用） ---------- */
+
+.sol-code-block {
+  position: relative;
+  margin: 0.9em 0;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--muted);
+  overflow: visible;
+  transition: border-color 140ms ease;
+}
+
+.sol-code-block:focus-within {
+  border-color: var(--focus-border);
+}
+
+.sol-code-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 8px 0 6px;
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 8px 8px 0 0;
+  background: color-mix(in srgb, var(--card) 58%, var(--muted));
+  color: var(--muted-foreground);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  user-select: none;
+}
+
+.sol-code-block[data-collapsed="true"] .sol-code-header {
+  border-bottom-color: transparent;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.sol-code-block[data-collapsed="true"] .sol-code-header:hover {
+  background: color-mix(in srgb, var(--accent) 65%, var(--muted));
+}
+
+.sol-code-fold-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  outline: none;
+  transition:
+    background-color 110ms ease,
+    color 110ms ease;
+}
+
+.sol-code-fold-btn:hover {
+  background: var(--hover-background);
+  color: var(--foreground);
+}
+
+.sol-code-fold-btn svg {
+  width: 13px;
+  height: 13px;
+  transform: rotate(90deg);
+  transition: transform 150ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.sol-code-block[data-collapsed="true"] .sol-code-fold-btn svg {
+  transform: rotate(0deg);
+}
+
+.sol-code-lang-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.sol-code-lang-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--foreground);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  outline: none;
+  transition:
+    background-color 110ms ease,
+    border-color 110ms ease;
+}
+
+.sol-code-lang-trigger:hover {
+  background: var(--hover-background);
+  border-color: var(--border-subtle);
+}
+
+.sol-code-lang-caret {
+  display: inline-flex;
+  width: 12px;
+  height: 12px;
+  opacity: 0.6;
+}
+
+.sol-code-lang-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 6px;
+  color: var(--foreground);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.sol-code-lang-picker {
+  position: absolute;
+  top: 28px;
+  left: 0;
+  z-index: 45;
+  width: 196px;
+  padding: 5px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: var(--shadow-popover);
+}
+
+.sol-code-lang-search {
+  width: 100%;
+  height: 26px;
+  margin-bottom: 4px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 12px;
+  outline: none;
+}
+
+.sol-code-lang-search:focus {
+  border-color: var(--focus-border);
+}
+
+.sol-code-lang-list {
+  max-height: 200px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.sol-code-lang-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sol-code-lang-option.is-focused,
+.sol-code-lang-option:hover {
+  background: var(--hover-background);
+}
+
+.sol-code-lang-option.is-selected {
+  font-weight: 600;
+}
+
+.sol-code-lang-option-hint {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--muted-foreground);
+}
+
+.sol-code-meta {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted-foreground);
+  opacity: 0.78;
+}
+
+.sol-code-preview {
+  display: none;
+  flex: 1;
+  min-width: 0;
+  margin-left: 6px;
+  padding-left: 8px;
+  border-left: 1px solid var(--border);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--muted-foreground);
+  opacity: 0.85;
+}
+
+.sol-code-block[data-collapsed="true"] .sol-code-preview {
+  display: block;
+}
+
+.sol-code-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  flex-shrink: 0;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  outline: none;
+  transition:
+    background-color 110ms ease,
+    color 110ms ease;
+}
+
+.sol-code-copy-btn:hover {
+  background: var(--hover-background);
+  color: var(--foreground);
+}
+
+.sol-code-copy-btn.is-copied {
+  color: oklch(0.55 0.15 152);
+}
+
+.dark .sol-code-copy-btn.is-copied {
+  color: oklch(0.78 0.14 152);
+}
+
+.sol-code-copy-icon {
+  display: inline-flex;
+  width: 13px;
+  height: 13px;
+}
+
+.sol-code-body-wrap {
+  display: flex;
+  align-items: stretch;
+  overflow: hidden;
+  border-radius: 0 0 8px 8px;
+}
+
+.sol-code-block[data-collapsed="true"] .sol-code-body-wrap {
+  display: none;
+}
+
+.sol-code-gutter {
+  flex: 0 0 auto;
+  min-width: 38px;
+  padding: 12px 10px 12px 8px;
+  border-right: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--background) 25%, var(--muted));
+  color: var(--muted-foreground);
+  opacity: 0.55;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.65;
+  text-align: right;
+  white-space: pre;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+
+.sol-code-body-wrap > pre,
+.sol-markdown .sol-code-body-wrap > pre.sol-code {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 12px 16px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-x: auto;
+}
+
+/* 表格浮动工具条 */
+.sol-table-bar {
+  position: absolute;
+  z-index: 25;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 5px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: var(--shadow-popover);
+}
+
+.sol-table-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  outline: none;
+  transition:
+    background-color 100ms ease,
+    color 100ms ease;
+}
+
+.sol-table-icon-btn {
+  width: 24px;
+  padding: 0;
+}
+
 .sol-table-btn:hover {
   background: var(--hover-background);
+  color: var(--foreground);
+}
+
+.sol-table-btn.is-active {
+  background: var(--accent);
   color: var(--foreground);
 }
 
@@ -899,18 +2244,33 @@ body.sol-is-dragging {
   background: var(--border);
 }
 
-/* 代码块：Milkdown 与阅读模式共用外观。 */
+/* 兜底普通 pre（不含 .sol-code-block 包装时） */
 .sol-markdown pre {
   margin: 0.75em 0;
   padding: 12px 16px;
   overflow-x: auto;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 8px;
   background: var(--muted);
   color: var(--foreground);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Cascadia Mono", monospace;
-  font-size: 88%;
+  font-family: var(--font-mono);
+  font-size: 13px;
   line-height: 1.65;
+}
+
+.sol-markdown .sol-code-block .sol-code-body-wrap > pre,
+.sol-markdown .sol-code-block .sol-code-body-wrap > pre.sol-code {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 12px 16px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-x: auto;
 }
 
 .sol-markdown pre code {
@@ -938,51 +2298,77 @@ body.sol-is-dragging {
   margin: 0;
 }
 
-/* GFM 任务列表：nodeView 渲染真实 checkbox。 */
+/* GFM 任务列表：高清晰度自定义 SVG 勾选框。 */
 .sol-markdown li[data-item-type="task"] {
   list-style: none;
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  margin-left: -18px;
+  margin-left: -20px;
 }
 
-.sol-markdown li[data-item-type="task"] > div {
+.sol-markdown li[data-item-type="task"] > .sol-task-content {
   flex: 1;
   min-width: 0;
 }
 
-.sol-markdown li[data-item-type="task"] > div > p {
+.sol-markdown li[data-item-type="task"] > .sol-task-content > p {
   margin: 0.2em 0;
 }
 
-.sol-markdown li[data-item-type="task"][data-checked="true"] > div {
+.sol-markdown li[data-item-type="task"][data-checked="true"] > .sol-task-content {
   color: var(--muted-foreground);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--muted-foreground) 65%, transparent);
 }
 
-.sol-markdown li[data-item-type="task"] input[type="checkbox"] {
+.sol-task-check {
   position: relative;
-  top: 0.56em;
-  width: 14px;
-  height: 14px;
-  margin: 0;
-  accent-color: var(--primary);
+  top: 0.42em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  border: 1.5px solid var(--input);
+  border-radius: 4px;
+  background: var(--card);
+  color: transparent;
   cursor: pointer;
   flex: 0 0 auto;
+  outline: none;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
 }
 
-/* ---------- Markdown 预览（排版对标 Typora GitHub 主题） ---------- */
+.sol-task-check:hover {
+  border-color: var(--foreground);
+}
+
+.sol-task-check.is-checked {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+
+.sol-task-check svg {
+  width: 11px;
+  height: 11px;
+}
+
+/* ---------- Markdown 预览（MarkText 舒展排版，左侧留出块手柄呼吸空间） ---------- */
 
 .sol-preview {
   width: 100%;
-  max-width: 860px;
+  max-width: 880px;
   margin: 0 auto;
-  padding: 28px 40px 48px;
-  font-family:
-    "Open Sans", "Clear Sans", "Helvetica Neue", Helvetica, Arial, "Microsoft YaHei", "PingFang SC",
-    sans-serif;
-  font-size: 16px;
-  line-height: 1.65;
+  padding: 28px 44px 120px 58px;
+  font-family: var(--font-sans);
+  font-size: 15.5px;
+  line-height: 1.72;
 }
 
 .sol-markdown {
@@ -1133,15 +2519,10 @@ body.sol-is-dragging {
 }
 
 .sol-markdown .sol-code {
-  margin: 0.75em 0;
-  padding: 12px 16px;
   overflow-x: auto;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--muted);
   color: var(--foreground);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Cascadia Mono", monospace;
-  font-size: 88%;
+  font-family: var(--font-mono);
+  font-size: 13px;
   line-height: 1.65;
 }
 

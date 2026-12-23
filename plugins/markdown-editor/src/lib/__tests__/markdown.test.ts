@@ -47,18 +47,35 @@ describe("renderMarkdown", () => {
     expect(remote).toContain('loading="lazy"');
   });
 
+  it("支持 sol-img:// 资源与富图片元数据（宽高、对齐、样式、描述、链接）", () => {
+    const html = renderMarkdown(
+      '![示例图](sol-img://img-abc123 "sol-img:w=480&align=center&style=shadow&cap=1&link=https%3A%2F%2Fexample.com")',
+    );
+    expect(html).toContain('data-sol-img="sol-img://img-abc123"');
+    expect(html).toContain('data-align="center"');
+    expect(html).toContain('data-style="shadow"');
+    expect(html).toContain("width:480px");
+    expect(html).toContain('<span class="sol-img-caption">示例图</span>');
+    expect(html).toContain('href="https://example.com"');
+  });
+
   it("外链带 target 与 rel", () => {
     const html = renderMarkdown("[链接](https://example.com)");
     expect(html).toContain('target="_blank"');
     expect(html).toContain("noopener");
   });
 
-  it("代码块交给高亮回调，回调结果直接进入代码容器", () => {
-    const html = renderMarkdown("```ts\nconst a = 1\n```", (code, language) => {
+  it("代码块交给高亮回调，回调结果直接进入可折叠代码容器", () => {
+    const html = renderMarkdown("```ts\nconst a = 1\nconst b = 2\n```", (code, language) => {
       return `<span class="c-keyword">${language}:${code}</span>`;
     });
+    expect(html).toContain('class="sol-code-block is-reading"');
+    expect(html).toContain("data-code-fold");
+    expect(html).toContain("data-code-copy");
+    expect(html).toContain("2 行");
+    expect(html).toContain("TypeScript");
     expect(html).toContain('class="sol-code"');
-    expect(html).toContain('<span class="c-keyword">ts:const a = 1</span>');
+    expect(html).toContain('<span class="c-keyword">ts:const a = 1\nconst b = 2</span>');
   });
 
   it("代码块语言标识会做 HTML 属性转义，防止注入", () => {

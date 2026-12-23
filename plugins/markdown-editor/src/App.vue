@@ -19,7 +19,6 @@ import {
   Tabs,
   TabsList,
   TabsTrigger,
-  highlightLine,
 } from "@sol/ui";
 import {
   PhArrowClockwise,
@@ -28,11 +27,14 @@ import {
   PhArrowLineRight,
   PhArrowSquareOut,
   PhArrowUp,
+  PhArrowsInLineVertical,
+  PhArrowsOutLineVertical,
   PhBookOpen,
   PhCaretDown,
   PhCheck,
   PhCode,
   PhCopy,
+  PhCrosshair,
   PhDotsThree,
   PhEye,
   PhFilePlus,
@@ -47,6 +49,7 @@ import {
   PhPencilSimpleLine,
   PhPushPin,
   PhSidebarSimple,
+  PhTarget,
   PhTextAa,
   PhTrash,
   PhX,
@@ -54,6 +57,15 @@ import {
 import BlockEditor from "./components/BlockEditor.vue";
 import FileTreeItem from "./components/FileTreeItem.vue";
 import TabBar from "./components/TabBar.vue";
+import { computeAutoIndent, indentCodeSelection } from "./lib/code-folding.js";
+import {
+  extractImagesFromTransfer,
+  resolveImageDisplayUrl,
+  storeImageBlob,
+  storeImageDataUrl,
+} from "./lib/image-assets.js";
+import { highlightCodeBlock } from "./lib/languages.js";
+import type { BlockKindTarget } from "./lib/marktext-rules.js";
 import {
   extractOutline,
   looksLikeMarkdown,
@@ -201,6 +213,9 @@ const activeId = ref("");
 const viewMode = ref<ViewMode>("typora");
 const sidebarOpen = ref(true);
 const sidebarTab = ref<"files" | "outline">("files");
+const focusMode = ref(false);
+const typewriterMode = ref(false);
+const codeBlockSummary = ref({ total: 0, collapsed: 0 });
 const autoSave = ref(true);
 const busy = ref(false);
 const selectedGroup = ref("");
@@ -497,10 +512,70 @@ const treeMenuItems = computed<MenuItem[]>(() => {
 });
 
 function highlightCode(code: string, language: string): string {
-  return code
-    .split("\n")
-    .map((line) => highlightLine(line, language))
-    .join("\n");
+  return highlightCodeBlock(code, language);
+}
+
+const allCodeBlocksCollapsed = computed(
+  () =>
+    codeBlockSummary.value.total > 0 &&
+    codeBlockSummary.value.collapsed === codeBlockSummary.value.total,
+);
+
+function onCodeBlocksChange(payload: { total: number; collapsed: number }): void {
+  codeBlockSummary.value = payload;
+}
+
+function toggleFoldAllCodeBlocks(): void {
+  const nextCollapsed = !allCodeBlocksCollapsed.value;
+  if (viewMode.value === "typora") {
+    editorRef.value?.foldAllCodeBlocks(nextCollapsed);
+    return;
+  }
+  if (viewMode.value === "reading") {
+    const blocks = docContentRef.value?.querySelectorAll<HTMLElement>(".sol-code-block.is-reading");
+    if (!blocks?.length) return;
+    blocks.forEach((block) => setReadingCodeBlockCollapsed(block, nextCollapsed));
+    syncReadingCodeBlockSummary();
+  }
+}
+
+function setReadingCodeBlockCollapsed(block: HTMLElement, collapsed: boolean): void {
+  block.dataset.collapsed = String(collapsed);
+  const foldBtn = block.querySelector<HTMLButtonElement>("[data-code-fold]");
+  if (foldBtn) {
+    foldBtn.setAttribute("aria-expanded", String(!collapsed));
+    foldBtn.setAttribute("aria-label", collapsed ? "展开代码块" : "折叠代码块");
+    foldBtn.title = collapsed ? "展开代码块" : "折叠代码块";
+  }
+}
+
+function hydrateReadingImages(): void {
+  const root = docContentRef.value;
+  if (!root) return;
+  const imgs = root.querySelectorAll<HTMLImageElement>("img[data-sol-img]");
+  imgs.forEach((img) => {
+    const ref = img.dataset.solImg;
+    if (!ref || img.dataset.solImgLoaded === ref) return;
+    img.dataset.solImgLoaded = ref;
+    void resolveImageDisplayUrl(ref).then((url) => {
+      if (url && img.dataset.solImg === ref) {
+        img.src = url;
+      }
+    });
+  });
+}
+
+function syncReadingCodeBlockSummary(): void {
+  const blocks = docContentRef.value?.querySelectorAll<HTMLElement>(".sol-code-block.is-reading");
+  if (!blocks?.length) {
+    codeBlockSummary.value = { total: 0, collapsed: 0 };
+    return;
+  }
+  let collapsed = 0;
+  blocks.forEach((b) => {
+    if (b.dataset.collapsed === "true") collapsed += 1;
+  });
+  codeBlockSummary.value = { total: blocks.length, collapsed };
 }
 
 function messageOf(cause: unknown): string {
@@ -1173,18 +1248,95 @@ function onSourceInput(event: Event): void {
   scheduleSave(tab);
 }
 
-type BlockKindTarget =
-  | "paragraph"
-  | "h1"
-  | "h2"
-  | "h3"
-  | "quote"
-  | "ul"
-  | "ol"
-  | "task"
-  | "code"
-  | "table"
-  | "hr";
+function onSourceKeydown(event: KeyboardEvent): void {
+  if (event.isComposing) return;
+  const element = sourceRef.value;
+  const tab = activeTab.value;
+  if (!element || !tab) return;
+
+  if (event.key === "Tab") {
+    event.preventDefault();
+    const res = indentCodeSelection(
+      element.value,
+      element.selectionStart,
+      element.selectionEnd,
+      event.shiftKey,
+    );
+    element.value = res.text;
+    element.setSelectionRange(res.from, res.to);
+    tab.content = res.text;
+    tab.status = "idle";
+    promoteTab(tab);
+    updateCursor();
+    scheduleSave(tab);
+    return;
+  }
+
+  if (event.key === "Enter" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    const start = element.selectionStart;
+    const end = element.selectionEnd;
+    const indent = computeAutoIndent(element.value.slice(0, start));
+    if (!indent) return;
+    event.preventDefault();
+    const nextValue = `${element.value.slice(0, start)}\n${indent}${element.value.slice(end)}`;
+    const nextCaret = start + 1 + indent.length;
+    element.value = nextValue;
+    element.setSelectionRange(nextCaret, nextCaret);
+    tab.content = nextValue;
+    tab.status = "idle";
+    promoteTab(tab);
+    updateCursor();
+    scheduleSave(tab);
+  }
+}
+
+function onSourcePaste(event: ClipboardEvent): void {
+  const element = sourceRef.value;
+  const tab = activeTab.value;
+  if (!element || !tab || !event.clipboardData) return;
+  const { files, htmlDataUrls } = extractImagesFromTransfer(event.clipboardData);
+  if (!files.length && !htmlDataUrls.length) return;
+  const plain = event.clipboardData.getData("text/plain").trim();
+  if (!files.length && plain.length > 0) return;
+
+  event.preventDefault();
+  const start = element.selectionStart;
+  const end = element.selectionEnd;
+  void (async () => {
+    const snippets: string[] = [];
+    for (const file of files) {
+      try {
+        const res = await storeImageBlob(file);
+        snippets.push(`![](${res.src})`);
+      } catch {
+        // 单张失败不阻断其余图片
+      }
+    }
+    if (!snippets.length) {
+      for (const dataUrl of htmlDataUrls) {
+        try {
+          const res = await storeImageDataUrl(dataUrl);
+          if (res) snippets.push(`![](${res.src})`);
+        } catch {
+          // 忽略损坏的图片数据
+        }
+      }
+    }
+    if (!snippets.length || activeTab.value?.id !== tab.id) return;
+    const insertText = snippets.join("\n\n");
+    const nextValue = `${tab.content.slice(0, start)}${insertText}${tab.content.slice(end)}`;
+    tab.content = nextValue;
+    tab.status = "idle";
+    promoteTab(tab);
+    scheduleSave(tab);
+    await nextTick();
+    if (sourceRef.value) {
+      const nextCaret = start + insertText.length;
+      sourceRef.value.setSelectionRange(nextCaret, nextCaret);
+      updateCursor();
+    }
+  })();
+}
 
 /** 单文档编辑器回写：整篇 Markdown 直接替换内容并进入自动保存。 */
 function updateLive(markdown: string): void {
@@ -1431,7 +1583,46 @@ function onDocBackgroundClick(event: MouseEvent): void {
 }
 
 async function onPreviewClick(event: MouseEvent): Promise<void> {
-  const anchor = (event.target as HTMLElement | null)?.closest("a");
+  const target = event.target as HTMLElement | null;
+  if (!target) return;
+
+  const foldBtn = target.closest<HTMLElement>("[data-code-fold]");
+  if (foldBtn) {
+    const block = foldBtn.closest<HTMLElement>(".sol-code-block");
+    if (block) {
+      setReadingCodeBlockCollapsed(block, block.dataset.collapsed !== "true");
+      syncReadingCodeBlockSummary();
+    }
+    return;
+  }
+
+  const copyBtn = target.closest<HTMLButtonElement>("[data-code-copy]");
+  if (copyBtn) {
+    const block = copyBtn.closest<HTMLElement>(".sol-code-block");
+    const codeText = block?.querySelector<HTMLElement>("code")?.textContent ?? "";
+    if (await copyText(codeText)) {
+      const label = copyBtn.querySelector("span:last-child");
+      copyBtn.classList.add("is-copied");
+      if (label) label.textContent = "已复制";
+      window.setTimeout(() => {
+        copyBtn.classList.remove("is-copied");
+        if (label) label.textContent = "复制";
+      }, 1500);
+    }
+    return;
+  }
+
+  const header = target.closest<HTMLElement>(".sol-code-header");
+  if (header) {
+    const block = header.closest<HTMLElement>(".sol-code-block");
+    if (block?.dataset.collapsed === "true") {
+      setReadingCodeBlockCollapsed(block, false);
+      syncReadingCodeBlockSummary();
+    }
+    return;
+  }
+
+  const anchor = target.closest("a");
   if (!anchor) return;
   const href = anchor.getAttribute("href") ?? "";
   if (!href) return;
@@ -2446,8 +2637,23 @@ watch([activeId, viewMode], () => {
 });
 
 watch(previewHtml, () => {
-  if (fileFindOpen.value && viewMode.value === "reading") {
-    void nextTick(() => applyFileFind(false));
+  if (viewMode.value === "reading") {
+    void nextTick(() => {
+      syncReadingCodeBlockSummary();
+      hydrateReadingImages();
+      if (fileFindOpen.value) applyFileFind(false);
+    });
+  }
+});
+
+watch(viewMode, (mode) => {
+  if (mode === "source") {
+    codeBlockSummary.value = { total: 0, collapsed: 0 };
+  } else if (mode === "reading") {
+    void nextTick(() => {
+      syncReadingCodeBlockSummary();
+      hydrateReadingImages();
+    });
   }
 });
 
@@ -2830,6 +3036,7 @@ onMounted(async () => {
               ? next.query
               : "";
         if (matchedText.trim()) createScratchNote(matchedText);
+        else if (!activeTab.value) createScratchNote();
       }
       await nextTick();
       if (activeTab.value) {
@@ -2867,6 +3074,10 @@ onMounted(async () => {
         tabMenu.value = null;
         blockMenu.value = null;
         workspaceMenuOpen.value = false;
+        return;
+      }
+      if (viewMode.value === "typora" && editorRef.value?.dismissOverlays()) {
+        event.preventDefault();
         return;
       }
       if (
@@ -3220,6 +3431,22 @@ onBeforeUnmount(() => {
               </button>
             </div>
             <button
+              v-if="codeBlockSummary.total > 0 && viewMode !== 'source'"
+              type="button"
+              class="sol-icon-button"
+              :class="{ 'is-active': allCodeBlocksCollapsed }"
+              :title="allCodeBlocksCollapsed ? '展开全部代码块' : '折叠全部代码块'"
+              :aria-label="allCodeBlocksCollapsed ? '展开全部代码块' : '折叠全部代码块'"
+              @click="toggleFoldAllCodeBlocks"
+            >
+              <PhArrowsOutLineVertical
+                v-if="allCodeBlocksCollapsed"
+                class="size-4"
+                aria-hidden="true"
+              />
+              <PhArrowsInLineVertical v-else class="size-4" aria-hidden="true" />
+            </button>
+            <button
               type="button"
               class="sol-icon-button"
               :class="{ 'is-active': fileFindOpen }"
@@ -3262,6 +3489,35 @@ onBeforeUnmount(() => {
                 </DropdownMenuItem>
                 <DropdownMenuItem @select="reloadWorkspace()">
                   <PhArrowClockwise class="size-4" aria-hidden="true" /> 刷新侧栏
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  :disabled="viewMode !== 'typora'"
+                  @select="focusMode = !focusMode"
+                >
+                  <PhTarget class="size-4" aria-hidden="true" />
+                  <span>专注模式</span>
+                  <PhCheck v-if="focusMode" class="ml-auto size-3.5" aria-hidden="true" />
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  :disabled="viewMode !== 'typora'"
+                  @select="typewriterMode = !typewriterMode"
+                >
+                  <PhCrosshair class="size-4" aria-hidden="true" />
+                  <span>打字机模式</span>
+                  <PhCheck v-if="typewriterMode" class="ml-auto size-3.5" aria-hidden="true" />
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  v-if="codeBlockSummary.total > 0 && viewMode !== 'source'"
+                  @select="toggleFoldAllCodeBlocks"
+                >
+                  <PhArrowsOutLineVertical
+                    v-if="allCodeBlocksCollapsed"
+                    class="size-4"
+                    aria-hidden="true"
+                  />
+                  <PhArrowsInLineVertical v-else class="size-4" aria-hidden="true" />
+                  <span>{{ allCodeBlocksCollapsed ? "展开全部代码块" : "折叠全部代码块" }}</span>
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
@@ -3433,10 +3689,13 @@ onBeforeUnmount(() => {
                   ref="editorRef"
                   :doc-key="activeTab.id"
                   :markdown="activeTab.content"
+                  :focus-mode="focusMode"
+                  :typewriter-mode="typewriterMode"
                   @update="updateLive"
                   @open-link="onLiveLink"
                   @menu="openBlockMenu"
                   @search-count="onEditorSearchCount"
+                  @code-blocks-change="onCodeBlocksChange"
                 />
                 <article
                   v-else
@@ -3455,6 +3714,8 @@ onBeforeUnmount(() => {
                 wrap="soft"
                 aria-label="Markdown 源码"
                 @input="onSourceInput"
+                @keydown="onSourceKeydown"
+                @paste="onSourcePaste"
                 @click="updateCursor"
                 @keyup="updateCursor"
               ></textarea>

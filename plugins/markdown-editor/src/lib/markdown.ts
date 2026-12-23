@@ -1,5 +1,9 @@
 import MarkdownIt from "markdown-it";
 import type { MarkdownIt as MarkdownInstance, RendererRule, StateCore, Token } from "markdown-it";
+import { collapsedCodePreview, countCodeLines } from "./code-folding.js";
+import { getCachedImageDisplayUrl, isSolImageRef } from "./image-assets.js";
+import { parseImageMeta } from "./image-meta.js";
+import { languageDisplayLabel } from "./languages.js";
 
 /** 代码高亮回调：接收代码块原文与语言标识，返回可直接插入 `<code>` 的 HTML。 */
 export type CodeHighlighter = (code: string, language: string) => string;
@@ -22,6 +26,11 @@ const TASK_BOX_EMPTY = '<span class="sol-task-box" aria-hidden="true"></span>';
 const TASK_BOX_CHECKED =
   '<span class="sol-task-box is-checked" aria-hidden="true"><svg viewBox="0 0 16 16" focusable="false"><path d="M3.5 8.4l2.8 2.8 6.2-6.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>';
 
+const CHEVRON_SVG =
+  '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 3.5L10.5 8l-5 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const COPY_SVG =
+  '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 5.5V4A1.5 1.5 0 0 0 9 2.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>';
+
 function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (char) => {
     switch (char) {
@@ -39,18 +48,62 @@ function escapeHtml(value: string): string {
   });
 }
 
-/** 本地图片没有可用的读取令牌，只能渲染占位，避免出现裂图。 */
-const renderImage: RendererRule = (tokens, index, options, _env, self) => {
+function isSafeLinkHref(href: string): boolean {
+  const trimmed = href.trim();
+  return /^(?:https?:|mailto:)/i.test(trimmed);
+}
+
+/** 渲染图片：支持 sol-img:// 本地资源异步水合、宽高、对齐、描边/阴影样式、旋转、裁剪、跳转链接与描述。 */
+const renderImage: RendererRule = (tokens, index) => {
   const token = tokens[index]!;
   const source = String(token.attrGet("src") ?? "");
-  const alt = token.content || String(token.attrGet("title") ?? "");
-  if (!/^(?:https?:|data:)/i.test(source)) {
+  const rawTitle = String(token.attrGet("title") ?? "");
+  const meta = parseImageMeta(rawTitle);
+  const alt = token.content || meta.title || "";
+  const align = meta.align ?? "left";
+  const styleKind = meta.style ?? "none";
+
+  const isSolImg = isSolImageRef(source);
+  const isRenderable = isSolImg || /^(?:https?:|data:image\/)/i.test(source);
+  if (!isRenderable) {
     const label = alt ? `图片：${alt}` : "图片";
-    // 保留原始地址与替代文本，富文本编辑回写时不会把图片变成普通文字。
     return `<span class="sol-image-missing" title="${escapeHtml(source)}" data-src="${escapeHtml(source)}" data-alt="${escapeHtml(alt)}">${escapeHtml(label)}</span>`;
   }
-  token.attrSet("loading", "lazy");
-  return self.renderToken(tokens, index, options);
+
+  const displayUrl = isSolImg ? (getCachedImageDisplayUrl(source) ?? "") : source;
+  const frameStyles: string[] = [];
+  if (meta.width) frameStyles.push(`width:${meta.width}px`);
+  if (meta.height) frameStyles.push(`height:${meta.height}px`);
+  const frameStyleAttr = frameStyles.length ? ` style="${frameStyles.join(";")}"` : "";
+
+  const imgStyles: string[] = [];
+  if (meta.rotate) imgStyles.push(`transform:rotate(${meta.rotate}deg)`);
+  if (meta.crop) {
+    const top = (meta.crop.y * 100).toFixed(2);
+    const right = ((1 - meta.crop.x - meta.crop.w) * 100).toFixed(2);
+    const bottom = ((1 - meta.crop.y - meta.crop.h) * 100).toFixed(2);
+    const left = (meta.crop.x * 100).toFixed(2);
+    imgStyles.push(`clip-path:inset(${top}% ${right}% ${bottom}% ${left}%)`);
+  }
+  const imgStyleAttr = imgStyles.length ? ` style="${imgStyles.join(";")}"` : "";
+  const solAttr = isSolImg ? ` data-sol-img="${escapeHtml(source)}"` : "";
+  const srcAttr = displayUrl ? ` src="${escapeHtml(displayUrl)}"` : "";
+  const titleAttr = meta.title ? ` title="${escapeHtml(meta.title)}"` : "";
+
+  let media = `<img${srcAttr}${solAttr} alt="${escapeHtml(alt)}"${titleAttr} loading="lazy" class="sol-img-el"${imgStyleAttr} />`;
+  if (meta.link && isSafeLinkHref(meta.link)) {
+    media = `<a href="${escapeHtml(meta.link)}" target="_blank" rel="noreferrer noopener" class="sol-img-link">${media}</a>`;
+  }
+
+  const captionHtml =
+    meta.showCaption && alt ? `<span class="sol-img-caption">${escapeHtml(alt)}</span>` : "";
+
+  return (
+    `<span class="sol-img-figure" data-align="${align}" data-style="${styleKind}">` +
+    `<span class="sol-img-frame"${frameStyleAttr}>${media}</span>` +
+    captionHtml +
+    `</span>`
+  );
 };
 
 const renderLinkOpen: RendererRule = (tokens, index, options, _env, self) => {
@@ -66,6 +119,37 @@ const renderHeadingOpen: RendererRule = (tokens, index, options, _env, self) => 
   if (token.map) token.attrSet("data-line", String(token.map[0]));
   return self.renderToken(tokens, index, options);
 };
+
+/** 围栏代码块统一渲染为可折叠卡片（带折叠按钮、语言标签、行数、首行预览与复制按钮）。 */
+function buildFenceRule(highlight?: CodeHighlighter): RendererRule {
+  return (tokens, index) => {
+    const token = tokens[index]!;
+    const rawLang = token.info.trim().split(/\s+/)[0] ?? "";
+    const langLower = rawLang.toLowerCase();
+    const rawCode = token.content.replace(/\n$/, "");
+    const lines = countCodeLines(rawCode);
+    const preview = collapsedCodePreview(rawCode);
+    const label = languageDisplayLabel(rawLang);
+    const body = highlight ? highlight(rawCode, langLower) : escapeHtml(rawCode);
+    const lineNumbers = Array.from({ length: lines }, (_, i) => String(i + 1)).join("\n");
+
+    return (
+      `<div class="sol-code-block is-reading" data-collapsed="false">` +
+      `<div class="sol-code-header">` +
+      `<button type="button" class="sol-code-fold-btn" data-code-fold aria-expanded="true" aria-label="折叠代码块" title="折叠代码块">${CHEVRON_SVG}</button>` +
+      `<span class="sol-code-lang-badge">${escapeHtml(label)}</span>` +
+      `<span class="sol-code-meta">${lines} 行</span>` +
+      `<span class="sol-code-preview">${escapeHtml(preview)}</span>` +
+      `<button type="button" class="sol-code-copy-btn" data-code-copy aria-label="复制代码" title="复制代码"><span class="sol-code-copy-icon">${COPY_SVG}</span><span>复制</span></button>` +
+      `</div>` +
+      `<div class="sol-code-body-wrap">` +
+      `<div class="sol-code-gutter" aria-hidden="true">${lineNumbers}</div>` +
+      `<pre class="sol-code" data-lang="${escapeHtml(langLower)}"><code class="sol-code-body">${body}</code></pre>` +
+      `</div>` +
+      `</div>\n`
+    );
+  };
+}
 
 function listItemIndex(tokens: Token[], index: number): number {
   for (let step = 1; step <= 3; step += 1) {
@@ -92,7 +176,6 @@ function taskListRule(state: StateCore): void {
     token.content = token.content.slice(match[0].length);
     const first = token.children?.[0];
     if (first?.type === "text") first.content = first.content.slice(match[0].length);
-    // 空的待办项没有 inline 子节点，也要补上复选框，方便回车后直接输入。
     if (!token.children) token.children = [];
     tokens[itemIndex]!.attrJoin("class", "sol-task-item");
     const box = new state.Token("html_inline", "", 0);
@@ -114,14 +197,8 @@ function buildRenderer(highlight?: CodeHighlighter): MarkdownInstance {
   markdown.renderer.rules.link_open = renderLinkOpen;
   markdown.renderer.rules.heading_open = renderHeadingOpen;
   markdown.renderer.rules.image = renderImage;
+  markdown.renderer.rules.fence = buildFenceRule(highlight);
   markdown.core.ruler.after("inline", "sol-task-list", taskListRule);
-  if (highlight) {
-    markdown.options.highlight = (code, language) => {
-      const languageName = language.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
-      const body = highlight(code.replace(/\n$/, ""), languageName);
-      return `<pre class="sol-code" data-lang="${escapeHtml(languageName)}"><code class="sol-code-body">${body}</code></pre>`;
-    };
-  }
   return markdown;
 }
 
@@ -157,6 +234,7 @@ export function extractOutline(source: string): OutlineItem[] {
   const lines = source.split("\n");
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index]!;
+    if (line.length > 4096 && !line.trimStart().startsWith("#")) continue;
     const fenceMatch = FENCE.exec(line);
     if (fenceMatch) {
       const marker = fenceMatch[1]!;

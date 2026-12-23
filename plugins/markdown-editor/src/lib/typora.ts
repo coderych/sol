@@ -62,8 +62,8 @@ function collectTextSegments(parent: ProseNode, parentStart: number): TextSegmen
 }
 
 /**
- * 计算光标处激活的行内格式范围（对标 Typora：光标进入或紧贴行内格式时展开两侧语法标记）。
- * 返回按范围从外到内排序的标记区间，以及最外层合并区间（供就地编辑行内源码）。
+ * 计算光标处激活的行内格式范围（光标进入或紧贴行内格式时展开两侧语法标记）。
+ * 返回按范围从外到内排序的标记区间，以及最外层合并区间。
  */
 export function findActiveMarkContext(
   parent: ProseNode,
@@ -74,7 +74,6 @@ export function findActiveMarkContext(
   const segments = collectTextSegments(parent, parentStart);
   if (!segments.length) return null;
 
-  // 优先取光标严格落在内部的分段；落在边界时优先左侧带标记分段，其次右侧带标记分段。
   let anchorIndex = -1;
   for (let i = 0; i < segments.length; i += 1) {
     const seg = segments[i]!;
@@ -128,7 +127,6 @@ export function findActiveMarkContext(
   }
   if (!spans.length) return null;
 
-  // 范围更宽的标记排在外层；范围一致时 link 最外、strong > emphasis > strike_through > inlineCode。
   const priority: Record<string, number> = {
     link: 0,
     strong: 1,
@@ -152,6 +150,113 @@ export function findActiveMarkContext(
   return { spans, outerFrom, outerTo };
 }
 
-/* ---------- 轻量代码块词法高亮（复用 @sol/ui 统一词法规则） ---------- */
+/**
+ * 解析类似 `| 列1 | 列2 |` 的表头快捷输入行。
+ * 至少需要 2 列，且不含转义管道符破坏结构。
+ */
+export function parseQuickTableHeader(line: string): string[] | null {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith("|") || !trimmed.endsWith("|") || trimmed.length < 3) return null;
+  const inner = trimmed.slice(1, -1);
+  if (!inner.includes("|")) return null;
+  const cells = inner.split("|").map((cell) => cell.trim());
+  if (cells.length < 2 || cells.length > 12) return null;
+  if (cells.every((cell) => /^:?-{2,}:?$/.test(cell))) return null;
+  return cells;
+}
 
-export { tokenizeCode as tokenizeCodeBlock, type CodeToken } from "@sol/ui";
+/** 解析围栏代码块首行（如 ```` ```ts ```` 或 `~~~python3`）。 */
+export function parseCodeFenceLine(line: string): { language: string } | null {
+  const match = /^\s{0,3}(?:`{3,}|~{3,})([^\s`~]*)\s*$/.exec(line);
+  if (!match) return null;
+  return { language: (match[1] ?? "").trim() };
+}
+
+/** 判断一整行是否为分隔线语法（`---` / `***` / `___`）。 */
+export function isHorizontalRuleLine(line: string): boolean {
+  return /^\s{0,3}(?:-\s*-\s*-+[-\s]*|\*\s*\*\s*\*+[*\s]*|_\s*_\s*_+[_\s]*)$/.test(line);
+}
+
+export interface SlashTriggerMatch {
+  /** `/` 符号在文档中的起始位置。 */
+  from: number;
+  /** 光标在文档中的结束位置。 */
+  to: number;
+  /** `/` 之后的过滤查询词。 */
+  query: string;
+  /** 若当前视觉行前存在 hardbreak，记录该 hardbreak 位置以便插入块前先拆分段落。 */
+  hardbreakBeforePos: number | null;
+}
+
+/**
+ * 提取光标所在视觉行行首的 `/` 快速插入触发区间：
+ * - 兼容空行、已有文本行首（`/|正文`）、`Shift+Enter` 硬换行后的新行，以及零宽占位符（`\u200B`）；
+ * - 跳过代码块内部与含空格的普通路径输入。
+ */
+export function extractSlashTrigger(
+  parent: ProseNode,
+  cursorPos: number,
+  parentStart: number,
+): SlashTriggerMatch | null {
+  if (parent.type.name !== "paragraph" && parent.type.name !== "heading") return null;
+  const cursorOffset = cursorPos - parentStart;
+  if (cursorOffset <= 0 || cursorOffset > parent.content.size) return null;
+
+  let lineStartOffset = 0;
+  let hardbreakBeforePos: number | null = null;
+  let lineText = "";
+  let offset = 0;
+
+  parent.forEach((child) => {
+    const childStart = offset;
+    const childEnd = offset + child.nodeSize;
+    offset = childEnd;
+    if (childStart >= cursorOffset) return;
+
+    if (child.type.name === "hardbreak") {
+      lineStartOffset = childEnd;
+      hardbreakBeforePos = parentStart + childStart;
+      lineText = "";
+      return;
+    }
+
+    if (child.isText && child.text) {
+      const sliceEnd = Math.min(child.text.length, cursorOffset - childStart);
+      const piece = child.text.slice(0, sliceEnd);
+      const nlIndex = piece.lastIndexOf("\n");
+      if (nlIndex >= 0) {
+        lineStartOffset = childStart + nlIndex + 1;
+        hardbreakBeforePos = null;
+        lineText = piece.slice(nlIndex + 1);
+      } else {
+        lineText += piece;
+      }
+      return;
+    }
+
+    // 遇到图片等其他行内非文本节点时重置行首起点，避免跨节点误触
+    lineStartOffset = childEnd;
+    hardbreakBeforePos = null;
+    lineText = "";
+  });
+
+  const match = /^[\u200B\uFEFF \t]*\/([^\s/]{0,20})$/.exec(lineText);
+  if (!match) return null;
+
+  const slashOffsetInLine = lineText.indexOf("/");
+  if (slashOffsetInLine < 0) return null;
+
+  const from = parentStart + lineStartOffset + slashOffsetInLine;
+  const to = cursorPos;
+  if (from >= to) return null;
+
+  return {
+    from,
+    to,
+    query: match[1] ?? "",
+    hardbreakBeforePos,
+  };
+}
+
+export { tokenizeCodeBlock, highlightCodeBlock } from "./languages.js";
+export type { CodeToken } from "@sol/ui";

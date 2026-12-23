@@ -1,11 +1,18 @@
 import { describe, expect, it } from "vite-plus/test";
 import { Schema } from "@milkdown/kit/prose/model";
-import { findActiveMarkContext, markDelimiters, tokenizeCodeBlock } from "../typora.js";
+import {
+  extractSlashTrigger,
+  findActiveMarkContext,
+  markDelimiters,
+  tokenizeCodeBlock,
+} from "../typora.js";
 
 const testSchema = new Schema({
   nodes: {
     doc: { content: "block+" },
     paragraph: { group: "block", content: "inline*" },
+    heading: { group: "block", content: "inline*", attrs: { level: { default: 1 } } },
+    hardbreak: { inline: true, group: "inline", selectable: false },
     code_block: { group: "block", content: "text*", code: true, marks: "" },
     text: { group: "inline" },
   },
@@ -104,5 +111,51 @@ describe("typora helpers", () => {
     expect(byText).toContainEqual(["// comment", "c-comment"]);
     expect(byText).toContainEqual(['"hi"', "c-string"]);
     expect(tokenizeCodeBlock(src, "unknown-lang")).toEqual([]);
+  });
+
+  it("extracts `/` quick-insert triggers on empty lines, line starts with trailing text, zero-width spaces, and after hardbreaks", () => {
+    const emptySlash = testSchema.nodes.paragraph!.create(null, testSchema.text("/"));
+    expect(extractSlashTrigger(emptySlash, 2, 1)).toEqual({
+      from: 1,
+      to: 2,
+      query: "",
+      hardbreakBeforePos: null,
+    });
+
+    // 开头输入 `/` 时后面已有正文也应弹出菜单，仅替换 `/`
+    const beforeText = testSchema.nodes.paragraph!.create(null, testSchema.text("/现有内容"));
+    expect(extractSlashTrigger(beforeText, 2, 1)).toEqual({
+      from: 1,
+      to: 2,
+      query: "",
+      hardbreakBeforePos: null,
+    });
+
+    // 含零宽字符的空行输入 `/h2`
+    const zwsp = testSchema.nodes.paragraph!.create(null, testSchema.text("\u200B/h2"));
+    expect(extractSlashTrigger(zwsp, 5, 1)).toEqual({
+      from: 2,
+      to: 5,
+      query: "h2",
+      hardbreakBeforePos: null,
+    });
+
+    // hardbreak 后的新行输入 `/code`
+    const afterHb = testSchema.nodes.paragraph!.create(null, [
+      testSchema.text("第一行"),
+      testSchema.nodes.hardbreak!.create(),
+      testSchema.text("/code"),
+    ]);
+    // "第一行"(1..4), hardbreak(4..5), "/code"(5..10)
+    expect(extractSlashTrigger(afterHb, 10, 1)).toEqual({
+      from: 5,
+      to: 10,
+      query: "code",
+      hardbreakBeforePos: 4,
+    });
+
+    // 行中普通路径不应误触
+    const midPath = testSchema.nodes.paragraph!.create(null, testSchema.text("http://a/b"));
+    expect(extractSlashTrigger(midPath, 11, 1)).toBeNull();
   });
 });

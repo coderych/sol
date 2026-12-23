@@ -92,13 +92,15 @@ export interface DocumentStats {
 
 const CJK_PATTERN = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/g;
 const LATIN_PATTERN = /[A-Za-z0-9_'-]+/g;
+const INLINE_DATA_IMAGE_PATTERN = /data:image\/[^)\s"']+/g;
 
-/** 统计行数、字数与非空白字符数，供状态栏展示。 */
+/** 统计行数、字数与非空白字符数，供状态栏展示；自动剥离大体积内联 base64 图片避免卡顿与虚高计数。 */
 export function documentStats(text: string): DocumentStats {
-  const lines = text ? text.split("\n").length : 1;
-  const cjk = text.match(CJK_PATTERN)?.length ?? 0;
-  const latin = text.match(LATIN_PATTERN)?.length ?? 0;
-  const characters = text.replace(/\s/g, "").length;
+  const cleaned = text.includes("data:image/") ? text.replace(INLINE_DATA_IMAGE_PATTERN, "") : text;
+  const lines = cleaned ? cleaned.split("\n").length : 1;
+  const cjk = cleaned.match(CJK_PATTERN)?.length ?? 0;
+  const latin = cleaned.match(LATIN_PATTERN)?.length ?? 0;
+  const characters = cleaned.replace(/\s/g, "").length;
   return { lines, words: cjk + latin, characters };
 }
 

@@ -110,6 +110,13 @@ describe("documentStats", () => {
     expect(documentStats("中文 hello world")).toEqual({ lines: 1, words: 4, characters: 12 });
     expect(documentStats("第一行\n\n第三行")).toEqual({ lines: 3, words: 6, characters: 6 });
   });
+
+  it("剥离大体积内联 base64 图片数据，不计入字数也不拖慢统计", () => {
+    const bigBase64 = "A".repeat(20000);
+    const stats = documentStats(`标题\n\n![](data:image/png;base64,${bigBase64})\n\n正文`);
+    expect(stats.words).toBe(4);
+    expect(stats.lines).toBe(5);
+  });
 });
 
 describe("normalizeNewFileName", () => {
