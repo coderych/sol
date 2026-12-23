@@ -31,7 +31,50 @@ public static class FolderDialogInput {
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr window);
     [DllImport("user32.dll", EntryPoint="SendMessageW", CharSet=CharSet.Unicode)] public static extern IntPtr ReadText(IntPtr window, uint message, IntPtr count, System.Text.StringBuilder text);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int command);
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr window, int id);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+    [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint attach, uint attachTo, bool enabled);
+    [DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(uint processId);
+    [StructLayout(LayoutKind.Sequential)] struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam; public IntPtr lParam; public uint time; public int ptX; public int ptY; }
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern bool PeekMessageW(out MSG msg, IntPtr hwnd, uint min, uint max, uint remove);
+    public static bool AllowOwner(uint ownerPid) {
+        return AllowSetForegroundWindow(ownerPid);
+    }
+    // Background-hosted test processes cannot always call SetForegroundWindow directly; attach to the
+    // current foreground thread and fall back to SwitchToThisWindow so the dialog reliably receives keys.
+    public static bool Activate(IntPtr window) {
+        if (IsWindow(window) == false) return false;
+        // AttachThreadInput requires the calling thread to own a message queue.
+        MSG peek;
+        PeekMessageW(out peek, IntPtr.Zero, 0, 0, 0);
+        uint ignored;
+        uint foregroundThread = GetForegroundWindow() == IntPtr.Zero ? 0 : GetWindowThreadProcessId(GetForegroundWindow(), out ignored);
+        uint currentThread = GetCurrentThreadId();
+        for (int attempt = 0; attempt < 12; attempt++) {
+            if (GetForegroundWindow() == window) return true;
+            if (attempt == 3) {
+                // Releasing the foreground lock keeps simulated input targeted at the dialog.
+                keybd_event(0x12, 0, 0, IntPtr.Zero);
+                keybd_event(0x12, 0, 2, IntPtr.Zero);
+            }
+            bool attached = foregroundThread != 0 && foregroundThread != currentThread && AttachThreadInput(currentThread, foregroundThread, true);
+            ShowWindow(window, 5);
+            BringWindowToTop(window);
+            SetForegroundWindow(window);
+            SwitchToThisWindow(window, true);
+            if (attached) {
+                foregroundThread = GetForegroundWindow() == IntPtr.Zero ? 0 : GetWindowThreadProcessId(GetForegroundWindow(), out ignored);
+                AttachThreadInput(currentThread, foregroundThread, false);
+            }
+            System.Threading.Thread.Sleep(40);
+        }
+        return GetForegroundWindow() == window;
+    }
+    [DllImport("user32.dll")] public static extern void SwitchToThisWindow(IntPtr window, bool altTab);
     [DllImport("user32.dll", EntryPoint="SendMessageW")] public static extern IntPtr Click(IntPtr window, uint message, IntPtr wparam, IntPtr lparam);
     [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, IntPtr extraInfo);
     [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr window, uint message, IntPtr wparam, IntPtr lparam);
@@ -76,7 +119,8 @@ $edit = $null
 $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
 # The file name field receives keyboard focus by default; Alt+N reliably focuses it across old and new dialog layouts.
 $dialogHandle = [IntPtr]$dialog.Current.NativeWindowHandle
-[void][FolderDialogInput]::SetForegroundWindow($dialogHandle)
+[void][FolderDialogInput]::AllowOwner([uint32]$ProcessId)
+[void][FolderDialogInput]::Activate($dialogHandle)
 Start-Sleep -Milliseconds 120
 [FolderDialogInput]::keybd_event(0x12, 0, 0, [IntPtr]::Zero)
 [FolderDialogInput]::keybd_event(0x4E, 0, 0, [IntPtr]::Zero)
@@ -168,11 +212,16 @@ function Read-EditValue {
 $buttonWindow = [FolderDialogInput]::GetDlgItem($dialogWindow, $ButtonId)
 if ($buttonWindow -eq [IntPtr]::Zero) { throw 'Native selection button not found' }
 while ([DateTime]::UtcNow -lt $deadline -and [FolderDialogInput]::IsWindow($dialogWindow)) {
-    [void][FolderDialogInput]::SetForegroundWindow($dialogWindow)
+    if (-not [FolderDialogInput]::Activate($dialogWindow)) {
+        Write-Output ("ACTIVATE failed: foreground=" + [FolderDialogInput]::GetForegroundWindow() + "; dialog=" + $dialogWindow)
+        Start-Sleep -Milliseconds 100
+        continue
+    }
     try { $edit.SetFocus() } catch { }
     Start-Sleep -Milliseconds 80
     $actual = ''
     for ($attempt = 0; $attempt -lt 3; $attempt++) {
+        if (-not [FolderDialogInput]::Activate($dialogWindow)) { Start-Sleep -Milliseconds 100; continue }
         [FolderDialogInput]::keybd_event(0x11, 0, 0, [IntPtr]::Zero)
         Start-Sleep -Milliseconds 30
         [FolderDialogInput]::keybd_event(0x41, 0, 0, [IntPtr]::Zero)
@@ -184,7 +233,7 @@ while ([DateTime]::UtcNow -lt $deadline -and [FolderDialogInput]::IsWindow($dial
         [FolderDialogInput]::TypeText($Directory)
         Start-Sleep -Milliseconds 300
         $actual = Read-EditValue
-        Write-Output ("TRY: attempt=" + $attempt + "; actual=[" + $actual + "]")
+        Write-Output ("TRY: attempt=" + $attempt + "; foreground=" + [FolderDialogInput]::GetForegroundWindow() + "; actual=[" + $actual + "]")
         if ($actual -eq $Directory) { break }
     }
     if ($actual -ne $Directory) {
