@@ -87,10 +87,20 @@ pub async fn usage_list(app: AppHandle, limit: usize) -> HostResult<Vec<UsageRec
 }
 
 #[tauri::command]
-pub fn notify_error(app: AppHandle, message: String) -> HostResult<()> {
-    crate::plugins::notification::show_system(&app, "Sol", &message).map_err(|error| {
-        log::warn!("系统通知发送失败：{error:?}");
-        HostError::with_detail("notification_failed", "无法发送系统通知", error)
+pub async fn notify_error(
+    app: AppHandle,
+    webview: tauri::Webview,
+    message: String,
+) -> HostResult<()> {
+    let owner = webview.label().to_owned();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::plugins::toast::notify(&app, "Sol", &message, "error", Some(owner.as_str()))
+    })
+    .await
+    .map_err(|error| HostError::with_detail("notification_failed", "无法显示通知", error))?
+    .map_err(|error| {
+        log::warn!("自定义通知发送失败：{error:?}");
+        HostError::with_detail("notification_failed", "无法显示通知", error)
     })
 }
 

@@ -166,7 +166,7 @@ async function openWorkspace(item: RecentWorkspace): Promise<void> {
     copyNotice.value = "";
     await sol.window.hide().catch(() => {});
   } catch (cause) {
-    // 编辑器命令缺失时，toast 在插件窗口只是系统通知，一闪而过；把安装步骤
+    // 编辑器命令缺失时，toast 浮层一闪而过；把安装步骤
     // 渲染进内容区，用户才能按步骤装好 code / idea 命令后再重试。
     const help = parseEditorHelp(cause);
     launchHelp.value = help;

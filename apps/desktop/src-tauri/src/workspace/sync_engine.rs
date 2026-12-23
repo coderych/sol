@@ -141,6 +141,11 @@ pub async fn run_sync(
         };
 
         if record.area == Area::Installations {
+            // 本机处于开发态的插件包不参与安装包同步，既不自动覆盖也不产生冲突提醒，仅同步其插件数据。
+            if local_skipped {
+                store.remove_issue(&prefs.account_id, Area::Installations, &record.key)?;
+                continue;
+            }
             apply_remote_installation(
                 app,
                 root,
@@ -1661,6 +1666,10 @@ fn read_local_area(
             }
         }
         Area::Installations => {
+            // 开发中的插件包不上传、不推送删除墓碑、拉取时也不被云端安装包覆盖。
+            for dev_id in dev_plugin_ids(root)? {
+                state.skipped.insert(dev_id);
+            }
             let conn = open_sol_db(root)
                 .map_err(|e| HostError::with_detail("SYNC_IO", "打开本机数据库失败", e))?;
             let mut stmt = conn
@@ -1728,7 +1737,7 @@ fn read_local_area(
             }
         }
         Area::Options => {
-            let installed_non_dev = non_dev_plugin_ids(root)?;
+            let installed = installed_plugin_ids(root)?;
             let dir = crate::paths::plugin_settings_dir(root);
             if dir.exists() {
                 let entries = std::fs::read_dir(&dir)
@@ -1744,7 +1753,7 @@ fn read_local_area(
                     if stem.starts_with('.') {
                         continue;
                     }
-                    if !installed_non_dev.contains(stem) {
+                    if !installed.contains(stem) {
                         state.skipped.insert(stem.to_string());
                         continue;
                     }
@@ -1765,7 +1774,7 @@ fn read_local_area(
             }
         }
         Area::Entries => {
-            let dev_plugins = dev_plugin_ids(root)?;
+            // 插件数据（KV 与私有文件）独立于插件安装包同步：即使插件处于开发态、或未勾选插件安装包，数据也正常同步。
             // 1) 插件 KV 数据（plugin_storage），严格跳过 > 1 MiB
             let conn = open_sol_db(root)
                 .map_err(|e| HostError::with_detail("SYNC_IO", "打开本机数据库失败", e))?;
@@ -1784,9 +1793,6 @@ fn read_local_area(
             for row in rows {
                 let (plugin_id, entry_key, value_json) =
                     row.map_err(|e| HostError::with_detail("SYNC_IO", "解析插件数据记录失败", e))?;
-                if dev_plugins.contains(&plugin_id) {
-                    continue;
-                }
                 let record_key = format!("kv/{plugin_id}/{entry_key}");
                 if record_key.len() > 512 || record_key.contains('\0') {
                     continue;
@@ -1825,9 +1831,7 @@ fn read_local_area(
                     else {
                         continue;
                     };
-                    if dev_plugins.contains(&plugin_id)
-                        || !crate::settings::is_plugin_command(&format!("{plugin_id}:check"))
-                    {
+                    if !crate::settings::is_plugin_command(&format!("{plugin_id}:check")) {
                         continue;
                     }
                     collect_plugin_files(&plugin_path, &plugin_id, &mut state);
@@ -2160,14 +2164,11 @@ fn load_clipboard_asset_ref(
     })
 }
 
-fn non_dev_plugin_ids(root: &Path) -> HostResult<HashSet<String>> {
+fn installed_plugin_ids(root: &Path) -> HostResult<HashSet<String>> {
     let conn = open_sol_db(root)
         .map_err(|e| HostError::with_detail("SYNC_IO", "打开本机数据库失败", e))?;
     let mut stmt = conn
-        .prepare(
-            "SELECT p.id FROM installed_plugin p
-             WHERE NOT EXISTS (SELECT 1 FROM development_plugin d WHERE d.plugin_id = p.id)",
-        )
+        .prepare("SELECT id FROM installed_plugin")
         .map_err(|e| HostError::with_detail("SYNC_IO", "查询已安装插件失败", e))?;
     let rows = stmt
         .query_map([], |row| row.get::<_, String>(0))
@@ -2447,5 +2448,66 @@ mod tests {
         assert_eq!(a.len(), 36);
         let other = tempfile::tempdir().unwrap();
         assert_ne!(a, super::super::store::stable_device_id(other.path()));
+    }
+
+    #[test]
+    fn dev_plugin_skips_installation_package_but_syncs_data_and_options() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let conn = crate::usage::try_open(&root.join("sol.db")).unwrap();
+        conn.execute(
+            "INSERT INTO installed_plugin (id, version, enabled, installed_at, source_id, manifest_json)
+             VALUES ('com.sol.markdown', '0.1.0', 1, 1, NULL, '{}')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO development_plugin (plugin_id, registration_json)
+             VALUES ('com.sol.markdown', '{}')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO plugin_storage (plugin_id, key, value_json)
+             VALUES ('com.sol.markdown', 'md:table-widths:a', '[[120,240]]')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let settings_dir = crate::paths::plugin_settings_dir(root);
+        std::fs::create_dir_all(&settings_dir).unwrap();
+        std::fs::write(
+            settings_dir.join("com.sol.markdown.json"),
+            r#"{"revision":1,"values":{"autoSave":true}}"#,
+        )
+        .unwrap();
+
+        let files_dir = crate::paths::plugin_data_dir(root)
+            .join("com.sol.markdown")
+            .join("notes");
+        std::fs::create_dir_all(&files_dir).unwrap();
+        std::fs::write(files_dir.join("hello.md"), "# 笔记").unwrap();
+
+        // 1) 开发中插件包跳过同步（且标记在 skipped 中，避免误删云端或被云端覆盖）
+        let installs = read_local_area(root, Area::Installations, false).unwrap();
+        assert!(!installs.values.contains_key("com.sol.markdown"));
+        assert!(installs.skipped.contains("com.sol.markdown"));
+
+        // 2) 插件设置与插件数据（KV + 笔记文件）正常同步
+        let options = read_local_area(root, Area::Options, false).unwrap();
+        assert_eq!(options.values["com.sol.markdown"]["autoSave"], json!(true));
+
+        let entries = read_local_area(root, Area::Entries, false).unwrap();
+        assert!(
+            entries
+                .values
+                .contains_key("kv/com.sol.markdown/md:table-widths:a")
+        );
+        assert!(
+            entries
+                .values
+                .contains_key("file/com.sol.markdown/notes/hello.md")
+        );
     }
 }

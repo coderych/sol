@@ -71,6 +71,21 @@ it("renders queued and pushed toasts and hides overlay after auto-dismiss", asyn
   expect(mocks.toastOverlayHide).toHaveBeenCalledTimes(1);
 });
 
+it("renders title-only notifications without an empty message element", async () => {
+  mocks.toastOverlayReady.mockResolvedValueOnce([
+    { id: 3, title: "仅标题通知", message: "", tone: "info", duration: 3500 },
+  ]);
+  root = document.createElement("div");
+  document.body.append(root);
+  app = createApp(ToastOverlayView);
+  app.mount(root);
+
+  await vi.waitFor(() => expect(mocks.toastOverlayReady).toHaveBeenCalledTimes(1));
+  await nextTick();
+  expect(root.querySelector(".toast-title")?.textContent).toBe("仅标题通知");
+  expect(root.querySelector(".toast-message")).toBeNull();
+});
+
 it("keeps duration: 0 toasts persistent until manually dismissed", async () => {
   vi.useFakeTimers();
   mocks.toastOverlayReady.mockResolvedValueOnce([

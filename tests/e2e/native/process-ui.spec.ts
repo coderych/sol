@@ -2,18 +2,19 @@ import { cp, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Page } from "@playwright/test";
-import type { PluginInstallDraft } from "@sol/core";
 import { expect, invoke, test, type NativeSession } from "../support/native-host";
 
 const fixture = fileURLToPath(new URL("../../../plugins/kill/", import.meta.url));
 const pluginId = "com.sol.kill";
+const permissions = ["process:list", "process:terminate", "clipboard:write", "icons:read"];
+
 async function install(page: Page, native: NativeSession) {
   const path = join(native.root, "kill-package");
   await mkdir(path);
   for (const name of ["dist", "public", "sol.plugin.json"])
     await cp(join(fixture, name), join(path, name), { recursive: true });
-  const draft = await invoke<PluginInstallDraft>(page, "plugins_prepare", { path });
-  await invoke(page, "plugins_install", { token: draft.token, permissions: draft.permissions });
+  const draft = await invoke<{ token: string }>(page, "plugins_prepare", { path });
+  await invoke(page, "plugins_install", { token: draft.token, permissions });
 }
 
 async function open(page: Page, native: NativeSession) {

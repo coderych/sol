@@ -7,7 +7,7 @@
 
 插件元数据、配置、权限和分发保持统一。原生能力由 Rust 提供；ui 前端不限框架，script 不提供 DOM、Node、任意文件系统或网络访问。
 
-当前 `@sol/sdk` 导出 `host`、`commands`、`lifecycle`、`ui`、`window`、`settings`、`storage`、`files`、`developer`、`notification`、`icons`、`assets`、`clipboard`、`network`、`http`、`process`、`workspace`、`system`、`ocr`、`log`、`screen`、`input`、`schedule`、`search`。`screen.*`（截图、滚动长图与录屏）、`input.*`（输入监听与模拟）、`schedule.*`（定时任务）、`search.*`（动态搜索建议）与 `workspace.*`（编辑器最近工作区）均已导出并随官方插件（含 `com.sol.screenshot` 与 `com.sol.screen-recorder`）提供；`browser.open` 已移除，外部链接由 `system.openUrl` 替代。窗口支持清单级 `window` 配置与运行时窗口状态、边界、系统按钮、Header 显隐和固定控制。
+当前 `@sol/sdk` 导出 `host`、`commands`、`lifecycle`、`ui`、`window`、`settings`、`storage`、`files`、`developer`、`icons`、`assets`、`clipboard`、`network`、`http`、`process`、`workspace`、`system`、`ocr`、`log`、`screen`、`input`、`schedule`、`search`。`screen.*`（截图、滚动长图与录屏）、`input.*`（输入监听与模拟）、`schedule.*`（定时任务）、`search.*`（动态搜索建议）与 `workspace.*`（编辑器最近工作区）均已导出并随官方插件（含 `com.sol.screenshot` 与 `com.sol.screen-recorder`）提供；`browser.open` 已移除，外部链接由 `system.openUrl` 替代。窗口支持清单级 `window` 配置与运行时窗口状态、边界、系统按钮、Header 显隐和固定控制。
 
 ## 阅读导航
 
@@ -484,7 +484,6 @@ packages/sdk/src/
 │  ├─ assets.ts               受控二进制与图像编辑
 │  ├─ clipboard.ts            当前剪贴板、历史与回贴
 │  ├─ files.ts                选择、读取、写入与路径定位
-│  ├─ notification.ts         系统通知
 │  ├─ network.ts              网卡与 IP
 │  ├─ http.ts                 受控网络请求与 SSE 流式请求
 │  ├─ process.ts              进程与端口
@@ -522,7 +521,7 @@ import type { InvocationContext } from "@sol/sdk";
 
 `CallOptions` 接收 invocationId、本地 `AbortSignal` 和 timeoutMs。SDK 为请求分配 requestId，信号通过取消消息通知宿主，不序列化 AbortSignal；宿主针对可取消 I/O 与查询停止工作。取消不会撤销已提交的系统操作。常规请求由宿主设定有限超时，记录停止、视频封装等操作有各自超时预算；插件的 timeoutMs 不能绕过宿主上限。script 环境提供最小 `AbortController`/`setTimeout` 兼容层，长同步计算由宿主超时终止进程。
 
-新的业务调用必须传入捕获的 ctx.invocationId，包括 files、developer、notification.show、commands.open/call、HTTP、IP、剪贴板写入/回贴、进程结束、system.run、screen.createSelection/capture/scroll.start/record.start、OCR；宿主拒绝已替换的调用。signal 用于取消但不能代替身份关联，旧异步回调不能从全局当前上下文借用新 ID。配置/主题/UI/窗口/资产读取等是会话自有操作；已存在录制或长图任务的 get/control/subscribe 按 pluginId 与当前 session 授权，不绑定创建任务时的旧 invocation，因此同一插件可在新会话中继续操作任务。设置会话的授权 HTTP 测试可没有 invocationId，其余业务入口缺失返回 INVALID_CONTEXT。
+新的业务调用必须传入捕获的 ctx.invocationId，包括 files、developer、commands.open/call、HTTP、IP、剪贴板写入/回贴、进程结束、system.run、screen.createSelection/capture/scroll.start/record.start、OCR；宿主拒绝已替换的调用。signal 用于取消但不能代替身份关联，旧异步回调不能从全局当前上下文借用新 ID。配置/主题/UI/窗口/资产读取等是会话自有操作；已存在录制或长图任务的 get/control/subscribe 按 pluginId 与当前 session 授权，不绑定创建任务时的旧 invocation，因此同一插件可在新会话中继续操作任务。设置会话的授权 HTTP 测试可没有 invocationId，其余业务入口缺失返回 INVALID_CONTEXT。
 
 宿主以 `{requestId, ok, result}` 或 `{requestId, ok:false, error:{code,message,details}}` 响应。SDK 将脱敏错误重建为 Error 对象，不只依赖编译期类型。
 
@@ -840,7 +839,6 @@ GIF 按帧预编码 LZW 后检查 128 MiB 资产预算，包含本地调色板�
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
 | 会话自有                                | host 基础查询、commands 注册/ready、toast/confirm、settings 普通值、KV、自有/输入已授予资产；ui 另有生命周期、子输入、窗口与 complete/fail |
 | files:read / write                      | 选择范围内读取/定位与受限写入；选择操作本身不授予全盘权限                                                                                  |
-| notifications:show                      | 系统通知                                                                                                                                   |
 | secrets:read                            | getSecret；HTTP auth 注入只用自己声明的凭据并要求 http scope                                                                               |
 | icons:read                              | icons.resolve，来源为应用/默认浏览器/系统/获准路径及插件标识；process 来源同时要求 process:list                                            |
 | assets:export                           | assets.export                                                                                                                              |
@@ -867,22 +865,21 @@ log.debug/info/warn/error 接收文本与可选 JsonObject，所有会话可用�
 
 当前宿主日志等级默认为 Info，debug 受同一过滤器控制。每条序列化记录最多 4 KiB；滚动一分钟内每插件最多 60 条，宿主合计最多 300 条，跨页面和调用共享。超限记录丢弃，首次提示并按分钟汇总后续丢弃数量，不影响业务结果。记录使用 JSON 转义换行和控制字符，来源从实际会话取得。宿主递归脱敏凭据、认证头、剪贴板与路径字段及字段名中的路径，正文过滤常见凭据形式、URL、绝对路径和当前调用的输入文本；这些过滤不替代插件不得发送敏感内容的要求。
 
-### 6.13 文件与通知
+### 6.13 文件
 
-| API               | 参数与返回                                      | 权限与约束                                                            |
-| ----------------- | ----------------------------------------------- | --------------------------------------------------------------------- |
-| files.select      | FileSelectOptions → PathItem[]                  | ui 用户操作触发原生选择器，取消返回空数组；仅授予所选项及显式目录范围 |
-| files.list        | pathToken、relativePath → FileEntry[]           | files:read；列出获准目录下最多 1000 个非链接条目，目录优先            |
-| files.readText    | pathToken、relativePath → string                | files:read；读取获准根下 UTF-8 文本，受大小上限约束                   |
-| files.writeText   | pathToken、relativePath、text、overwrite → void | files:write；默认拒绝覆盖，原子写入，禁止越界及包外符号链接           |
-| files.reveal      | pathToken → void                                | files:read；在文件管理器定位获准路径，不执行 shell                    |
-| notification.show | title、body → void                              | notifications:show；纯文本、速率限制、系统拒绝明确反馈                |
+| API             | 参数与返回                                      | 权限与约束                                                            |
+| --------------- | ----------------------------------------------- | --------------------------------------------------------------------- |
+| files.select    | FileSelectOptions → PathItem[]                  | ui 用户操作触发原生选择器，取消返回空数组；仅授予所选项及显式目录范围 |
+| files.list      | pathToken、relativePath → FileEntry[]           | files:read；列出获准目录下最多 1000 个非链接条目，目录优先            |
+| files.readText  | pathToken、relativePath → string                | files:read；读取获准根下 UTF-8 文本，受大小上限约束                   |
+| files.writeText | pathToken、relativePath、text、overwrite → void | files:write；默认拒绝覆盖，原子写入，禁止越界及包外符号链接           |
+| files.reveal    | pathToken → void                                | files:read；在文件管理器定位获准路径，不执行 shell                    |
 
 files 的令牌由宿主选择器签发并绑定插件、会话、读写模式及目录边界，不接受 displayPath 冒充授权；相对路径必须在真实根内，文件更换或符号链接变化时重新校验。目录写入不使用任意 shell；二进制内容继续经资产服务导出。files.writeText 的覆盖由调用方显式请求且需令牌允许。
 
-文件调用传捕获的 invocationId，宿主先校验调用有效性；读取失败、权限不足、路径变化或磁盘写入失败返回结构化错误。通知不携带私密配置，正文由插件自行脱敏并由宿主限额处理。
+文件调用传捕获的 invocationId，宿主先校验调用有效性；读取失败、权限不足、路径变化或磁盘写入失败返回结构化错误。
 
-当前通知标题限制 1–80 字符，正文最多 1024 字符，不接收 NUL 或额外字段。每插件每分钟最多 10 条，宿主合计最多 30 条；限额跨页面和调用共享，失败不输出正文。通知提交走原生通知服务，系统的免打扰或展示策略不由插件控制。Windows 的 `system.run` 直接路由三个固定 Win32 动作；各动作使用独立授权，不执行任意 shell。清空回收站前显示宿主确认框，确认后重新检查会话、调用与授权；取消或调用被替换不执行清空。睡眠仅临时启用当前进程已具备的所需权限，提交后恢复原权限。macOS 已接入固定 osascript 系统动作与 pmset 睡眠，Linux 已接入 login1 会话锁定/睡眠与 GIO 回收站清空；共用宿主确认、授权及调用复核。macOS 的自动化用途在 Info.plist 声明，系统拒绝不会被记为成功；两平台已通过完整应用目标检查与链接，系统动作仍待原生实测。
+Windows 的 `system.run` 直接路由三个固定 Win32 动作；各动作使用独立授权，不执行任意 shell。清空回收站前显示宿主确认框，确认后重新检查会话、调用与授权；取消或调用被替换不执行清空。睡眠仅临时启用当前进程已具备的所需权限，提交后恢复原权限。macOS 已接入固定 osascript 系统动作与 pmset 睡眠，Linux 已接入 login1 会话锁定/睡眠与 GIO 回收站清空；共用宿主确认、授权及调用复核。macOS 的自动化用途在 Info.plist 声明，系统拒绝不会被记为成功；两平台已通过完整应用目标检查与链接，系统动作仍待原生实测。
 
 ### 6.14 开发工具与预览
 
@@ -1450,14 +1447,6 @@ export interface DeveloperAPI {
 }
 ```
 
-### notification/types.ts
-
-```ts
-export interface NotificationAPI {
-  show(notification: { title: string; body: string }, options: CallOptions): Promise<void>;
-}
-```
-
 ### host/types.ts
 
 ```ts
@@ -1832,7 +1821,6 @@ export interface LogAPI {
 ```ts
 export interface SolAPI {
   files: FilesAPI;
-  notification: NotificationAPI;
   developer: DeveloperAPI;
   host: HostAPI;
   commands: CommandsAPI;

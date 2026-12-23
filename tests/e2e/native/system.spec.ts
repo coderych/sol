@@ -25,12 +25,7 @@ async function open(page: Page, native: NativeSession, permissions: string[], sc
     await cp(join(fixture, name), join(path, name), { recursive: true });
   const manifest = JSON.parse(await readFile(join(path, "sol.plugin.json"), "utf8"));
   manifest.id = pluginId;
-  manifest.permissions = [
-    "notifications:show",
-    "system:lock",
-    "system:sleep",
-    "system:empty-recycle-bin",
-  ];
+  manifest.permissions = ["system:lock", "system:sleep", "system:empty-recycle-bin"];
   if (script)
     await writeFile(
       join(path, "dist/actions.js"),
@@ -39,9 +34,8 @@ async function open(page: Page, native: NativeSession, permissions: string[], sc
     bridge.subscribe(({type, payload}) => {
       if (type !== "invoke") return;
       const invocationId = payload.context.invocationId;
-      const notification = bridge.invoke({requestId:"notification",invocationId,method:"notification.show",params:{notification:{title:"denied",body:"denied"}}});
       const system = bridge.invoke({requestId:"system",invocationId,method:"system.run",params:{action:"lock"}});
-      bridge.send({type:"complete",invocationId,result:{data:{notification,system}}});
+      bridge.send({type:"complete",invocationId,result:{data:{system}}});
     });
     bridge.invoke({requestId:"ready",method:"commands.ready",params:{handlers:["copyInput"]}});
   })();`,
@@ -68,18 +62,8 @@ async function open(page: Page, native: NativeSession, permissions: string[], sc
   return { view, invocationId: started.invocationId };
 }
 
-test("真实通知提交与参数校验，系统动作独立授权并拒绝任意命令", async ({ page, native }) => {
-  const { view, invocationId } = await open(page, native, ["notifications:show"]);
-  expect(
-    await call(view, invocationId, "notification.show", {
-      notification: { title: "Sol 原生测试", body: "插件通知能力验证" },
-    }),
-  ).toMatchObject({ ok: true });
-  expect(
-    await call(view, invocationId, "notification.show", {
-      notification: { title: " ", body: "invalid" },
-    }),
-  ).toMatchObject({ ok: false, error: { code: "INVALID_ARGUMENT" } });
+test("系统动作独立授权并拒绝任意命令", async ({ page, native }) => {
+  const { view, invocationId } = await open(page, native, []);
   for (const action of ["lock", "sleep", "empty-recycle-bin"]) {
     expect(await call(view, invocationId, "system.run", { action })).toMatchObject({
       ok: false,
@@ -90,10 +74,9 @@ test("真实通知提交与参数校验，系统动作独立授权并拒绝任�
     { ok: false, error: { code: "INVALID_ARGUMENT" } },
   );
   const capabilities = await call(view, invocationId, "host.getCapabilities", {
-    features: ["notifications:show", "system:lock", "system:sleep", "system:empty-recycle-bin"],
+    features: ["system:lock", "system:sleep", "system:empty-recycle-bin"],
   });
   expect(capabilities.result).toEqual([
-    expect.objectContaining({ feature: "notifications:show", supported: true, authorized: true }),
     expect.objectContaining({ feature: "system:lock", supported: true, authorized: false }),
     expect.objectContaining({ feature: "system:sleep", supported: true, authorized: false }),
     expect.objectContaining({
@@ -102,23 +85,16 @@ test("真实通知提交与参数校验，系统动作独立授权并拒绝任�
       authorized: false,
     }),
   ]);
-  expect(
-    await call(view, "old", "notification.show", {
-      notification: { title: "stale", body: "stale" },
-    }),
-  ).toMatchObject({ ok: false, error: { code: "INVALID_CONTEXT" } });
+  expect(await call(view, "old", "system.run", { action: "lock" })).toMatchObject({
+    ok: false,
+    error: { code: "INVALID_CONTEXT" },
+  });
 });
 
-test("QuickJS 与 UI 使用同一通知和系统动作授权边界", async ({ page, native }) => {
+test("QuickJS 与 UI 使用同一系统动作授权边界", async ({ page, native }) => {
   await open(page, native, [], true);
-  const result = await invoke<{ data: { notification: Reply; system: Reply } }>(
-    page,
-    "plugins_run",
-    { request: { commandId: `${pluginId}:copy-input` } },
-  );
-  expect(result.data.notification).toMatchObject({
-    ok: false,
-    error: { code: "PERMISSION_DENIED" },
+  const result = await invoke<{ data: { system: Reply } }>(page, "plugins_run", {
+    request: { commandId: `${pluginId}:copy-input` },
   });
   expect(result.data.system).toMatchObject({ ok: false, error: { code: "PERMISSION_DENIED" } });
 });
@@ -180,9 +156,4 @@ test("回收站由宿主确认；取消或替换调用不执行删除", async ({
     { windowsHide: true, timeout: 15_000 },
   );
   expect(await stale).toMatchObject({ ok: false, error: { code: "INVALID_CONTEXT" } });
-  expect(
-    await call(view, invocationId, "notification.show", {
-      notification: { title: "denied", body: "denied" },
-    }),
-  ).toMatchObject({ ok: false });
 });

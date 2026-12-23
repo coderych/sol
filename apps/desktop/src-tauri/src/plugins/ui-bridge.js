@@ -101,12 +101,6 @@
   globalThis.addEventListener("unhandledrejection", (event) => {
     const reason = event.reason;
     const message = reason && reason.message ? reason.message : reason;
-    // tauri-plugin-notification 在非 Windows 下会向所有 WebView 注入权限探测脚本且未捕获拒绝；
-    // 插件 WebView 刻意不授予该能力，忽略此探针错误避免误杀覆盖层会话。
-    if (typeof message === "string" && message.includes("notification.is_permission_granted")) {
-      event.preventDefault();
-      return;
-    }
     reportPageError(message, reason && reason.stack ? reason.stack : "");
   });
   // Vite 开发态编译错误会直接挂载 <vite-error-overlay>，未必触发 window.error；

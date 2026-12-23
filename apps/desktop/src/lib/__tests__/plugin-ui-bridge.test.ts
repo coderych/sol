@@ -200,14 +200,3 @@ it("document.head 尚未就绪时应用主题不会触发 MutationObserver 死�
   expect(head.firstChild).toBe(style);
   await fresh.happyDOM.close();
 });
-
-it("忽略 tauri-plugin-notification 权限探针的未捕获拒绝，不上报为插件错误", () => {
-  const event = new window.Event("unhandledrejection", { cancelable: true }) as Event & {
-    reason: unknown;
-  };
-  event.reason =
-    "notification.is_permission_granted not allowed. Permissions associated with this command: notification:allow-is-permission-granted";
-  window.dispatchEvent(event);
-  expect(event.defaultPrevented).toBe(true);
-  expect(invoke).not.toHaveBeenCalled();
-});

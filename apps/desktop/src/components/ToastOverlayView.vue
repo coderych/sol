@@ -71,7 +71,7 @@ function dismiss(id: number): void {
 }
 
 function push(payload: HostToastPayload): void {
-  if (!payload?.message?.trim()) return;
+  if (!payload?.message?.trim() && !payload?.title?.trim()) return;
   if (hideTimer) {
     clearTimeout(hideTimer);
     hideTimer = null;
@@ -134,13 +134,16 @@ onBeforeUnmount(() => {
           :key="item.id"
           class="toast-card"
           data-elevated
-          :class="[`is-${item.tone}`, { 'has-title': Boolean(item.title) }]"
+          :class="[
+            `is-${item.tone}`,
+            { 'has-title': Boolean(item.title), 'has-message': Boolean(item.message) },
+          ]"
           :role="item.tone === 'error' ? 'alert' : 'status'"
         >
           <component :is="icons[item.tone]" class="toast-icon" weight="fill" aria-hidden="true" />
           <div class="toast-body">
             <div v-if="item.title" class="toast-title">{{ item.title }}</div>
-            <div class="toast-message">{{ item.message }}</div>
+            <div v-if="item.message" class="toast-message">{{ item.message }}</div>
           </div>
           <button
             v-if="item.duration === 0"
@@ -209,6 +212,18 @@ onBeforeUnmount(() => {
 .toast-card.has-title {
   align-items: flex-start;
   padding: 10px 14px;
+}
+
+.toast-card.has-title:not(.has-message) {
+  align-items: center;
+}
+
+.toast-card.has-title:not(.has-message) .toast-icon {
+  margin-top: 0;
+}
+
+.toast-card.has-title:not(.has-message) .toast-title {
+  margin-bottom: 0;
 }
 
 .toast-card.is-success .toast-icon {

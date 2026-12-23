@@ -63,7 +63,6 @@ plist = "1.10.3"
 notify = "8.2.0"
 rusqlite = { version = "0.40.2", features = ["bundled", "backup"] }
 tauri-plugin-dialog = "2.8.3"
-tauri-plugin-notification = "2"
 tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
 futures-util = "0.3"
 sysinfo = { version = "0.37.2", default-features = false, features = ["system"] }
@@ -74,7 +73,6 @@ netstat2 = "0.11.2"
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39.1"
-notify-rust = "4.18"
 webview-core = { package = "windows-core", version = "0.62" }
 windows = { version = "0.59", features = [
   "Foundation",
@@ -247,8 +245,11 @@ objc2-vision = { version = "0.3.2", default-features = false, features = [
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
   "std",
   "libc",
+  "NSButton",
   "NSColor",
+  "NSControl",
   "NSCursor",
+  "NSDockTile",
   "NSGraphics",
   "NSPanel",
   "NSPasteboard",
@@ -263,15 +264,6 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
   "NSResponder",
   "NSWindow",
   "NSApplication",
-] }
-objc2-user-notifications = { version = "0.3.2", default-features = false, features = [
-  "std",
-  "UNNotification",
-  "UNNotificationContent",
-  "UNNotificationRequest",
-  "UNNotificationTrigger",
-  "UNUserNotificationCenter",
-  "block2",
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

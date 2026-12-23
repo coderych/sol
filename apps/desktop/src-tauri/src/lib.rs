@@ -59,14 +59,12 @@ pub fn run() {
         .activate_ignoring_other_apps(false)
         .register_uri_scheme_protocol("sol-plugin", plugins::protocol::response)
         .plugin(log_plugin)
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_notification::init());
+        .plugin(tauri_plugin_dialog::init());
     #[cfg(not(target_os = "macos"))]
     let builder = tauri::Builder::default()
         .register_uri_scheme_protocol("sol-plugin", plugins::protocol::response)
         .plugin(log_plugin)
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_notification::init());
+        .plugin(tauri_plugin_dialog::init());
     let builder = builder
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
@@ -167,7 +165,6 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             crate::platform::warn_if_translocated(&handle);
         }
-        plugins::notification::prepare(&handle);
         {
             apps::start_monitor(&handle);
             files::start_monitor(&handle);

@@ -287,8 +287,13 @@ mod imp {
                 tauri::async_runtime::spawn_blocking(move || {
                     if let Err(error) = crate::actions::run(&app, &id, "", None, &[]) {
                         log::warn!("托盘动作失败：{error}");
-                        let _ =
-                            crate::plugins::notification::show_system(&app, "Sol", &error.message);
+                        let _ = crate::plugins::toast::notify(
+                            &app,
+                            "Sol",
+                            &error.message,
+                            "error",
+                            None,
+                        );
                     }
                 });
             })

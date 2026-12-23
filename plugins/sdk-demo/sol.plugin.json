@@ -927,7 +927,6 @@
   "permissions": [
     "files:read",
     "files:write",
-    "notifications:show",
     "secrets:read",
     "icons:read",
     "assets:export",

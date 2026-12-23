@@ -7,7 +7,6 @@ import { settings } from "./api/settings.js";
 import { storage } from "./api/storage.js";
 import { files } from "./api/files.js";
 import { developer } from "./api/developer.js";
-import { notification } from "./api/notification.js";
 import { icons } from "./api/icons.js";
 import { assets } from "./api/assets.js";
 import { clipboard } from "./api/clipboard.js";
@@ -33,7 +32,6 @@ export const sol = {
   storage,
   files,
   developer,
-  notification,
   icons,
   assets,
   clipboard,
@@ -135,7 +133,6 @@ export type * from "./api/settings.js";
 export type * from "./api/storage.js";
 export type * from "./api/files.js";
 export type * from "./api/developer.js";
-export type * from "./api/notification.js";
 export type * from "./api/icons.js";
 export type * from "./api/assets.js";
 export type * from "./api/clipboard.js";

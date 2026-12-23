@@ -25,7 +25,6 @@ pub mod manifest;
 pub mod market;
 mod media_capabilities;
 pub mod network;
-pub(crate) mod notification;
 pub(crate) mod ocr;
 mod os_permissions;
 mod overlay_keys;
@@ -145,7 +144,6 @@ pub struct Registry {
     pub(crate) record: Mutex<record::Tasks>,
     pub schedules: Mutex<schedule::Store>,
     pub search: dynamic_commands::SearchCoordinator,
-    pub notifications: Mutex<notification::Quota>,
     pub toast: Mutex<toast::State>,
     pub confirm: confirm::ConfirmManager,
     logs: Mutex<logging::Quota>,

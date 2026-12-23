@@ -148,13 +148,6 @@ const openDemoUrl = () =>
   runStep("system.openUrl", "打开官网链接", () =>
     sol.system.openUrl("https://github.com", invocationOptions()),
   );
-const showDemoNotification = () =>
-  runStep("notification.show", "发送系统通知", () =>
-    sol.notification.show(
-      { title: "Sol SDK Demo", body: "来自 net-sys-lab 的系统通知" },
-      invocationOptions() ?? {},
-    ),
-  );
 </script>
 
 <template>
@@ -210,9 +203,7 @@ const showDemoNotification = () =>
     </div>
 
     <div class="rounded-lg border border-border bg-card p-3">
-      <h2 class="mb-2 text-sm font-semibold">
-        3. 网络、系统上下文、通知与日志 (network / system / log)
-      </h2>
+      <h2 class="mb-2 text-sm font-semibold">3. 网络、系统上下文与日志 (network / system / log)</h2>
       <div class="flex flex-wrap gap-1.5">
         <Button size="sm" variant="outline" :disabled="!!busy" @click="listInterfaces"
           >网卡列表</Button
@@ -244,9 +235,6 @@ const showDemoNotification = () =>
         </Button>
         <Button size="sm" variant="outline" :disabled="!!busy" @click="runSystemAction('lock')">
           锁屏(需确认)
-        </Button>
-        <Button size="sm" variant="outline" :disabled="!!busy" @click="showDemoNotification">
-          系统通知
         </Button>
         <Button size="sm" variant="outline" :disabled="!!busy" @click="testLogs">写四级日志</Button>
       </div>

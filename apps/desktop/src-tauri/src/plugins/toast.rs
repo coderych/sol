@@ -55,19 +55,19 @@ fn parse_options(value: &Value, id: u64) -> HostResult<Option<ToastPayload>> {
     let raw: RawToastOptions = serde_json::from_value(value.clone())
         .map_err(|_| HostError::new("INVALID_ARGUMENT", "提示参数格式无效"))?;
     let message = raw.message.trim().to_owned();
-    if message.is_empty() {
-        return Ok(None);
-    }
-    if message.chars().count() > 500 || message.contains('\0') {
-        return Err(HostError::new(
-            "INVALID_ARGUMENT",
-            "提示正文最多 500 字符且不得含 NUL",
-        ));
-    }
     let title = raw
         .title
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
+    if message.is_empty() && title.is_none() {
+        return Ok(None);
+    }
+    if message.chars().count() > 1024 || message.contains('\0') {
+        return Err(HostError::new(
+            "INVALID_ARGUMENT",
+            "提示正文最多 1024 字符且不得含 NUL",
+        ));
+    }
     if let Some(ref t) = title
         && (t.chars().count() > 80 || t.contains('\0'))
     {
@@ -290,6 +290,27 @@ pub fn push(app: &AppHandle, options: &Value, owner_window: Option<&str>) -> Hos
     Ok(())
 }
 
+/// 宿主内部统一自定义通知入口，供插件通知、错误上报与托盘错误共用。
+pub(crate) fn notify(
+    app: &AppHandle,
+    title: &str,
+    message: &str,
+    tone: &str,
+    owner_window: Option<&str>,
+) -> HostResult<()> {
+    let safe_title: String = title.chars().filter(|&c| c != '\0').take(80).collect();
+    let safe_message: String = message.chars().filter(|&c| c != '\0').take(1024).collect();
+    push(
+        app,
+        &serde_json::json!({
+            "title": safe_title,
+            "message": safe_message,
+            "tone": tone,
+        }),
+        owner_window,
+    )
+}
+
 fn toast_window_only(webview: &tauri::Webview) -> HostResult<()> {
     if webview.label() != WINDOW_LABEL {
         return Err(HostError::new(
@@ -407,9 +428,21 @@ mod tests {
         let empty = parse_options(&json!({ "message": "   " }), 3).unwrap();
         assert!(empty.is_none());
 
-        assert!(parse_options(&json!({ "message": "ok", "tone": "unknown" }), 4).is_err());
-        assert!(parse_options(&json!({ "message": "a\0b" }), 5).is_err());
-        assert!(parse_options(&json!({ "message": "ok", "duration": -1 }), 6).is_err());
+        let title_only = parse_options(&json!({ "title": "测试通知", "message": "" }), 4)
+            .unwrap()
+            .unwrap();
+        assert_eq!(title_only.title.as_deref(), Some("测试通知"));
+        assert_eq!(title_only.message, "");
+
+        let long_ok = parse_options(&json!({ "message": "x".repeat(1024) }), 5)
+            .unwrap()
+            .unwrap();
+        assert_eq!(long_ok.message.chars().count(), 1024);
+
+        assert!(parse_options(&json!({ "message": "x".repeat(1025) }), 6).is_err());
+        assert!(parse_options(&json!({ "message": "ok", "tone": "unknown" }), 7).is_err());
+        assert!(parse_options(&json!({ "message": "a\0b" }), 8).is_err());
+        assert!(parse_options(&json!({ "message": "ok", "duration": -1 }), 9).is_err());
     }
 
     #[test]

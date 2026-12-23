@@ -163,11 +163,12 @@ mod panel {
         msg_send, rc::Retained, runtime::AnyObject,
     };
     use objc2_app_kit::{
-        NSBackingStoreType, NSBitmapFormat, NSBitmapImageRep, NSCalibratedRGBColorSpace, NSColor,
-        NSCompositingOperation, NSCursor, NSFloatingWindowLevel, NSImage, NSNormalWindowLevel,
-        NSPanel, NSRectFillUsingOperation, NSResponder, NSScreen, NSScreenSaverWindowLevel,
-        NSStatusWindowLevel, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowLevel,
-        NSWindowSharingType, NSWindowStyleMask,
+        NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSBitmapFormat,
+        NSBitmapImageRep, NSCalibratedRGBColorSpace, NSColor, NSCompositingOperation, NSCursor,
+        NSFloatingWindowLevel, NSImage, NSNormalWindowLevel, NSPanel, NSRectFillUsingOperation,
+        NSResponder, NSScreen, NSScreenSaverWindowLevel, NSStatusWindowLevel, NSView, NSWindow,
+        NSWindowButton, NSWindowCollectionBehavior, NSWindowLevel, NSWindowSharingType,
+        NSWindowStyleMask, NSWindowTitleVisibility,
     };
     use objc2_core_graphics::{CGDisplayBounds, CGEvent, CGMainDisplayID};
     use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize};
@@ -868,21 +869,132 @@ mod panel {
             Err(crate::error::HostError::new("IO_ERROR", "窗口边界更新失败"))
         }
     }
+
+    /// 配置 macOS 独立窗口（插件分离窗口 / 独立设置窗口）为受管普通窗口：
+    /// - 纳入台前调度（Stage Manager）与调度中心的独立窗口管理，不再作为无边框附属层叠到其它应用窗口组里；
+    /// - 自定义标题栏模式下隐藏原生红黄绿按钮并保持透明全内容视图，视觉上与自定义 Header 完全一致。
+    pub fn configure_detached_window<R: tauri::Runtime>(
+        window: &tauri::Window<R>,
+        system_chrome: bool,
+    ) {
+        let _ = run_sync_on_main(window, move |owner| {
+            let Some(native) = (unsafe { ns_window_ref(owner) }) else {
+                return;
+            };
+            native.setCollectionBehavior(
+                NSWindowCollectionBehavior::Managed
+                    | NSWindowCollectionBehavior::ParticipatesInCycle,
+            );
+            if !system_chrome {
+                native.setTitlebarAppearsTransparent(true);
+                native.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+                for kind in [
+                    NSWindowButton::CloseButton,
+                    NSWindowButton::MiniaturizeButton,
+                    NSWindowButton::ZoomButton,
+                ] {
+                    if let Some(button) = native.standardWindowButton(kind) {
+                        button.setHidden(true);
+                    }
+                }
+                native.setOpaque(false);
+                native.setBackgroundColor(Some(&NSColor::clearColor()));
+                native.setHasShadow(true);
+            }
+        });
+    }
+
+    fn apply_app_icon_bytes(app: &NSApplication, icon_bytes: &[u8]) {
+        let data = objc2_foundation::NSData::with_bytes(icon_bytes);
+        if let Some(image) = NSImage::initWithData(AnyThread::alloc(), &data) {
+            unsafe {
+                app.setApplicationIconImage(Some(&image));
+            }
+            app.dockTile().display();
+        }
+    }
+
+    fn apply_standalone_app_state(
+        mtm: MainThreadMarker,
+        has_visible_standalone: bool,
+        icon_png: Option<&[u8]>,
+        activate: bool,
+    ) {
+        let app = NSApplication::sharedApplication(mtm);
+        let desired_policy = if has_visible_standalone {
+            NSApplicationActivationPolicy::Regular
+        } else {
+            NSApplicationActivationPolicy::Accessory
+        };
+        let icon_bytes = icon_png.unwrap_or(include_bytes!("../../icons/128x128@2x.png"));
+        apply_app_icon_bytes(&app, icon_bytes);
+        if app.activationPolicy() != desired_policy {
+            app.setActivationPolicy(desired_policy);
+            apply_app_icon_bytes(&app, icon_bytes);
+        }
+        if has_visible_standalone && activate {
+            #[allow(deprecated)]
+            app.activateIgnoringOtherApps(true);
+        }
+    }
+
+    /// 按当前可见的独立窗口状态动态同步 macOS 激活策略与程序坞应用图标：
+    /// - 存在可见独立窗口时切换为 Regular 策略，让台前调度为其分配独立舞台而非并入其它应用窗口组；
+    /// - 同步程序坞图标为当前激活/可见分离插件的图标，关闭全部独立窗口后自动还原为 Sol 图标与 Accessory 策略。
+    pub fn sync_standalone_app_state<R: tauri::Runtime>(
+        app: &tauri::AppHandle<R>,
+        has_visible_standalone: bool,
+        icon_png: Option<Vec<u8>>,
+        activate: bool,
+    ) {
+        if std::any::TypeId::of::<R>() != std::any::TypeId::of::<tauri::Wry>() {
+            return;
+        }
+        if let Some(mtm) = MainThreadMarker::new() {
+            super::catch_exception("同步独立窗口状态", || {
+                objc2::rc::autoreleasepool(|_| {
+                    apply_standalone_app_state(
+                        mtm,
+                        has_visible_standalone,
+                        icon_png.as_deref(),
+                        activate,
+                    );
+                });
+            });
+            return;
+        }
+        let _ = app.run_on_main_thread(move || {
+            let Some(mtm) = MainThreadMarker::new() else {
+                return;
+            };
+            super::catch_exception("同步独立窗口状态", || {
+                objc2::rc::autoreleasepool(|_| {
+                    apply_standalone_app_state(
+                        mtm,
+                        has_visible_standalone,
+                        icon_png.as_deref(),
+                        activate,
+                    );
+                });
+            });
+        });
+    }
 }
 
 #[cfg(all(test, target_os = "macos"))]
 pub use panel::overlay_level;
 #[cfg(target_os = "macos")]
 pub use panel::{
-    cache_frozen_display, configure_launcher_panel, configure_overlay_panel, cursor_logical_point,
-    focus_panel_on_main_thread, overlay_active_logical_frame, prepare_launcher_for_show,
-    set_launcher_level, set_overlay_backdrops, set_overlay_frame_and_backdrops,
-    set_overlay_panel_mode, set_window_frame, show_overlay_panel_on_main_thread,
+    cache_frozen_display, configure_detached_window, configure_launcher_panel,
+    configure_overlay_panel, cursor_logical_point, focus_panel_on_main_thread,
+    overlay_active_logical_frame, prepare_launcher_for_show, set_launcher_level,
+    set_overlay_backdrops, set_overlay_frame_and_backdrops, set_overlay_panel_mode,
+    set_window_frame, show_overlay_panel_on_main_thread, sync_standalone_app_state,
     window_logical_frame,
 };
 
 /// 下载后未解除隔离的应用会被 macOS 放到临时路径运行，路径每次都变，
-/// 通知与辅助功能授权因此无法保存；发现时提示用户按正常方式安装。
+/// 辅助功能授权因此无法保存；发现时提示用户按正常方式安装。
 #[cfg(target_os = "macos")]
 pub fn warn_if_translocated(app: &tauri::AppHandle) {
     use tauri::Manager;
@@ -908,7 +1020,7 @@ pub fn warn_if_translocated(app: &tauri::AppHandle) {
     let (title, message) = if english {
         (
             "Move Sol to Applications",
-            "Sol is currently running from a temporary macOS App Translocation copy, so macOS cannot persist Notification or Accessibility permissions.\n\n\
+            "Sol is currently running from a temporary macOS App Translocation copy, so macOS cannot persist Accessibility permissions.\n\n\
              Move Sol.app to the Applications folder, run in Terminal:\n\
              xattr -cr /Applications/Sol.app\n\
              and reopen Sol.",
@@ -916,7 +1028,7 @@ pub fn warn_if_translocated(app: &tauri::AppHandle) {
     } else {
         (
             "请把 Sol 安装到「应用程序」",
-            "Sol 目前从 macOS 的临时隔离副本中运行，系统无法保存通知和辅助功能授权。\n\n\
+            "Sol 目前从 macOS 的临时隔离副本中运行，系统无法保存辅助功能授权。\n\n\
              请把 Sol.app 移到「应用程序」文件夹，然后在终端执行：\n\
              xattr -cr /Applications/Sol.app\n\
              再重新打开 Sol。",

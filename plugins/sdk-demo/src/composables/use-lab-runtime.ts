@@ -26,7 +26,6 @@ export const ALL_PERMISSIONS = [
   "developer:manage",
   "files:read",
   "files:write",
-  "notifications:show",
   "secrets:read",
   "icons:read",
   "assets:export",
@@ -177,7 +176,7 @@ export const SCENARIO_ACTIONS: DemoActionMeta[] = [
   { id: "clipboard.history.get", label: "读取单条历史详情", scenario: "clipboard" },
   { id: "clipboard.history.pin", label: "置顶/取消置顶历史", scenario: "clipboard" },
   { id: "clipboard.history.remove", label: "删除历史项", scenario: "clipboard" },
-  // http & network & settings & process & system & notification & log
+  // http & network & settings & process & system & log
   { id: "http.getAuthStatus", label: "查看 HTTP 授权状态", scenario: "net-sys" },
   { id: "http.authorize", label: "请求域名授权", scenario: "net-sys" },
   { id: "http.request", label: "发送 HTTP 请求", scenario: "net-sys" },
@@ -201,7 +200,6 @@ export const SCENARIO_ACTIONS: DemoActionMeta[] = [
   { id: "system.getCurrentFolderPath", label: "获取当前资源管理器路径", scenario: "net-sys" },
   { id: "system.openUrl", label: "用默认浏览器打开 URL", scenario: "net-sys" },
   { id: "system.run", label: "执行系统动作（需确认）", scenario: "net-sys" },
-  { id: "notification.show", label: "发送系统通知", scenario: "net-sys" },
   { id: "log.debug", label: "记录 Debug 日志", scenario: "net-sys" },
   { id: "log.info", label: "记录 Info 日志", scenario: "net-sys" },
   { id: "log.warn", label: "记录 Warn 日志", scenario: "net-sys" },

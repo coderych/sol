@@ -1169,9 +1169,7 @@ pub(super) fn decode_window_icon(bytes: &[u8]) -> Option<tauri::image::Image<'st
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn miniwindow_image(
-    icon: &tauri::image::Image<'_>,
-) -> Option<objc2::rc::Retained<objc2_app_kit::NSImage>> {
+fn encode_icon_png(icon: &tauri::image::Image<'_>) -> Option<Vec<u8>> {
     use image::ImageEncoder;
     let mut png = Vec::new();
     image::codecs::png::PngEncoder::new(&mut png)
@@ -1182,8 +1180,103 @@ pub(super) fn miniwindow_image(
             image::ExtendedColorType::Rgba8,
         )
         .ok()?;
+    Some(png)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn miniwindow_image(
+    icon: &tauri::image::Image<'_>,
+) -> Option<objc2::rc::Retained<objc2_app_kit::NSImage>> {
+    let png = encode_icon_png(icon)?;
     let data = objc2_foundation::NSData::with_bytes(&png);
     objc2_app_kit::NSImage::initWithData(objc2::AnyThread::alloc(), &data)
+}
+
+#[cfg(target_os = "macos")]
+fn window_icon_from_state(
+    state: &AppState,
+    session: &Session,
+) -> Option<tauri::image::Image<'static>> {
+    let plugin = state
+        .plugins
+        .installed
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .get(&session.plugin_id)
+        .cloned()?;
+    let command = session
+        .command_id
+        .as_ref()
+        .and_then(|id| plugin.commands.iter().find(|command| &command.id == id));
+    command
+        .and_then(|command| decode_icon_data_url(&command.icon_url))
+        .and_then(|bytes| decode_window_icon(&bytes))
+        .or_else(|| {
+            std::fs::read(plugin.package.root.join(&plugin.package.manifest.icon))
+                .ok()
+                .and_then(|bytes| decode_window_icon(&bytes))
+        })
+}
+
+/// 同步 macOS 独立窗口的激活策略（Regular/Accessory）与台前调度 / 程序坞应用图标：
+/// - 只要存在可见的独立插件窗口或独立设置窗口，就保持 Regular 策略，让台前调度将其视为独立窗口而非并入其它应用；
+/// - 优先展示当前激活/目标独立插件的图标；若当前为设置窗口或已无可见独立窗口则还原为 Sol 图标。
+#[cfg(target_os = "macos")]
+pub(crate) fn sync_macos_standalone_state<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    preferred_window: Option<&str>,
+    activate: bool,
+) {
+    if std::any::TypeId::of::<R>() != std::any::TypeId::of::<tauri::Wry>() {
+        return;
+    }
+    let state = app.state::<AppState>();
+    let visible_detached: Vec<Session> = {
+        let sessions = state
+            .plugins
+            .sessions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        sessions
+            .entries
+            .values()
+            .filter(|session| {
+                matches!(session.presentation.as_str(), "detached" | "settings")
+                    && session.window != crate::window::MAIN_LABEL
+                    && !session.idle.disposing
+                    && session.visible
+                    && app.get_window(&session.window).is_some()
+            })
+            .cloned()
+            .collect()
+    };
+    let settings_visible = preferred_window == Some(crate::window::SETTINGS_LABEL)
+        || app
+            .get_window(crate::window::SETTINGS_LABEL)
+            .is_some_and(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false));
+    let has_visible_standalone = !visible_detached.is_empty() || settings_visible;
+
+    let chosen_session = if preferred_window == Some(crate::window::SETTINGS_LABEL) {
+        None
+    } else if let Some(label) = preferred_window {
+        visible_detached
+            .iter()
+            .find(|session| session.window == label)
+            .or_else(|| visible_detached.first())
+    } else {
+        visible_detached
+            .iter()
+            .find(|session| {
+                app.get_window(&session.window)
+                    .is_some_and(|w| w.is_focused().unwrap_or(false))
+            })
+            .or_else(|| visible_detached.first())
+    };
+    let icon_png = chosen_session
+        .and_then(|session| window_icon_from_state(&state, session))
+        .and_then(|icon| encode_icon_png(&icon));
+
+    crate::platform::sync_standalone_app_state(app, has_visible_standalone, icon_png, activate);
 }
 
 fn window_icon(app: &AppHandle, session: &Session) -> Option<tauri::image::Image<'static>> {
@@ -1939,6 +2032,10 @@ fn hide_window_inner(app: &AppHandle, session: &Session, minimized: bool) -> Hos
     }
     event(app, session, "visibility", &json!(false));
     emit_running(app);
+    #[cfg(target_os = "macos")]
+    if session.presentation != "overlay" {
+        sync_macos_standalone_state(app, None, false);
+    }
     if session.presentation == "overlay" {
         super::overlay_keys::sync(app);
         sync_overlay_backdrops(app);
@@ -2159,6 +2256,11 @@ pub(super) fn shell(app: &AppHandle, session: &Session) -> HostResult<tauri::Win
             options.min_height.map_or(360., f64::from).min(height),
         )
     };
+    #[cfg(target_os = "macos")]
+    let macos_managed_custom = !is_overlay && !system && options.transparent != Some(true);
+    #[cfg(not(target_os = "macos"))]
+    let macos_managed_custom = false;
+
     let mut builder = tauri::WindowBuilder::new(app, &session.window)
         .title(&session.title)
         .always_on_top(options.always_on_top.unwrap_or(false) || is_overlay)
@@ -2167,7 +2269,7 @@ pub(super) fn shell(app: &AppHandle, session: &Session) -> HostResult<tauri::Win
         .inner_size(width, height)
         .min_inner_size(min_width, min_height)
         .resizable(options.resizable.unwrap_or(true))
-        .decorations(system)
+        .decorations(system || macos_managed_custom)
         .shadow(
             system
                 || (cfg!(target_os = "macos") && !is_overlay && options.transparent != Some(true)),
@@ -2187,7 +2289,7 @@ pub(super) fn shell(app: &AppHandle, session: &Session) -> HostResult<tauri::Win
         builder = builder.position(f64::from(pos.x) / scale, f64::from(pos.y) / scale);
     }
     #[cfg(target_os = "macos")]
-    if system {
+    if system || macos_managed_custom {
         builder = builder
             .title_bar_style(tauri::TitleBarStyle::Overlay)
             .hidden_title(true);
@@ -2240,6 +2342,8 @@ pub(super) fn shell(app: &AppHandle, session: &Session) -> HostResult<tauri::Win
                 f64::from(size.height) / scale,
             );
         }
+    } else if options.transparent != Some(true) {
+        crate::platform::configure_detached_window(&window, system);
     }
     let icon = window_icon(app, session);
     #[cfg(target_os = "macos")]
@@ -2347,6 +2451,8 @@ pub(super) fn shell(app: &AppHandle, session: &Session) -> HostResult<tauri::Win
                     current.idle.reset();
                 }
                 self::event(&handle, &session, "visibility", &json!(false));
+                #[cfg(target_os = "macos")]
+                sync_macos_standalone_state(&handle, None, false);
             }
         }
         if let tauri::WindowEvent::Resized(size) = event
@@ -2378,6 +2484,12 @@ pub(super) fn shell(app: &AppHandle, session: &Session) -> HostResult<tauri::Win
                     }
                 });
             });
+        }
+        #[cfg(target_os = "macos")]
+        if let tauri::WindowEvent::Focused(true) = event {
+            let app_handle = handle.clone();
+            let win_label = label.clone();
+            sync_macos_standalone_state(&app_handle, Some(&win_label), false);
         }
         if matches!(
             event,
@@ -2439,6 +2551,9 @@ pub(super) fn shell(app: &AppHandle, session: &Session) -> HostResult<tauri::Win
                 if session.presentation == "overlay" {
                     super::overlay_keys::sync(&handle);
                     sync_overlay_backdrops(&handle);
+                } else {
+                    #[cfg(target_os = "macos")]
+                    sync_macos_standalone_state(&handle, None, false);
                 }
                 emit_running(&handle);
             }
@@ -2569,7 +2684,7 @@ fn create_ui(app: &AppHandle, entry: &str, session: &Session) -> HostResult<()> 
 
 async fn await_enter(app: &AppHandle, session: &Session) -> HostResult<()> {
     // 开发预览的页面来自本地开发服务器，冷启动与依赖优化会明显慢于打包产物。
-    let limit = if session.origin.is_some() { 60 } else { 5 };
+    let limit = if session.origin.is_some() { 20 } else { 5 };
     let mut receiver = session.entered.subscribe();
     match tokio::time::timeout(
         std::time::Duration::from_secs(limit),
@@ -2780,6 +2895,10 @@ fn show_shell_now(app: &AppHandle, session: &Session) {
         if window.is_minimized().unwrap_or(false) {
             let _ = window.unminimize();
         }
+        #[cfg(target_os = "macos")]
+        if matches!(focused.presentation.as_str(), "detached" | "settings") {
+            sync_macos_standalone_state(&handle, Some(&focused.window), true);
+        }
         if window.show().is_err() {
             return;
         }
@@ -2946,6 +3065,8 @@ pub fn toggle_quick_window(app: &AppHandle, command_id: &str) -> bool {
             current.launcher_return = None;
         }
         event(app, &session, "visibility", &json!(false));
+        #[cfg(target_os = "macos")]
+        sync_macos_standalone_state(app, None, false);
     } else {
         // 显示已存在的分离窗口：只收起搜索态启动器，设置页保留。
         crate::navigation::hide_launcher_for_detached(app, "shortcut");
@@ -3283,6 +3404,8 @@ pub fn attach(app: &AppHandle, session: &Session) -> HostResult<()> {
     original
         .close()
         .map_err(|_| HostError::new("IO_ERROR", "无法关闭原独立窗口"))?;
+    #[cfg(target_os = "macos")]
+    sync_macos_standalone_state(app, None, false);
     Ok(())
 }
 

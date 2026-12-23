@@ -153,19 +153,6 @@ const showCodeConfirm = () =>
     }),
   );
 
-const showSystemNotification = () =>
-  runStep("notification.show", "发送 OS 系统原生通知", () => {
-    const opts = invocationOptions();
-    if (!opts) throw new Error("尚未收到宿主调用上下文");
-    return sol.notification.show(
-      {
-        title: "Sol 系统通知演示",
-        body: "此通知走操作系统原生通知中心，适合后台或定时任务提醒。",
-      },
-      opts,
-    );
-  });
-
 const callEchoScript = () =>
   runStep("commands.call", "同步调用脚本指令 echo", () =>
     sol.commands.call(
@@ -289,9 +276,7 @@ const dispatchWindowHost = () =>
 
     <div class="rounded-lg border border-border bg-card p-3">
       <div class="mb-2 flex items-center justify-between">
-        <h2 class="text-sm font-semibold">
-          3. 弹窗、轻提示与系统通知 (ui.toast / ui.confirm / notification)
-        </h2>
+        <h2 class="text-sm font-semibold">3. 弹窗与轻提示 (ui.toast / ui.confirm)</h2>
         <span class="text-xs text-muted-foreground">
           支持在主窗口、独立窗口与后台脚本中统一弹出
         </span>
@@ -327,9 +312,7 @@ const dispatchWindowHost = () =>
         </div>
 
         <div class="flex flex-col gap-2 rounded-md border border-border bg-background p-2.5">
-          <div class="text-xs font-medium text-foreground">
-            确认弹窗与系统通知 (ui.confirm / notification)
-          </div>
+          <div class="text-xs font-medium text-foreground">确认弹窗 (ui.confirm)</div>
           <div class="flex items-center gap-2">
             <Input v-model="confirmLabel" class="h-8 text-xs" placeholder="确认按钮文案" />
             <Input v-model="cancelLabel" class="h-8 text-xs" placeholder="取消按钮文案" />
@@ -346,14 +329,6 @@ const dispatchWindowHost = () =>
             </Button>
             <Button size="sm" variant="outline" :disabled="!!busy" @click="showCodeConfirm">
               带代码预览
-            </Button>
-            <Button
-              size="sm"
-              variant="secondary"
-              :disabled="!!busy"
-              @click="showSystemNotification"
-            >
-              OS 系统通知
             </Button>
           </div>
         </div>

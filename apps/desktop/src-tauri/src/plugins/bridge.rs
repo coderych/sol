@@ -187,8 +187,7 @@ pub fn authorize(session: &Session, permissions: &[String], request: &Request) -
         || method.starts_with("developer.")
         || matches!(
             method,
-            "notification.show"
-                | "commands.open"
+            "commands.open"
                 | "commands.call"
                 | "http.request"
                 | "http.authorize"
@@ -232,7 +231,7 @@ pub fn authorize(session: &Session, permissions: &[String], request: &Request) -
     if business
         && !(matches!(
             method,
-            "http.request" | "http.authorize" | "host.requestOsPermission" | "notification.show"
+            "http.request" | "http.authorize" | "host.requestOsPermission"
         ) && session.presentation == "settings")
         && (request.invocation_id.is_none()
             || request.invocation_id.as_deref() != session.context["invocationId"].as_str()
@@ -536,7 +535,6 @@ fn permission(method: &str) -> Option<&'static str> {
         "http.request" => Some("http"),
         "http.getStatus" | "http.authorize" => Some("http"),
         "settings.getSecret" => Some("secrets:read"),
-        "notification.show" => Some("notifications:show"),
         "files.list" | "files.readText" | "files.reveal" | "files.open" | "files.select"
         | "files.restore" | "system.getPath" => Some("files:read"),
         "files.writeText" | "files.remove" | "files.trash" | "files.selectSave" => {
@@ -595,7 +593,6 @@ pub(super) fn capability_supported(feature: &str, ocr_ok: bool) -> bool {
             | "schedule:manage"
             | "workspace:read"
             | "workspace:open"
-            | "notifications:show"
             | "icons:read"
             | "system:open-url"
     );
@@ -739,7 +736,6 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
     authorize(&session, &plugin.permissions, &request)?;
     let params = &request.params;
     match request.method.as_str() {
-        "notification.show" => super::notification::execute(app, &session, &request).await,
         "system.run" => super::system::execute(app, &session, &request).await,
         "system.openUrl" => {
             crate::files::open_url(string(params, "url")?.to_owned())?;

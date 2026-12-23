@@ -1135,6 +1135,8 @@ pub fn handle_window_event<R: tauri::Runtime + 'static>(window: &Window<R>, even
             let _ = window.hide();
             crate::plugins::confirm::cancel_for_owner(&app, SETTINGS_LABEL);
             crate::hotkey::resume(&app);
+            #[cfg(target_os = "macos")]
+            crate::plugins::sessions::sync_macos_standalone_state(&app, None, false);
         }
         WindowEvent::CloseRequested { api, .. }
             if window.label() == crate::plugins::toast::WINDOW_LABEL =>
@@ -1155,6 +1157,16 @@ pub fn handle_window_event<R: tauri::Runtime + 'static>(window: &Window<R>, even
                 .store(false, Ordering::SeqCst);
             let _ = app.emit("settings:window-state", ());
             crate::hotkey::resume(&app);
+            #[cfg(target_os = "macos")]
+            crate::plugins::sessions::sync_macos_standalone_state(&app, None, false);
+        }
+        #[cfg(target_os = "macos")]
+        WindowEvent::Focused(true) if window.label() == SETTINGS_LABEL => {
+            crate::plugins::sessions::sync_macos_standalone_state(
+                &app,
+                Some(SETTINGS_LABEL),
+                false,
+            );
         }
         WindowEvent::Focused(false) if matches!(window.label(), MAIN_LABEL | SETTINGS_LABEL) => {
             schedule_blur_hide(&app, window.label());
@@ -1211,10 +1223,23 @@ pub(crate) fn open_settings<R: tauri::Runtime>(app: &AppHandle<R>) -> HostResult
             .iter()
             .find(|config| config.label == SETTINGS_LABEL)
             .ok_or_else(|| HostError::new(WINDOW_FAILED, "独立设置窗口配置不存在"))?;
-        tauri::WebviewWindowBuilder::from_config(app, config)
-            .and_then(|builder| builder.build())
+        let builder = tauri::WebviewWindowBuilder::from_config(app, config).map_err(|error| {
+            HostError::with_detail(WINDOW_FAILED, "无法创建独立设置窗口", error)
+        })?;
+        #[cfg(target_os = "macos")]
+        let builder = builder
+            .decorations(true)
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true);
+        let built = builder
+            .build()
             .map(|window| window.as_ref().window())
-            .map_err(|error| HostError::with_detail(WINDOW_FAILED, "无法创建独立设置窗口", error))?
+            .map_err(|error| {
+                HostError::with_detail(WINDOW_FAILED, "无法创建独立设置窗口", error)
+            })?;
+        #[cfg(target_os = "macos")]
+        crate::platform::configure_detached_window(&built, false);
+        built
     };
     install_focus_guard(app, &window);
     let was_detached = state.settings_detached.swap(true, Ordering::SeqCst);
@@ -1227,6 +1252,8 @@ pub(crate) fn open_settings<R: tauri::Runtime>(app: &AppHandle<R>) -> HostResult
     if !was_detached {
         clamp_window_to_monitor(app, &window);
     }
+    #[cfg(target_os = "macos")]
+    crate::plugins::sessions::sync_macos_standalone_state(app, Some(SETTINGS_LABEL), true);
     let _ = window.show();
     // 分离设置接管前台后收起启动器：主窗口回到搜索，下次唤起不恢复旧插件。
     crate::navigation::detached_settings_opened(app);
@@ -1311,6 +1338,8 @@ fn hide_detached_settings<R: tauri::Runtime>(app: &AppHandle<R>, window: &tauri:
     let _ = window.hide();
     crate::plugins::confirm::cancel_for_owner(app, SETTINGS_LABEL);
     crate::hotkey::resume(app);
+    #[cfg(target_os = "macos")]
+    crate::plugins::sessions::sync_macos_standalone_state(app, None, false);
 }
 
 pub fn setup<R: tauri::Runtime>(app: &AppHandle<R>) -> HostResult<()> {

@@ -10,7 +10,7 @@ Sol 是本地桌面效率启动器，通过全局快捷键唤起，搜索并打�
 
 - `apps/desktop`：Vue 界面、Tauri Rust 宿主与原生平台适配。
 - `packages/core`：公共契约、schema 与纯搜索函数。
-- `packages/sdk`：框架无关的插件 SDK，导出 `host`、`commands`、`lifecycle`、`ui`、`window`、`settings`、`storage`、`files`、`developer`、`notification`、`icons`、`assets`、`clipboard`、`network`、`http`、`process`、`workspace`、`system`、`ocr`、`log`、`screen`、`input`、`schedule`、`search`。
+- `packages/sdk`：框架无关的插件 SDK，导出 `host`、`commands`、`lifecycle`、`ui`、`window`、`settings`、`storage`、`files`、`developer`、`icons`、`assets`、`clipboard`、`network`、`http`、`process`、`workspace`、`system`、`ocr`、`log`、`screen`、`input`、`schedule`、`search`。
 - `packages/ui`：共享基础组件、设计令牌和滚动区域。
 - `plugins`：16 个官方插件（截图、录屏、文本编辑器、Markdown 笔记、计算稿纸、项目管理、网页快开、备忘快贴、编码小助手、剪贴板历史、网页搜索、翻译、进程管理、本机 IP、开发者工具、SDK 示例）。
 - `tests`：私有测试包 `@sol/tests`，管理端到端测试、宿主 fixtures 和 Playwright 配置。
