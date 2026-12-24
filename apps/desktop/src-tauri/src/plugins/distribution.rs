@@ -1064,7 +1064,52 @@ pub(crate) fn prepare_synced(
     Ok(draft)
 }
 
+/// 同步拉取到市场插件后自动校验并安装（跳过高危权限静默授权）。
+pub(crate) async fn install_draft_for_sync(
+    app: &AppHandle,
+    draft: Value,
+    enabled: bool,
+) -> HostResult<()> {
+    let token = draft["token"]
+        .as_str()
+        .ok_or_else(|| io("install draft"))?
+        .to_string();
+    app.state::<AppState>()
+        .plugins
+        .staging
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_mut(&token)
+        .ok_or_else(|| io("expired draft"))?
+        .restored_enabled = Some(enabled);
+
+    // 同步来的插件不静默授予高危权限，高危权限需用户在插件管理页手动确认后授予。
+    const DANGEROUS_PERMISSIONS: &[&str] = &[
+        "process:exec",
+        "developer:manage",
+        "files:write",
+        "input:simulate",
+        "input:listen",
+        "secrets:read",
+        "http",
+    ];
+    let permissions: Vec<String> = draft["permissions"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|perm| !DANGEROUS_PERMISSIONS.contains(perm))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    install_prepared(app.clone(), token, permissions, || Ok(())).await
+}
+
 /// 同步拉取到云端插件安装包后自动校验并安装。
+#[allow(dead_code)]
 pub(crate) async fn install_synced(
     app: &AppHandle,
     bytes: Vec<u8>,
@@ -1075,8 +1120,8 @@ pub(crate) async fn install_synced(
     remote_source: Option<String>,
 ) -> HostResult<()> {
     let app_clone = app.clone();
-    let (token, permissions) = tauri::async_runtime::spawn_blocking(move || {
-        let draft = prepare_synced(
+    let draft = tauri::async_runtime::spawn_blocking(move || {
+        prepare_synced(
             &app_clone,
             &bytes,
             &id,
@@ -1084,38 +1129,11 @@ pub(crate) async fn install_synced(
             &hash,
             enabled,
             remote_source,
-        )?;
-        let token = draft["token"]
-            .as_str()
-            .ok_or_else(|| io("install draft"))?
-            .to_string();
-        // 同步来的插件不静默授予高危权限，高危权限需用户在插件管理页手动确认后授予。
-        const DANGEROUS_PERMISSIONS: &[&str] = &[
-            "process:exec",
-            "developer:manage",
-            "files:write",
-            "input:simulate",
-            "input:listen",
-            "secrets:read",
-            "http",
-        ];
-        let permissions: Vec<String> = draft["permissions"]
-            .as_array()
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .filter(|perm| !DANGEROUS_PERMISSIONS.contains(perm))
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
-        Ok::<(String, Vec<String>), HostError>((token, permissions))
+        )
     })
     .await
     .map_err(io)??;
-
-    install_prepared(app.clone(), token, permissions, || Ok(())).await
+    install_draft_for_sync(app, draft, enabled).await
 }
 
 #[cfg(test)]

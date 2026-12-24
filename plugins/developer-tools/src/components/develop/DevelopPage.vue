@@ -58,8 +58,8 @@ async function toast(text: string): Promise<void> {
 
 async function persist(): Promise<void> {
   try {
-    await sol.storage.set(PROJECTS_KEY, storedProjects(projects.value));
-    await sol.storage.set(LAST_ROOT_KEY, selectedRoot.value);
+    await sol.storage.set(PROJECTS_KEY, storedProjects(projects.value), { scope: "device" });
+    await sol.storage.set(LAST_ROOT_KEY, selectedRoot.value, { scope: "device" });
   } catch (cause) {
     fail(cause);
   }
@@ -68,8 +68,8 @@ async function persist(): Promise<void> {
 async function initialize(): Promise<void> {
   try {
     const [stored, lastRoot] = await Promise.all([
-      sol.storage.get(PROJECTS_KEY),
-      sol.storage.get(LAST_ROOT_KEY),
+      sol.storage.get(PROJECTS_KEY, { scope: "device" }),
+      sol.storage.get(LAST_ROOT_KEY, { scope: "device" }),
     ]);
     projects.value = normalizeProjects(stored);
     const preferred = typeof lastRoot === "string" ? lastRoot : null;

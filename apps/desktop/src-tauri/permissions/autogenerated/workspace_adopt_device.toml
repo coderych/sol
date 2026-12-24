@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-workspace-adopt-device"
+description = "Enables the workspace_adopt_device command without any pre-configured scope."
+commands.allow = ["workspace_adopt_device"]
+
+[[permission]]
+identifier = "deny-workspace-adopt-device"
+description = "Denies the workspace_adopt_device command without any pre-configured scope."
+commands.deny = ["workspace_adopt_device"]

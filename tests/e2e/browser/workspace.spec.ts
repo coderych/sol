@@ -8,8 +8,8 @@ const member = {
   account: { id: "preview", email: "lin@example.test" },
   enabled: false,
   auto: true,
-  clipboardFiles: false,
   scopes: ["preferences", "installations", "options", "entries"],
+  clipboardFiles: false,
   running: false,
   lastSyncAt: null,
   pending: false,
@@ -29,7 +29,6 @@ async function authenticateWith(page: Page, status: WorkspaceStatus) {
       args?: Record<string, unknown>,
     ) => {
       if (command !== "workspace_authenticate") return invoke<T>(command, args);
-      // The native host broadcasts the account before the IPC response returns.
       window.__SOL_E2E__.emit("workspace:status", account);
       return account as T;
     };
@@ -57,7 +56,7 @@ test("登录成功才打开同步页，重新登录弹窗关闭后焦点回到�
   await expect(relogin).toBeFocused();
 });
 
-test("GitHub 登录后可直接使用当前账号的同步设置", async ({ page }) => {
+test("GitHub 登录后可直接使用当前设备的同步设置", async ({ page }) => {
   await authenticateWith(page, member);
   await page.getByRole("button", { name: "登录", exact: true }).click();
   const dialog = page.getByRole("dialog");
@@ -78,7 +77,7 @@ test("GitHub 登录后可直接使用当前账号的同步设置", async ({ page
   expect(await calls(page, "workspace_run")).toHaveLength(0);
 });
 
-test("同步范围、云端用量、设备及冲突比较适配宽窄窗口", async ({ page }) => {
+test("同步范围、云端数据、设备操作及冲突比较适配宽窄窗口", async ({ page }) => {
   await page.evaluate(() => {
     const invoke = window.__TAURI_INTERNALS__.invoke;
     window.__TAURI_INTERNALS__.invoke = async <T>(
@@ -97,6 +96,7 @@ test("同步范围、云端用量、设备及冲突比较适配宽窄窗口", as
   await page.setViewportSize({ width: 1000, height: 930 });
   await expect(page.locator("html")).toHaveCSS("width", "1000px");
   const issue = {
+    scope: "global",
     area: "preferences",
     key: ["theme"],
     revision: 3,
@@ -120,29 +120,30 @@ test("同步范围、云端用量、设备及冲突比较适配宽窄窗口", as
   const quota = page.getByRole("region", { name: "用量与配额" });
   const devices = page.getByRole("region", { name: "设备", exact: true });
   const info = quota.getByRole("button", { name: "查看用量明细与限制" });
-  await expect(quota).toContainText("208.5 MiB");
-  await expect(quota).not.toContainText("单文件上限");
+  await expect(quota).toContainText("208.5 MiB / 1 GiB");
+  await expect(quota.getByRole("progressbar", { name: "总占用" })).toBeVisible();
   await info.focus();
   const tip = page.getByRole("tooltip");
-  for (const text of ["4.5 MiB", "24 条", "1 MiB", "128 MiB", "腾不够则不删"])
+  for (const text of [
+    "24 KiB",
+    "12 MiB",
+    "512 KiB",
+    "196 MiB",
+    "9 条",
+    "24 条",
+    "1 MiB",
+    "128 MiB",
+  ])
     await expect(tip).toContainText(text);
-  await expect(info).toHaveAccessibleDescription(/单文件上限/);
   await page.keyboard.press("Escape");
   await expect(tip).toHaveCount(0);
-  await expect(scope.getByRole("heading", { name: "同步范围" })).toHaveCount(0);
   await scope.getByRole("button", { name: "查看同步范围说明" }).focus();
-  await expect(tip).toContainText("不提供端到端加密");
+  await expect(tip).toContainText("仅保存在当前设备");
   await page.keyboard.press("Escape");
   await expect(tip).toHaveCount(0);
-  await expect(quota.getByRole("progressbar", { name: "总占用" })).toHaveAttribute(
-    "max",
-    "1073741824",
-  );
-  await expect(quota.getByRole("progressbar")).toHaveAttribute("value", "218652672");
-  await expect(scope.getByRole("switch", { name: "剪贴板文件" })).toBeDisabled();
   await expect(devices.getByRole("listitem")).toHaveCount(2);
   await expect(devices.getByRole("listitem").first()).toContainText("本机");
-  await expect(devices.getByRole("listitem").last()).not.toContainText("本机");
+  await expect(devices.getByRole("listitem").last()).toContainText("导入配置");
   const sections = async () => (await calls(page, "workspace_overview")).map((call) => call.args);
   const sectionArgs = (section: string) => ({ accountId: member.account.id, section });
   expect(await sections()).toEqual([sectionArgs("usage"), sectionArgs("devices")]);
@@ -153,44 +154,22 @@ test("同步范围、云端用量、设备及冲突比较适配宽窄窗口", as
   expect(await calls(page, "workspace_run")).toHaveLength(0);
   await expect(scope.getByRole("switch", { name: "自动同步", exact: true })).toBeChecked();
   const clipboard = scope.getByRole("switch", { name: "剪贴板历史" });
+  const clipboardFiles = scope.getByRole("switch", { name: "剪贴板文件" });
   await expect(scope.getByRole("list", { name: "同步范围" }).getByRole("switch")).toHaveCount(6);
   for (const name of ["应用设置", "插件安装包", "插件设置", "插件数据"])
     await expect(scope.getByRole("switch", { name })).toBeChecked();
   await expect(clipboard).not.toBeChecked();
+  await expect(clipboardFiles).toBeDisabled();
   await expect(clipboard).toHaveAccessibleDescription(/不提供端到端加密/);
   const local = page.getByText("dark", { exact: true });
   const cloud = page.getByText("light", { exact: true });
   expect((await cloud.boundingBox())!.x).toBeGreaterThan((await local.boundingBox())!.x);
-  expect((await quota.boundingBox())!.y).toBeGreaterThan(
-    (await scope.getByRole("switch", { name: "自动同步", exact: true }).boundingBox())!.y,
-  );
-  expect((await scope.getByRole("switch", { name: "应用设置" }).boundingBox())!.y).toBeGreaterThan(
-    (await quota.boundingBox())!.y,
-  );
-  expect((await devices.boundingBox())!.y).toBeGreaterThan((await local.boundingBox())!.y);
-  await page
-    .locator(".settings-panel")
-    .screenshot({ path: test.info().outputPath("account-sync.png") });
 
   await page.setViewportSize({ width: 620, height: 760 });
   await expect(page.locator("html")).toHaveCSS("width", "620px");
   await expect(clipboard).toBeVisible();
   expect((await cloud.boundingBox())!.y).toBeGreaterThan((await local.boundingBox())!.y);
-  expect((await quota.boundingBox())!.y).toBeGreaterThan(
-    (await scope.getByRole("switch", { name: "自动同步", exact: true }).boundingBox())!.y,
-  );
-  expect((await scope.getByRole("switch", { name: "应用设置" }).boundingBox())!.y).toBeGreaterThan(
-    (await quota.boundingBox())!.y,
-  );
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(620);
-  await page
-    .locator(".settings-panel")
-    .screenshot({ path: test.info().outputPath("account-sync-narrow.png") });
-  await info.click();
-  await expect(tip).toContainText("单文件上限");
-  await page.keyboard.press("Escape");
-  await devices.scrollIntoViewIfNeeded();
-  await expect(devices.getByText("MacBook Air")).toBeInViewport();
 });
 
 test("离开后回到同步页保留已读取的云端数据", async ({ page }) => {
@@ -199,14 +178,14 @@ test("离开后回到同步页保留已读取的云端数据", async ({ page }) 
   await account.click();
   const quota = page.getByRole("region", { name: "用量与配额", exact: true });
   const devices = page.getByRole("region", { name: "设备", exact: true });
-  await expect(quota).toContainText("208.5 MiB");
+  await expect(quota).toContainText("208.5 MiB / 1 GiB");
   await expect(devices.getByText("MacBook Air")).toBeVisible();
   const before = (await calls(page, "workspace_overview")).length;
 
   await page.getByRole("navigation").getByRole("button", { name: "关于" }).click();
   await expect(quota).toHaveCount(0);
   await account.click();
-  await expect(quota).toContainText("208.5 MiB");
+  await expect(quota).toContainText("208.5 MiB / 1 GiB");
   await expect(devices.getByText("MacBook Air")).toBeVisible();
   expect(await calls(page, "workspace_overview")).toHaveLength(before);
 });

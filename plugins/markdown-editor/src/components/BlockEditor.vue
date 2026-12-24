@@ -2738,10 +2738,16 @@ function isValidTableWidths(value: unknown): value is number[][] {
   );
 }
 
+function tableWidthScope(docKey: string): "global" | "device" {
+  return docKey.startsWith("notes/") ? "global" : "device";
+}
+
 async function loadSavedTableWidths(docKey: string): Promise<number[][] | null> {
   if (tableWidthCache.has(docKey)) return tableWidthCache.get(docKey) ?? null;
   try {
-    const raw = await sol.storage.get(`${TABLE_WIDTH_STORAGE_PREFIX}${docKey}`);
+    const raw = await sol.storage.get(`${TABLE_WIDTH_STORAGE_PREFIX}${docKey}`, {
+      scope: tableWidthScope(docKey),
+    });
     const parsed = isValidTableWidths(raw) ? raw : null;
     tableWidthCache.set(docKey, parsed);
     return parsed;
@@ -2770,7 +2776,10 @@ function saveTableWidths(docKey: string, doc: ProseNode): void {
   const key = `${TABLE_WIDTH_STORAGE_PREFIX}${docKey}`;
   const hasWidths = all.some((row) => row.some((w) => w > 0));
   tableWidthCache.set(docKey, hasWidths ? all : null);
-  void (hasWidths ? sol.storage.set(key, all) : sol.storage.remove(key)).catch(() => {});
+  const scope = tableWidthScope(docKey);
+  void (
+    hasWidths ? sol.storage.set(key, all, { scope }) : sol.storage.remove(key, { scope })
+  ).catch(() => {});
 }
 
 function readTableColWidths(tableNode: ProseNode): (number | null)[] {

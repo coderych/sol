@@ -102,6 +102,8 @@
     "allow-workspace-sign-out",
     "allow-workspace-update",
     "allow-workspace-run",
+    "allow-workspace-adopt-device",
+    "allow-workspace-remove-device",
     "allow-workspace-prepare-plugin"
   ]
 }

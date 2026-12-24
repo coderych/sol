@@ -1364,6 +1364,66 @@ pub async fn plugins_market_prepare(
     prepare_offer(&app, &offer_id).await
 }
 
+/// 供云同步在未配置外部文件存储时，直接从官方或已配置的远程市场源恢复插件安装。
+pub(crate) async fn install_from_market_for_sync(
+    app: &AppHandle,
+    plugin_id: &str,
+    version: &str,
+    source_id: Option<&str>,
+    enabled: bool,
+) -> HostResult<bool> {
+    let find_offer_id = |app: &AppHandle| -> Option<String> {
+        let state = app.state::<AppState>();
+        let market = state
+            .plugins
+            .market
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let candidates: Vec<_> = market
+            .offers
+            .iter()
+            .filter(|o| o.entry.id == plugin_id)
+            .collect();
+        if candidates.is_empty() {
+            return None;
+        }
+        // 优先精确匹配 source_id + version，其次同 source_id 最新，其次精确 version，最后任意匹配
+        if let Some(sid) = source_id
+            && let Some(o) = candidates
+                .iter()
+                .find(|o| o.source.id == sid && o.version == version)
+        {
+            return Some(o.offer_id.clone());
+        }
+        if let Some(sid) = source_id
+            && let Some(o) = candidates.iter().find(|o| o.source.id == sid)
+        {
+            return Some(o.offer_id.clone());
+        }
+        if let Some(o) = candidates.iter().find(|o| o.version == version) {
+            return Some(o.offer_id.clone());
+        }
+        candidates.first().map(|o| o.offer_id.clone())
+    };
+
+    let mut offer_id = find_offer_id(app);
+    if offer_id.is_none() {
+        let locale = super::active_locale(app);
+        let configured = sources(app);
+        if !configured.is_empty() {
+            let _refresh = REFRESH.lock().await;
+            let _ = refresh_locked(app, &configured, &locale).await;
+            offer_id = find_offer_id(app);
+        }
+    }
+    let Some(offer_id) = offer_id else {
+        return Ok(false);
+    };
+    let draft = prepare_offer(app, &offer_id).await?;
+    super::distribution::install_draft_for_sync(app, draft, enabled).await?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

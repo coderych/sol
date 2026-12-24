@@ -22,10 +22,14 @@ function estimateStoredBytes(item: ScreenshotHistoryItem): number {
   return item.storedBytes ?? Math.ceil(item.byteSize * 1.37);
 }
 
+function localOpts(options?: CallOptions) {
+  return { ...options, scope: "local" as const };
+}
+
 export async function loadScreenshotHistory(
   options?: CallOptions,
 ): Promise<ScreenshotHistoryItem[]> {
-  const raw = await sol.storage.get(INDEX_KEY, options);
+  const raw = await sol.storage.get(INDEX_KEY, localOpts(options));
   return Array.isArray(raw) ? (raw as unknown as ScreenshotHistoryItem[]) : [];
 }
 
@@ -33,7 +37,7 @@ export async function loadScreenshotDataUrl(
   id: string,
   options?: CallOptions,
 ): Promise<string | null> {
-  return sol.storage.fileRead(fileKey(id), options);
+  return sol.storage.fileRead(fileKey(id), localOpts(options));
 }
 
 export async function saveScreenshotHistory(
@@ -61,18 +65,18 @@ export async function saveScreenshotHistory(
     }
   }
   for (const item of toEvict) {
-    await sol.storage.fileRemove(fileKey(item.id), options).catch(() => {});
+    await sol.storage.fileRemove(fileKey(item.id), localOpts(options)).catch(() => {});
   }
 
   // 若存储中仍有其他数据导致本次写入超出配额，继续逐条淘汰最旧历史并重试。
   for (;;) {
     try {
-      await sol.storage.fileWrite(fileKey(id), dataUrl, options);
+      await sol.storage.fileWrite(fileKey(id), dataUrl, localOpts(options));
       break;
     } catch (cause) {
       const oldest = kept.pop();
       if (!oldest) throw cause;
-      await sol.storage.fileRemove(fileKey(oldest.id), options).catch(() => {});
+      await sol.storage.fileRemove(fileKey(oldest.id), localOpts(options)).catch(() => {});
     }
   }
 
@@ -80,21 +84,21 @@ export async function saveScreenshotHistory(
     { id, width, height, byteSize, storedBytes, createdAt: Date.now() },
     ...kept,
   ];
-  await sol.storage.set(INDEX_KEY, next as unknown as JsonValue, options);
+  await sol.storage.set(INDEX_KEY, next as unknown as JsonValue, localOpts(options));
 }
 
 export async function deleteScreenshotHistory(id: string, options?: CallOptions): Promise<void> {
   const existing = await loadScreenshotHistory(options);
   const next = existing.filter((item) => item.id !== id);
-  await sol.storage.set(INDEX_KEY, next as unknown as JsonValue, options);
-  await sol.storage.fileRemove(fileKey(id), options).catch(() => {});
+  await sol.storage.set(INDEX_KEY, next as unknown as JsonValue, localOpts(options));
+  await sol.storage.fileRemove(fileKey(id), localOpts(options)).catch(() => {});
 }
 
 export async function clearScreenshotHistory(options?: CallOptions): Promise<void> {
   const existing = await loadScreenshotHistory(options);
-  await sol.storage.set(INDEX_KEY, [], options);
+  await sol.storage.set(INDEX_KEY, [], localOpts(options));
   for (const item of existing) {
-    void sol.storage.fileRemove(fileKey(item.id), options).catch(() => {});
+    void sol.storage.fileRemove(fileKey(item.id), localOpts(options)).catch(() => {});
   }
 }
 

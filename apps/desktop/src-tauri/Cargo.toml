@@ -39,6 +39,7 @@ uuid = { version = "1", features = ["v4"] }
 tokio = { version = "1", features = ["sync", "time", "process", "io-util", "macros", "net"] }
 getrandom = "0.4"
 zip = { version = "9.3.0", default-features = false, features = ["deflate"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 quick-xml = "0.42"
 serde = { version = "1.0", features = ["derive"] }
 log = "0.4"

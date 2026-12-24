@@ -1107,15 +1107,28 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
             } else {
                 string(params, "key")?
             };
-            let state = app.state::<AppState>();
-            let store = state
-                .usage
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            store
-                .as_ref()
-                .ok_or_else(|| HostError::new("IO_ERROR", "数据存储不可用"))?
-                .plugin_storage(&session.plugin_id, method, key, &params["value"])
+            let scope = params["scope"].as_str();
+            let result = {
+                let state = app.state::<AppState>();
+                let store = state
+                    .usage
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                store
+                    .as_ref()
+                    .ok_or_else(|| HostError::new("IO_ERROR", "数据存储不可用"))?
+                    .plugin_storage_scoped(
+                        &session.plugin_id,
+                        method,
+                        key,
+                        &params["value"],
+                        scope,
+                    )?
+            };
+            if matches!(method, "storage.set" | "storage.remove") && scope != Some("local") {
+                crate::workspace::notify_local_change(app);
+            }
+            Ok(result)
         }
         method if method.starts_with("clipboard.") => {
             crate::clipboard::api::dispatch(app, &session, &request).await

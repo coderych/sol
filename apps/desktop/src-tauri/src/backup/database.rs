@@ -12,7 +12,10 @@ const TABLES: &[(&str, &str)] = &[
         "installed_plugin",
         "id,version,enabled,installed_at,source_id,manifest_json",
     ),
-    ("plugin_storage", "plugin_id,key,value_json"),
+    (
+        "plugin_storage",
+        "plugin_id,key,scope,value_json,updated_at",
+    ),
     (
         "asset",
         "id,owner_plugin_id,relative_path,mime_type,byte_size,content_hash,created_at,width,height",
@@ -278,7 +281,7 @@ mod tests {
         let connection = source.connection.lock().unwrap();
         connection.execute_batch("PRAGMA wal_autocheckpoint=0;
             INSERT INTO usage_records VALUES('command:sol:plugins','command','插件','sol:plugins',3,42);
-            INSERT INTO plugin_storage VALUES('org.sol.test','data','{\"value\":7}');
+            INSERT INTO plugin_storage(plugin_id,key,value_json) VALUES('org.sol.test','data','{\"value\":7}');
             INSERT INTO installed_plugin VALUES('org.sol.test','1.0.0',1,1,'market','{}');
             INSERT INTO plugin_grant VALUES('org.sol.test','secrets:read','{\"private\":true}',1);
             INSERT INTO workspace_clipboard_removal VALUES('must-not-enter-archive');

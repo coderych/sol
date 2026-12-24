@@ -31,7 +31,7 @@ for (const [directory, pluginId] of [
     });
     const db = new DatabaseSync(join(native.root, "sol.db"));
     if (directory === "screenshot") {
-      db.prepare("INSERT INTO plugin_storage VALUES(?,?,?)").run(
+      db.prepare("INSERT INTO plugin_storage(plugin_id,key,value_json) VALUES(?,?,?)").run(
         pluginId,
         "screenshot_history",
         JSON.stringify([

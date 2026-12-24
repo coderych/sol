@@ -203,8 +203,8 @@ async function installHost(page: Page, settings: SolSettings): Promise<void> {
                 account: null,
                 enabled: false,
                 auto: false,
-                clipboardFiles: false,
                 scopes: [],
+                clipboardFiles: false,
                 running: false,
                 lastSyncAt: null,
                 issues: [],
@@ -236,13 +236,15 @@ async function installHost(page: Page, settings: SolSettings): Promise<void> {
                 ],
                 usage: {
                   payloadBytes: 24576,
-                  imageBytes: 4718592,
-                  fileBytes: 201326592,
-                  attachmentQuota: 1073741824,
-                  packageBytes: 12582912,
+                  imageBytes: 12 * 1024 * 1024,
+                  fileBytes: 512 * 1024,
+                  attachmentQuota: 1024 * 1024 * 1024,
+                  packageBytes: 196 * 1024 * 1024,
                   clipboardItems: 24,
-                  imageLimit: 1048576,
-                  packageLimit: 134217728,
+                  imageLimit: 1024 * 1024,
+                  packageLimit: 128 * 1024 * 1024,
+                  recordCount: 42,
+                  deviceRecordCount: 9,
                 },
               };
               const section = args.section;
@@ -251,6 +253,12 @@ async function installHost(page: Page, settings: SolSettings): Promise<void> {
               result = { [section]: overview[section] };
               break;
             }
+            case "workspace_adopt_device":
+              result = { ok: true, seq: 10, copiedCount: 5 };
+              break;
+            case "workspace_remove_device":
+              result = null;
+              break;
             case "settings_save":
             case "settings_reset": {
               const request = args.request as {

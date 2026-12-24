@@ -1,6 +1,7 @@
 use super::types::{
-    Area, AuthSession, AuthUser, MissingHashesResponse, PullResponse, PushResponse,
-    QuotaEvictionResponse, RegisterPackageResponse, ServerOverview, SyncChangePayload, SyncPolicy,
+    AdoptDeviceResult, Area, AuthSession, AuthUser, MissingHashesResponse, PullResponse,
+    PushResponse, QuotaEvictionResponse, RegisterPackageResponse, ServerOverview,
+    SyncChangePayload,
 };
 use crate::error::{HostError, HostResult};
 use base64::Engine;
@@ -95,7 +96,6 @@ fn is_forbidden_secret_key(key: &str) -> bool {
     if trimmed.is_empty() || trimmed.starts_with("sb_secret_") {
         return true;
     }
-    // 拒绝误配的 legacy service_role JWT
     let mut parts = trimmed.split('.');
     if let (Some(_), Some(payload), Some(_), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())
@@ -223,6 +223,7 @@ impl SupabaseClient {
         &self,
         access_token: &str,
         since: i64,
+        device_id: &str,
         areas: &[Area],
     ) -> HostResult<PullResponse> {
         let areas_arr: Vec<&str> = areas.iter().map(|a| a.as_str()).collect();
@@ -231,6 +232,7 @@ impl SupabaseClient {
             access_token,
             &json!({
                 "p_since": since,
+                "p_device_id": device_id,
                 "p_areas": areas_arr,
             }),
         )
@@ -281,14 +283,31 @@ impl SupabaseClient {
         .await
     }
 
-    pub async fn save_policy(&self, access_token: &str, policy: &SyncPolicy) -> HostResult<()> {
+    pub async fn adopt_device(
+        &self,
+        access_token: &str,
+        source_device_id: &str,
+        target_device_id: &str,
+        remove_source: bool,
+    ) -> HostResult<AdoptDeviceResult> {
+        self.rpc(
+            "sync_adopt_device",
+            access_token,
+            &json!({
+                "p_source_device_id": source_device_id,
+                "p_target_device_id": target_device_id,
+                "p_remove_source": remove_source,
+            }),
+        )
+        .await
+    }
+
+    pub async fn remove_device(&self, access_token: &str, device_id: &str) -> HostResult<()> {
         let _: Value = self
             .rpc(
-                "sync_save_policy",
+                "sync_remove_device",
                 access_token,
-                &json!({
-                    "p_policy": policy,
-                }),
+                &json!({ "p_device_id": device_id }),
             )
             .await?;
         Ok(())
@@ -381,7 +400,7 @@ impl SupabaseClient {
         Ok(())
     }
 
-    /// 上传内容寻址对象到 Supabase Storage；如果对象已存在（409 / Duplicate），视为去重成功。
+    /// 上传内容寻址对象到 Supabase Storage；若对象已存在（409 / Duplicate），视为去重成功。
     pub async fn upload_storage_object(
         &self,
         access_token: &str,
@@ -414,7 +433,6 @@ impl SupabaseClient {
             ));
         }
         let text = resp.text().await.unwrap_or_default();
-        // Supabase Storage 对已存在对象有时返回 400 + Duplicate
         if status == StatusCode::BAD_REQUEST && text.contains("Duplicate") {
             return Ok(());
         }
@@ -490,7 +508,6 @@ impl SupabaseClient {
         Ok(out)
     }
 
-    /// 批量删除 Supabase Storage 桶中指定前缀/路径对象（如满额淘汰的剪贴板附件）。
     pub async fn delete_storage_objects(
         &self,
         access_token: &str,

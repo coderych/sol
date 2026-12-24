@@ -1,22 +1,20 @@
 -- Sol Supabase Sync v1 Schema, Storage Buckets, RLS Policies & RPCs
 -- Features:
 --   - GitHub OAuth via Supabase Auth (PKCE)
---   - Per-account sync policy (sync_cursors.policy)
---   - App settings (preferences)
+--   - Per-device local sync switches (no account-wide policy overwrite)
+--   - Scope isolation: 'global' (cross-device) and 'device:<device_id>' (single-device)
+--   - Conflict-free convergence: LWW by default + optimistic conflict detection for Markdown notes
 --   - Per-user content-addressed plugin packages (installations + sol-plugin-packages bucket)
---   - Plugin settings (options, excluding secrets)
---   - Plugin data (entries, <= 1 MiB)
 --   - Clipboard history & files (clipboard + sol-clipboard-blobs bucket, <= 1 MiB)
 --   - 1 GiB server-enforced storage quota with automatic tombstone eviction
+--   - Automatic unpinned clipboard TTL (30 days / 500 items) & 90-day tombstone GC
+--   - Device adoption (import config from a previous/reinstalled device) & device removal
 
 -- 1. Core tables
 CREATE TABLE public.sync_cursors (
     user_id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
     seq BIGINT NOT NULL DEFAULT 0 CHECK (seq >= 0),
-    policy JSONB CHECK (
-        policy IS NULL
-        OR (jsonb_typeof(policy) = 'object' AND octet_length(policy::text) <= 4096)
-    ),
+    min_seq BIGINT NOT NULL DEFAULT 0 CHECK (min_seq >= 0),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -32,6 +30,10 @@ CREATE TABLE public.sync_devices (
 
 CREATE TABLE public.sync_records (
     user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    scope TEXT NOT NULL CHECK (
+        scope = 'global'
+        OR scope ~ '^device:[A-Za-z0-9_.:-]{1,128}$'
+    ),
     area TEXT NOT NULL CHECK (area IN ('preferences', 'installations', 'options', 'entries', 'clipboard')),
     record_key TEXT NOT NULL CHECK (length(record_key) BETWEEN 1 AND 512),
     seq BIGINT NOT NULL CHECK (seq > 0),
@@ -39,19 +41,23 @@ CREATE TABLE public.sync_records (
     value JSONB,
     byte_size INTEGER NOT NULL DEFAULT 0 CHECK (
         byte_size >= 0
-        AND byte_size <= 2097152
-        AND (area NOT IN ('entries', 'clipboard') OR byte_size <= 1048576)
+        AND byte_size <= 8388608
+        AND (area <> 'clipboard' OR byte_size <= 1048576)
     ),
+    client_updated_at BIGINT NOT NULL DEFAULT 0 CHECK (client_updated_at >= 0),
     updated_by_device TEXT CHECK (updated_by_device IS NULL OR length(updated_by_device) <= 128),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (user_id, area, record_key)
+    PRIMARY KEY (user_id, scope, area, record_key)
 );
 
 CREATE INDEX sync_records_user_seq_idx
     ON public.sync_records (user_id, seq);
 
-CREATE INDEX sync_records_user_area_idx
-    ON public.sync_records (user_id, area);
+CREATE INDEX sync_records_user_scope_area_idx
+    ON public.sync_records (user_id, scope, area);
+
+CREATE INDEX sync_records_user_area_updated_idx
+    ON public.sync_records (user_id, area, updated_at);
 
 -- Per-user content-addressed plugin packages (isolated per user, deduplicated across a user's devices)
 CREATE TABLE public.sync_plugin_packages (
@@ -232,35 +238,9 @@ END;
 $$;
 
 -- 7. RPC Functions
-CREATE FUNCTION public.sync_save_policy(p_policy JSONB)
-RETURNS JSONB
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = ''
-AS $$
-DECLARE
-    v_uid UUID := (SELECT auth.uid());
-BEGIN
-    IF v_uid IS NULL THEN
-        RAISE EXCEPTION 'not authenticated' USING ERRCODE = '42501';
-    END IF;
-
-    IF p_policy IS NULL OR jsonb_typeof(p_policy) <> 'object' OR octet_length(p_policy::text) > 4096 THEN
-        RAISE EXCEPTION 'invalid sync policy' USING ERRCODE = '22023';
-    END IF;
-
-    INSERT INTO public.sync_cursors (user_id, seq, policy, updated_at)
-    VALUES (v_uid, 0, p_policy, now())
-    ON CONFLICT (user_id) DO UPDATE SET
-        policy = EXCLUDED.policy,
-        updated_at = now();
-
-    RETURN jsonb_build_object('ok', true, 'policy', p_policy);
-END;
-$$;
-
 CREATE FUNCTION public.sync_pull(
     p_since BIGINT DEFAULT 0,
+    p_device_id TEXT DEFAULT '',
     p_areas TEXT[] DEFAULT ARRAY['preferences', 'installations', 'options', 'entries', 'clipboard']
 )
 RETURNS JSONB
@@ -270,10 +250,15 @@ SET search_path = ''
 AS $$
 DECLARE
     v_uid UUID := (SELECT auth.uid());
-    v_seq BIGINT;
-    v_policy JSONB;
-    v_records JSONB;
+    v_seq BIGINT := 0;
+    v_min_seq BIGINT := 0;
     v_since BIGINT := GREATEST(COALESCE(p_since, 0), 0);
+    v_device_scope TEXT := CASE
+        WHEN NULLIF(p_device_id, '') IS NOT NULL THEN 'device:' || LEFT(p_device_id, 128)
+        ELSE NULL
+    END;
+    v_full_resync BOOLEAN := false;
+    v_records JSONB;
 BEGIN
     IF v_uid IS NULL THEN
         RAISE EXCEPTION 'not authenticated' USING ERRCODE = '42501';
@@ -283,35 +268,65 @@ BEGIN
         RAISE EXCEPTION 'too many areas' USING ERRCODE = '22023';
     END IF;
 
-    SELECT COALESCE(c.seq, 0), c.policy
-    INTO v_seq, v_policy
+    SELECT COALESCE(c.seq, 0), COALESCE(c.min_seq, 0)
+    INTO v_seq, v_min_seq
     FROM public.sync_cursors c
     WHERE c.user_id = v_uid;
 
     v_seq := COALESCE(v_seq, 0);
+    v_min_seq := COALESCE(v_min_seq, 0);
+    v_full_resync := (v_since > 0 AND v_since < v_min_seq);
 
-    SELECT COALESCE(
-        jsonb_agg(
-            jsonb_build_object(
-                'area', r.area,
-                'key', r.record_key,
-                'seq', r.seq,
-                'deleted', r.deleted,
-                'value', r.value
-            )
-            ORDER BY r.seq ASC
-        ),
-        '[]'::jsonb
-    )
-    INTO v_records
-    FROM public.sync_records r
-    WHERE r.user_id = v_uid
-      AND r.seq > v_since
-      AND (p_areas IS NULL OR r.area = ANY(p_areas));
+    IF v_since = 0 OR v_full_resync THEN
+        SELECT COALESCE(
+            jsonb_agg(
+                jsonb_build_object(
+                    'scope', r.scope,
+                    'area', r.area,
+                    'key', r.record_key,
+                    'seq', r.seq,
+                    'deleted', r.deleted,
+                    'value', r.value,
+                    'clientUpdatedAt', r.client_updated_at
+                )
+                ORDER BY r.seq ASC
+            ),
+            '[]'::jsonb
+        )
+        INTO v_records
+        FROM public.sync_records r
+        WHERE r.user_id = v_uid
+          AND NOT r.deleted
+          AND (r.scope = 'global' OR (v_device_scope IS NOT NULL AND r.scope = v_device_scope))
+          AND (p_areas IS NULL OR r.area = ANY(p_areas));
+    ELSE
+        SELECT COALESCE(
+            jsonb_agg(
+                jsonb_build_object(
+                    'scope', r.scope,
+                    'area', r.area,
+                    'key', r.record_key,
+                    'seq', r.seq,
+                    'deleted', r.deleted,
+                    'value', r.value,
+                    'clientUpdatedAt', r.client_updated_at
+                )
+                ORDER BY r.seq ASC
+            ),
+            '[]'::jsonb
+        )
+        INTO v_records
+        FROM public.sync_records r
+        WHERE r.user_id = v_uid
+          AND r.seq > v_since
+          AND (r.scope = 'global' OR (v_device_scope IS NOT NULL AND r.scope = v_device_scope))
+          AND (p_areas IS NULL OR r.area = ANY(p_areas));
+    END IF;
 
     RETURN jsonb_build_object(
         'seq', v_seq,
-        'policy', v_policy,
+        'minSeq', v_min_seq,
+        'fullResyncRequired', v_full_resync,
         'records', v_records
     );
 END;
@@ -333,11 +348,16 @@ DECLARE
     v_uid UUID := (SELECT auth.uid());
     v_quota_bytes CONSTANT BIGINT := 1073741824; -- 1 GiB
     v_device_id TEXT := LEFT(COALESCE(NULLIF(p_device_id, ''), 'unknown'), 128);
+    v_own_device_scope TEXT := 'device:' || LEFT(COALESCE(NULLIF(p_device_id, ''), 'unknown'), 128);
+    v_now_ms BIGINT := (EXTRACT(EPOCH FROM now()) * 1000)::bigint;
+    v_clip_cutoff_ms BIGINT := ((EXTRACT(EPOCH FROM (now() - INTERVAL '30 days'))) * 1000)::bigint;
     v_seq BIGINT;
     v_initial_seq BIGINT;
+    v_min_seq BIGINT;
     v_used_before BIGINT;
     v_used_after BIGINT;
     v_change JSONB;
+    v_scope TEXT;
     v_area TEXT;
     v_key TEXT;
     v_base_seq_json JSONB;
@@ -346,10 +366,17 @@ DECLARE
     v_deleted BOOLEAN;
     v_value JSONB;
     v_bytes INTEGER;
+    v_client_ts_json JSONB;
+    v_client_ts BIGINT;
+    v_mode TEXT;
     v_existing RECORD;
     v_removed_sha TEXT;
+    v_expired RECORD;
+    v_gc_max_seq BIGINT;
     v_applied JSONB := '[]'::jsonb;
     v_conflicts JSONB := '[]'::jsonb;
+    v_superseded JSONB := '[]'::jsonb;
+    v_clipboard_touched BOOLEAN := false;
 BEGIN
     IF v_uid IS NULL THEN
         RAISE EXCEPTION 'not authenticated' USING ERRCODE = '42501';
@@ -364,12 +391,12 @@ BEGIN
         END IF;
     END IF;
 
-    INSERT INTO public.sync_cursors (user_id, seq, updated_at)
-    VALUES (v_uid, 0, now())
+    INSERT INTO public.sync_cursors (user_id, seq, min_seq, updated_at)
+    VALUES (v_uid, 0, 0, now())
     ON CONFLICT (user_id) DO NOTHING;
 
-    SELECT c.seq
-    INTO v_seq
+    SELECT c.seq, c.min_seq
+    INTO v_seq, v_min_seq
     FROM public.sync_cursors c
     WHERE c.user_id = v_uid
     FOR UPDATE;
@@ -399,8 +426,18 @@ BEGIN
                 RAISE EXCEPTION 'each sync change must be a JSON object' USING ERRCODE = '22023';
             END IF;
 
+            v_scope := COALESCE(NULLIF(v_change->>'scope', ''), 'global');
             v_area := v_change->>'area';
             v_key := v_change->>'key';
+            v_mode := COALESCE(NULLIF(v_change->>'mode', ''), 'lww');
+
+            IF v_scope <> 'global' AND v_scope <> v_own_device_scope THEN
+                RAISE EXCEPTION 'invalid sync scope: %', v_scope USING ERRCODE = '42501';
+            END IF;
+
+            IF v_mode NOT IN ('lww', 'optimistic') THEN
+                RAISE EXCEPTION 'invalid sync mode: %', v_mode USING ERRCODE = '22023';
+            END IF;
 
             v_base_seq_json := v_change->'baseSeq';
             IF v_base_seq_json IS NULL OR jsonb_typeof(v_base_seq_json) = 'null' THEN
@@ -410,6 +447,16 @@ BEGIN
                 v_base_seq := (v_change->>'baseSeq')::bigint;
             ELSE
                 RAISE EXCEPTION 'invalid baseSeq' USING ERRCODE = '22023';
+            END IF;
+
+            v_client_ts_json := v_change->'clientUpdatedAt';
+            IF v_client_ts_json IS NULL OR jsonb_typeof(v_client_ts_json) = 'null' THEN
+                v_client_ts := v_now_ms;
+            ELSIF jsonb_typeof(v_client_ts_json) = 'number'
+                  AND (v_change->>'clientUpdatedAt') ~ '^[0-9]{1,18}$' THEN
+                v_client_ts := LEAST((v_change->>'clientUpdatedAt')::bigint, v_now_ms + 300000);
+            ELSE
+                RAISE EXCEPTION 'invalid clientUpdatedAt' USING ERRCODE = '22023';
             END IF;
 
             v_deleted_json := v_change->'deleted';
@@ -432,71 +479,154 @@ BEGIN
                 RAISE EXCEPTION 'invalid sync key' USING ERRCODE = '22023';
             END IF;
 
-            IF v_bytes > 2097152 THEN
-                RAISE EXCEPTION 'sync payload exceeds 2 MiB limit' USING ERRCODE = '22023';
+            IF v_bytes > 8388608 THEN
+                RAISE EXCEPTION 'sync payload exceeds 8 MiB limit' USING ERRCODE = '22023';
             END IF;
 
-            IF v_area IN ('entries', 'clipboard') AND v_bytes > 1048576 THEN
-                RAISE EXCEPTION 'sync payload exceeds 1 MiB limit' USING ERRCODE = '22023';
+            IF v_area = 'clipboard' AND v_bytes > 1048576 THEN
+                RAISE EXCEPTION 'clipboard payload exceeds 1 MiB limit' USING ERRCODE = '22023';
             END IF;
 
-            SELECT r.seq, r.deleted, r.value
+            SELECT r.seq, r.deleted, r.value, r.client_updated_at
             INTO v_existing
             FROM public.sync_records r
             WHERE r.user_id = v_uid
+              AND r.scope = v_scope
               AND r.area = v_area
               AND r.record_key = v_key;
 
             IF FOUND AND v_existing.seq > v_base_seq THEN
-                v_conflicts := v_conflicts || jsonb_build_array(
-                    jsonb_build_object(
-                        'area', v_area,
-                        'key', v_key,
-                        'remoteSeq', v_existing.seq,
-                        'remoteDeleted', v_existing.deleted,
-                        'remoteValue', v_existing.value
-                    )
-                );
-            ELSE
-                v_seq := v_seq + 1;
-                INSERT INTO public.sync_records (
-                    user_id, area, record_key, seq, deleted, value, byte_size, updated_by_device, updated_at
-                )
-                VALUES (
-                    v_uid, v_area, v_key, v_seq, v_deleted, v_value, v_bytes, v_device_id, now()
-                )
-                ON CONFLICT (user_id, area, record_key) DO UPDATE SET
-                    seq = EXCLUDED.seq,
-                    deleted = EXCLUDED.deleted,
-                    value = EXCLUDED.value,
-                    byte_size = EXCLUDED.byte_size,
-                    updated_by_device = EXCLUDED.updated_by_device,
-                    updated_at = now();
-
-                IF v_area = 'installations' AND v_deleted THEN
-                    DELETE FROM public.sync_user_packages
-                    WHERE user_id = v_uid AND plugin_id = v_key
-                    RETURNING sha256 INTO v_removed_sha;
-
-                    IF v_removed_sha IS NOT NULL AND NOT EXISTS (
-                        SELECT 1
-                        FROM public.sync_user_packages up
-                        WHERE up.user_id = v_uid AND up.sha256 = v_removed_sha
-                    ) THEN
-                        DELETE FROM public.sync_plugin_packages
-                        WHERE user_id = v_uid AND sha256 = v_removed_sha;
-                    END IF;
+                IF v_mode = 'optimistic' THEN
+                    v_conflicts := v_conflicts || jsonb_build_array(
+                        jsonb_build_object(
+                            'scope', v_scope,
+                            'area', v_area,
+                            'key', v_key,
+                            'remoteSeq', v_existing.seq,
+                            'remoteDeleted', v_existing.deleted,
+                            'remoteValue', v_existing.value,
+                            'remoteUpdatedAt', v_existing.client_updated_at
+                        )
+                    );
+                    CONTINUE;
+                ELSIF v_existing.client_updated_at > v_client_ts THEN
+                    v_superseded := v_superseded || jsonb_build_array(
+                        jsonb_build_object(
+                            'scope', v_scope,
+                            'area', v_area,
+                            'key', v_key,
+                            'remoteSeq', v_existing.seq,
+                            'remoteDeleted', v_existing.deleted,
+                            'remoteValue', v_existing.value,
+                            'remoteUpdatedAt', v_existing.client_updated_at
+                        )
+                    );
+                    CONTINUE;
                 END IF;
-
-                v_applied := v_applied || jsonb_build_array(
-                    jsonb_build_object(
-                        'area', v_area,
-                        'key', v_key,
-                        'seq', v_seq
-                    )
-                );
             END IF;
+
+            v_seq := v_seq + 1;
+            INSERT INTO public.sync_records (
+                user_id, scope, area, record_key, seq, deleted, value, byte_size, client_updated_at, updated_by_device, updated_at
+            )
+            VALUES (
+                v_uid, v_scope, v_area, v_key, v_seq, v_deleted, v_value, v_bytes, v_client_ts, v_device_id, now()
+            )
+            ON CONFLICT (user_id, scope, area, record_key) DO UPDATE SET
+                seq = EXCLUDED.seq,
+                deleted = EXCLUDED.deleted,
+                value = EXCLUDED.value,
+                byte_size = EXCLUDED.byte_size,
+                client_updated_at = EXCLUDED.client_updated_at,
+                updated_by_device = EXCLUDED.updated_by_device,
+                updated_at = now();
+
+            IF v_area = 'installations' AND v_deleted THEN
+                DELETE FROM public.sync_user_packages
+                WHERE user_id = v_uid AND plugin_id = v_key
+                RETURNING sha256 INTO v_removed_sha;
+
+                IF v_removed_sha IS NOT NULL AND NOT EXISTS (
+                    SELECT 1
+                    FROM public.sync_user_packages up
+                    WHERE up.user_id = v_uid AND up.sha256 = v_removed_sha
+                ) THEN
+                    DELETE FROM public.sync_plugin_packages
+                    WHERE user_id = v_uid AND sha256 = v_removed_sha;
+                END IF;
+            END IF;
+
+            IF v_area = 'clipboard' THEN
+                v_clipboard_touched := true;
+            END IF;
+
+            v_applied := v_applied || jsonb_build_array(
+                jsonb_build_object(
+                    'scope', v_scope,
+                    'area', v_area,
+                    'key', v_key,
+                    'seq', v_seq
+                )
+            );
         END LOOP;
+    END IF;
+
+    -- Unpinned cloud clipboard TTL (30 days) and cap (500 unpinned items); pinned items never expire
+    IF v_clipboard_touched THEN
+        FOR v_expired IN
+            WITH ranked_unpinned AS (
+                SELECT
+                    r.record_key,
+                    CASE
+                        WHEN (r.value->>'createdAt') ~ '^[0-9]{1,18}$' THEN (r.value->>'createdAt')::bigint
+                        ELSE v_now_ms
+                    END AS created_ms,
+                    ROW_NUMBER() OVER (
+                        ORDER BY
+                            CASE
+                                WHEN (r.value->>'createdAt') ~ '^[0-9]{1,18}$' THEN (r.value->>'createdAt')::bigint
+                                ELSE 0
+                            END DESC,
+                            r.seq DESC
+                    ) AS rn
+                FROM public.sync_records r
+                WHERE r.user_id = v_uid
+                  AND r.scope = 'global'
+                  AND r.area = 'clipboard'
+                  AND NOT r.deleted
+                  AND COALESCE((r.value->>'pinned')::boolean, false) = false
+            )
+            SELECT record_key
+            FROM ranked_unpinned
+            WHERE created_ms < v_clip_cutoff_ms OR rn > 500
+        LOOP
+            v_seq := v_seq + 1;
+            UPDATE public.sync_records
+            SET seq = v_seq,
+                deleted = true,
+                value = NULL,
+                byte_size = 0,
+                client_updated_at = v_now_ms,
+                updated_at = now()
+            WHERE user_id = v_uid
+              AND scope = 'global'
+              AND area = 'clipboard'
+              AND record_key = v_expired.record_key;
+        END LOOP;
+    END IF;
+
+    -- Tombstone GC: physically remove tombstones older than 90 days and advance min_seq
+    WITH gc_deleted AS (
+        DELETE FROM public.sync_records
+        WHERE user_id = v_uid
+          AND deleted = true
+          AND updated_at < (now() - INTERVAL '90 days')
+        RETURNING seq
+    )
+    SELECT MAX(seq) INTO v_gc_max_seq FROM gc_deleted;
+
+    IF v_gc_max_seq IS NOT NULL AND v_gc_max_seq > v_min_seq THEN
+        v_min_seq := v_gc_max_seq;
     END IF;
 
     IF v_seq > v_initial_seq THEN
@@ -504,16 +634,21 @@ BEGIN
         IF v_used_after > v_quota_bytes AND v_used_after > v_used_before THEN
             RAISE EXCEPTION 'storage quota exceeded' USING ERRCODE = '53100';
         END IF;
+    END IF;
 
+    IF v_seq > v_initial_seq OR v_gc_max_seq IS NOT NULL THEN
         UPDATE public.sync_cursors
-        SET seq = v_seq, updated_at = now()
+        SET seq = v_seq,
+            min_seq = v_min_seq,
+            updated_at = now()
         WHERE user_id = v_uid;
     END IF;
 
     RETURN jsonb_build_object(
         'seq', v_seq,
         'applied', v_applied,
-        'conflicts', v_conflicts
+        'conflicts', v_conflicts,
+        'superseded', v_superseded
     );
 END;
 $$;
@@ -531,13 +666,18 @@ SET search_path = ''
 AS $$
 DECLARE
     v_uid UUID := (SELECT auth.uid());
+    v_own_device_scope TEXT := CASE
+        WHEN NULLIF(p_device_id, '') IS NOT NULL THEN 'device:' || LEFT(p_device_id, 128)
+        ELSE NULL
+    END;
     v_devices JSONB;
-    v_policy JSONB;
     v_payload_bytes BIGINT;
     v_image_bytes BIGINT;
     v_file_bytes BIGINT;
     v_package_bytes BIGINT;
+    v_record_count BIGINT;
     v_clipboard_items BIGINT;
+    v_device_record_count BIGINT;
 BEGIN
     IF v_uid IS NULL THEN
         RAISE EXCEPTION 'not authenticated' USING ERRCODE = '42501';
@@ -560,11 +700,6 @@ BEGIN
             last_seen_at = now();
     END IF;
 
-    SELECT c.policy
-    INTO v_policy
-    FROM public.sync_cursors c
-    WHERE c.user_id = v_uid;
-
     SELECT COALESCE(
         jsonb_agg(
             jsonb_build_object(
@@ -584,8 +719,10 @@ BEGIN
 
     SELECT
         COALESCE(SUM(r.byte_size) FILTER (WHERE NOT r.deleted), 0),
-        COALESCE(COUNT(*) FILTER (WHERE r.area = 'clipboard' AND NOT r.deleted), 0)
-    INTO v_payload_bytes, v_clipboard_items
+        COALESCE(COUNT(*) FILTER (WHERE NOT r.deleted), 0),
+        COALESCE(COUNT(*) FILTER (WHERE r.area = 'clipboard' AND NOT r.deleted), 0),
+        COALESCE(COUNT(*) FILTER (WHERE NOT r.deleted AND v_own_device_scope IS NOT NULL AND r.scope = v_own_device_scope), 0)
+    INTO v_payload_bytes, v_record_count, v_clipboard_items, v_device_record_count
     FROM public.sync_records r
     WHERE r.user_id = v_uid;
 
@@ -609,18 +746,138 @@ BEGIN
 
     RETURN jsonb_build_object(
         'devices', v_devices,
-        'policy', v_policy,
         'usage', jsonb_build_object(
             'payloadBytes', v_payload_bytes,
             'imageBytes', v_image_bytes,
             'fileBytes', v_file_bytes,
             'attachmentQuota', 1073741824,
             'packageBytes', v_package_bytes,
+            'recordCount', v_record_count,
             'clipboardItems', v_clipboard_items,
+            'deviceRecordCount', v_device_record_count,
             'imageLimit', 1048576,
             'packageLimit', 134217728
         )
     );
+END;
+$$;
+
+-- Copy/adopt device-scoped records from a previous or other device to the current device
+CREATE FUNCTION public.sync_adopt_device(
+    p_source_device_id TEXT,
+    p_target_device_id TEXT,
+    p_remove_source BOOLEAN DEFAULT false
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+    v_uid UUID := (SELECT auth.uid());
+    v_source_id TEXT := LEFT(COALESCE(NULLIF(p_source_device_id, ''), ''), 128);
+    v_target_id TEXT := LEFT(COALESCE(NULLIF(p_target_device_id, ''), ''), 128);
+    v_source_scope TEXT;
+    v_target_scope TEXT;
+    v_seq BIGINT := 0;
+    v_now_ms BIGINT := (EXTRACT(EPOCH FROM now()) * 1000)::bigint;
+    v_rec RECORD;
+    v_copied INTEGER := 0;
+BEGIN
+    IF v_uid IS NULL THEN
+        RAISE EXCEPTION 'not authenticated' USING ERRCODE = '42501';
+    END IF;
+
+    IF v_source_id = '' OR v_target_id = '' OR v_source_id = v_target_id THEN
+        RAISE EXCEPTION 'invalid source or target device' USING ERRCODE = '22023';
+    END IF;
+
+    v_source_scope := 'device:' || v_source_id;
+    v_target_scope := 'device:' || v_target_id;
+
+    INSERT INTO public.sync_cursors (user_id, seq, min_seq, updated_at)
+    VALUES (v_uid, 0, 0, now())
+    ON CONFLICT (user_id) DO NOTHING;
+
+    SELECT c.seq
+    INTO v_seq
+    FROM public.sync_cursors c
+    WHERE c.user_id = v_uid
+    FOR UPDATE;
+
+    FOR v_rec IN
+        SELECT r.area, r.record_key, r.value, r.byte_size
+        FROM public.sync_records r
+        WHERE r.user_id = v_uid
+          AND r.scope = v_source_scope
+          AND NOT r.deleted
+    LOOP
+        v_seq := v_seq + 1;
+        INSERT INTO public.sync_records (
+            user_id, scope, area, record_key, seq, deleted, value, byte_size, client_updated_at, updated_by_device, updated_at
+        )
+        VALUES (
+            v_uid, v_target_scope, v_rec.area, v_rec.record_key, v_seq, false, v_rec.value, v_rec.byte_size, v_now_ms, v_target_id, now()
+        )
+        ON CONFLICT (user_id, scope, area, record_key) DO UPDATE SET
+            seq = EXCLUDED.seq,
+            deleted = false,
+            value = EXCLUDED.value,
+            byte_size = EXCLUDED.byte_size,
+            client_updated_at = EXCLUDED.client_updated_at,
+            updated_by_device = EXCLUDED.updated_by_device,
+            updated_at = now();
+        v_copied := v_copied + 1;
+    END LOOP;
+
+    IF COALESCE(p_remove_source, false) THEN
+        DELETE FROM public.sync_records
+        WHERE user_id = v_uid AND scope = v_source_scope;
+
+        DELETE FROM public.sync_devices
+        WHERE user_id = v_uid AND device_id = v_source_id;
+    END IF;
+
+    IF v_copied > 0 THEN
+        UPDATE public.sync_cursors
+        SET seq = v_seq, updated_at = now()
+        WHERE user_id = v_uid;
+    END IF;
+
+    RETURN jsonb_build_object(
+        'ok', true,
+        'seq', v_seq,
+        'copiedCount', v_copied
+    );
+END;
+$$;
+
+-- Remove an offline/old device and purge its device-scoped cloud records
+CREATE FUNCTION public.sync_remove_device(p_device_id TEXT)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+    v_uid UUID := (SELECT auth.uid());
+    v_device_id TEXT := LEFT(COALESCE(NULLIF(p_device_id, ''), ''), 128);
+BEGIN
+    IF v_uid IS NULL THEN
+        RAISE EXCEPTION 'not authenticated' USING ERRCODE = '42501';
+    END IF;
+
+    IF v_device_id = '' THEN
+        RAISE EXCEPTION 'invalid device_id' USING ERRCODE = '22023';
+    END IF;
+
+    DELETE FROM public.sync_records
+    WHERE user_id = v_uid AND scope = 'device:' || v_device_id;
+
+    DELETE FROM public.sync_devices
+    WHERE user_id = v_uid AND device_id = v_device_id;
+
+    RETURN jsonb_build_object('ok', true);
 END;
 $$;
 
@@ -700,8 +957,8 @@ BEGIN
         RAISE EXCEPTION 'invalid version' USING ERRCODE = '22023';
     END IF;
 
-    INSERT INTO public.sync_cursors (user_id, seq, updated_at)
-    VALUES (v_uid, 0, now())
+    INSERT INTO public.sync_cursors (user_id, seq, min_seq, updated_at)
+    VALUES (v_uid, 0, 0, now())
     ON CONFLICT (user_id) DO NOTHING;
 
     PERFORM 1
@@ -824,8 +1081,8 @@ BEGIN
 
     v_mime := LEFT(COALESCE(NULLIF(p_mime_type, ''), 'application/octet-stream'), 128);
 
-    INSERT INTO public.sync_cursors (user_id, seq, updated_at)
-    VALUES (v_uid, 0, now())
+    INSERT INTO public.sync_cursors (user_id, seq, min_seq, updated_at)
+    VALUES (v_uid, 0, 0, now())
     ON CONFLICT (user_id) DO NOTHING;
 
     PERFORM 1
@@ -873,7 +1130,6 @@ $$;
 
 -- Quota-full automatic eviction (1 GiB): reclaim orphan blobs first, then oldest unpinned
 -- clipboard cloud copies as tombstones (bumping seq so other devices receive deletions).
--- Atomic all-or-nothing: modifies nothing if quota still cannot fit.
 CREATE FUNCTION public.sync_evict_clipboard_for_quota(
     p_needed_bytes BIGINT,
     p_keep_keys TEXT[] DEFAULT ARRAY[]::text[]
@@ -909,8 +1165,8 @@ BEGIN
         RAISE EXCEPTION 'too many keep keys' USING ERRCODE = '22023';
     END IF;
 
-    INSERT INTO public.sync_cursors (user_id, seq, updated_at)
-    VALUES (v_uid, 0, now())
+    INSERT INTO public.sync_cursors (user_id, seq, min_seq, updated_at)
+    VALUES (v_uid, 0, 0, now())
     ON CONFLICT (user_id) DO NOTHING;
 
     SELECT c.seq
@@ -961,6 +1217,7 @@ BEGIN
             ) AS elem
         ) s
         WHERE r.user_id = v_uid
+          AND r.scope = 'global'
           AND r.area = 'clipboard'
           AND NOT r.deleted
           AND s.sha IS NOT NULL
@@ -990,6 +1247,7 @@ BEGIN
         SELECT r.record_key, r.byte_size, r.value
         FROM public.sync_records r
         WHERE r.user_id = v_uid
+          AND r.scope = 'global'
           AND r.area = 'clipboard'
           AND NOT r.deleted
           AND (
@@ -1062,6 +1320,7 @@ BEGIN
                 byte_size = 0,
                 updated_at = now()
             WHERE user_id = v_uid
+              AND scope = 'global'
               AND area = 'clipboard'
               AND record_key = v_evict_key;
         END LOOP;
@@ -1087,22 +1346,24 @@ BEGIN
 END;
 $$;
 
--- Restrict execute permissions
+-- 8. Restrict execute permissions
 REVOKE ALL ON FUNCTION public.sync_user_used_bytes(UUID) FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.sync_save_policy(JSONB) FROM PUBLIC, anon;
-REVOKE ALL ON FUNCTION public.sync_pull(BIGINT, TEXT[]) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.sync_pull(BIGINT, TEXT, TEXT[]) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.sync_push(TEXT, TEXT, TEXT, TEXT, JSONB) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.sync_overview(TEXT, TEXT, TEXT, TEXT) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.sync_adopt_device(TEXT, TEXT, BOOLEAN) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.sync_remove_device(TEXT) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.sync_check_packages(TEXT[]) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.sync_register_package(TEXT, TEXT, TEXT, BIGINT) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.sync_check_clipboard_blobs(TEXT[]) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.sync_register_clipboard_blob(TEXT, TEXT, TEXT, INTEGER) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.sync_evict_clipboard_for_quota(BIGINT, TEXT[]) FROM PUBLIC, anon;
 
-GRANT EXECUTE ON FUNCTION public.sync_save_policy(JSONB) TO authenticated;
-GRANT EXECUTE ON FUNCTION public.sync_pull(BIGINT, TEXT[]) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.sync_pull(BIGINT, TEXT, TEXT[]) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.sync_push(TEXT, TEXT, TEXT, TEXT, JSONB) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.sync_overview(TEXT, TEXT, TEXT, TEXT) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.sync_adopt_device(TEXT, TEXT, BOOLEAN) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.sync_remove_device(TEXT) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.sync_check_packages(TEXT[]) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.sync_register_package(TEXT, TEXT, TEXT, BIGINT) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.sync_check_clipboard_blobs(TEXT[]) TO authenticated;

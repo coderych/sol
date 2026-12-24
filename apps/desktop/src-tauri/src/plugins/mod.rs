@@ -920,10 +920,67 @@ pub fn save_settings(
     Ok(snapshot)
 }
 
-pub(crate) fn apply_workspace_settings(
+pub(crate) fn plugin_option_field_scopes(
     app: &AppHandle,
     plugin_id: &str,
-    values: &Value,
+) -> std::collections::HashMap<String, String> {
+    let mut result = std::collections::HashMap::new();
+    let state = app.state::<AppState>();
+    let plugins = state
+        .plugins
+        .installed
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let Some(plugin) = plugins.get(plugin_id) else {
+        return result;
+    };
+    if let Some(fields) = plugin
+        .package
+        .manifest
+        .settings_form
+        .get("fields")
+        .and_then(Value::as_array)
+    {
+        for field in fields {
+            let Some(key) = field.get("key").and_then(Value::as_str) else {
+                continue;
+            };
+            if field.get("type").and_then(Value::as_str) == Some("password") {
+                result.insert(key.to_string(), "local".to_string());
+                continue;
+            }
+            let scope = field
+                .get("syncScope")
+                .and_then(Value::as_str)
+                .unwrap_or("global");
+            result.insert(key.to_string(), scope.to_string());
+        }
+    }
+    result
+}
+
+pub(crate) fn plugin_option_defaults(
+    app: &AppHandle,
+    plugin_id: &str,
+) -> serde_json::Map<String, Value> {
+    let state = app.state::<AppState>();
+    let plugins = state
+        .plugins
+        .installed
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    plugins
+        .get(plugin_id)
+        .and_then(|plugin| plugin.package.manifest.settings_defaults.as_object())
+        .cloned()
+        .unwrap_or_default()
+}
+
+pub(crate) fn apply_workspace_option_field(
+    app: &AppHandle,
+    plugin_id: &str,
+    field_key: &str,
+    next: Option<&Value>,
 ) -> HostResult<bool> {
     let current = {
         let state = app.state::<AppState>();
@@ -934,16 +991,40 @@ pub(crate) fn apply_workspace_settings(
             .unwrap_or_else(|error| error.into_inner());
         plugins
             .get(plugin_id)
-            .filter(|plugin| plugin.compatible && plugin.development.is_none())
-            .map(|plugin| (plugin.document.revision, plugin.document.values.clone()))
+            .filter(|plugin| plugin.compatible)
+            .map(|plugin| {
+                (
+                    plugin.document.revision,
+                    plugin.document.values.clone(),
+                    plugin.package.manifest.settings_defaults.clone(),
+                )
+            })
     };
-    let Some((revision, existing_values)) = current else {
+    let Some((revision, mut values, defaults)) = current else {
         return Ok(false);
     };
-    if &existing_values == values {
-        return Ok(true);
+    let Some(obj) = values.as_object_mut() else {
+        return Ok(false);
+    };
+    match next {
+        Some(val) => {
+            if obj.get(field_key) == Some(val) {
+                return Ok(true);
+            }
+            obj.insert(field_key.to_string(), val.clone());
+        }
+        None => {
+            if let Some(default_val) = defaults.get(field_key) {
+                if obj.get(field_key) == Some(default_val) {
+                    return Ok(true);
+                }
+                obj.insert(field_key.to_string(), default_val.clone());
+            } else if obj.remove(field_key).is_none() {
+                return Ok(true);
+            }
+        }
     }
-    save_settings(app, plugin_id, values, revision)?;
+    save_settings(app, plugin_id, &values, revision)?;
     Ok(true)
 }
 

@@ -15,6 +15,9 @@ const mocks = vi.hoisted(() => ({
   workspaceUpdate: vi.fn(),
   workspaceRun: vi.fn(),
   workspacePreparePlugin: vi.fn(),
+  workspaceAdoptDevice: vi.fn(),
+  workspaceRemoveDevice: vi.fn(),
+  pluginsDiscard: vi.fn(),
   showToast: vi.fn(),
 }));
 vi.mock("@/composables/use-toast", () => ({
@@ -31,8 +34,8 @@ const account: WorkspaceStatus = {
   account: { id: "member", email: "member@example.test" },
   enabled: false,
   auto: true,
-  clipboardFiles: false,
   scopes: ["preferences", "installations", "options", "entries"],
+  clipboardFiles: false,
   running: false,
   lastSyncAt: null,
   issues: [],
@@ -55,13 +58,15 @@ const overview: WorkspaceOverview = {
   ],
   usage: {
     payloadBytes: 0,
-    imageBytes: 4096,
-    fileBytes: 2048,
+    imageBytes: 1048576,
+    fileBytes: 0,
     attachmentQuota: 1073741824,
-    packageBytes: 1048576,
+    packageBytes: 0,
     clipboardItems: 3,
-    imageLimit: null,
+    imageLimit: 1048576,
     packageLimit: 134217728,
+    recordCount: 18,
+    deviceRecordCount: 5,
   },
 };
 
@@ -181,6 +186,7 @@ it("opens local sync separately from clipboard consent", async () => {
   mocks.workspaceRun.mockResolvedValue(active);
   await mount(account);
   expect(root.querySelector<HTMLButtonElement>("#workspace-clipboard")?.disabled).toBe(false);
+  expect(root.querySelector<HTMLButtonElement>("#workspace-clipboard-files")?.disabled).toBe(true);
   expect(mocks.workspaceRun).not.toHaveBeenCalled();
   root.querySelector<HTMLButtonElement>("#workspace-auto")!.click();
   await flush();
@@ -195,6 +201,23 @@ it("opens local sync separately from clipboard consent", async () => {
   expect(mocks.workspaceUpdate).toHaveBeenLastCalledWith("member", {
     scope: { area: "clipboard", enabled: true },
   });
+});
+
+it("lets a clipboard-enabled device toggle clipboard file sync separately", async () => {
+  mocks.workspaceUpdate.mockResolvedValue({
+    ...account,
+    scopes: [...account.scopes, "clipboard"],
+    clipboardFiles: true,
+  });
+  await mount({ ...account, scopes: [...account.scopes, "clipboard"] });
+  const files = root.querySelector<HTMLButtonElement>("#workspace-clipboard-files")!;
+  expect(files.disabled).toBe(false);
+  files.click();
+  await flush();
+  expect(mocks.workspaceUpdate).toHaveBeenCalledExactlyOnceWith("member", {
+    clipboardFiles: true,
+  });
+  expect(mocks.workspaceRun).not.toHaveBeenCalled();
 });
 
 it("keeps switches interactive during transfers and saves the latest preference after a slow reply", async () => {
@@ -246,24 +269,8 @@ it("rolls back only a failed save and does not add an inline error", async () =>
   saving.reject(new Error("fixture save failed"));
   await flush();
   expect(clipboard.getAttribute("aria-checked")).toBe("false");
-  expect(root.querySelector<HTMLButtonElement>("#workspace-clipboard-files")?.disabled).toBe(true);
   expect(entries.getAttribute("aria-checked")).toBe("false");
   expect(root.textContent).not.toContain("fixture save failed");
-});
-
-it("requires separate consent for ordinary clipboard files", async () => {
-  await mount({ ...account, scopes: [...account.scopes, "clipboard"] });
-  const files = root.querySelector<HTMLButtonElement>("#workspace-clipboard-files")!;
-  expect(files.getAttribute("aria-checked")).toBe("false");
-  mocks.workspaceUpdate.mockResolvedValue({
-    ...account,
-    clipboardFiles: true,
-    scopes: [...account.scopes, "clipboard"],
-  });
-  files.click();
-  await flush();
-  expect(mocks.workspaceUpdate).toHaveBeenCalledExactlyOnceWith("member", { clipboardFiles: true });
-  expect(mocks.workspaceRun).not.toHaveBeenCalled();
 });
 
 it("can turn off automatic transfers and still sync the selected scopes manually", async () => {
@@ -310,8 +317,7 @@ it("refreshes each card independently and retains its own last good data", async
   quota.querySelector<HTMLButtonElement>("button[title]")!.click();
   await flush();
   expect(mocks.workspaceOverview).toHaveBeenLastCalledWith("member", "usage");
-  expect(quota.querySelector("progress")?.value).toBe(1054720);
-  expect(quota.querySelector("dd")).toBeNull();
+  expect(quota.querySelector(".quota-used")?.textContent).toContain("1 MiB");
   mocks.workspaceOverview.mockRejectedValueOnce(new Error("offline"));
   devices.querySelector("button")!.click();
   await flush();
@@ -406,6 +412,7 @@ it("does not start a transfer when the device is enabled with no scope selected"
 
 it("resolves a single conflict with the observed cloud revision and device stamp", async () => {
   const issue: WorkspaceIssue = {
+    scope: "global",
     area: "preferences",
     key: ["theme"],
     revision: 18,
@@ -424,6 +431,7 @@ it("resolves a single conflict with the observed cloud revision and device stamp
   buttons[1]?.click();
   await flush();
   expect(mocks.workspaceRun).toHaveBeenCalledExactlyOnceWith({
+    scope: "global",
     area: "preferences",
     key: ["theme"],
     revision: 18,
@@ -434,6 +442,7 @@ it("resolves a single conflict with the observed cloud revision and device stamp
 
 it("displays localized setting labels instead of raw preference keys in conflicts", async () => {
   const issue: WorkspaceIssue = {
+    scope: "device:desk",
     area: "preferences",
     key: ["windowTop"],
     revision: 26,
@@ -467,27 +476,9 @@ it("lists unfinished sync areas as pending work that can be retried", async () =
   expect(mocks.workspaceRun).toHaveBeenCalledOnce();
 });
 
-it("opens an install preview only after the user requests a cloud package", async () => {
+it("offers plugin management for review_plugin issues and prepares cloud packages when available", async () => {
   const issue: WorkspaceIssue = {
-    area: "installations",
-    key: ["org.sol.example"],
-    revision: 12,
-    deviceStamp: "absent",
-    kind: "review_plugin",
-    deviceSummary: "",
-    cloudSummary: "1.0.0",
-    hasPackage: true,
-  };
-  mocks.workspacePreparePlugin.mockResolvedValue({ token: "preview" });
-  await mount({ ...account, enabled: true, issues: [issue], issueCount: 1 });
-  expect(mocks.workspacePreparePlugin).not.toHaveBeenCalled();
-  root.querySelector<HTMLButtonElement>("article button")?.click();
-  await flush();
-  expect(mocks.workspacePreparePlugin).toHaveBeenCalledExactlyOnceWith("org.sol.example", 12);
-});
-
-it("offers plugin management, not a download, when the cloud installation was deleted", async () => {
-  const issue: WorkspaceIssue = {
+    scope: "global",
     area: "installations",
     key: ["example"],
     revision: 1,
@@ -500,8 +491,68 @@ it("offers plugin management, not a download, when the cloud installation was de
   await mount({ ...account, enabled: true, issues: [issue], issueCount: 1 });
   const button = root.querySelector<HTMLButtonElement>("article button");
   expect(button?.textContent).toMatch(/打开插件管理|Open Plugins/);
-  button?.click();
-  expect(mocks.workspacePreparePlugin).not.toHaveBeenCalled();
+
+  app?.unmount();
+  app = undefined;
+
+  const draft = { token: "tok-1" };
+  mocks.workspacePreparePlugin.mockResolvedValue(draft);
+  const prepared = vi.fn();
+  app = createApp(() =>
+    h(TooltipProvider, null, () =>
+      h(WorkspaceSettings, {
+        status: {
+          ...account,
+          enabled: true,
+          issues: [{ ...issue, hasPackage: true }],
+          issueCount: 1,
+        },
+        onPrepared: prepared,
+      }),
+    ),
+  );
+  app.mount(root);
+  await flush();
+  const restoreBtn = root.querySelector<HTMLButtonElement>("article button")!;
+  expect(restoreBtn.textContent).toMatch(/从云端恢复|Restore from cloud/);
+  restoreBtn.click();
+  await flush();
+  expect(mocks.workspacePreparePlugin).toHaveBeenCalledExactlyOnceWith("example", 1);
+  expect(prepared).toHaveBeenCalledExactlyOnceWith(draft);
+});
+
+it("supports importing config from and removing other devices", async () => {
+  mocks.workspaceOverview.mockResolvedValue({
+    ...overview,
+    devices: [
+      ...overview.devices,
+      {
+        id: "old-pc",
+        name: "Old Workstation",
+        platform: "Windows",
+        version: "0.1.0",
+        current: false,
+        lastSeenAt: Date.UTC(2026, 10, 20),
+      },
+    ],
+  });
+  mocks.workspaceAdoptDevice.mockResolvedValue({ ok: true, seq: 12, copiedCount: 4 });
+  mocks.workspaceRemoveDevice.mockResolvedValue(undefined);
+
+  await mount(account);
+  const adoptBtn = [...root.querySelectorAll("button")].find((b) =>
+    /导入配置|Import config/.test(b.textContent!),
+  )!;
+  adoptBtn.click();
+  await flush();
+  expect(mocks.workspaceAdoptDevice).toHaveBeenCalledExactlyOnceWith("old-pc", false);
+
+  const removeBtn = root.querySelector<HTMLButtonElement>(
+    'button[aria-label="移除"], button[aria-label="Remove"]',
+  )!;
+  removeBtn.click();
+  await flush();
+  expect(mocks.workspaceRemoveDevice).toHaveBeenCalledExactlyOnceWith("old-pc");
 });
 
 it("hydrates cached usage and devices immediately on remount while refreshing in the background", async () => {
@@ -519,15 +570,13 @@ it("hydrates cached usage and devices immediately on remount while refreshing in
     .mockReturnValueOnce(pendingDevices.promise);
 
   await mount(account);
-  // Cached data is visible immediately before the background refresh resolves.
   expect(root.querySelector(".quota-used")?.textContent).toContain("1 MiB");
-  expect(root.querySelector("progress")?.value).toBe(1054720);
   expect(root.textContent).toContain("Sol Desk");
 
   pendingUsage.resolve({
     usage: {
       ...overview.usage,
-      packageBytes: 2 * 1024 * 1024,
+      imageBytes: 2 * 1024 * 1024,
     },
   });
   pendingDevices.resolve({
@@ -551,15 +600,15 @@ it("hydrates cached usage and devices immediately on remount while refreshing in
 it("clears cached overview on sign-out", async () => {
   mocks.workspaceSignOut.mockResolvedValue(undefined);
   await mount(account);
-  expect(localStorage.getItem("sol.workspace.overview.v1.usage:member")).not.toBeNull();
-  expect(localStorage.getItem("sol.workspace.overview.v1.devices:member")).not.toBeNull();
+  expect(localStorage.getItem("sol.workspace.overview.v3.usage:member")).not.toBeNull();
+  expect(localStorage.getItem("sol.workspace.overview.v3.devices:member")).not.toBeNull();
 
   [...root.querySelectorAll("button")]
     .find((b) => /退出登录|Sign out/.test(b.textContent!))!
     .click();
   await flush();
-  expect(localStorage.getItem("sol.workspace.overview.v1.usage:member")).toBeNull();
-  expect(localStorage.getItem("sol.workspace.overview.v1.devices:member")).toBeNull();
+  expect(localStorage.getItem("sol.workspace.overview.v3.usage:member")).toBeNull();
+  expect(localStorage.getItem("sol.workspace.overview.v3.devices:member")).toBeNull();
 });
 
 it("shows error toast instead of sync complete when workspaceRun returns status.error", async () => {

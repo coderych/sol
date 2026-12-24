@@ -2,10 +2,20 @@ use crate::error::HostError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// 插件数据、剪贴板历史、剪贴板文件的单条/单文件同步上限（严格 1 MiB）。
-pub const MAX_SYNC_DATA_BYTES: usize = 1024 * 1024;
+/// 剪贴板文本/图片/文件的单条/单文件同步上限（严格 1 MiB）。
+pub const MAX_CLIPBOARD_BLOB_BYTES: usize = 1024 * 1024;
 /// 插件安装包上限（128 MiB）。
 pub const MAX_PLUGIN_PACKAGE_BYTES: usize = 128 * 1024 * 1024;
+/// 插件文本数据（如 Markdown 笔记）的最大原文长度（8 MiB，与本地插件私有文件区上限一致）。
+pub const MAX_SYNC_TEXT_BYTES: usize = 8 * 1024 * 1024;
+/// 插件文本超过此阈值（64 KiB）时自动 gzip 压缩后再同步。
+pub const GZIP_COMPRESS_THRESHOLD: usize = 64 * 1024;
+
+pub const GLOBAL_SCOPE: &str = "global";
+
+pub fn device_scope(device_id: &str) -> String {
+    format!("device:{device_id}")
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(rename_all = "snake_case")]
@@ -77,6 +87,8 @@ pub struct AccountSummary {
 pub struct WorkspaceDecision {
     pub area: Area,
     pub key: Vec<String>,
+    #[serde(default)]
+    pub scope: Option<String>,
     pub revision: i64,
     pub device_stamp: String,
     pub choice: String, // "device" | "cloud"
@@ -85,6 +97,7 @@ pub struct WorkspaceDecision {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceIssue {
+    pub scope: String,
     pub area: Area,
     pub key: Vec<String>,
     pub revision: i64,
@@ -132,7 +145,9 @@ pub struct UsageOverview {
     pub file_bytes: u64,
     pub attachment_quota: u64,
     pub package_bytes: u64,
+    pub record_count: u64,
     pub clipboard_items: u64,
+    pub device_record_count: u64,
     pub image_limit: Option<u64>,
     pub package_limit: Option<u64>,
 }
@@ -166,49 +181,53 @@ pub enum WorkspaceLogin {
     Github { attempt: String },
 }
 
+fn default_scope() -> String {
+    GLOBAL_SCOPE.to_string()
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncRecord {
+    #[serde(default = "default_scope")]
+    pub scope: String,
     pub area: Area,
     pub key: String,
     pub seq: i64,
     pub deleted: bool,
     pub value: Option<Value>,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct SyncPolicy {
     #[serde(default)]
-    pub enabled: bool,
-    #[serde(default)]
-    pub auto: bool,
-    #[serde(default)]
-    pub clipboard_files: bool,
-    #[serde(default)]
-    pub scopes: Vec<Area>,
+    pub client_updated_at: i64,
 }
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PullResponse {
     pub seq: i64,
+    #[serde(default)]
+    pub min_seq: i64,
+    #[serde(default)]
+    pub full_resync_required: bool,
     pub records: Vec<SyncRecord>,
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncChangePayload {
+    pub scope: String,
     pub area: Area,
     pub key: String,
     pub base_seq: i64,
     pub deleted: bool,
     pub value: Option<Value>,
+    pub client_updated_at: i64,
+    pub mode: &'static str, // "lww" | "optimistic"
 }
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppliedEntry {
+    #[serde(default = "default_scope")]
+    pub scope: String,
     pub area: Area,
     pub key: String,
     pub seq: i64,
@@ -217,19 +236,27 @@ pub struct AppliedEntry {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncConflictPayload {
+    #[serde(default = "default_scope")]
+    pub scope: String,
     pub area: Area,
     pub key: String,
     pub remote_seq: i64,
     pub remote_deleted: bool,
     pub remote_value: Option<Value>,
+    #[serde(default)]
+    pub remote_updated_at: i64,
 }
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PushResponse {
     pub seq: i64,
+    #[serde(default)]
     pub applied: Vec<AppliedEntry>,
+    #[serde(default)]
     pub conflicts: Vec<SyncConflictPayload>,
+    #[serde(default)]
+    pub superseded: Vec<SyncConflictPayload>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -245,23 +272,45 @@ pub struct ServerDeviceInfo {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerUsageInfo {
+    #[serde(default)]
     pub payload_bytes: u64,
+    #[serde(default)]
     pub image_bytes: u64,
+    #[serde(default)]
     pub file_bytes: u64,
+    #[serde(default = "default_attachment_quota")]
     pub attachment_quota: u64,
+    #[serde(default)]
     pub package_bytes: u64,
+    #[serde(default)]
+    pub record_count: u64,
+    #[serde(default)]
     pub clipboard_items: u64,
+    #[serde(default)]
+    pub device_record_count: u64,
+    #[serde(default)]
     pub image_limit: Option<u64>,
+    #[serde(default)]
     pub package_limit: Option<u64>,
+}
+
+fn default_attachment_quota() -> u64 {
+    1073741824
 }
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerOverview {
     pub devices: Vec<ServerDeviceInfo>,
-    #[serde(default)]
-    pub policy: Option<SyncPolicy>,
     pub usage: ServerUsageInfo,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdoptDeviceResult {
+    pub ok: bool,
+    pub seq: i64,
+    pub copied_count: u64,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -274,8 +323,6 @@ pub struct MissingHashesResponse {
 #[serde(rename_all = "camelCase")]
 pub struct RegisterPackageResponse {
     pub ok: bool,
-    pub deduplicated: bool,
-    pub byte_size: u64,
 }
 
 #[derive(Clone, Debug, Deserialize)]

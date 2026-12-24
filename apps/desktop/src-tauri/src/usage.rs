@@ -78,6 +78,16 @@ fn now_millis() -> u64 {
     crate::util::now_millis()
 }
 
+fn schema_entries(
+    connection: &Connection,
+) -> rusqlite::Result<Vec<(String, String, Option<String>)>> {
+    let mut stmt = connection.prepare(
+        "SELECT type, name, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
+    )?;
+    stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect()
+}
+
 fn ensure_schema(connection: &mut Connection, sql: &str) -> rusqlite::Result<()> {
     let has_meta: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='schema_migrations')",
@@ -92,7 +102,15 @@ fn ensure_schema(connection: &mut Connection, sql: &str) -> rusqlite::Result<()>
                 .collect::<Result<Vec<_>, _>>()?
         };
         if versions == [INITIAL_SCHEMA_VERSION] {
-            return Ok(());
+            let mut expected = Connection::open_in_memory()?;
+            configure(&expected)?;
+            ensure_schema(&mut expected, sql)?;
+            if schema_entries(connection)? == schema_entries(&expected)? {
+                return Ok(());
+            }
+            return Err(rusqlite::Error::InvalidParameterName(
+                "schema definition does not match current v1 baseline".into(),
+            ));
         }
         return Err(rusqlite::Error::InvalidParameterName(format!(
             "unsupported schema versions: {versions:?}"
@@ -722,6 +740,40 @@ mod tests {
             .flatten()
             .any(|e| e.file_name().to_string_lossy().starts_with("sol.db.bak-"));
         assert!(has_backup);
+        drop(opened);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn outdated_schema_is_backed_up_and_rebuilt() {
+        let dir = std::env::temp_dir().join(format!(
+            "sol-usage-{}-{}-outdated",
+            std::process::id(),
+            now_millis()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sol.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY NOT NULL, applied_at INTEGER NOT NULL);
+                 INSERT INTO schema_migrations(version, applied_at) VALUES (1, 0);
+                 CREATE TABLE plugin_storage (plugin_id TEXT NOT NULL, key TEXT NOT NULL, value_json TEXT NOT NULL, PRIMARY KEY (plugin_id, key));",
+            )
+            .unwrap();
+        }
+        assert!(try_open(&path).is_err());
+        let opened = open_at(&dir);
+        assert!(!opened.store.in_memory);
+        assert!(!opened.diagnostics.is_empty());
+        let conn = opened.store.connection.lock().unwrap();
+        assert!(
+            conn.prepare(
+                "SELECT plugin_id, key, scope, value_json, updated_at FROM plugin_storage"
+            )
+            .is_ok()
+        );
+        drop(conn);
         drop(opened);
         let _ = std::fs::remove_dir_all(&dir);
     }

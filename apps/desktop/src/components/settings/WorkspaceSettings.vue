@@ -5,12 +5,14 @@ import {
   PhClipboardText,
   PhDatabase,
   PhDevices,
+  PhDownloadSimple,
+  PhFile,
   PhGearSix,
   PhInfo,
-  PhFile,
   PhPuzzlePiece,
   PhSignOut,
   PhSlidersHorizontal,
+  PhTrash,
 } from "@phosphor-icons/vue";
 import { Button, Switch, Tooltip, TooltipContent, TooltipTrigger } from "@sol/ui";
 import { useI18n } from "@/composables/use-i18n";
@@ -22,6 +24,7 @@ import {
   type WorkspaceArea,
   type WorkspaceChange,
   type WorkspaceDecision,
+  type WorkspaceDevice,
   type WorkspaceIssue,
   type WorkspaceOverview,
   type WorkspaceStatus,
@@ -117,7 +120,7 @@ const lastSync = computed(() =>
 let mounted = true;
 const scopeHelpOpen = ref(false);
 const detailsOpen = ref(false);
-const OVERVIEW_CACHE_PREFIX = "sol.workspace.overview.v1";
+const OVERVIEW_CACHE_PREFIX = "sol.workspace.overview.v3";
 function overviewCacheKey(accountId: string, section: keyof WorkspaceOverview): string {
   return `${OVERVIEW_CACHE_PREFIX}.${section}:${accountId}`;
 }
@@ -263,7 +266,6 @@ function update(key: Toggle, value: boolean): void {
   const pending = edits.value;
   pending[key] = { value };
   const edit = pending[key];
-  // Keep the controls responsive even when the host is finishing an older transfer.
   saves = saves.then(async () => {
     if (pending !== edits.value || pending[key] !== edit) return;
     const change: WorkspaceChange =
@@ -289,6 +291,7 @@ async function run(issue?: WorkspaceIssue, choice?: WorkspaceDecision["choice"])
     const decision =
       issue && choice
         ? {
+            scope: issue.scope,
             area: issue.area,
             key: issue.key,
             revision: issue.revision,
@@ -314,6 +317,30 @@ async function restorePlugin(issue: WorkspaceIssue): Promise<void> {
     const draft = await host.workspacePreparePlugin(issue.key[0]!, issue.revision);
     if (mounted) emit("prepared", draft);
     else await host.pluginsDiscard(draft.token);
+  });
+}
+
+async function adoptDevice(device: WorkspaceDevice): Promise<void> {
+  await perform(async () => {
+    const res = await host.workspaceAdoptDevice(device.id, false);
+    status.value = await host.workspaceStatus();
+    void refreshUsage();
+    void refreshDevices();
+    showToast(
+      res.copiedCount > 0
+        ? t("workspace.adoptDone", { count: number.value.format(res.copiedCount) })
+        : t("workspace.adoptEmpty"),
+      res.copiedCount > 0 ? "success" : "info",
+    );
+  });
+}
+
+async function removeDevice(device: WorkspaceDevice): Promise<void> {
+  await perform(async () => {
+    await host.workspaceRemoveDevice(device.id);
+    await refreshDevices();
+    void refreshUsage();
+    showToast(t("workspace.removeDeviceDone"), "success");
   });
 }
 
@@ -502,6 +529,16 @@ onBeforeUnmount(() => {
                   <dd>{{ bytes(usage?.fileBytes) }}</dd>
                   <dt>{{ t("workspace.area.installations") }}</dt>
                   <dd>{{ bytes(usage?.packageBytes) }}</dd>
+                  <dt>{{ t("workspace.deviceRecords") }}</dt>
+                  <dd>
+                    {{
+                      usage
+                        ? t("workspace.itemCount", {
+                            count: number.format(usage.deviceRecordCount),
+                          })
+                        : "—"
+                    }}
+                  </dd>
                   <dt>{{ t("workspace.area.clipboard") }}</dt>
                   <dd>
                     {{
@@ -625,7 +662,7 @@ onBeforeUnmount(() => {
       >
         <article
           v-for="issue in status.issues"
-          :key="JSON.stringify([issue.area, issue.key])"
+          :key="JSON.stringify([issue.scope, issue.area, issue.key])"
           class="sol-settings-block grid gap-3"
         >
           <h4 class="flex flex-wrap items-baseline gap-x-2 font-medium break-all">
@@ -732,13 +769,13 @@ onBeforeUnmount(() => {
           <li
             v-for="device in devices"
             :key="device.id"
-            class="sol-settings-row flex items-center gap-3"
+            class="sol-settings-row flex flex-wrap items-center gap-3"
           >
             <span
               class="grid size-8 shrink-0 place-items-center rounded-md border border-border text-muted-foreground"
               ><PhDevices class="size-4" aria-hidden="true"
             /></span>
-            <div class="min-w-0">
+            <div class="min-w-0 flex-1">
               <div class="flex items-center gap-2">
                 <span class="truncate text-sm" :title="device.name">{{ device.name }}</span
                 ><span
@@ -761,6 +798,24 @@ onBeforeUnmount(() => {
                   })
                 }}</time>
               </p>
+            </div>
+            <div v-if="!device.current" class="flex shrink-0 items-center gap-1.5">
+              <Button variant="outline" size="xs" :disabled="busy" @click="adoptDevice(device)">
+                <PhDownloadSimple class="size-3.5" aria-hidden="true" />{{
+                  t("workspace.adoptDevice")
+                }}
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                class="text-muted-foreground hover:text-destructive"
+                :aria-label="t('workspace.removeDevice')"
+                :title="t('workspace.removeDevice')"
+                :disabled="busy"
+                @click="removeDevice(device)"
+              >
+                <PhTrash class="size-3.5" aria-hidden="true" />
+              </Button>
             </div>
           </li>
         </ul>
@@ -799,23 +854,24 @@ onBeforeUnmount(() => {
   background: var(--muted);
 }
 .workspace-progress::-webkit-progress-value {
-  background: var(--foreground);
   border-radius: 999px;
+  background: var(--primary);
 }
 .workspace-progress::-moz-progress-bar {
-  background: var(--foreground);
   border-radius: 999px;
+  background: var(--primary);
 }
 .workspace-metrics {
   display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 6px 12px;
+  grid-template-columns: auto 1fr;
+  gap: 4px 12px;
+  font-size: 12px;
 }
 .workspace-metrics dt {
-  opacity: 0.8;
+  opacity: 0.78;
 }
 .workspace-metrics dd {
-  text-align: end;
+  text-align: right;
   font-variant-numeric: tabular-nums;
 }
 </style>

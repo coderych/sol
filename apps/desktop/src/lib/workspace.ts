@@ -3,6 +3,7 @@ import type { HostErrorPayload } from "@sol/core";
 export type WorkspaceArea = "preferences" | "installations" | "options" | "entries" | "clipboard";
 
 export interface WorkspaceDecision {
+  scope?: string;
   area: WorkspaceArea;
   key: string[];
   revision: number;
@@ -11,6 +12,7 @@ export interface WorkspaceDecision {
 }
 
 export interface WorkspaceIssue extends Omit<WorkspaceDecision, "choice"> {
+  scope: string;
   kind: "conflict" | "review_plugin" | "cannot_apply" | "clipboard_quota" | "attachment_too_large";
   deviceSummary: string;
   cloudSummary: string;
@@ -35,25 +37,37 @@ export interface WorkspaceStatus {
   error: HostErrorPayload | null;
 }
 
+export interface WorkspaceDevice {
+  id: string;
+  name: string;
+  platform: string;
+  version: string;
+  current: boolean;
+  lastSeenAt: number;
+}
+
+export interface WorkspaceUsage {
+  payloadBytes: number;
+  imageBytes: number;
+  fileBytes: number;
+  attachmentQuota: number;
+  packageBytes: number;
+  recordCount: number;
+  clipboardItems: number;
+  deviceRecordCount: number;
+  imageLimit: number | null;
+  packageLimit: number | null;
+}
+
 export interface WorkspaceOverview {
-  devices: {
-    id: string;
-    name: string;
-    platform: string;
-    version: string;
-    current: boolean;
-    lastSeenAt: number;
-  }[];
-  usage: {
-    payloadBytes: number;
-    imageBytes: number;
-    fileBytes: number;
-    attachmentQuota: number;
-    packageBytes: number;
-    clipboardItems: number;
-    imageLimit: number | null;
-    packageLimit: number | null;
-  };
+  devices: WorkspaceDevice[];
+  usage: WorkspaceUsage;
+}
+
+export interface AdoptDeviceResult {
+  ok: boolean;
+  seq: number;
+  copiedCount: number;
 }
 
 export interface WorkspaceChange {

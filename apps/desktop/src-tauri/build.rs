@@ -102,6 +102,8 @@ fn main() {
             "workspace_sign_out",
             "workspace_update",
             "workspace_run",
+            "workspace_adopt_device",
+            "workspace_remove_device",
             "workspace_prepare_plugin",
         ]));
     tauri_build::try_build(attributes).expect("无法生成 Sol 应用权限");

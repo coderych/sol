@@ -20,10 +20,23 @@ fn io(_: impl std::fmt::Display) -> HostError {
     HostError::new("IO_ERROR", "插件数据库操作失败")
 }
 
+fn validate_storage_scope(scope: Option<&str>) -> HostResult<&'static str> {
+    match scope {
+        None | Some("global") => Ok("global"),
+        Some("device") => Ok("device"),
+        Some("local") => Ok("local"),
+        Some(_) => Err(HostError::new(
+            "INVALID_ARGUMENT",
+            "存储作用域必须是 global、device 或 local",
+        )),
+    }
+}
+
 fn write_entry(
     connection: &mut rusqlite::Connection,
     id: &str,
     key: &str,
+    scope: &str,
     value: Option<&Value>,
 ) -> HostResult<()> {
     let Some(value) = value else {
@@ -39,6 +52,7 @@ fn write_entry(
     if raw.len() > 16 * 1024 * 1024 {
         return Err(HostError::new("QUOTA_EXCEEDED", "单项 KV 超过 16 MiB"));
     }
+    let now = crate::util::now_millis_i64();
     let transaction = connection.transaction().map_err(io)?;
     let (size, count): (i64, i64) = transaction.query_row(
         "SELECT COALESCE(SUM(length(CAST(value_json AS BLOB))),0), COUNT(*) FROM plugin_storage WHERE plugin_id=?1 AND key<>?2",
@@ -46,7 +60,11 @@ fn write_entry(
     if size + raw.len() as i64 > 512 * 1024 * 1024 || count >= 50_000 {
         return Err(HostError::new("QUOTA_EXCEEDED", "插件 KV 超过存储限额"));
     }
-    transaction.execute("INSERT INTO plugin_storage(plugin_id,key,value_json) VALUES(?1,?2,?3) ON CONFLICT(plugin_id,key) DO UPDATE SET value_json=excluded.value_json", params![id,key,raw]).map_err(io)?;
+    transaction.execute(
+        "INSERT INTO plugin_storage(plugin_id,key,scope,value_json,updated_at) VALUES(?1,?2,?3,?4,?5)
+         ON CONFLICT(plugin_id,key) DO UPDATE SET scope=excluded.scope, value_json=excluded.value_json, updated_at=excluded.updated_at",
+        params![id, key, scope, raw, now],
+    ).map_err(io)?;
     transaction.commit().map_err(io)
 }
 
@@ -271,9 +289,21 @@ impl UsageStore {
         key: &str,
         value: &Value,
     ) -> HostResult<Value> {
+        self.plugin_storage_scoped(id, method, key, value, None)
+    }
+
+    pub fn plugin_storage_scoped(
+        &self,
+        id: &str,
+        method: &str,
+        key: &str,
+        value: &Value,
+        scope: Option<&str>,
+    ) -> HostResult<Value> {
         if key.len() > 128 || key.contains('\0') {
             return Err(HostError::new("INVALID_ARGUMENT", "KV 键无效"));
         }
+        let resolved_scope = validate_storage_scope(scope)?;
         let mut connection = self
             .connection
             .lock()
@@ -292,11 +322,11 @@ impl UsageStore {
                     .unwrap_or(Ok(Value::Null))
             }
             "storage.set" => {
-                write_entry(&mut connection, id, key, Some(value))?;
+                write_entry(&mut connection, id, key, resolved_scope, Some(value))?;
                 Ok(Value::Null)
             }
             "storage.remove" => {
-                write_entry(&mut connection, id, key, None)?;
+                write_entry(&mut connection, id, key, resolved_scope, None)?;
                 Ok(Value::Null)
             }
             "storage.keys" => {
@@ -308,16 +338,31 @@ impl UsageStore {
                     pattern.push(ch);
                 }
                 pattern.push('%');
-                let mut statement = connection
-                    .prepare(
-                        "SELECT key FROM plugin_storage WHERE plugin_id=?1 AND key LIKE ?2 ESCAPE '\\' ORDER BY key LIMIT 1000",
-                    )
-                    .map_err(io)?;
-                let keys = statement
-                    .query_map(params![id, pattern], |row| row.get::<_, String>(0))
-                    .map_err(io)?
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(io)?;
+                let keys = if scope.is_some() {
+                    let mut statement = connection
+                        .prepare(
+                            "SELECT key FROM plugin_storage WHERE plugin_id=?1 AND scope=?2 AND key LIKE ?3 ESCAPE '\\' ORDER BY key LIMIT 1000",
+                        )
+                        .map_err(io)?;
+                    statement
+                        .query_map(params![id, resolved_scope, pattern], |row| {
+                            row.get::<_, String>(0)
+                        })
+                        .map_err(io)?
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(io)?
+                } else {
+                    let mut statement = connection
+                        .prepare(
+                            "SELECT key FROM plugin_storage WHERE plugin_id=?1 AND key LIKE ?2 ESCAPE '\\' ORDER BY key LIMIT 1000",
+                        )
+                        .map_err(io)?;
+                    statement
+                        .query_map(params![id, pattern], |row| row.get::<_, String>(0))
+                        .map_err(io)?
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(io)?
+                };
                 Ok(serde_json::json!(keys))
             }
             _ => Err(HostError::new("INVALID_ARGUMENT", "KV 方法无效")),

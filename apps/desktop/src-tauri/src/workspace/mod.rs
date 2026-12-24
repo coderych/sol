@@ -8,10 +8,10 @@ pub mod types;
 use self::client::{PLUGIN_PACKAGES_BUCKET, SupabaseClient};
 use self::oauth::{OAuthCancelMap, run_github_oauth};
 use self::store::{LocalStore, clear_session, load_session, save_session};
-use self::sync_engine::{resolve_decision, run_sync};
+use self::sync_engine::{adopt_device_sync, resolve_decision, run_sync};
 use self::types::{
-    AccountSummary, Area, DeviceOverview, SyncPolicy, UsageOverview, WorkspaceChange,
-    WorkspaceDecision, WorkspaceLogin, WorkspaceOverview, WorkspaceStatus,
+    AccountSummary, AdoptDeviceResult, Area, DeviceOverview, GLOBAL_SCOPE, UsageOverview,
+    WorkspaceChange, WorkspaceDecision, WorkspaceLogin, WorkspaceOverview, WorkspaceStatus,
 };
 use crate::error::{HostError, HostResult};
 use crate::state::AppState;
@@ -63,7 +63,7 @@ pub fn start(app: &AppHandle) {
     realtime::spawn_realtime_loop(app.clone());
 }
 
-/// 通知后台同步循环：本机发生可同步变更（剪贴板/设置/插件等），开启自动同步时立即推送。
+/// 通知后台同步循环：本机发生可同步变更（剪贴板/设置/插件数据等），开启自动同步时立即推送。
 pub fn notify_local_change(app: &AppHandle) {
     if let Some(state) = app.try_state::<AppState>() {
         state.workspace.local_notify.notify_one();
@@ -191,30 +191,11 @@ pub async fn workspace_authenticate(
     };
 
     save_session(&root, &session)?;
+    // 同步开关严格与当前设备绑定，登录时只确保本机偏好记录存在，不从云端覆盖开关。
     let store = LocalStore::open(&root)?;
-    let mut prefs = store.get_or_create_prefs(&session.user.id)?;
-
-    // 登录后拉取账号在云端保存的同步策略（自动同步、同步模块、剪贴板文件等），恢复用户偏好。
-    let device_name = crate::util::hostname();
-    if let Ok(remote) = client
-        .overview(
-            &session.access_token,
-            &prefs.device_id,
-            &device_name,
-            std::env::consts::OS,
-            env!("CARGO_PKG_VERSION"),
-        )
-        .await
-        && let Some(policy) = remote.policy
-    {
-        prefs.enabled = policy.enabled;
-        prefs.auto = policy.auto;
-        prefs.clipboard_files = policy.clipboard_files;
-        prefs.scopes = policy.scopes;
-        store.save_prefs(&prefs)?;
-        if prefs.enabled && prefs.auto && !prefs.scopes.is_empty() {
-            state.workspace.local_notify.notify_one();
-        }
+    let prefs = store.get_or_create_prefs(&session.user.id)?;
+    if prefs.enabled && prefs.auto && !prefs.scopes.is_empty() {
+        state.workspace.local_notify.notify_one();
     }
 
     if let Ok(mut err) = state.workspace.last_error.lock() {
@@ -238,7 +219,6 @@ pub async fn workspace_cancel_github(
 #[tauri::command]
 pub async fn workspace_sign_out(app: AppHandle, state: TauriState<'_, AppState>) -> HostResult<()> {
     let root = crate::paths::root();
-    // 等待正在进行的同步结束，避免登出后后台同步仍以旧账号写入或发起请求。
     let guard = loop {
         if let Some(guard) = state.workspace.try_acquire_running() {
             break guard;
@@ -288,23 +268,8 @@ pub async fn workspace_update(
         }
     }
 
+    // 同步开关完全归属当前设备，仅保存在本机，不写入云端覆盖其他设备。
     store.save_prefs(&prefs)?;
-    if let (Some(client), Ok(Some(session))) = (SupabaseClient::configured(), load_session(&root))
-        && session.user.id == account_id
-    {
-        let policy = SyncPolicy {
-            enabled: prefs.enabled,
-            auto: prefs.auto,
-            clipboard_files: prefs.clipboard_files,
-            scopes: prefs.scopes.clone(),
-        };
-        if let Ok(fresh) = client.ensure_fresh_session(session).await {
-            let _ = save_session(&root, &fresh);
-            if let Err(err) = client.save_policy(&fresh.access_token, &policy).await {
-                log::warn!("保存云端同步策略失败：{}", err.message);
-            }
-        }
-    }
     if prefs.enabled && prefs.auto && !prefs.scopes.is_empty() {
         state.workspace.local_notify.notify_one();
     } else {
@@ -414,11 +379,84 @@ pub async fn workspace_overview(
             file_bytes: remote.usage.file_bytes,
             attachment_quota: remote.usage.attachment_quota,
             package_bytes: remote.usage.package_bytes,
+            record_count: remote.usage.record_count,
             clipboard_items: remote.usage.clipboard_items,
+            device_record_count: remote.usage.device_record_count,
             image_limit: remote.usage.image_limit,
             package_limit: remote.usage.package_limit,
         },
     })
+}
+
+/// 从历史设备导入/接管其设备专属配置（快捷键、快捷动作、搜索目录、项目目录等）到当前设备。
+#[tauri::command]
+pub async fn workspace_adopt_device(
+    app: AppHandle,
+    state: TauriState<'_, AppState>,
+    source_device_id: String,
+    remove_source: bool,
+) -> HostResult<AdoptDeviceResult> {
+    let client = SupabaseClient::configured()
+        .ok_or_else(|| HostError::new("SYNC_NOT_CONFIGURED", "未配置 Supabase 同步服务"))?;
+    let root = crate::paths::root();
+    let Some(running_guard) = state.workspace.try_acquire_running() else {
+        return Err(HostError::new("CONFLICT", "同步正在进行中，请稍后再试"));
+    };
+    let session = load_session(&root)?
+        .ok_or_else(|| HostError::new("SYNC_UNAUTHORIZED", "请先登录同步账号"))?;
+
+    emit_status(&app, &root, &state.workspace);
+
+    let result = async {
+        let fresh = client.ensure_fresh_session(session).await?;
+        save_session(&root, &fresh)?;
+        let store = LocalStore::open(&root)?;
+        let mut prefs = store.get_or_create_prefs(&fresh.user.id)?;
+        if source_device_id == prefs.device_id {
+            return Err(HostError::new("INVALID_ARGUMENT", "不能从当前设备导入配置"));
+        }
+        let adopted = adopt_device_sync(
+            &app,
+            &root,
+            &client,
+            &fresh,
+            &mut prefs,
+            &store,
+            &source_device_id,
+            remove_source,
+        )
+        .await?;
+        Ok::<AdoptDeviceResult, HostError>(adopted)
+    }
+    .await;
+
+    drop(running_guard);
+    emit_status(&app, &root, &state.workspace);
+    result
+}
+
+/// 移除离线旧设备并清理该设备名下的云端设备专属数据。
+#[tauri::command]
+pub async fn workspace_remove_device(
+    _state: TauriState<'_, AppState>,
+    device_id: String,
+) -> HostResult<()> {
+    let client = SupabaseClient::configured()
+        .ok_or_else(|| HostError::new("SYNC_NOT_CONFIGURED", "未配置 Supabase 同步服务"))?;
+    let root = crate::paths::root();
+    let session = load_session(&root)?
+        .ok_or_else(|| HostError::new("SYNC_UNAUTHORIZED", "请先登录同步账号"))?;
+    let fresh = client.ensure_fresh_session(session).await?;
+    save_session(&root, &fresh)?;
+    let store = LocalStore::open(&root)?;
+    let prefs = store.get_or_create_prefs(&fresh.user.id)?;
+    if device_id == prefs.device_id {
+        return Err(HostError::new(
+            "INVALID_ARGUMENT",
+            "不能移除当前正在使用的设备",
+        ));
+    }
+    client.remove_device(&fresh.access_token, &device_id).await
 }
 
 #[tauri::command]
@@ -438,7 +476,7 @@ pub async fn workspace_prepare_plugin(
 
     let store = LocalStore::open(&root)?;
     let issue = store
-        .get_issue(&fresh.user.id, Area::Installations, &id)?
+        .get_issue(&fresh.user.id, GLOBAL_SCOPE, Area::Installations, &id)?
         .ok_or_else(|| HostError::new("NOT_FOUND", "未找到待恢复的云端插件记录"))?;
     if issue.revision != revision {
         return Err(HostError::new(

@@ -26,7 +26,9 @@ CREATE TABLE plugin_grant (
 CREATE TABLE plugin_storage (
     plugin_id TEXT NOT NULL,
     key TEXT NOT NULL,
+    scope TEXT NOT NULL DEFAULT 'global' CHECK (scope IN ('global', 'device', 'local')),
     value_json TEXT NOT NULL CHECK (json_valid(value_json)),
+    updated_at INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (plugin_id, key)
 );
 

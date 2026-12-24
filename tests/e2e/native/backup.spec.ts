@@ -171,7 +171,7 @@ test("真实备份包含 WAL 数据与资产，排除凭据和授权；恢复保
     null,
     null,
   );
-  db.prepare("INSERT INTO plugin_storage VALUES(?,?,?)").run(
+  db.prepare("INSERT INTO plugin_storage(plugin_id,key,value_json) VALUES(?,?,?)").run(
     pluginId,
     "backup-data",
     JSON.stringify({ message: "saved data" }),

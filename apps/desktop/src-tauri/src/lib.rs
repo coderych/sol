@@ -291,6 +291,8 @@ pub fn run() {
             workspace::workspace_sign_out,
             workspace::workspace_update,
             workspace::workspace_run,
+            workspace::workspace_adopt_device,
+            workspace::workspace_remove_device,
             workspace::workspace_prepare_plugin,
         ]);
     #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]

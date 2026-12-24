@@ -296,6 +296,9 @@
         "hidden": {
           "type": "boolean"
         },
+        "syncScope": {
+          "enum": ["global", "device", "local"]
+        },
         "required": {
           "type": "boolean"
         },

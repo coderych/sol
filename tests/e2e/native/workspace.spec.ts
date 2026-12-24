@@ -17,13 +17,6 @@ interface MockUser {
   login: string;
 }
 
-interface SyncPolicy {
-  enabled: boolean;
-  auto: boolean;
-  clipboardFiles: boolean;
-  scopes: WorkspaceArea[];
-}
-
 const owner: MockUser = {
   id: "00000000-0000-4000-8000-000000000001",
   email: "owner@example.test",
@@ -38,9 +31,8 @@ const plugin = "com.sol.sdk-demo";
 
 let activeLoginUser: MockUser = owner;
 const pendingCodes = new Map<string, { user: MockUser; codeChallenge: string }>();
-const policies = new Map<string, SyncPolicy>();
-const pulls: { account: string; since: number; areas: string[] }[] = [];
-const pushes: { account: string; area: string; key: string; value: unknown }[] = [];
+const pulls: { account: string; since: number; deviceId: string; areas: string[] }[] = [];
+const pushes: { account: string; scope: string; area: string; key: string; value: unknown }[] = [];
 const overviews: { account: string; deviceId: string }[] = [];
 const requests: string[] = [];
 
@@ -123,7 +115,6 @@ test.use({
               lastSeenAt: Date.now(),
             },
           ],
-          policy: policies.get(user.id) ?? null,
           usage: {
             payloadBytes: 0,
             imageBytes: 0,
@@ -133,70 +124,86 @@ test.use({
             clipboardItems: 0,
             imageLimit: 1048576,
             packageLimit: 134217728,
+            recordCount: 0,
+            deviceRecordCount: 0,
           },
         });
       }
 
-      if (url.pathname === "/rest/v1/rpc/sync_save_policy") {
-        const { p_policy } = (await json(req)) as { p_policy: SyncPolicy };
-        policies.set(user.id, p_policy);
-        return reply({ ok: true, policy: p_policy });
-      }
-
       if (url.pathname === "/rest/v1/rpc/sync_pull") {
-        const { p_since, p_areas } = (await json(req)) as {
+        const { p_since, p_device_id, p_areas } = (await json(req)) as {
           p_since: number;
+          p_device_id: string;
           p_areas: string[];
         };
-        pulls.push({ account: user.id, since: p_since, areas: p_areas });
+        pulls.push({ account: user.id, since: p_since, deviceId: p_device_id, areas: p_areas });
         if (user.id === guest.id && p_areas.includes("entries") && p_since === 0) {
           const recordSeq = Math.max(++seq, 1);
           return reply({
             seq: recordSeq,
+            minSeq: 0,
+            fullResyncRequired: false,
             records: [
               {
+                scope: "global",
                 area: "entries",
                 key: `kv/${plugin}/from-cloud`,
                 seq: recordSeq,
                 deleted: false,
                 value: "Guest",
+                clientUpdatedAt: Date.now(),
               },
             ],
           });
         }
-        return reply({ seq, records: [] });
+        return reply({ seq, minSeq: 0, fullResyncRequired: false, records: [] });
       }
 
       if (url.pathname === "/rest/v1/rpc/sync_push") {
         const { p_changes } = (await json(req)) as {
-          p_changes: { area: string; key: string; value: unknown }[];
+          p_changes: { scope: string; area: string; key: string; value: unknown }[];
         };
         const applied = p_changes.map((change) => {
           pushes.push({
             account: user.id,
+            scope: change.scope,
             area: change.area,
             key: change.key,
             value: change.value,
           });
-          return { area: change.area, key: change.key, seq: ++seq };
+          return { scope: change.scope, area: change.area, key: change.key, seq: ++seq };
         });
-        return reply({ seq, applied, conflicts: [] });
+        return reply({ seq, applied, conflicts: [], superseded: [] });
       }
 
       if (url.pathname === "/rest/v1/rpc/sync_check_packages") {
-        return reply({ missing: [] });
+        const { p_hashes } = (await json(req)) as { p_hashes: string[] };
+        return reply({ missing: p_hashes ?? [] });
       }
 
       if (url.pathname === "/rest/v1/rpc/sync_register_package") {
-        return reply({ ok: true, deduplicated: true, byteSize: 0 });
+        return reply({ ok: true, deduplicated: false, byteSize: 0 });
       }
 
       if (url.pathname === "/rest/v1/rpc/sync_check_clipboard_blobs") {
-        return reply({ missing: [] });
+        const { p_hashes } = (await json(req)) as { p_hashes: string[] };
+        return reply({ missing: p_hashes ?? [] });
+      }
+
+      if (url.pathname === "/rest/v1/rpc/sync_register_clipboard_blob") {
+        return reply({ ok: true, byteSize: 0 });
       }
 
       if (url.pathname === "/rest/v1/rpc/sync_evict_clipboard_for_quota") {
         return reply({ ok: true, evictedKeys: [], evictedBlobs: [], freedBytes: 0 });
+      }
+
+      if (url.pathname === "/rest/v1/rpc/sync_adopt_device") {
+        return reply({ ok: true, seq, copiedCount: 0 });
+      }
+
+      if (url.pathname === "/rest/v1/rpc/sync_remove_device") {
+        return reply({ ok: true });
       }
 
       return res.writeHead(404).end();
@@ -209,7 +216,9 @@ test.use({
   },
 });
 
-test("同一设备 GitHub OAuth 换号后使用当前账号同步，重启和切回保留各自策略", async ({ native }) => {
+test("同一设备 GitHub OAuth 换号后使用当前账号同步，重启和切回保留本机各自开关", async ({
+  native,
+}) => {
   let page = native.page;
 
   const signIn = async (user: MockUser): Promise<WorkspaceStatus | null> => {
@@ -230,11 +239,9 @@ test("同一设备 GitHub OAuth 换号后使用当前账号同步，重启和切
   const db = new DatabaseSync(join(native.root, "sol.db"));
 
   try {
-    db.prepare("INSERT INTO plugin_storage VALUES(?,?,?)").run(
-      plugin,
-      "from-device",
-      JSON.stringify("Local"),
-    );
+    db.prepare(
+      "INSERT INTO plugin_storage(plugin_id,key,scope,value_json,updated_at) VALUES(?,?,?,?,?)",
+    ).run(plugin, "from-device", "global", JSON.stringify("Local"), Date.now());
 
     const ownerStatus = await signIn(owner);
     expect(ownerStatus).toMatchObject({
@@ -252,9 +259,10 @@ test("同一设备 GitHub OAuth 换号后使用当前账号同步，重启和切
     });
     expect(desk.name.length).toBeGreaterThan(0);
     expect(ownerOverview.usage).toMatchObject({
-      attachmentQuota: 1073741824,
-      imageLimit: 1048576,
-      packageLimit: 134217728,
+      payloadBytes: 0,
+      recordCount: 0,
+      clipboardItems: 0,
+      deviceRecordCount: 0,
     });
     expect(pulls).toHaveLength(0);
 
@@ -262,10 +270,12 @@ test("同一设备 GitHub OAuth 换号后使用当前账号同步，重启和切
     expect(await invoke(page, "workspace_run")).toMatchObject({ enabled: false, error: null });
     expect(pulls.at(-1)).toMatchObject({
       account: owner.id,
+      deviceId: desk.id,
       areas: ["preferences", "options", "entries"],
     });
     expect(pushes).toContainEqual({
       account: owner.id,
+      scope: "global",
       area: "entries",
       key: `kv/${plugin}/from-device`,
       value: "Local",
@@ -275,11 +285,6 @@ test("同一设备 GitHub OAuth 换号后使用当前账号同步，重启和切
     await invoke(page, "workspace_update", {
       accountId: owner.id,
       change: { enabled: true, auto: true },
-    });
-    expect(policies.get(owner.id)).toMatchObject({
-      enabled: true,
-      auto: true,
-      scopes: ["preferences", "options", "entries", "clipboard"],
     });
 
     await signOut();
@@ -313,6 +318,7 @@ test("同一设备 GitHub OAuth 换号后使用当前账号同步，重启和切
     ).toMatchObject({ value_json: JSON.stringify("Guest") });
     expect(pushes).toContainEqual({
       account: guest.id,
+      scope: "global",
       area: "entries",
       key: `kv/${plugin}/from-device`,
       value: "Local",

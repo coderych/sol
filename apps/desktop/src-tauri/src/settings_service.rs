@@ -118,7 +118,6 @@ pub(crate) fn apply_workspace_field(
     app: &AppHandle,
     state: &AppState,
     field: &str,
-    expected: &Value,
     next: &Value,
 ) -> HostResult<bool> {
     let _mutation = state
@@ -134,13 +133,105 @@ pub(crate) fn apply_workspace_field(
             .unwrap_or_else(|error| error.into_inner());
         (serde_json::json!(current.value), current.revision)
     };
-    if values.get(field) != Some(expected) {
-        return Ok(false);
+    if values.get(field) == Some(next) {
+        return Ok(true);
     }
     values[field] = next.clone();
     if serde_json::json!(settings::validated(&values)?)[field] != *next {
         return Err(HostError::new(SETTINGS_INVALID, "远端设置不适用于本机"));
     }
+    apply_inner(app, state, values, revision, Save::Ordinary)?;
+    Ok(true)
+}
+
+pub(crate) fn apply_workspace_map_entry(
+    app: &AppHandle,
+    state: &AppState,
+    map_field: &str,
+    entry_key: &str,
+    next: Option<&Value>,
+) -> HostResult<bool> {
+    let _mutation = state
+        .settings_mutation
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    recover_pending(app, state)?;
+    reload_external_inner(app, state)?;
+    let (mut values, revision) = {
+        let current = state
+            .settings
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        (serde_json::json!(current.value), current.revision)
+    };
+    let Some(map) = values.get_mut(map_field).and_then(Value::as_object_mut) else {
+        return Ok(false);
+    };
+    match next {
+        Some(val) => {
+            if map.get(entry_key) == Some(val) {
+                return Ok(true);
+            }
+            map.insert(entry_key.to_string(), val.clone());
+        }
+        None => {
+            if map.remove(entry_key).is_none() {
+                return Ok(true);
+            }
+        }
+    }
+    settings::validated(&values)?;
+    apply_inner(app, state, values, revision, Save::Ordinary)?;
+    Ok(true)
+}
+
+pub(crate) fn apply_workspace_plugin_source(
+    app: &AppHandle,
+    state: &AppState,
+    source_id: &str,
+    next: Option<&Value>,
+) -> HostResult<bool> {
+    let _mutation = state
+        .settings_mutation
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    recover_pending(app, state)?;
+    reload_external_inner(app, state)?;
+    let (mut values, revision) = {
+        let current = state
+            .settings
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        (serde_json::json!(current.value), current.revision)
+    };
+    let Some(list) = values
+        .get_mut("pluginSources")
+        .and_then(Value::as_array_mut)
+    else {
+        return Ok(false);
+    };
+    let existing_idx = list
+        .iter()
+        .position(|item| item.get("id").and_then(Value::as_str) == Some(source_id));
+    match next {
+        Some(val) => {
+            if let Some(idx) = existing_idx {
+                if &list[idx] == val {
+                    return Ok(true);
+                }
+                list[idx] = val.clone();
+            } else {
+                list.push(val.clone());
+            }
+        }
+        None => {
+            let Some(idx) = existing_idx else {
+                return Ok(true);
+            };
+            list.remove(idx);
+        }
+    }
+    settings::validated(&values)?;
     apply_inner(app, state, values, revision, Save::Ordinary)?;
     Ok(true)
 }

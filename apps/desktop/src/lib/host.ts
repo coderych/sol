@@ -35,6 +35,7 @@ import type {
   JsonObject,
 } from "@sol/core";
 import type {
+  AdoptDeviceResult,
   WorkspaceChange,
   WorkspaceDecision,
   WorkspaceLogin,
@@ -224,6 +225,10 @@ export const host = {
     invoke<Pick<WorkspaceOverview, K>>("workspace_overview", { accountId, section }),
   workspacePreparePlugin: (id: string, revision: number) =>
     invoke<PluginInstallDraft>("workspace_prepare_plugin", { id, revision }),
+  workspaceAdoptDevice: (sourceDeviceId: string, removeSource = false) =>
+    invoke<AdoptDeviceResult>("workspace_adopt_device", { sourceDeviceId, removeSource }),
+  workspaceRemoveDevice: (deviceId: string) =>
+    invoke<void>("workspace_remove_device", { deviceId }),
   workspaceAuthenticate: (request: WorkspaceLogin) =>
     invoke<WorkspaceStatus | null>("workspace_authenticate", { request }),
   workspaceCancelGithub: (attempt: string) => invoke<void>("workspace_cancel_github", { attempt }),

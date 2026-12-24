@@ -35,9 +35,29 @@ fn is_temp_file_name(name: &str) -> bool {
     name.starts_with('.') && name.ends_with(".tmp")
 }
 
+fn validate_scope(scope: Option<&str>) -> HostResult<&'static str> {
+    match scope {
+        None | Some("global") => Ok("global"),
+        Some("device") => Ok("device"),
+        Some("local") => Ok("local"),
+        Some(_) => Err(HostError::new(
+            "INVALID_ARGUMENT",
+            "文件存储作用域必须是 global、device 或 local",
+        )),
+    }
+}
+
+pub(crate) fn base_dir_for_scope(root: &Path, scope: &str) -> PathBuf {
+    match scope {
+        "device" => crate::paths::plugin_device_data_dir(root),
+        "local" => crate::paths::plugin_local_data_dir(root),
+        _ => crate::paths::plugin_data_dir(root),
+    }
+}
+
 /// 插件文件区根目录；key 只能是相对路径。
-fn base(plugin_id: &str) -> PathBuf {
-    crate::paths::plugin_data_dir(&crate::paths::root()).join(plugin_id)
+fn base(plugin_id: &str, scope: &str) -> PathBuf {
+    base_dir_for_scope(&crate::paths::root(), scope).join(plugin_id)
 }
 
 fn check_no_symlink_ancestors(root: &Path, path: &Path) -> HostResult<()> {
@@ -104,36 +124,38 @@ fn measure_usage(root: &Path, exclude: Option<&Path>) -> HostResult<(u64, usize)
     Ok((total_bytes, file_count))
 }
 
-/// 卸载并清除数据时删除 `~/.sol/data/files/<plugin_id>/`。
+/// 卸载并清除数据时删除 `~/.sol/data/{files,device-files,local-files}/<plugin_id>/`。
 pub(crate) fn remove_plugin_dir(root: &Path, plugin_id: &str) -> HostResult<()> {
-    let dir = crate::paths::plugin_data_dir(root).join(plugin_id);
-    match fs::symlink_metadata(&dir) {
-        Ok(meta) => {
-            if is_link(&meta) {
-                return Err(HostError::new(
-                    "PERMISSION_DENIED",
-                    "插件文件目录不允许链接",
-                ));
-            }
-            let base_canonical = super::files::checked(&dir)?;
-            for entry in walkdir::WalkDir::new(&dir).follow_links(false) {
-                let entry = entry.map_err(io)?;
-                if !super::files::checked(entry.path())?.starts_with(&base_canonical) {
+    for scope in ["global", "device", "local"] {
+        let dir = base_dir_for_scope(root, scope).join(plugin_id);
+        match fs::symlink_metadata(&dir) {
+            Ok(meta) => {
+                if is_link(&meta) {
                     return Err(HostError::new(
                         "PERMISSION_DENIED",
-                        "插件文件目录包含越界路径",
+                        "插件文件目录不允许链接",
                     ));
                 }
+                let base_canonical = super::files::checked(&dir)?;
+                for entry in walkdir::WalkDir::new(&dir).follow_links(false) {
+                    let entry = entry.map_err(io)?;
+                    if !super::files::checked(entry.path())?.starts_with(&base_canonical) {
+                        return Err(HostError::new(
+                            "PERMISSION_DENIED",
+                            "插件文件目录包含越界路径",
+                        ));
+                    }
+                }
+                fs::remove_dir_all(&dir).map_err(io)?;
             }
-            fs::remove_dir_all(&dir).map_err(io)?;
-            Ok(())
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(io(err)),
         }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(io(err)),
     }
+    Ok(())
 }
 
-fn key_path(plugin_id: &str, key: &str) -> HostResult<PathBuf> {
+fn key_path(plugin_id: &str, scope: &str, key: &str) -> HostResult<PathBuf> {
     if key.is_empty() || key.len() > 512 {
         return Err(HostError::new(
             "INVALID_ARGUMENT",
@@ -147,7 +169,7 @@ fn key_path(plugin_id: &str, key: &str) -> HostResult<PathBuf> {
             "文件 key 必须是相对路径",
         ));
     }
-    let mut path = base(plugin_id);
+    let mut path = base(plugin_id, scope);
     for component in relative.components() {
         match component {
             Component::Normal(part) => path.push(part),
@@ -163,9 +185,9 @@ fn key_path(plugin_id: &str, key: &str) -> HostResult<PathBuf> {
     Ok(path)
 }
 
-fn read(plugin_id: &str, key: &str) -> HostResult<Value> {
-    let root = base(plugin_id);
-    let path = key_path(plugin_id, key)?;
+fn read(plugin_id: &str, scope: &str, key: &str) -> HostResult<Value> {
+    let root = base(plugin_id, scope);
+    let path = key_path(plugin_id, scope, key)?;
     check_no_symlink_ancestors(&root, &path)?;
     let metadata = match fs::symlink_metadata(&path) {
         Ok(metadata) => metadata,
@@ -184,12 +206,12 @@ fn read(plugin_id: &str, key: &str) -> HostResult<Value> {
     Ok(Value::String(text))
 }
 
-fn write(plugin_id: &str, key: &str, text: &str) -> HostResult<()> {
+fn write(plugin_id: &str, scope: &str, key: &str, text: &str) -> HostResult<()> {
     if text.len() > READ_LIMIT {
         return Err(HostError::new("QUOTA_EXCEEDED", "插件文件超过 8 MiB"));
     }
-    let root = base(plugin_id);
-    let path = key_path(plugin_id, key)?;
+    let root = base(plugin_id, scope);
+    let path = key_path(plugin_id, scope, key)?;
     check_no_symlink_ancestors(&root, &path)?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(io)?;
@@ -240,9 +262,9 @@ fn write(plugin_id: &str, key: &str, text: &str) -> HostResult<()> {
     result
 }
 
-fn remove(plugin_id: &str, key: &str) -> HostResult<()> {
-    let root = base(plugin_id);
-    let path = key_path(plugin_id, key)?;
+fn remove(plugin_id: &str, scope: &str, key: &str) -> HostResult<()> {
+    let root = base(plugin_id, scope);
+    let path = key_path(plugin_id, scope, key)?;
     check_no_symlink_ancestors(&root, &path)?;
     match fs::symlink_metadata(&path) {
         Ok(metadata) => {
@@ -257,8 +279,8 @@ fn remove(plugin_id: &str, key: &str) -> HostResult<()> {
     Ok(())
 }
 
-fn list(plugin_id: &str, prefix: &str) -> HostResult<Value> {
-    let root = base(plugin_id);
+fn list(plugin_id: &str, scope: &str, prefix: &str) -> HostResult<Value> {
+    let root = base(plugin_id, scope);
     check_no_symlink_ancestors(&root, &root)?;
     let mut keys: Vec<String> = Vec::new();
     let mut stack = vec![(root.clone(), String::new())];
@@ -308,20 +330,38 @@ pub fn execute(
     plugin_id: &str,
     request: &super::bridge::Request,
 ) -> HostResult<Value> {
-    let _ = app;
+    let scope = validate_scope(request.params["scope"].as_str())?;
     match request.method.as_str() {
-        "storage.fileRead" => read(plugin_id, super::bridge::string(&request.params, "key")?),
+        "storage.fileRead" => read(
+            plugin_id,
+            scope,
+            super::bridge::string(&request.params, "key")?,
+        ),
         "storage.fileWrite" => {
             let key = super::bridge::string(&request.params, "key")?;
             let text = super::bridge::string(&request.params, "text")?;
-            write(plugin_id, key, text)?;
+            write(plugin_id, scope, key, text)?;
+            if scope != "local" {
+                crate::workspace::notify_local_change(app);
+            }
             Ok(Value::Null)
         }
         "storage.fileRemove" => {
-            remove(plugin_id, super::bridge::string(&request.params, "key")?)?;
+            remove(
+                plugin_id,
+                scope,
+                super::bridge::string(&request.params, "key")?,
+            )?;
+            if scope != "local" {
+                crate::workspace::notify_local_change(app);
+            }
             Ok(Value::Null)
         }
-        "storage.fileList" => list(plugin_id, request.params["prefix"].as_str().unwrap_or("")),
+        "storage.fileList" => list(
+            plugin_id,
+            scope,
+            request.params["prefix"].as_str().unwrap_or(""),
+        ),
         _ => Err(HostError::new("INVALID_ARGUMENT", "未知的插件文件方法")),
     }
 }
@@ -329,7 +369,7 @@ pub fn execute(
 /// 单测用：确认 key 不能逃逸到插件目录之外。
 #[cfg(test)]
 pub fn key_within(plugin_id: &str, key: &str) -> bool {
-    key_path(plugin_id, key).is_ok_and(|path| path.starts_with(base(plugin_id)))
+    key_path(plugin_id, "global", key).is_ok_and(|path| path.starts_with(base(plugin_id, "global")))
 }
 
 #[cfg(test)]

@@ -708,7 +708,10 @@ async function persistFolders(): Promise<void> {
     .filter((entry) => entry.kind === "folder")
     .map((entry) => ({ name: entry.name, displayPath: entry.displayPath }));
   try {
-    await sol.storage.fileWrite(WORKSPACE_FILE_KEY, JSON.stringify(folders), callOptions());
+    await sol.storage.fileWrite(WORKSPACE_FILE_KEY, JSON.stringify(folders), {
+      ...callOptions(),
+      scope: "device",
+    });
   } catch {
     // 保存失败不影响当前会话；下次添加时会再尝试。
   }
@@ -718,7 +721,10 @@ async function persistFolders(): Promise<void> {
 async function restoreFolders(): Promise<void> {
   let text: string | null;
   try {
-    text = await sol.storage.fileRead(WORKSPACE_FILE_KEY, callOptions());
+    text = await sol.storage.fileRead(WORKSPACE_FILE_KEY, {
+      ...callOptions(),
+      scope: "device",
+    });
   } catch {
     return;
   }

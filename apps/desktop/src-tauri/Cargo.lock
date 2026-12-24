@@ -125,6 +125,7 @@ dependencies = [
  "dirs 7.0.0",
  "dispatch2",
  "file_icon_provider",
+ "flate2",
  "futures-util",
  "getrandom 0.4.3",
  "gif",

@@ -7,6 +7,8 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
+const LOCAL_STORE_SCHEMA_VERSION: i64 = 3;
+
 fn session_vault_key(root: &Path) -> String {
     let canonical = root
         .canonicalize()
@@ -67,6 +69,7 @@ pub struct AccountPrefs {
 
 #[derive(Clone, Debug)]
 pub struct BaselineEntry {
+    pub scope: String,
     pub key: String,
     pub seq: i64,
     pub deleted: bool,
@@ -77,6 +80,7 @@ type PrefsRow = (i64, i64, i64, String, i64, Option<i64>);
 
 #[derive(Clone, Debug)]
 pub struct StoredIssue {
+    pub scope: String,
     pub area: Area,
     pub key: String,
     pub revision: i64,
@@ -111,40 +115,57 @@ impl LocalStore {
              PRAGMA synchronous = NORMAL;
              PRAGMA temp_store = MEMORY;
              PRAGMA cache_size = -2000;
-             PRAGMA busy_timeout = 5000;
-             CREATE TABLE IF NOT EXISTS account_prefs (
-               account_id TEXT PRIMARY KEY,
-               enabled INTEGER NOT NULL DEFAULT 0,
-               auto INTEGER NOT NULL DEFAULT 0,
-               clipboard_files INTEGER NOT NULL DEFAULT 0,
-               scopes_json TEXT NOT NULL,
-               last_seq INTEGER NOT NULL DEFAULT 0,
-               last_sync_at INTEGER
-             );
-             CREATE TABLE IF NOT EXISTS baseline (
-               account_id TEXT NOT NULL,
-               area TEXT NOT NULL,
-               key TEXT NOT NULL,
-               seq INTEGER NOT NULL,
-               deleted INTEGER NOT NULL DEFAULT 0,
-               value_json TEXT,
-               PRIMARY KEY (account_id, area, key)
-             );
-             CREATE TABLE IF NOT EXISTS sync_issues (
-               account_id TEXT NOT NULL,
-               area TEXT NOT NULL,
-               key TEXT NOT NULL,
-               revision INTEGER NOT NULL,
-               device_stamp TEXT NOT NULL,
-               kind TEXT NOT NULL,
-               device_summary TEXT NOT NULL,
-               cloud_summary TEXT NOT NULL,
-               has_package INTEGER NOT NULL DEFAULT 0,
-               remote_value_json TEXT,
-               PRIMARY KEY (account_id, area, key)
-             );",
+             PRAGMA busy_timeout = 5000;",
         )
-        .map_err(|e| HostError::io("SYNC_DB", "初始化同步状态表失败", e))?;
+        .map_err(|e| HostError::io("SYNC_DB", "配置同步状态数据库失败", e))?;
+
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap_or(0);
+        if version != LOCAL_STORE_SCHEMA_VERSION {
+            conn.execute_batch(
+                "DROP TABLE IF EXISTS account_prefs;
+                 DROP TABLE IF EXISTS baseline;
+                 DROP TABLE IF EXISTS sync_issues;
+                 CREATE TABLE account_prefs (
+                   account_id TEXT PRIMARY KEY,
+                   enabled INTEGER NOT NULL DEFAULT 0,
+                   auto INTEGER NOT NULL DEFAULT 0,
+                   clipboard_files INTEGER NOT NULL DEFAULT 0,
+                   scopes_json TEXT NOT NULL,
+                   last_seq INTEGER NOT NULL DEFAULT 0,
+                   last_sync_at INTEGER
+                 );
+                 CREATE TABLE baseline (
+                   account_id TEXT NOT NULL,
+                   scope TEXT NOT NULL,
+                   area TEXT NOT NULL,
+                   key TEXT NOT NULL,
+                   seq INTEGER NOT NULL,
+                   deleted INTEGER NOT NULL DEFAULT 0,
+                   value_json TEXT,
+                   updated_at INTEGER NOT NULL DEFAULT 0,
+                   PRIMARY KEY (account_id, scope, area, key)
+                 );
+                 CREATE TABLE sync_issues (
+                   account_id TEXT NOT NULL,
+                   scope TEXT NOT NULL,
+                   area TEXT NOT NULL,
+                   key TEXT NOT NULL,
+                   revision INTEGER NOT NULL,
+                   device_stamp TEXT NOT NULL,
+                   kind TEXT NOT NULL,
+                   device_summary TEXT NOT NULL,
+                   cloud_summary TEXT NOT NULL,
+                   has_package INTEGER NOT NULL DEFAULT 0,
+                   remote_value_json TEXT,
+                   PRIMARY KEY (account_id, scope, area, key)
+                 );
+                 PRAGMA user_version = 3;",
+            )
+            .map_err(|e| HostError::io("SYNC_DB", "初始化同步状态表失败", e))?;
+        }
+
         Ok(Self {
             root: root.to_path_buf(),
             conn: Mutex::new(conn),
@@ -244,16 +265,18 @@ impl LocalStore {
         let conn = self.lock();
         let mut stmt = conn
             .prepare(
-                "SELECT key, seq, deleted, value_json FROM baseline WHERE account_id = ?1 AND area = ?2",
+                "SELECT scope, key, seq, deleted, value_json
+                 FROM baseline WHERE account_id = ?1 AND area = ?2",
             )
             .map_err(|e| HostError::io("SYNC_DB", "查询基线失败", e))?;
         let rows = stmt
             .query_map(params![account_id, area.as_str()], |row| {
                 Ok(BaselineEntry {
-                    key: row.get(0)?,
-                    seq: row.get(1)?,
-                    deleted: row.get::<_, i64>(2)? != 0,
-                    value_json: row.get(3)?,
+                    scope: row.get(0)?,
+                    key: row.get(1)?,
+                    seq: row.get(2)?,
+                    deleted: row.get::<_, i64>(3)? != 0,
+                    value_json: row.get(4)?,
                 })
             })
             .map_err(|e| HostError::io("SYNC_DB", "读取基线失败", e))?;
@@ -261,34 +284,65 @@ impl LocalStore {
             .map_err(|e| HostError::io("SYNC_DB", "解析基线失败", e))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn upsert_baseline(
         &self,
         account_id: &str,
+        scope: &str,
         area: Area,
         key: &str,
         seq: i64,
         deleted: bool,
         value: Option<&Value>,
+        updated_at: i64,
     ) -> HostResult<()> {
         let value_json = value.map(|v| serde_json::to_string(v).unwrap_or_default());
         self.lock()
             .execute(
-                "INSERT INTO baseline (account_id, area, key, seq, deleted, value_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                 ON CONFLICT(account_id, area, key) DO UPDATE SET
+                "INSERT INTO baseline (account_id, scope, area, key, seq, deleted, value_json, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT(account_id, scope, area, key) DO UPDATE SET
                    seq = excluded.seq,
                    deleted = excluded.deleted,
-                   value_json = excluded.value_json",
+                   value_json = excluded.value_json,
+                   updated_at = excluded.updated_at",
                 params![
                     account_id,
+                    scope,
                     area.as_str(),
                     key,
                     seq,
                     i64::from(deleted),
-                    value_json
+                    value_json,
+                    updated_at,
                 ],
             )
             .map_err(|e| HostError::io("SYNC_DB", "更新同步基线失败", e))?;
+        Ok(())
+    }
+
+    pub fn clear_scope_baseline(&self, account_id: &str, scope: &str) -> HostResult<()> {
+        let conn = self.lock();
+        conn.execute(
+            "DELETE FROM baseline WHERE account_id = ?1 AND scope = ?2",
+            params![account_id, scope],
+        )
+        .map_err(|e| HostError::io("SYNC_DB", "清理设备基线失败", e))?;
+        conn.execute(
+            "DELETE FROM sync_issues WHERE account_id = ?1 AND scope = ?2",
+            params![account_id, scope],
+        )
+        .map_err(|e| HostError::io("SYNC_DB", "清理设备待处理项失败", e))?;
+        Ok(())
+    }
+
+    pub fn clear_all_baselines(&self, account_id: &str) -> HostResult<()> {
+        let conn = self.lock();
+        conn.execute(
+            "DELETE FROM baseline WHERE account_id = ?1",
+            params![account_id],
+        )
+        .map_err(|e| HostError::io("SYNC_DB", "清理全部基线失败", e))?;
         Ok(())
     }
 
@@ -296,80 +350,83 @@ impl LocalStore {
         let conn = self.lock();
         let mut stmt = conn
             .prepare(
-                "SELECT area, key, revision, device_stamp, kind, device_summary, cloud_summary, has_package, remote_value_json
+                "SELECT scope, area, key, revision, device_stamp, kind, device_summary, cloud_summary, has_package, remote_value_json
                  FROM sync_issues WHERE account_id = ?1",
             )
-            .map_err(|e| HostError::io("SYNC_DB", "查询同步冲突失败", e))?;
+            .map_err(|e| HostError::io("SYNC_DB", "查询同步待处理项失败", e))?;
         let rows = stmt
             .query_map(params![account_id], |row| {
-                let area_str: String = row.get(0)?;
+                let area_str: String = row.get(1)?;
                 let area = Area::from_str(&area_str).ok_or_else(|| {
                     rusqlite::Error::FromSqlConversionFailure(
-                        0,
+                        1,
                         rusqlite::types::Type::Text,
                         format!("unknown sync area: {area_str}").into(),
                     )
                 })?;
                 Ok(StoredIssue {
+                    scope: row.get(0)?,
                     area,
-                    key: row.get(1)?,
-                    revision: row.get(2)?,
-                    device_stamp: row.get(3)?,
-                    kind: row.get(4)?,
-                    device_summary: row.get(5)?,
-                    cloud_summary: row.get(6)?,
-                    has_package: row.get::<_, i64>(7)? != 0,
-                    remote_value_json: row.get(8)?,
+                    key: row.get(2)?,
+                    revision: row.get(3)?,
+                    device_stamp: row.get(4)?,
+                    kind: row.get(5)?,
+                    device_summary: row.get(6)?,
+                    cloud_summary: row.get(7)?,
+                    has_package: row.get::<_, i64>(8)? != 0,
+                    remote_value_json: row.get(9)?,
                 })
             })
-            .map_err(|e| HostError::io("SYNC_DB", "读取同步冲突失败", e))?;
+            .map_err(|e| HostError::io("SYNC_DB", "读取同步待处理项失败", e))?;
         rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|e| HostError::io("SYNC_DB", "解析同步冲突失败", e))
+            .map_err(|e| HostError::io("SYNC_DB", "解析同步待处理项失败", e))
     }
 
     pub fn get_issue(
         &self,
         account_id: &str,
+        scope: &str,
         area: Area,
         key: &str,
     ) -> HostResult<Option<StoredIssue>> {
         let conn = self.lock();
         conn.query_row(
-            "SELECT area, key, revision, device_stamp, kind, device_summary, cloud_summary, has_package, remote_value_json
-             FROM sync_issues WHERE account_id = ?1 AND area = ?2 AND key = ?3",
-            params![account_id, area.as_str(), key],
+            "SELECT scope, area, key, revision, device_stamp, kind, device_summary, cloud_summary, has_package, remote_value_json
+             FROM sync_issues WHERE account_id = ?1 AND scope = ?2 AND area = ?3 AND key = ?4",
+            params![account_id, scope, area.as_str(), key],
             |row| {
-                let area_str: String = row.get(0)?;
+                let area_str: String = row.get(1)?;
                 let area = Area::from_str(&area_str).ok_or_else(|| {
                     rusqlite::Error::FromSqlConversionFailure(
-                        0,
+                        1,
                         rusqlite::types::Type::Text,
                         format!("unknown sync area: {area_str}").into(),
                     )
                 })?;
                 Ok(StoredIssue {
+                    scope: row.get(0)?,
                     area,
-                    key: row.get(1)?,
-                    revision: row.get(2)?,
-                    device_stamp: row.get(3)?,
-                    kind: row.get(4)?,
-                    device_summary: row.get(5)?,
-                    cloud_summary: row.get(6)?,
-                    has_package: row.get::<_, i64>(7)? != 0,
-                    remote_value_json: row.get(8)?,
+                    key: row.get(2)?,
+                    revision: row.get(3)?,
+                    device_stamp: row.get(4)?,
+                    kind: row.get(5)?,
+                    device_summary: row.get(6)?,
+                    cloud_summary: row.get(7)?,
+                    has_package: row.get::<_, i64>(8)? != 0,
+                    remote_value_json: row.get(9)?,
                 })
             },
         )
         .optional()
-        .map_err(|e| HostError::io("SYNC_DB", "查询同步冲突失败", e))
+        .map_err(|e| HostError::io("SYNC_DB", "查询同步待处理项失败", e))
     }
 
     pub fn upsert_issue(&self, account_id: &str, issue: &StoredIssue) -> HostResult<()> {
         self.lock()
             .execute(
-                "INSERT INTO sync_issues (account_id, area, key, revision, device_stamp, kind, device_summary, cloud_summary, has_package, remote_value_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-                 ON CONFLICT(account_id, area, key) DO UPDATE SET
+                "INSERT INTO sync_issues (account_id, scope, area, key, revision, device_stamp, kind, device_summary, cloud_summary, has_package, remote_value_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 ON CONFLICT(account_id, scope, area, key) DO UPDATE SET
                    revision = excluded.revision,
                    device_stamp = excluded.device_stamp,
                    kind = excluded.kind,
@@ -379,6 +436,7 @@ impl LocalStore {
                    remote_value_json = excluded.remote_value_json",
                 params![
                     account_id,
+                    issue.scope,
                     issue.area.as_str(),
                     issue.key,
                     issue.revision,
@@ -390,17 +448,23 @@ impl LocalStore {
                     issue.remote_value_json,
                 ],
             )
-            .map_err(|e| HostError::io("SYNC_DB", "保存同步冲突失败", e))?;
+            .map_err(|e| HostError::io("SYNC_DB", "保存同步待处理项失败", e))?;
         Ok(())
     }
 
-    pub fn remove_issue(&self, account_id: &str, area: Area, key: &str) -> HostResult<()> {
+    pub fn remove_issue(
+        &self,
+        account_id: &str,
+        scope: &str,
+        area: Area,
+        key: &str,
+    ) -> HostResult<()> {
         self.lock()
             .execute(
-                "DELETE FROM sync_issues WHERE account_id = ?1 AND area = ?2 AND key = ?3",
-                params![account_id, area.as_str(), key],
+                "DELETE FROM sync_issues WHERE account_id = ?1 AND scope = ?2 AND area = ?3 AND key = ?4",
+                params![account_id, scope, area.as_str(), key],
             )
-            .map_err(|e| HostError::io("SYNC_DB", "删除同步冲突失败", e))?;
+            .map_err(|e| HostError::io("SYNC_DB", "删除同步待处理项失败", e))?;
         Ok(())
     }
 
@@ -409,6 +473,7 @@ impl LocalStore {
         Ok(items
             .into_iter()
             .map(|i| WorkspaceIssue {
+                scope: i.scope,
                 area: i.area,
                 key: split_record_key(i.area, &i.key),
                 revision: i.revision,
@@ -446,6 +511,11 @@ pub fn split_record_key(area: Area, key: &str) -> Vec<String> {
             return vec![plugin_id.to_string(), format!("file:{rel_path}")];
         }
     }
+    if area == Area::Options
+        && let Some((plugin_id, field_key)) = key.split_once('/')
+    {
+        return vec![plugin_id.to_string(), field_key.to_string()];
+    }
     vec![key.to_string()]
 }
 
@@ -456,6 +526,9 @@ pub fn join_record_key(area: Area, parts: &[String]) -> String {
         }
         return format!("kv/{}/{}", parts[0], parts[1]);
     }
+    if area == Area::Options && parts.len() >= 2 {
+        return format!("{}/{}", parts[0], parts[1]);
+    }
     parts.first().cloned().unwrap_or_default()
 }
 
@@ -463,7 +536,7 @@ fn db_path(root: &Path) -> PathBuf {
     root.join("workspace.sqlite3")
 }
 
-/// 生成与本机硬件及数据目录绑定的稳定设备 ID，避免清空缓存或重装后重复注册设备。
+/// 生成与本机硬件及数据目录绑定的稳定设备 ID，避免清空缓存或重装应用后重复注册设备。
 pub fn stable_device_id(root: &Path) -> String {
     let machine_id = read_machine_id().unwrap_or_else(|| {
         let host = crate::util::hostname_or("sol-host");
@@ -483,7 +556,6 @@ pub fn stable_device_id(root: &Path) -> String {
     let digest = Sha256::digest(format!("sol-device:v1:{machine_id}:{canonical}").as_bytes());
     let mut b = [0u8; 16];
     b.copy_from_slice(&digest[..16]);
-    // 规范化为 RFC 4122 UUID v5 样式
     b[6] = (b[6] & 0x0f) | 0x50;
     b[8] = (b[8] & 0x3f) | 0x80;
     format!(

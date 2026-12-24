@@ -51,6 +51,14 @@ pub fn plugin_data_dir(root_dir: &Path) -> PathBuf {
     data_dir(root_dir).join("files")
 }
 
+pub fn plugin_device_data_dir(root_dir: &Path) -> PathBuf {
+    data_dir(root_dir).join("device-files")
+}
+
+pub fn plugin_local_data_dir(root_dir: &Path) -> PathBuf {
+    data_dir(root_dir).join("local-files")
+}
+
 pub fn plugin_settings_dir(root_dir: &Path) -> PathBuf {
     data_dir(root_dir).join("settings")
 }

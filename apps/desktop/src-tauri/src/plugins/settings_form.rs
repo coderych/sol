@@ -210,6 +210,18 @@ fn layout(map: &Map<String, Value>, key: &str) -> HostResult<()> {
     }
 }
 
+fn sync_scope(map: &Map<String, Value>, key: &str) -> HostResult<()> {
+    match map.get("syncScope") {
+        None => Ok(()),
+        Some(value) => match value.as_str() {
+            Some("global" | "device" | "local") => Ok(()),
+            _ => Err(invalid(format!(
+                "字段 {key} 的 syncScope 必须是 global、device 或 local"
+            ))),
+        },
+    }
+}
+
 fn compile_field(field: &Value, key: &str, depth: usize) -> HostResult<Field> {
     let map = field
         .as_object()
@@ -228,6 +240,7 @@ fn compile_field(field: &Value, key: &str, depth: usize) -> HostResult<Field> {
             "span",
             "layout",
             "hidden",
+            "syncScope",
             "value",
             "required",
             "minLength",
@@ -241,6 +254,7 @@ fn compile_field(field: &Value, key: &str, depth: usize) -> HostResult<Field> {
             "span",
             "layout",
             "hidden",
+            "syncScope",
             "value",
             "required",
             "min",
@@ -255,6 +269,7 @@ fn compile_field(field: &Value, key: &str, depth: usize) -> HostResult<Field> {
             "span",
             "layout",
             "hidden",
+            "syncScope",
             "value",
             "required",
         ],
@@ -266,6 +281,7 @@ fn compile_field(field: &Value, key: &str, depth: usize) -> HostResult<Field> {
             "span",
             "layout",
             "hidden",
+            "syncScope",
             "value",
             "required",
             "options",
@@ -278,6 +294,7 @@ fn compile_field(field: &Value, key: &str, depth: usize) -> HostResult<Field> {
             "span",
             "layout",
             "hidden",
+            "syncScope",
             "value",
             "required",
             "minLength",
@@ -290,6 +307,7 @@ fn compile_field(field: &Value, key: &str, depth: usize) -> HostResult<Field> {
             "description",
             "span",
             "hidden",
+            "syncScope",
             "required",
             "item",
             "maxItems",
@@ -302,6 +320,7 @@ fn compile_field(field: &Value, key: &str, depth: usize) -> HostResult<Field> {
             "description",
             "span",
             "hidden",
+            "syncScope",
             "required",
             "fields",
         ],
@@ -316,6 +335,7 @@ fn compile_field(field: &Value, key: &str, depth: usize) -> HostResult<Field> {
     let description = localized_text(map, "description", 500, key)?;
     span(map, key)?;
     layout(map, key)?;
+    sync_scope(map, key)?;
     let hidden = flag(map, "hidden", key)?;
     let required = flag(map, "required", key)?;
     let mut schema = Map::new();
