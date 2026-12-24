@@ -47,7 +47,9 @@ function syncWindowSize(): void {
 
 function scheduleSync(): void {
   void nextTick(() => {
-    requestAnimationFrame(() => syncWindowSize());
+    // 隐藏窗口在 macOS WKWebView 下可能暂停 rAF，先同步测量一次，再在下一宏任务兜底校准。
+    syncWindowSize();
+    setTimeout(() => syncWindowSize(), 0);
   });
 }
 

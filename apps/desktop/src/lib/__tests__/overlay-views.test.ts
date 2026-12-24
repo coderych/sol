@@ -162,3 +162,41 @@ it("cancels confirm dialog on Escape", async () => {
   document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
   expect(mocks.confirmDialogResolve).toHaveBeenCalledWith(10, false);
 });
+
+it("measures and shows confirm dialog without waiting for requestAnimationFrame", async () => {
+  const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
+  const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+    width: 480,
+    height: 240,
+    top: 0,
+    left: 0,
+    bottom: 240,
+    right: 480,
+    x: 0,
+    y: 0,
+    toJSON: () => ({}),
+  });
+  try {
+    root = document.createElement("div");
+    document.body.append(root);
+    app = createApp(ConfirmWindowView);
+    app.mount(root);
+
+    await vi.waitFor(() => expect(mocks.listeners.has("confirm:open")).toBe(true));
+    mocks.listeners.get("confirm:open")!({
+      id: 11,
+      title: "删除草稿",
+      message: "删除后将无法恢复。",
+      tone: "destructive",
+      confirmLabel: "删除",
+      cancelLabel: "取消",
+    });
+    await nextTick();
+
+    expect(mocks.confirmDialogShow).toHaveBeenCalledWith(11, 480, 240);
+    expect(rafSpy).not.toHaveBeenCalled();
+  } finally {
+    rafSpy.mockRestore();
+    rectSpy.mockRestore();
+  }
+});
