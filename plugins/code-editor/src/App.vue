@@ -17,6 +17,7 @@ import {
   DialogHeader,
   DialogTitle,
   Input,
+  ScrollArea,
 } from "@sol/ui";
 import {
   PhArrowClockwise,
@@ -30,8 +31,8 @@ import {
   PhFolder,
   PhFolderOpen,
   PhFolderPlus,
-  PhListBullets,
   PhMagnifyingGlass,
+  PhMapTrifold,
   PhNotePencil,
   PhSidebarSimple,
   PhSparkle,
@@ -231,7 +232,7 @@ const languagePickerOpen = ref(false);
 const languageFilter = ref("");
 const languageHighlightIdx = ref(0);
 const languageSearchRef = ref<HTMLInputElement | null>(null);
-const outlineOpen = ref(false);
+const minimapOpen = ref(true);
 
 const newFileDialogOpen = ref(false);
 const newFileWorkspaceId = ref("");
@@ -286,8 +287,20 @@ const activeWorkspaceBadge = computed(() => {
 
 const activeTab = computed(() => tabs.value.find((tab) => tab.id === activeTabId.value) ?? null);
 
+const tabLanguageMemo = new WeakMap<
+  OpenTab,
+  { languageId: string; content: string; result: string }
+>();
+const tabScrollTops = new Map<string, number>();
+
 function effectiveLanguageOf(tab: OpenTab): string {
-  return resolveEffectiveLanguage(tab.languageId, tab.content);
+  const cached = tabLanguageMemo.get(tab);
+  if (cached && cached.languageId === tab.languageId && cached.content === tab.content) {
+    return cached.result;
+  }
+  const result = resolveEffectiveLanguage(tab.languageId, tab.content);
+  tabLanguageMemo.set(tab, { languageId: tab.languageId, content: tab.content, result });
+  return result;
 }
 
 const activeEffectiveLanguageId = computed(() => {
@@ -463,6 +476,7 @@ function schedulePersistSession(): void {
     const payload: PersistedSession = {
       sidebarOpen: sidebarOpen.value,
       sidebarWidth: sidebarWidth.value,
+      minimapOpen: minimapOpen.value,
       activeTabId: activeTabId.value,
       activeWorkspaceId: activeWorkspaceId.value,
       openScratchIds: tabs.value
@@ -1134,16 +1148,25 @@ async function loadTabPayload(tab: OpenTab): Promise<void> {
 }
 
 // ---------- 编辑与保存 ----------
+function onEditorDirty(): void {
+  const tab = activeTab.value;
+  if (!tab) return;
+  if (tab.preview) tab.preview = false;
+  if (tab.source.kind === "scratch") {
+    tab.saveState = "saving";
+  }
+}
+
 function onEditorInput(nextText: string): void {
   const tab = activeTab.value;
   if (!tab) return;
-  const wasEmpty = !tab.content.trim();
+  const wasEmpty = tab.content.length === 0 || !tab.content.slice(0, 64).trim();
   tab.content = nextText;
   if (tab.preview) tab.preview = false;
 
   if (tab.source.kind === "scratch") {
     // 若旧草稿原本为空且处于 plain，粘贴或写入代码/JSON 时自动切回自动识别模式
-    if (wasEmpty && nextText.trim() && tab.languageId === "plain") {
+    if (wasEmpty && nextText.slice(0, 64).trim() && tab.languageId === "plain") {
       tab.languageId = AUTO_LANGUAGE_ID;
       const scratchId = tab.source.scratchId;
       const rec = scratchpads.value.find((s) => s.id === scratchId);
@@ -1179,6 +1202,9 @@ function scheduleDiskAutoSave(tab: OpenTab): void {
 
 async function saveTab(tab: OpenTab | null = activeTab.value, notify = true): Promise<boolean> {
   if (!tab) return false;
+  if (tab.id === activeTabId.value) {
+    editorRef.value?.flushContent();
+  }
   if (tab.source.kind === "scratch") {
     const scratchId = tab.source.scratchId;
     const pending = scratchTimers.get(scratchId);
@@ -1232,6 +1258,7 @@ async function saveTab(tab: OpenTab | null = activeTab.value, notify = true): Pr
 }
 
 function flushAllPendingSaves(): void {
+  editorRef.value?.flushContent();
   for (const tab of tabs.value) {
     if (tab.source.kind === "scratch") {
       if (scratchTimers.has(tab.source.scratchId) || tab.content !== tab.savedContent) {
@@ -1245,6 +1272,9 @@ function flushAllPendingSaves(): void {
 
 async function saveTabAs(tab: OpenTab | null = activeTab.value): Promise<boolean> {
   if (!tab) return false;
+  if (tab.id === activeTabId.value) {
+    editorRef.value?.flushContent();
+  }
   if (tab.fileKind !== "text" && tab.fileKind !== "svg") return false;
   try {
     const effLang = effectiveLanguageOf(tab);
@@ -1279,7 +1309,8 @@ async function saveTabAs(tab: OpenTab | null = activeTab.value): Promise<boolean
 // ---------- 标签切换、固定、排序与关闭 ----------
 function selectTab(id: string): void {
   if (activeTab.value && editorRef.value) {
-    activeTab.value.scrollTop = editorRef.value.getScrollTop();
+    editorRef.value.flushContent();
+    tabScrollTops.set(activeTab.value.id, editorRef.value.getScrollTop());
   }
   activeTabId.value = id;
   schedulePersistSession();
@@ -1311,6 +1342,8 @@ function forceCloseTab(id: string): void {
     clearTimeout(timer);
     autoSaveTimers.delete(id);
   }
+  tabScrollTops.delete(id);
+  editorRef.value?.evictTabState(id);
   tabs.value.splice(idx, 1);
   if (activeTabId.value === id) {
     const next = tabs.value[Math.min(idx, tabs.value.length - 1)] ?? null;
@@ -1322,6 +1355,9 @@ function forceCloseTab(id: string): void {
 async function closeTab(id: string): Promise<void> {
   const tab = tabs.value.find((t) => t.id === id);
   if (!tab) return;
+  if (tab.id === activeTabId.value) {
+    editorRef.value?.flushContent();
+  }
   const isDirtyDisk =
     tab.source.kind !== "scratch" &&
     (tab.fileKind === "text" || (tab.fileKind === "svg" && tab.svgAsSource)) &&
@@ -1797,6 +1833,7 @@ async function copyToClipboard(text: string, label = "已复制"): Promise<void>
 function formatCurrentJson(minify = false): void {
   const tab = activeTab.value;
   if (!tab || !showCodeEditor.value) return;
+  editorRef.value?.flushContent();
   const result = minify ? tryMinifyJson(tab.content) : tryFormatJson(tab.content, tabSize.value);
   if (!result.ok) {
     toast(`JSON 解析失败：${result.error}`, "warning");
@@ -2074,11 +2111,12 @@ const paletteCommands = computed<PaletteCommandItem[]>(() => [
     run: () => void openFilePicker(),
   },
   {
-    id: "toggle-outline",
-    label: outlineOpen.value ? "关闭悬浮大纲" : "打开悬浮大纲（符号跳转）",
-    shortcut: `${modPrefix}⇧O`,
+    id: "toggle-minimap",
+    label: minimapOpen.value ? "隐藏代码缩略图（Minimap）" : "显示代码缩略图（Minimap）",
+    shortcut: `${modPrefix}⇧M`,
     run: () => {
-      outlineOpen.value = !outlineOpen.value;
+      minimapOpen.value = !minimapOpen.value;
+      schedulePersistSession();
     },
   },
   {
@@ -2386,9 +2424,10 @@ function openEditorContextMenu(event: MouseEvent): void {
     run: () => editorRef.value?.openFind(true),
   });
   items.push({
-    label: outlineOpen.value ? "关闭悬浮大纲" : "打开悬浮大纲",
+    label: minimapOpen.value ? "隐藏代码缩略图" : "显示代码缩略图",
     run: () => {
-      outlineOpen.value = !outlineOpen.value;
+      minimapOpen.value = !minimapOpen.value;
+      schedulePersistSession();
     },
   });
   if (activeEffectiveLanguageId.value === "json") {
@@ -2485,10 +2524,13 @@ function handleGlobalKeydown(event: KeyboardEvent): void {
       void createScratchpad("");
       return;
     }
-    if (key === "o" && event.shiftKey) {
+    if (key === "m" && event.shiftKey) {
       event.preventDefault();
       event.stopPropagation();
-      if (showCodeEditor.value) outlineOpen.value = !outlineOpen.value;
+      if (showCodeEditor.value) {
+        minimapOpen.value = !minimapOpen.value;
+        schedulePersistSession();
+      }
       return;
     }
     if (key === "o" && !event.shiftKey) {
@@ -2607,6 +2649,7 @@ async function hydrateState(): Promise<void> {
 
   if (session) {
     if (typeof session.sidebarOpen === "boolean") sidebarOpen.value = session.sidebarOpen;
+    if (typeof session.minimapOpen === "boolean") minimapOpen.value = session.minimapOpen;
     if (typeof session.sidebarWidth === "number") {
       sidebarWidth.value = Math.max(180, Math.min(440, session.sidebarWidth));
     }
@@ -2780,9 +2823,6 @@ onMounted(async () => {
       } else if (renamingFilePath.value) {
         event.preventDefault();
         renamingFilePath.value = "";
-      } else if (outlineOpen.value) {
-        event.preventDefault();
-        outlineOpen.value = false;
       } else if (editorRef.value?.dismissFind()) {
         event.preventDefault();
       }
@@ -2979,135 +3019,138 @@ watch(showHiddenFiles, () => {
         </div>
 
         <!-- 侧栏内容列表：当前激活的「速记草稿（支持分组与拖动）」或「文件夹项目（支持拖动移动）」 -->
-        <div
-          class="sol-sidebar-scroll"
-          @click.self="isDraftsWorkspace && (selectedScratchGroupId = null)"
-        >
-          <template v-if="isDraftsWorkspace">
-            <ScratchTreeItem
-              v-for="node in scratchTree"
-              :key="`${node.kind}:${node.id}`"
-              :node="node"
-              :depth="0"
-              :active-tab-id="activeTabId"
-              :selected-group-id="selectedScratchGroupId"
-              :renaming-kind="renamingScratchKind"
-              :renaming-id="renamingScratchId"
-              :renaming-value="renamingScratchValue"
-              :dragging-key="draggingScratchKey"
-              :drop-group-id="dropScratchGroupId"
-              :drop-active="dropScratchValid"
-              :badge-for="scratchLanguageBadge"
-              :language-for="scratchEffectiveLanguage"
-              @toggle-group="toggleScratchGroup"
-              @select-group="selectedScratchGroupId = $event"
-              @create-draft-in="(gid) => createScratchpad('', undefined, gid)"
-              @open-draft="openScratchById($event, true)"
-              @pin-draft="openScratchById($event, false)"
-              @start-rename-group="startRenameGroup"
-              @start-rename-draft="startRenameScratch"
-              @delete-draft="deleteScratchpad"
-              @group-context-menu="openScratchGroupContextMenu"
-              @draft-context-menu="openScratchContextMenu"
-              @pointer-down-node="beginScratchDrag"
-              @update:renaming-value="renamingScratchValue = $event"
-              @commit-rename="commitScratchRename"
-              @cancel-rename="cancelScratchRename"
-            />
-
-            <div
-              v-if="draggingScratch"
-              class="sol-drop-root"
-              :class="{ 'is-over': dropScratchValid && dropScratchGroupId === null }"
-            >
-              拖到此处移回根目录
-            </div>
-
-            <div v-if="!scratchTree.length" class="sol-sidebar-empty">
-              <p class="mb-2">还没有速记草稿</p>
-              <div class="flex justify-center gap-1.5">
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  class="h-7 text-xs"
-                  @click="createScratchpad('')"
-                >
-                  新建草稿
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  class="h-7 text-xs"
-                  @click="openNewGroupDialog(null)"
-                >
-                  新建分组
-                </Button>
-              </div>
-            </div>
-          </template>
-
-          <template v-else-if="activeWorkspace">
-            <div v-if="activeWorkspace.loading" class="sol-tree-hint" style="padding-left: 16px">
-              读取中…
-            </div>
-            <div
-              v-else-if="activeWorkspace.error"
-              class="sol-tree-hint text-destructive"
-              style="padding-left: 16px"
-            >
-              {{ activeWorkspace.error }}
-            </div>
-            <template v-else>
-              <FileTreeItem
-                v-for="node in activeWorkspace.nodes.filter((n) =>
-                  isVisibleTreeEntry(n, showHiddenFiles),
-                )"
-                :key="node.path"
+        <ScrollArea class="sol-sidebar-scroll" type="auto">
+          <div
+            class="sol-sidebar-scroll-inner"
+            @click.self="isDraftsWorkspace && (selectedScratchGroupId = null)"
+          >
+            <template v-if="isDraftsWorkspace">
+              <ScratchTreeItem
+                v-for="node in scratchTree"
+                :key="`${node.kind}:${node.id}`"
                 :node="node"
                 :depth="0"
-                :active-path="activeFolderRelativePath"
-                :show-hidden="showHiddenFiles"
-                :dragging-path="draggingFile?.path ?? ''"
-                :drop-target="dropFolderPath"
-                :drop-active="dropFolderValid"
-                :renaming-path="renamingFilePath"
-                :renaming-value="renamingFileValue"
-                @toggle="toggleDirectoryNode(activeWorkspace, $event)"
-                @open="openWorkspaceFile(activeWorkspace, $event.path, $event.name, true)"
-                @pin="openWorkspaceFile(activeWorkspace, $event.path, $event.name, false)"
-                @create-file="openNewFileDialog(activeWorkspace, $event.path)"
-                @pointer-down-node="
-                  (target, event) =>
-                    activeWorkspace && beginFileDrag(activeWorkspace, target, event)
-                "
-                @update:renaming-value="renamingFileValue = $event"
-                @commit-rename="
-                  (target) => activeWorkspace && commitRenameWorkspaceFile(activeWorkspace, target)
-                "
-                @cancel-rename="renamingFilePath = ''"
-                @contextmenu="
-                  (target, event) =>
-                    activeWorkspace && openTreeContextMenu(activeWorkspace, target, event)
-                "
+                :active-tab-id="activeTabId"
+                :selected-group-id="selectedScratchGroupId"
+                :renaming-kind="renamingScratchKind"
+                :renaming-id="renamingScratchId"
+                :renaming-value="renamingScratchValue"
+                :dragging-key="draggingScratchKey"
+                :drop-group-id="dropScratchGroupId"
+                :drop-active="dropScratchValid"
+                :badge-for="scratchLanguageBadge"
+                :language-for="scratchEffectiveLanguage"
+                @toggle-group="toggleScratchGroup"
+                @select-group="selectedScratchGroupId = $event"
+                @create-draft-in="(gid) => createScratchpad('', undefined, gid)"
+                @open-draft="openScratchById($event, true)"
+                @pin-draft="openScratchById($event, false)"
+                @start-rename-group="startRenameGroup"
+                @start-rename-draft="startRenameScratch"
+                @delete-draft="deleteScratchpad"
+                @group-context-menu="openScratchGroupContextMenu"
+                @draft-context-menu="openScratchContextMenu"
+                @pointer-down-node="beginScratchDrag"
+                @update:renaming-value="renamingScratchValue = $event"
+                @commit-rename="commitScratchRename"
+                @cancel-rename="cancelScratchRename"
               />
+
               <div
-                v-if="draggingFile"
+                v-if="draggingScratch"
                 class="sol-drop-root"
-                :class="{ 'is-over': dropFolderValid && dropFolderPath === '' }"
+                :class="{ 'is-over': dropScratchValid && dropScratchGroupId === null }"
               >
-                拖到此处移回工作区根目录
+                拖到此处移回根目录
+              </div>
+
+              <div v-if="!scratchTree.length" class="sol-sidebar-empty">
+                <p class="mb-2">还没有速记草稿</p>
+                <div class="flex justify-center gap-1.5">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    class="h-7 text-xs"
+                    @click="createScratchpad('')"
+                  >
+                    新建草稿
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    class="h-7 text-xs"
+                    @click="openNewGroupDialog(null)"
+                  >
+                    新建分组
+                  </Button>
+                </div>
               </div>
             </template>
-          </template>
 
-          <div v-else class="sol-sidebar-empty">
-            <p class="mb-2">尚未打开文件夹</p>
-            <Button size="sm" variant="secondary" class="h-7 text-xs" @click="openFolderPicker">
-              <PhFolderOpen class="mr-1.5 size-3.5" aria-hidden="true" />
-              打开文件夹
-            </Button>
+            <template v-else-if="activeWorkspace">
+              <div v-if="activeWorkspace.loading" class="sol-tree-hint" style="padding-left: 16px">
+                读取中…
+              </div>
+              <div
+                v-else-if="activeWorkspace.error"
+                class="sol-tree-hint text-destructive"
+                style="padding-left: 16px"
+              >
+                {{ activeWorkspace.error }}
+              </div>
+              <template v-else>
+                <FileTreeItem
+                  v-for="node in activeWorkspace.nodes.filter((n) =>
+                    isVisibleTreeEntry(n, showHiddenFiles),
+                  )"
+                  :key="node.path"
+                  :node="node"
+                  :depth="0"
+                  :active-path="activeFolderRelativePath"
+                  :show-hidden="showHiddenFiles"
+                  :dragging-path="draggingFile?.path ?? ''"
+                  :drop-target="dropFolderPath"
+                  :drop-active="dropFolderValid"
+                  :renaming-path="renamingFilePath"
+                  :renaming-value="renamingFileValue"
+                  @toggle="toggleDirectoryNode(activeWorkspace, $event)"
+                  @open="openWorkspaceFile(activeWorkspace, $event.path, $event.name, true)"
+                  @pin="openWorkspaceFile(activeWorkspace, $event.path, $event.name, false)"
+                  @create-file="openNewFileDialog(activeWorkspace, $event.path)"
+                  @pointer-down-node="
+                    (target, event) =>
+                      activeWorkspace && beginFileDrag(activeWorkspace, target, event)
+                  "
+                  @update:renaming-value="renamingFileValue = $event"
+                  @commit-rename="
+                    (target) =>
+                      activeWorkspace && commitRenameWorkspaceFile(activeWorkspace, target)
+                  "
+                  @cancel-rename="renamingFilePath = ''"
+                  @contextmenu="
+                    (target, event) =>
+                      activeWorkspace && openTreeContextMenu(activeWorkspace, target, event)
+                  "
+                />
+                <div
+                  v-if="draggingFile"
+                  class="sol-drop-root"
+                  :class="{ 'is-over': dropFolderValid && dropFolderPath === '' }"
+                >
+                  拖到此处移回工作区根目录
+                </div>
+              </template>
+            </template>
+
+            <div v-else class="sol-sidebar-empty">
+              <p class="mb-2">尚未打开文件夹</p>
+              <Button size="sm" variant="secondary" class="h-7 text-xs" @click="openFolderPicker">
+                <PhFolderOpen class="mr-1.5 size-3.5" aria-hidden="true" />
+                打开文件夹
+              </Button>
+            </div>
           </div>
-        </div>
+        </ScrollArea>
       </aside>
 
       <!-- 拖拽调整宽度 -->
@@ -3162,12 +3205,15 @@ watch(showHiddenFiles, () => {
               v-if="showCodeEditor"
               type="button"
               class="sol-icon-button"
-              :class="{ 'is-active': outlineOpen }"
-              :title="`悬浮大纲 (${modPrefix}⇧O)`"
-              aria-label="悬浮大纲"
-              @click="outlineOpen = !outlineOpen"
+              :class="{ 'is-active': minimapOpen }"
+              :title="`代码缩略图预览 (${modPrefix}⇧M)`"
+              aria-label="代码缩略图预览"
+              @click="
+                minimapOpen = !minimapOpen;
+                schedulePersistSession();
+              "
             >
-              <PhListBullets class="size-3.5" aria-hidden="true" />
+              <PhMapTrifold class="size-3.5" aria-hidden="true" />
             </button>
             <button
               v-if="showCodeEditor"
@@ -3238,15 +3284,16 @@ watch(showHiddenFiles, () => {
           <CodeEditorView
             v-else-if="showCodeEditor"
             ref="editorRef"
-            v-model:outline-open="outlineOpen"
+            :minimap-open="minimapOpen"
             :tab-id="activeTab.id"
             :model-value="activeTab.content"
             :language-id="activeEffectiveLanguageId"
             :tab-size="tabSize"
             :word-wrap="wordWrap"
             :font-size="fontSize"
-            :initial-scroll-top="activeTab.scrollTop"
+            :initial-scroll-top="tabScrollTops.get(activeTab.id) ?? activeTab.scrollTop"
             @update:model-value="onEditorInput"
+            @dirty="onEditorDirty"
             @cursor-change="cursor = $event"
             @save="saveTab()"
             @editor-context-menu="openEditorContextMenu"
@@ -3356,42 +3403,44 @@ watch(showHiddenFiles, () => {
                   spellcheck="false"
                 />
               </div>
-              <div class="sol-lang-list">
-                <button
-                  v-for="(item, idx) in languagePickerEntries"
-                  :key="item.id"
-                  type="button"
-                  class="sol-lang-option"
-                  :class="{
-                    'is-selected': activeTab.languageId === item.id,
-                    'is-highlighted': idx === languageHighlightIdx,
-                  }"
-                  @mouseenter="languageHighlightIdx = idx"
-                  @click="setActiveLanguage(item.id)"
-                >
-                  <PhSparkle
-                    v-if="item.id === AUTO_LANGUAGE_ID"
-                    class="size-3.5 shrink-0 text-sky-400"
-                    aria-hidden="true"
-                  />
-                  <span
-                    v-else
-                    class="sol-lang-dot"
-                    :style="{ backgroundColor: item.accentColor }"
-                    aria-hidden="true"
-                  />
-                  <span class="min-w-0 flex-1 truncate">{{ item.label }}</span>
-                  <span v-if="item.hint" class="sol-lang-ext">{{ item.hint }}</span>
-                  <PhCheck
-                    v-if="activeTab.languageId === item.id"
-                    class="size-3.5 shrink-0 text-foreground"
-                    aria-hidden="true"
-                  />
-                </button>
-                <div v-if="!languagePickerEntries.length" class="sol-palette-empty py-5">
-                  无匹配语言
+              <ScrollArea class="sol-lang-list" type="auto">
+                <div class="sol-lang-list-inner">
+                  <button
+                    v-for="(item, idx) in languagePickerEntries"
+                    :key="item.id"
+                    type="button"
+                    class="sol-lang-option"
+                    :class="{
+                      'is-selected': activeTab.languageId === item.id,
+                      'is-highlighted': idx === languageHighlightIdx,
+                    }"
+                    @mouseenter="languageHighlightIdx = idx"
+                    @click="setActiveLanguage(item.id)"
+                  >
+                    <PhSparkle
+                      v-if="item.id === AUTO_LANGUAGE_ID"
+                      class="size-3.5 shrink-0 text-sky-400"
+                      aria-hidden="true"
+                    />
+                    <span
+                      v-else
+                      class="sol-lang-dot"
+                      :style="{ backgroundColor: item.accentColor }"
+                      aria-hidden="true"
+                    />
+                    <span class="min-w-0 flex-1 truncate">{{ item.label }}</span>
+                    <span v-if="item.hint" class="sol-lang-ext">{{ item.hint }}</span>
+                    <PhCheck
+                      v-if="activeTab.languageId === item.id"
+                      class="size-3.5 shrink-0 text-foreground"
+                      aria-hidden="true"
+                    />
+                  </button>
+                  <div v-if="!languagePickerEntries.length" class="sol-palette-empty py-5">
+                    无匹配语言
+                  </div>
                 </div>
-              </div>
+              </ScrollArea>
             </div>
           </div>
         </template>

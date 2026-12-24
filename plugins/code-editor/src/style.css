@@ -5,22 +5,26 @@
   --editor-active-line: rgb(0 0 0 / 2.4%);
   --editor-selection: oklch(0.62 0.14 250 / 22%);
   --editor-match: oklch(0.62 0.14 250 / 12%);
-  --editor-search-match: oklch(0.84 0.14 90 / 45%);
-  --editor-search-selected: oklch(0.75 0.17 65 / 58%);
+  --editor-search-match: oklch(0.88 0.14 88 / 48%);
+  --editor-search-match-border: oklch(0.74 0.15 78 / 48%);
+  --editor-search-selected: oklch(0.67 0.21 48 / 92%);
+  --editor-search-selected-fg: #ffffff;
+  --editor-search-selected-border: oklch(0.54 0.22 40);
+  --editor-search-selected-glow: oklch(0.67 0.21 48 / 32%);
   --editor-bracket: rgb(0 0 0 / 7%);
-  --scrollbar-thumb: rgb(0 0 0 / 18%);
-  --scrollbar-thumb-hover: rgb(0 0 0 / 34%);
 }
 
 .dark {
   --editor-active-line: rgb(255 255 255 / 3%);
   --editor-selection: oklch(0.66 0.14 250 / 30%);
   --editor-match: oklch(0.66 0.14 250 / 16%);
-  --editor-search-match: oklch(0.76 0.15 82 / 28%);
-  --editor-search-selected: oklch(0.78 0.18 65 / 48%);
+  --editor-search-match: oklch(0.78 0.15 84 / 26%);
+  --editor-search-match-border: oklch(0.78 0.15 84 / 48%);
+  --editor-search-selected: oklch(0.74 0.2 54 / 94%);
+  --editor-search-selected-fg: #0a0a0a;
+  --editor-search-selected-border: oklch(0.86 0.18 66);
+  --editor-search-selected-glow: oklch(0.74 0.2 54 / 36%);
   --editor-bracket: rgb(255 255 255 / 11%);
-  --scrollbar-thumb: rgb(255 255 255 / 18%);
-  --scrollbar-thumb-hover: rgb(255 255 255 / 34%);
 }
 
 html,
@@ -63,62 +67,6 @@ body {
   flex: 1;
   min-height: 0;
   overflow: hidden;
-}
-
-/* 恢复编辑区、侧栏、大纲、Hex 等区域的精致细滚动条（覆盖 @sol/ui 全局隐藏规则） */
-.sol-ide .cm-scroller,
-.sol-ide .sol-sidebar-scroll,
-.sol-ide .sol-hex-scroll,
-.sol-ide .sol-lang-list,
-.sol-ide .sol-palette-body,
-.sol-ide .sol-outline-list {
-  scrollbar-width: thin !important;
-  scrollbar-color: var(--scrollbar-thumb) transparent !important;
-}
-
-.sol-ide .cm-scroller::-webkit-scrollbar,
-.sol-ide .sol-sidebar-scroll::-webkit-scrollbar,
-.sol-ide .sol-hex-scroll::-webkit-scrollbar,
-.sol-ide .sol-lang-list::-webkit-scrollbar,
-.sol-ide .sol-palette-body::-webkit-scrollbar,
-.sol-ide .sol-outline-list::-webkit-scrollbar {
-  display: block !important;
-  width: 9px !important;
-  height: 9px !important;
-}
-
-.sol-ide .cm-scroller::-webkit-scrollbar-track,
-.sol-ide .sol-sidebar-scroll::-webkit-scrollbar-track,
-.sol-ide .sol-hex-scroll::-webkit-scrollbar-track,
-.sol-ide .sol-lang-list::-webkit-scrollbar-track,
-.sol-ide .sol-palette-body::-webkit-scrollbar-track,
-.sol-ide .sol-outline-list::-webkit-scrollbar-track {
-  background: transparent !important;
-}
-
-.sol-ide .cm-scroller::-webkit-scrollbar-thumb,
-.sol-ide .sol-sidebar-scroll::-webkit-scrollbar-thumb,
-.sol-ide .sol-hex-scroll::-webkit-scrollbar-thumb,
-.sol-ide .sol-lang-list::-webkit-scrollbar-thumb,
-.sol-ide .sol-palette-body::-webkit-scrollbar-thumb,
-.sol-ide .sol-outline-list::-webkit-scrollbar-thumb {
-  background-color: var(--scrollbar-thumb) !important;
-  border-radius: 9999px !important;
-  border: 2px solid transparent !important;
-  background-clip: content-box !important;
-}
-
-.sol-ide .cm-scroller::-webkit-scrollbar-thumb:hover,
-.sol-ide .sol-sidebar-scroll::-webkit-scrollbar-thumb:hover,
-.sol-ide .sol-hex-scroll::-webkit-scrollbar-thumb:hover,
-.sol-ide .sol-lang-list::-webkit-scrollbar-thumb:hover,
-.sol-ide .sol-palette-body::-webkit-scrollbar-thumb:hover,
-.sol-ide .sol-outline-list::-webkit-scrollbar-thumb:hover {
-  background-color: var(--scrollbar-thumb-hover) !important;
-}
-
-.sol-ide .cm-scroller::-webkit-scrollbar-corner {
-  background: transparent !important;
 }
 
 /* ---------- 左侧边栏（整合单行 40px 顶栏，与右侧标签栏严格对齐） ---------- */
@@ -300,7 +248,11 @@ body {
 .sol-sidebar-scroll {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
+  overflow: hidden;
+}
+
+.sol-sidebar-scroll-inner {
+  min-height: 100%;
   padding: 4px 0 16px;
 }
 
@@ -523,9 +475,27 @@ body.sol-is-dragging {
   gap: 4px;
   height: 40px;
   padding: 0 8px;
-  background: var(--background);
+  background: var(--sidebar);
   border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
+}
+
+.sol-top-strip .sol-icon-button:hover {
+  background: rgb(0 0 0 / 5%);
+  color: var(--foreground);
+}
+
+.dark .sol-top-strip .sol-icon-button:hover {
+  background: rgb(255 255 255 / 7%);
+}
+
+.sol-top-strip .sol-icon-button.is-active {
+  background: rgb(0 0 0 / 7%);
+  color: var(--foreground);
+}
+
+.dark .sol-top-strip .sol-icon-button.is-active {
+  background: rgb(255 255 255 / 10%);
 }
 
 .sol-top-left-actions {
@@ -550,6 +520,8 @@ body.sol-is-dragging {
   flex: 1;
   min-width: 0;
   height: 100%;
+  padding-inline: 3px;
+  scroll-padding-inline: 4px;
   overflow-x: auto;
   overflow-y: hidden;
   user-select: none;
@@ -564,25 +536,38 @@ body.sol-is-dragging {
   max-width: 210px;
   min-width: 82px;
   padding: 0 6px 0 9px;
-  border: 1px solid transparent;
+  border: 0;
   border-radius: 7px;
   color: var(--muted-foreground);
   background: transparent;
   flex-shrink: 0;
   transition:
-    background-color 110ms ease,
-    border-color 110ms ease,
-    color 110ms ease;
+    background-color 120ms ease,
+    box-shadow 120ms ease,
+    color 120ms ease;
 }
 
 .sol-tab:hover {
-  background: var(--hover-background);
+  background: rgb(0 0 0 / 4.5%);
   color: var(--foreground);
 }
 
-.sol-tab.is-active {
-  background: var(--result-selected-background);
-  border-color: var(--result-selected-border);
+.dark .sol-tab:hover {
+  background: rgb(255 255 255 / 6%);
+}
+
+.sol-tab.is-active,
+.sol-tab.is-active:hover {
+  background: var(--card);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 6%);
+  color: var(--foreground);
+  font-weight: 500;
+}
+
+.dark .sol-tab.is-active,
+.dark .sol-tab.is-active:hover {
+  background: rgb(255 255 255 / 9%);
+  box-shadow: none;
   color: var(--foreground);
 }
 
@@ -649,13 +634,17 @@ body.sol-is-dragging {
 .sol-tab:hover .sol-tab-close,
 .sol-tab.is-active:not(.is-dirty) .sol-tab-close,
 .sol-tab:focus-within .sol-tab-close {
-  opacity: 0.78;
+  opacity: 0.72;
 }
 
 .sol-tab-close:hover {
   opacity: 1 !important;
-  background: var(--hover-background);
+  background: rgb(0 0 0 / 6.5%);
   color: var(--foreground);
+}
+
+.dark .sol-tab-close:hover {
+  background: rgb(255 255 255 / 11%);
 }
 
 .sol-tab-add {
@@ -674,8 +663,12 @@ body.sol-is-dragging {
 }
 
 .sol-tab-add:hover {
-  background: var(--hover-background);
+  background: rgb(0 0 0 / 5%);
   color: var(--foreground);
+}
+
+.dark .sol-tab-add:hover {
+  background: rgb(255 255 255 / 7%);
 }
 
 /* ---------- 通用图标按钮与分段器 ---------- */
@@ -765,11 +758,91 @@ body.sol-is-dragging {
   overflow: hidden;
 }
 
-.sol-cm-host {
+.sol-cm-stage {
+  display: flex;
   flex: 1;
   min-height: 0;
   width: 100%;
   overflow: hidden;
+}
+
+.sol-cm-editor-pane {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.sol-cm-host {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.sol-cm-host .cm-editor {
+  height: 100%;
+}
+
+.sol-cm-host .cm-scroller {
+  overflow: auto;
+  scrollbar-width: none !important;
+}
+
+.sol-cm-host .cm-scroller::-webkit-scrollbar {
+  display: none !important;
+}
+
+/* 与 @sol/ui ScrollBar 完全一致的 Shadcn 浮层滚动条（贴齐编辑区边缘，零外部重排开销） */
+.sol-cm-scrollbar {
+  position: absolute;
+  z-index: 16;
+  display: flex;
+  padding: 1px;
+  touch-action: none;
+  user-select: none;
+  transition: opacity 150ms ease;
+}
+
+.sol-cm-scrollbar-y {
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 6px;
+}
+
+.sol-cm-scrollbar-x {
+  right: 6px;
+  bottom: 0;
+  left: 0;
+  height: 6px;
+  flex-direction: column;
+}
+
+.sol-cm-scrollbar-thumb {
+  border-radius: 9999px;
+  background: color-mix(in oklab, var(--foreground) 15%, transparent);
+  transition: background-color 120ms ease;
+  will-change: transform;
+}
+
+.sol-cm-scrollbar-y .sol-cm-scrollbar-thumb {
+  width: 100%;
+}
+
+.sol-cm-scrollbar-x .sol-cm-scrollbar-thumb {
+  height: 100%;
+}
+
+.sol-cm-scrollbar:hover .sol-cm-scrollbar-thumb,
+.sol-cm-scrollbar.is-dragging .sol-cm-scrollbar-thumb {
+  background: color-mix(in oklab, var(--foreground) 32%, transparent);
 }
 
 /* VSCode 风格悬浮查找替换浮层 */
@@ -835,10 +908,6 @@ body.sol-is-dragging {
   box-shadow: 0 0 0 2px var(--focus-background);
 }
 
-.sol-find-input-box.is-error {
-  border-color: var(--destructive);
-}
-
 .sol-find-input {
   flex: 1;
   min-width: 0;
@@ -901,10 +970,6 @@ body.sol-is-dragging {
   white-space: nowrap;
 }
 
-.sol-find-count.is-empty {
-  color: var(--destructive);
-}
-
 .sol-find-actions {
   display: flex;
   align-items: center;
@@ -932,97 +997,130 @@ body.sol-is-dragging {
   cursor: default;
 }
 
-/* VSCode 风格悬浮大纲面板 */
-.sol-outline-float {
+/* VSCode 风格右侧代码缩略图（Minimap）与悬浮预览 */
+.sol-minimap {
+  position: relative;
+  flex-shrink: 0;
+  width: 88px;
+  height: 100%;
+  background: var(--background);
+  border-left: 1px solid var(--border-subtle);
+  cursor: pointer;
+  user-select: none;
+  touch-action: none;
+}
+
+.sol-minimap.is-dragging {
+  cursor: grabbing;
+}
+
+.sol-minimap-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.sol-minimap-slider {
   position: absolute;
-  top: 10px;
-  right: 18px;
-  z-index: 22;
-  display: flex;
-  flex-direction: column;
-  width: 248px;
-  max-height: min(420px, calc(100% - 28px));
+  left: 0;
+  right: 0;
+  background: rgb(0 0 0 / 7%);
+  pointer-events: none;
+  transition: background-color 120ms ease;
+}
+
+.dark .sol-minimap-slider {
+  background: rgb(255 255 255 / 9%);
+}
+
+.sol-minimap.is-hovering .sol-minimap-slider {
+  background: rgb(0 0 0 / 12%);
+}
+
+.dark .sol-minimap.is-hovering .sol-minimap-slider {
+  background: rgb(255 255 255 / 14%);
+}
+
+.sol-minimap.is-dragging .sol-minimap-slider {
+  background: rgb(0 0 0 / 17%);
+}
+
+.dark .sol-minimap.is-dragging .sol-minimap-slider {
+  background: rgb(255 255 255 / 20%);
+}
+
+.sol-minimap-hover-band {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: oklch(0.62 0.14 250 / 35%);
+  pointer-events: none;
+}
+
+.sol-minimap-preview {
+  position: absolute;
+  right: calc(100% + 10px);
+  z-index: 26;
+  width: 340px;
+  max-width: min(340px, calc(100vw - 380px));
   background: var(--popover);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: 9px;
   box-shadow: var(--shadow-popover);
   overflow: hidden;
-  user-select: none;
+  pointer-events: none;
 }
 
-.sol-outline-float.is-below-find {
-  top: 94px;
-}
-
-.sol-outline-head {
+.sol-minimap-preview-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  height: 32px;
-  padding: 0 6px 0 10px;
+  height: 24px;
+  padding: 0 10px;
+  background: var(--sidebar);
   border-bottom: 1px solid var(--border-subtle);
-  flex-shrink: 0;
-}
-
-.sol-outline-search {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  border-bottom: 1px solid var(--border-subtle);
-  flex-shrink: 0;
-}
-
-.sol-outline-list {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 4px;
-}
-
-.sol-outline-item {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  width: 100%;
-  height: 26px;
-  padding-right: 8px;
-  border-radius: 6px;
-  font-size: 12px;
-  color: var(--foreground);
-  cursor: pointer;
-  text-align: left;
-  transition: background-color 100ms ease;
-}
-
-.sol-outline-item:hover {
-  background: var(--hover-background);
-}
-
-.sol-outline-item.is-active {
-  background: var(--result-selected-background);
-  font-weight: 500;
-}
-
-.sol-outline-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  font-weight: 700;
-  flex-shrink: 0;
-}
-
-.sol-outline-line {
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  color: var(--muted-foreground);
-  opacity: 0.72;
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
+  color: var(--muted-foreground);
+}
+
+.sol-minimap-preview-body {
+  padding: 4px 0;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.sol-minimap-preview-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 0 10px 0 8px;
+  white-space: pre;
+  overflow: hidden;
+  color: var(--foreground);
+}
+
+.sol-minimap-preview-line.is-target {
+  background: var(--result-selected-background);
+}
+
+.sol-minimap-preview-no {
+  width: 32px;
+  text-align: right;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.55;
   flex-shrink: 0;
+}
+
+.sol-minimap-preview-code {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* ---------- 语法高亮（精致高对比 OKLCH 浅色/深色主题） ---------- */
@@ -1229,14 +1327,18 @@ body.sol-is-dragging {
   transition: transform 80ms ease-out;
 }
 
-.sol-media-stage {
+.sol-media-scroll {
   flex: 1;
   min-height: 0;
+  overflow: hidden;
+}
+
+.sol-media-stage {
+  min-height: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 24px;
-  overflow: auto;
 }
 
 .sol-media-card {
@@ -1396,11 +1498,15 @@ body.sol-is-dragging {
 .sol-hex-scroll {
   flex: 1;
   min-height: 0;
-  overflow: auto;
-  padding: 8px 14px 20px;
+  overflow: hidden;
   font-family: var(--font-mono);
   font-size: 12px;
   line-height: 1.65;
+}
+
+.sol-hex-table {
+  min-width: max-content;
+  padding: 8px 14px 20px;
 }
 
 .sol-hex-header,
@@ -1540,7 +1646,11 @@ body.sol-is-dragging {
 .sol-lang-list {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
+  max-height: 274px;
+  overflow: hidden;
+}
+
+.sol-lang-list-inner {
   padding: 4px;
 }
 
@@ -1626,7 +1736,11 @@ body.sol-is-dragging {
 .sol-palette-body {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
+  max-height: 400px;
+  overflow: hidden;
+}
+
+.sol-palette-body-inner {
   padding: 6px;
 }
 

@@ -266,6 +266,12 @@ for (const option of LANGUAGE_OPTIONS) {
 
 const OPTION_BY_ID = new Map<string, LanguageOption>(LANGUAGE_OPTIONS.map((opt) => [opt.id, opt]));
 const loadedCache = new Map<string, Promise<LanguageSupport | null>>();
+const resolvedLanguageCache = new Map<string, LanguageSupport | null>();
+
+export function getLoadedLanguageExtension(id: string): LanguageSupport | null | undefined {
+  if (!id || id === "plain" || id === AUTO_LANGUAGE_ID) return null;
+  return resolvedLanguageCache.get(id);
+}
 
 export function getLanguageOption(id: string): LanguageOption | null {
   return OPTION_BY_ID.get(id) ?? null;
@@ -300,24 +306,27 @@ export function detectLanguageId(fileName: string): string {
  * 只在特征足够明确时切换高亮，避免误判普通中文/英文速记。
  */
 export function detectLanguageFromContent(text: string): string {
-  const fullTrimmed = text.trim();
-  if (!fullTrimmed) return "plain";
+  if (!text) return "plain";
+  const headSample = text.slice(0, 8192).trimStart();
+  if (!headSample) return "plain";
 
-  // 1. JSON：优先检测完整 JSON，再兼容超大/未闭合 JSON 对象、数组或键值片段
-  if (fullTrimmed.startsWith("{") || fullTrimmed.startsWith("[")) {
-    if (
-      fullTrimmed.length <= 2 * 1024 * 1024 &&
-      ((fullTrimmed.startsWith("{") && fullTrimmed.endsWith("}")) ||
-        (fullTrimmed.startsWith("[") && fullTrimmed.endsWith("]")))
-    ) {
-      try {
-        const parsed: unknown = JSON.parse(fullTrimmed);
-        if (parsed !== null && typeof parsed === "object") return "json";
-      } catch {
-        // 继续用特征规则兜底（如正在编辑的半截 JSON 或带尾逗号）
+  // 1. JSON：小文本尝试精确 JSON.parse，超大文本直接按头部结构快速判断，避免阻塞主线程
+  if (headSample.startsWith("{") || headSample.startsWith("[")) {
+    if (text.length <= 64 * 1024) {
+      const fullTrimmed = text.trim();
+      if (
+        (fullTrimmed.startsWith("{") && fullTrimmed.endsWith("}")) ||
+        (fullTrimmed.startsWith("[") && fullTrimmed.endsWith("]"))
+      ) {
+        try {
+          const parsed: unknown = JSON.parse(fullTrimmed);
+          if (parsed !== null && typeof parsed === "object") return "json";
+        } catch {
+          // 继续用特征规则兜底（如正在编辑的半截 JSON 或带尾逗号）
+        }
       }
     }
-    const head = fullTrimmed.slice(0, 4096);
+    const head = headSample.slice(0, 4096);
     if (
       /^\{\s*"[^"\n]+"\s*:/.test(head) ||
       /^\[\s*(?:\{\s*"[^"\n]+"\s*:|"[^"\n]*"|-?\d|true|false|null)/.test(head)
@@ -326,8 +335,7 @@ export function detectLanguageFromContent(text: string): string {
     }
   }
 
-  const sample = fullTrimmed.slice(0, 8192);
-  const trimmed = sample;
+  const trimmed = headSample;
 
   // 1b. 粘贴的部分 JSON 键值片段（例如连续多行 `"key": value,`）
   const jsonPropLines = trimmed
@@ -484,12 +492,21 @@ export function loadLanguageExtension(id: string): Promise<LanguageSupport | nul
   const task = (async () => {
     const option = OPTION_BY_ID.get(id);
     const lookupName = option ? option.cmName : id.startsWith("cm:") ? id.slice(3) : id;
-    if (!lookupName) return null;
+    if (!lookupName) {
+      resolvedLanguageCache.set(id, null);
+      return null;
+    }
     const desc = LanguageDescription.matchLanguageName(languages, lookupName, true);
-    if (!desc) return null;
+    if (!desc) {
+      resolvedLanguageCache.set(id, null);
+      return null;
+    }
     try {
-      return await desc.load();
+      const support = await desc.load();
+      resolvedLanguageCache.set(id, support);
+      return support;
     } catch {
+      resolvedLanguageCache.set(id, null);
       return null;
     }
   })();

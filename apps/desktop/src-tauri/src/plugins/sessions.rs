@@ -2638,6 +2638,9 @@ fn create_ui(app: &AppHandle, entry: &str, session: &Session) -> HostResult<()> 
     let id = session.plugin_id.clone();
     let origin = session.origin.clone();
     let theme = super::theme::current(app, None);
+    let (clip_top, clip_bottom) = content_clip_radii(&session.presentation, &session.chrome);
+    let clip_app = app.clone();
+    let clip_session_id = session.id.clone();
     let mut view = tauri::webview::WebviewBuilder::new(
         session.webview.as_ref().unwrap(),
         WebviewUrl::External(
@@ -2649,7 +2652,7 @@ fn create_ui(app: &AppHandle, entry: &str, session: &Session) -> HostResult<()> 
     .transparent(true)
     .initialization_script(include_str!("ui-bridge.js"))
     .initialization_script(format!(
-        "globalThis.__SOL_EDGE_RESIZE__ = {}; globalThis.__SOL_EDGE_RESIZE_TOP__ = {}; globalThis.__SOL_TRANSPARENT__ = {};",
+        "globalThis.__SOL_EDGE_RESIZE__ = {}; globalThis.__SOL_EDGE_RESIZE_TOP__ = {}; globalThis.__SOL_TRANSPARENT__ = {}; globalThis.__SOL_SET_CLIP__({clip_top},{clip_bottom});",
         session.presentation == "detached"
             && session.chrome == "host"
             && session.window_options.resizable.unwrap_or(true),
@@ -2661,9 +2664,21 @@ fn create_ui(app: &AppHandle, entry: &str, session: &Session) -> HostResult<()> 
         theme.payload()
     ))
     .on_navigation(move |url| valid_url(url, &id, origin.as_deref()))
-    .on_page_load(|_, payload| {
+    .on_page_load(move |webview, payload| {
         // 开发预览的页面来自本地开发服务器，记录每次加载便于排查白屏。
         log::info!("插件页面加载：{} {:?}", payload.url(), payload.event());
+        if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+            let handle = clip_app.clone();
+            let sid = clip_session_id.clone();
+            let label = webview.label().to_string();
+            let _ = clip_app.run_on_main_thread(move || {
+                if let Ok(current) = get(&handle, &sid)
+                    && let Some(view) = handle.get_webview(&label)
+                {
+                    let _ = apply_content_clip(&view, &current.presentation, &current.chrome);
+                }
+            });
+        }
     })
     .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
     .on_download(|_, _| false)
@@ -4162,6 +4177,35 @@ fn escape(app: &AppHandle, session: &Session) -> HostResult<()> {
     }
 }
 
+fn content_clip_radii(presentation: &str, chrome: &str) -> (f64, f64) {
+    if presentation == "overlay" || matches!(chrome, "system" | "none") {
+        (0., 0.)
+    } else {
+        // 插件页面距窗口边缘 1px（宿主边框内缘），圆角取窗口半径 12 - 1。
+        (0., 11.)
+    }
+}
+
+fn apply_content_clip(view: &tauri::Webview, presentation: &str, chrome: &str) -> HostResult<()> {
+    let (top, bottom) = content_clip_radii(presentation, chrome);
+    let size = view
+        .size()
+        .map_err(|_| HostError::new("IO_ERROR", "无法读取插件内容尺寸"))?;
+    if size.width == 0 || size.height == 0 {
+        return Ok(());
+    }
+    let scale = view
+        .window()
+        .scale_factor()
+        .map_err(|_| HostError::new("IO_ERROR", "无法读取插件窗口缩放"))?;
+    view.eval(format!(
+        "globalThis.__SOL_SET_CLIP__({top},{bottom},{},{});",
+        size.width as f64 / scale,
+        size.height as f64 / scale,
+    ))
+    .map_err(|_| HostError::new("IO_ERROR", "页面圆角更新失败"))
+}
+
 #[tauri::command]
 pub async fn plugin_bounds(
     app: AppHandle,
@@ -4193,27 +4237,7 @@ pub async fn plugin_bounds(
         size: LogicalSize::new(width, height).into(),
     })
     .map_err(|_| HostError::new("IO_ERROR", "页面尺寸调整失败"))?;
-    let (top, bottom) = if session.presentation == "overlay"
-        || matches!(session.chrome.as_str(), "system" | "none")
-    {
-        (0., 0.)
-    } else {
-        // 插件页面距窗口边缘 1px（宿主边框内缘），圆角取窗口半径 12 - 1。
-        (0., 11.)
-    };
-    let size = view
-        .size()
-        .map_err(|_| HostError::new("IO_ERROR", "无法读取插件内容尺寸"))?;
-    let scale = view
-        .window()
-        .scale_factor()
-        .map_err(|_| HostError::new("IO_ERROR", "无法读取插件窗口缩放"))?;
-    view.eval(format!(
-        "globalThis.__SOL_SET_CLIP__({top},{bottom},{},{});",
-        size.width as f64 / scale,
-        size.height as f64 / scale,
-    ))
-    .map_err(|_| HostError::new("IO_ERROR", "页面圆角更新失败"))?;
+    apply_content_clip(&view, &session.presentation, &session.chrome)?;
     // 内嵌插件与启动器共享主窗口：给主窗口设置区域会在插件关闭后继续按插件
     // 尺寸裁剪窗口，导致随后打开的设置页被裁掉。圆角只由独立插件外壳使用。
     let window = view.window();

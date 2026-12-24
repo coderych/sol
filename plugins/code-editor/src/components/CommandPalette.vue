@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
+import { ScrollArea } from "@sol/ui";
 import { PhCommand, PhMagnifyingGlass, PhTextAlignLeft } from "@phosphor-icons/vue";
 import type { FileKind } from "../lib/files.js";
 import { parseQuickOpenQuery, scoreFuzzyMatch, type LineSearchMatch } from "../lib/search.js";
@@ -215,100 +216,102 @@ function switchTab(next: "quick" | "search"): void {
         </div>
       </div>
 
-      <div class="sol-palette-body">
-        <!-- Goto Line -->
-        <template v-if="activeTab === 'quick' && parsed.mode === 'goto'">
-          <button
-            v-if="parsed.line"
-            type="button"
-            class="sol-palette-row is-selected"
-            @click="confirmSelection"
-          >
-            <PhTextAlignLeft class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-            <span class="font-medium">跳转到第 {{ parsed.line }} 行</span>
-          </button>
-          <div v-else class="sol-palette-empty">输入正整数行号（例如 :42）并按回车跳转</div>
-        </template>
-
-        <!-- Command Palette -->
-        <template v-else-if="activeTab === 'quick' && parsed.mode === 'commands'">
-          <button
-            v-for="(cmd, idx) in matchedCommands"
-            :key="cmd.id"
-            type="button"
-            class="sol-palette-row"
-            :class="{ 'is-selected': idx === selectedIndex }"
-            @mouseenter="selectedIndex = idx"
-            @click="confirmSelection"
-          >
-            <PhCommand class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-            <span class="min-w-0 flex-1 truncate text-left">{{ cmd.label }}</span>
-            <span v-if="cmd.hint" class="text-xs text-muted-foreground">{{ cmd.hint }}</span>
-            <kbd v-if="cmd.shortcut" class="sol-kbd">{{ cmd.shortcut }}</kbd>
-          </button>
-          <div v-if="!matchedCommands.length" class="sol-palette-empty">没有匹配的命令</div>
-        </template>
-
-        <!-- Quick Open Files -->
-        <template v-else-if="activeTab === 'quick'">
-          <button
-            v-for="(file, idx) in matchedFiles"
-            :key="file.id"
-            type="button"
-            class="sol-palette-row"
-            :class="{ 'is-selected': idx === selectedIndex }"
-            @mouseenter="selectedIndex = idx"
-            @click="confirmSelection"
-          >
-            <FileTypeIcon
-              :kind="file.kind"
-              :language-id="file.languageId"
-              :name="file.name"
-              :is-scratch="file.isScratch"
-            />
-            <span class="shrink-0 font-medium">{{ file.name }}</span>
-            <span class="min-w-0 flex-1 truncate text-xs text-muted-foreground">{{
-              file.subtitle
-            }}</span>
-          </button>
-          <div v-if="!matchedFiles.length" class="sol-palette-empty">没有匹配的文件或草稿</div>
-        </template>
-
-        <!-- Full-Text Content Search -->
-        <template v-else>
-          <div v-if="!query.trim()" class="sol-palette-empty">
-            输入关键词以检索草稿和已打开工作区中的代码与文本
-          </div>
-          <div v-else-if="searchingContent" class="sol-palette-empty">正在检索工作区文件…</div>
-          <template v-else>
+      <ScrollArea class="sol-palette-body" type="auto">
+        <div class="sol-palette-body-inner">
+          <!-- Goto Line -->
+          <template v-if="activeTab === 'quick' && parsed.mode === 'goto'">
             <button
-              v-for="(hit, idx) in contentHits"
-              :key="hit.id"
+              v-if="parsed.line"
               type="button"
-              class="sol-palette-hit"
+              class="sol-palette-row is-selected"
+              @click="confirmSelection"
+            >
+              <PhTextAlignLeft class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <span class="font-medium">跳转到第 {{ parsed.line }} 行</span>
+            </button>
+            <div v-else class="sol-palette-empty">输入正整数行号（例如 :42）并按回车跳转</div>
+          </template>
+
+          <!-- Command Palette -->
+          <template v-else-if="activeTab === 'quick' && parsed.mode === 'commands'">
+            <button
+              v-for="(cmd, idx) in matchedCommands"
+              :key="cmd.id"
+              type="button"
+              class="sol-palette-row"
               :class="{ 'is-selected': idx === selectedIndex }"
               @mouseenter="selectedIndex = idx"
               @click="confirmSelection"
             >
-              <div class="flex items-center gap-2 text-xs">
-                <span class="font-medium text-foreground">{{ hit.fileName }}</span>
-                <span class="text-muted-foreground">第 {{ hit.match.line }} 行</span>
-                <span class="min-w-0 flex-1 truncate text-muted-foreground/80">{{
-                  hit.subtitle
-                }}</span>
-              </div>
-              <div class="sol-palette-snippet">
-                <span>{{ hit.match.preview.slice(0, hit.match.matchStart) }}</span>
-                <mark class="sol-search-mark">{{
-                  hit.match.preview.slice(hit.match.matchStart, hit.match.matchEnd)
-                }}</mark>
-                <span>{{ hit.match.preview.slice(hit.match.matchEnd) }}</span>
-              </div>
+              <PhCommand class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <span class="min-w-0 flex-1 truncate text-left">{{ cmd.label }}</span>
+              <span v-if="cmd.hint" class="text-xs text-muted-foreground">{{ cmd.hint }}</span>
+              <kbd v-if="cmd.shortcut" class="sol-kbd">{{ cmd.shortcut }}</kbd>
             </button>
-            <div v-if="!contentHits.length" class="sol-palette-empty">未找到匹配内容</div>
+            <div v-if="!matchedCommands.length" class="sol-palette-empty">没有匹配的命令</div>
           </template>
-        </template>
-      </div>
+
+          <!-- Quick Open Files -->
+          <template v-else-if="activeTab === 'quick'">
+            <button
+              v-for="(file, idx) in matchedFiles"
+              :key="file.id"
+              type="button"
+              class="sol-palette-row"
+              :class="{ 'is-selected': idx === selectedIndex }"
+              @mouseenter="selectedIndex = idx"
+              @click="confirmSelection"
+            >
+              <FileTypeIcon
+                :kind="file.kind"
+                :language-id="file.languageId"
+                :name="file.name"
+                :is-scratch="file.isScratch"
+              />
+              <span class="shrink-0 font-medium">{{ file.name }}</span>
+              <span class="min-w-0 flex-1 truncate text-xs text-muted-foreground">{{
+                file.subtitle
+              }}</span>
+            </button>
+            <div v-if="!matchedFiles.length" class="sol-palette-empty">没有匹配的文件或草稿</div>
+          </template>
+
+          <!-- Full-Text Content Search -->
+          <template v-else>
+            <div v-if="!query.trim()" class="sol-palette-empty">
+              输入关键词以检索草稿和已打开工作区中的代码与文本
+            </div>
+            <div v-else-if="searchingContent" class="sol-palette-empty">正在检索工作区文件…</div>
+            <template v-else>
+              <button
+                v-for="(hit, idx) in contentHits"
+                :key="hit.id"
+                type="button"
+                class="sol-palette-hit"
+                :class="{ 'is-selected': idx === selectedIndex }"
+                @mouseenter="selectedIndex = idx"
+                @click="confirmSelection"
+              >
+                <div class="flex items-center gap-2 text-xs">
+                  <span class="font-medium text-foreground">{{ hit.fileName }}</span>
+                  <span class="text-muted-foreground">第 {{ hit.match.line }} 行</span>
+                  <span class="min-w-0 flex-1 truncate text-muted-foreground/80">{{
+                    hit.subtitle
+                  }}</span>
+                </div>
+                <div class="sol-palette-snippet">
+                  <span>{{ hit.match.preview.slice(0, hit.match.matchStart) }}</span>
+                  <mark class="sol-search-mark">{{
+                    hit.match.preview.slice(hit.match.matchStart, hit.match.matchEnd)
+                  }}</mark>
+                  <span>{{ hit.match.preview.slice(hit.match.matchEnd) }}</span>
+                </div>
+              </button>
+              <div v-if="!contentHits.length" class="sol-palette-empty">未找到匹配内容</div>
+            </template>
+          </template>
+        </div>
+      </ScrollArea>
     </div>
   </div>
 </template>

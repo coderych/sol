@@ -1,15 +1,22 @@
 (function () {
   let clipped = false;
-  globalThis.__SOL_SET_CLIP__ = (top, bottom, width, height) => {
-    // Clip the native sibling surface to viewport coordinates, even on long documents.
-    // WebView2 rounds its CSS viewport up at fractional DPI; use the native client size.
+  let clipState = null;
+  const applyClip = () => {
     const root = document.documentElement;
+    if (!root || !clipState) return;
+    // Clip the native sibling surface to viewport coordinates, even on long documents.
+    // WebView2 rounds its CSS viewport up at fractional DPI; prefer the native client size.
     clipped = true;
+    const { top, bottom } = clipState;
+    const width = clipState.width ?? window.innerWidth;
+    const height = clipState.height ?? window.innerHeight;
     // A transparent root image prevents body background propagation onto the canvas.
     // Unlike paint containment, this also works on the oldest supported WebKit.
     root.style.backgroundImage = "linear-gradient(transparent, transparent)";
     root.style.backgroundColor = "transparent";
-    root.style.clipPath = `path("M ${top} 0 H ${width - top} A ${top} ${top} 0 0 1 ${width} ${top} V ${height - bottom} A ${bottom} ${bottom} 0 0 1 ${width - bottom} ${height} H ${bottom} A ${bottom} ${bottom} 0 0 1 0 ${height - bottom} V ${top} A ${top} ${top} 0 0 1 ${top} 0 Z")`;
+    if (width > 0 && height > 0) {
+      root.style.clipPath = `path("M ${top} 0 H ${width - top} A ${top} ${top} 0 0 1 ${width} ${top} V ${height - bottom} A ${bottom} ${bottom} 0 0 1 ${width - bottom} ${height} H ${bottom} A ${bottom} ${bottom} 0 0 1 0 ${height - bottom} V ${top} A ${top} ${top} 0 0 1 ${top} 0 Z")`;
+    }
     if (!document.querySelector("style[data-sol-scrollbar]")) {
       const style = document.createElement("style");
       style.dataset.solScrollbar = "";
@@ -18,6 +25,22 @@
       root.append(style);
     }
   };
+  globalThis.__SOL_SET_CLIP__ = (top, bottom, width, height) => {
+    clipState = {
+      top,
+      bottom,
+      width: typeof width === "number" && width > 0 ? width : undefined,
+      height: typeof height === "number" && height > 0 ? height : undefined,
+    };
+    applyClip();
+  };
+  const refreshViewportClip = () => {
+    if (clipState && (clipState.width === undefined || clipState.height === undefined)) {
+      applyClip();
+    }
+  };
+  window.addEventListener("resize", refreshViewportClip);
+  window.addEventListener("DOMContentLoaded", refreshViewportClip, { once: true });
   let escapeEnabled = true;
   globalThis.__SOL_SET_ESCAPE_ENABLED__ = (value) => {
     escapeEnabled = value;
@@ -202,12 +225,13 @@
     const observer = new MutationObserver(() => {
       if (document.head) {
         observer.disconnect();
+        applyClip();
         applyTheme();
-      } else if (
-        document.documentElement &&
-        !document.querySelector("style[data-sol-host-theme]")
-      ) {
-        applyTheme();
+      } else if (document.documentElement) {
+        applyClip();
+        if (!document.querySelector("style[data-sol-host-theme]")) {
+          applyTheme();
+        }
       }
     });
     observer.observe(document, { childList: true, subtree: true });

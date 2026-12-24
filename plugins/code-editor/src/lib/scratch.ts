@@ -48,6 +48,7 @@ export interface PersistedWorkspace {
 export interface PersistedSession {
   sidebarOpen: boolean;
   sidebarWidth: number;
+  minimapOpen?: boolean;
   activeTabId: string;
   activeWorkspaceId: string;
   openScratchIds: string[];

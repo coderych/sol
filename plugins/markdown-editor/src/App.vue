@@ -3398,7 +3398,7 @@ onBeforeUnmount(() => {
       <section class="relative flex min-w-0 flex-1 flex-col">
         <div
           v-if="tabs.length"
-          class="flex h-10 shrink-0 items-center gap-1 border-b border-border bg-[var(--background)] px-2"
+          class="sol-top-strip flex h-10 shrink-0 items-center gap-1 border-b border-border-subtle bg-[var(--sidebar)] px-2"
         >
           <button
             v-if="!sidebarOpen"
