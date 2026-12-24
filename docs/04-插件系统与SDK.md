@@ -732,9 +732,9 @@ HTTP 非 2xx 返回 HttpResponse.status，由引擎适配器映射 PROVIDER_ERRO
 
 插件未获 process:terminate 授权直接返回 PERMISSION_DENIED，不泄露目标信息；已获授权但操作系统拒绝结束，返回 TerminateResult 的失败原因与手动命令。结束进程的出生标识不一致返回 TARGET_CHANGED，不继续杀新进程。无法结束返回 terminated=false 与原因、经数字 PID 构造的本机 shell 手动命令；普通/强制结束及系统保护进程的实际支持由平台能力决定，不自动提权。
 
-Windows 进程引用使用 `windows-filetime:<创建 FILETIME 十进制整数>`，清单查询返回能够复核出生标识的活动进程；无法读取进程标识的条目不发布。名称来自已打开的原进程句柄，读取端口期间持有句柄以避免 PID 复用；端口包括 IPv4/IPv6 TCP 本地端点及 UDP 绑定端点。工作集内存由 GetProcessMemoryInfo 读取，句柄权限不足时该字段缺省而不影响列表。任一端口表读取失败标记 `portsAvailable=false`，按端口筛选时明确报错。正常结束只向目标可见顶层窗口发送 WM_CLOSE，不关闭隐藏框架窗口；无窗口或拒绝关闭不自动升级为强制结束。强制结束使用已复核的进程句柄；两种模式均最多等待三秒确认退出。PID 0/4、Sol 自身及其子进程由宿主保护；手动命令也包含出生时间复查，宿主不执行该命令。macOS/Linux 的代码进展与未验收项见下文。
+Windows 进程引用使用 `windows-filetime:<创建 FILETIME 十进制整数>`，清单查询返回能够复核出生标识的活动进程；无法读取进程标识的条目不发布。名称来自已打开的原进程句柄，读取端口期间持有句柄以避免 PID 复用；端口包括 IPv4/IPv6 TCP 本地端点及 UDP 绑定端点。工作集内存由 GetProcessMemoryInfo 读取，句柄权限不足时该字段缺省而不影响列表。任一端口表读取失败标记 `portsAvailable=false`，按端口筛选时明确报错。正常结束只向目标可见顶层窗口发送 WM_CLOSE，不关闭隐藏框架窗口；无窗口或拒绝关闭不自动升级为强制结束。强制结束使用已复核的进程句柄；两种模式均最多等待三秒确认退出。PID 0/4、Sol 自身及其子进程由宿主保护；手动命令提供简洁的 `Stop-Process -Id <pid>`（含 `-Force`），宿主不执行该命令。macOS/Linux 的代码进展与未验收项见下文。
 
-macOS/Linux 的网卡与 IP 查询已接入 getifaddrs，保留接口状态、回环标识、地址族和 IPv6 link-local zone。进程服务已接入原生快照与端口查询，工作集内存来自 sysinfo：Linux 引用为 `linux-proc:<boot ID>:<启动 tick>`，macOS 为 `macos-proc:<启动秒>:<微秒>`；正常结束使用 SIGTERM，强制结束使用 SIGKILL，Linux 通过 pidfd 发送；macOS 使用运行时可用的 proc_signal_with_audittoken，缺少该接口时返回 terminated=false 和手动处理提示，不按 PID 自动发信号。结束前复核身份，保护 PID 0/1、root、其他用户及 Sol 自身和子进程；无法确认退出时返回失败。手动命令需要 Python 3，并复核出生标识。两平台已通过完整应用目标检查与应用/测试程序链接，原生执行仍待实测，不能以 Windows 的公共解析测试代替。
+macOS/Linux 的网卡与 IP 查询已接入 getifaddrs，保留接口状态、回环标识、地址族和 IPv6 link-local zone。进程服务已接入原生快照与端口查询，工作集内存来自 sysinfo：Linux 引用为 `linux-proc:<boot ID>:<启动 tick>`，macOS 为 `macos-proc:<启动秒>:<微秒>`；正常结束使用 SIGTERM，强制结束使用 SIGKILL，Linux 通过 pidfd 发送；macOS 优先使用 `proc_signal_with_audittoken`，不可用时在复核出生标识后回退到原生 `kill`。结束前复核身份，保护 PID 0/1、root、其他用户及 Sol 自身和子进程；无法确认退出时返回失败，手动命令直接提供零依赖的 `kill -15`/`kill -9`（权限不足时附带 `sudo`）。
 
 ### 6.10 截图、长图与 OCR
 
@@ -867,13 +867,15 @@ log.debug/info/warn/error 接收文本与可选 JsonObject，所有会话可用�
 
 ### 6.13 文件
 
-| API             | 参数与返回                                      | 权限与约束                                                            |
-| --------------- | ----------------------------------------------- | --------------------------------------------------------------------- |
-| files.select    | FileSelectOptions → PathItem[]                  | ui 用户操作触发原生选择器，取消返回空数组；仅授予所选项及显式目录范围 |
-| files.list      | pathToken、relativePath → FileEntry[]           | files:read；列出获准目录下最多 1000 个非链接条目，目录优先            |
-| files.readText  | pathToken、relativePath → string                | files:read；读取获准根下 UTF-8 文本，受大小上限约束                   |
-| files.writeText | pathToken、relativePath、text、overwrite → void | files:write；默认拒绝覆盖，原子写入，禁止越界及包外符号链接           |
-| files.reveal    | pathToken → void                                | files:read；在文件管理器定位获准路径，不执行 shell                    |
+| API              | 参数与返回                                      | 权限与约束                                                                  |
+| ---------------- | ----------------------------------------------- | --------------------------------------------------------------------------- |
+| files.select     | FileSelectOptions → PathItem[]                  | ui 用户操作触发原生选择器，取消返回空数组；仅授予所选项及显式目录范围       |
+| files.list       | pathToken、relativePath → FileEntry[]           | files:read；列出获准目录下最多 1000 个非链接条目，目录优先                  |
+| files.readText   | pathToken、relativePath → string                | files:read；读取获准根下 UTF-8 文本，受 4 MiB 大小上限约束                  |
+| files.readBinary | pathToken、relativePath → Uint8Array            | files:read；通过二进制通道读取获准根下原始字节（图片、PDF 等），上限 16 MiB |
+| files.writeText  | pathToken、relativePath、text、overwrite → void | files:write；默认拒绝覆盖，原子写入，禁止越界及包外符号链接                 |
+| files.mkdir      | pathToken、relativePath → void                  | files:write；在获准目录内新建子目录，禁止覆盖已有项及路径越界               |
+| files.reveal     | pathToken → void                                | files:read；在文件管理器定位获准路径，不执行 shell                          |
 
 files 的令牌由宿主选择器签发并绑定插件、会话、读写模式及目录边界，不接受 displayPath 冒充授权；相对路径必须在真实根内，文件更换或符号链接变化时重新校验。目录写入不使用任意 shell；二进制内容继续经资产服务导出。files.writeText 的覆盖由调用方显式请求且需令牌允许。
 

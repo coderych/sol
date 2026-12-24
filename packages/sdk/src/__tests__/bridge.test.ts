@@ -390,6 +390,42 @@ describe("SDK 桥", () => {
     expect(invokeBinary.mock.calls[1]![1]).toBe(bytes);
     expect(invoke).not.toHaveBeenCalled();
   });
+  it("文件二进制读取通过 Uint8Array 通道传递，不走普通 JSON 桥", async () => {
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const invokeBinary = vi.fn((request: BridgeRequest, _body: Uint8Array) => ({
+      requestId: request.requestId,
+      ok: true as const,
+      result: pngBytes,
+    }));
+    vi.stubGlobal("__SOL_TRANSPORT__", {
+      kind: "ui",
+      invoke,
+      invokeBinary,
+      subscribe: () => () => {},
+    });
+    expect(await sol.files.readBinary("file-token", "assets/logo.png")).toBe(pngBytes);
+    expect(invokeBinary).toHaveBeenCalledTimes(1);
+    expect(invokeBinary.mock.calls[0]![0]).toMatchObject({
+      method: "files.readBinary",
+      params: { pathToken: "file-token", relativePath: "assets/logo.png" },
+    });
+    expect(invoke).not.toHaveBeenCalled();
+  });
+  it("创建子目录走 files.mkdir 文本桥请求", async () => {
+    invoke.mockImplementation((request: BridgeRequest) => ({
+      requestId: request.requestId,
+      ok: true,
+      result: null,
+    }));
+    await sol.files.mkdir("dir-token", "src/components", { invocationId: "inv-1" });
+    expect(invoke).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: "files.mkdir",
+        invocationId: "inv-1",
+        params: { pathToken: "dir-token", relativePath: "src/components" },
+      }),
+    );
+  });
   it("释放媒体 URL 只回收对应租约且重复调用安全", async () => {
     invoke.mockImplementation((request: BridgeRequest) => ({
       requestId: request.requestId,

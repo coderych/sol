@@ -14,6 +14,7 @@
     "windows": [
       {
         "label": "main",
+        "create": false,
         "title": "Sol",
         "width": 720,
         "height": 58,
@@ -74,6 +75,7 @@
       "../../../plugins/calc-pad/releases/": "official-market/calc-pad/releases/",
       "../../../plugins/projects/releases/": "official-market/projects/releases/",
       "../../../plugins/markdown-editor/releases/": "official-market/markdown-editor/releases/",
+      "../../../plugins/code-editor/releases/": "official-market/code-editor/releases/",
       "../../../plugins/screen-recorder/releases/": "official-market/screen-recorder/releases/",
       "../../../plugins/screenshot/releases/": "official-market/screenshot/releases/"
     },

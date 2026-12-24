@@ -34,18 +34,25 @@ async function openDialog(next: HostConfirmPayload): Promise<void> {
   settledId = null;
   payload.value = next;
   await nextTick();
-  requestAnimationFrame(() => {
+  // macOS 隐藏窗口（visible=false）的 WKWebView 会暂停 requestAnimationFrame，
+  // 因此不能把 confirmDialogShow 放到 rAF 回调里，否则窗口永远不会显示并形成死锁。
+  const showMeasured = (): boolean => {
     const el = frameRef.value;
-    if (!el || payload.value?.id !== next.id) return;
+    if (!el || payload.value?.id !== next.id) return true;
     const rect = el.getBoundingClientRect();
     const width = Math.ceil(rect.width);
     const height = Math.ceil(rect.height);
-    if (width > 0 && height > 0) {
-      void host.confirmDialogShow(next.id, width, height).finally(() => {
-        focusInitialButton();
-      });
-    }
-  });
+    if (width <= 0 || height <= 0) return false;
+    void host.confirmDialogShow(next.id, width, height).finally(() => {
+      focusInitialButton();
+    });
+    return true;
+  };
+  if (!showMeasured()) {
+    setTimeout(() => {
+      showMeasured();
+    }, 0);
+  }
 }
 
 function resolve(confirmed: boolean): void {

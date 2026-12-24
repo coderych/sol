@@ -323,7 +323,12 @@ pub async fn run(
                             .map_err(|_| HostError::new("TIMEOUT", "二进制帧读取超时"))?
                             .map_err(|_| HostError::new("IO_ERROR", "二进制帧不完整"))?;
                         match super::assets::binary(app, &session.id, &request, &bytes) {
-                            Ok(result) if request.method == "assets.read" => {
+                            Ok(result)
+                                if matches!(
+                                    request.method.as_str(),
+                                    "assets.read" | "files.readBinary"
+                                ) =>
+                            {
                                 send(&mut stdin, &json!({"type":"binary-result","byteLength":result.len(),"response":{"requestId":request.request_id,"ok":true}}), deadline).await?;
                                 tokio::time::timeout_at(deadline, stdin.write_all(&result))
                                     .await

@@ -159,8 +159,8 @@ mod panel {
     use std::cell::RefCell;
 
     use objc2::{
-        AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, ffi,
-        msg_send, rc::Retained, runtime::AnyObject,
+        AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+        rc::Retained,
     };
     use objc2_app_kit::{
         NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSBitmapFormat,
@@ -171,41 +171,13 @@ mod panel {
         NSWindowStyleMask, NSWindowTitleVisibility,
     };
     use objc2_core_graphics::{CGDisplayBounds, CGEvent, CGMainDisplayID};
-    use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize};
+    use objc2_foundation::{NSObject, NSPoint, NSRect, NSSize};
 
-    define_class!(
-        #[unsafe(super(NSPanel, NSWindow, NSResponder, NSObject))]
-        #[thread_kind = objc2::MainThreadOnly]
-        #[name = "SolPanel"]
-        struct SolPanel;
-
-        impl SolPanel {
-            #[unsafe(method(canBecomeKeyWindow))]
-            fn can_become_key_window(&self) -> bool {
-                true
-            }
-
-            #[unsafe(method(canBecomeMainWindow))]
-            fn can_become_main_window(&self) -> bool {
-                false
-            }
-
-            #[unsafe(method(constrainFrameRect:toScreen:))]
-            fn constrain_frame_rect_to_screen(
-                &self,
-                frame_rect: NSRect,
-                screen: Option<&NSScreen>,
-            ) -> NSRect {
-                // 选区/录制覆盖层高于菜单栏，不能被 AppKit 推到菜单栏或刘海下方。
-                if self.level() > NSStatusWindowLevel {
-                    return frame_rect;
-                }
-                unsafe {
-                    msg_send![super(self), constrainFrameRect: frame_rect, toScreen: screen]
-                }
-            }
-        }
-    );
+    /// 在当前主线程同步创建的窗口直接以原生 `TaoPanel`（`NSPanel` 子类）分配，
+    /// 从根源避免对已注册 AppKit KVO 观察者的 `NSWindow` 做跨类 `object_setClass`。
+    pub fn with_panel_window<R>(action: impl FnOnce() -> R) -> R {
+        tao::platform::macos::with_panel_window(action)
+    }
 
     struct SolBackdropViewIvars {
         image: RefCell<Option<Retained<NSImage>>>,
@@ -385,11 +357,6 @@ mod panel {
         }
     }
 
-    #[cfg(test)]
-    pub fn sol_panel_class() -> &'static objc2::runtime::AnyClass {
-        SolPanel::class()
-    }
-
     /// 读取 Quartz 全局逻辑点（DIP）光标坐标：原点在主屏左上角，y 向下增大，
     /// 与 `CGDisplayBounds` 及 Tauri 逻辑坐标一致，避免多屏混合缩放偏差。
     pub fn cursor_logical_point() -> Option<(f64, f64)> {
@@ -406,27 +373,13 @@ mod panel {
         )
     }
 
-    /// 把 TaoWindow 原地切换为非激活 `SolPanel`（NSPanel 子类）。
-    /// `NSPanel` 不含额外 ivar，实例尺寸与 `NSWindow` 一致，切换安全且避免激活整个应用引发
-    /// 全屏 Space 切回桌面或左上角菜单栏切换为 Sol。
-    fn ensure_panel(native: &NSWindow) -> bool {
-        let target_class = SolPanel::class();
-        if !native.isKindOfClass(target_class) {
-            let current_class = native.class();
-            let target_size = unsafe { ffi::class_getInstanceSize(target_class) };
-            let current_size = unsafe { ffi::class_getInstanceSize(current_class) };
-            if target_size > current_size {
-                log::warn!(
-                    "SolPanel 实例尺寸({target_size})大于原窗口类({current_size})，跳过面板转换"
-                );
-                return false;
-            }
-            let obj = (native as *const NSWindow as *mut AnyObject).cast();
-            unsafe {
-                ffi::object_setClass(obj, target_class);
-            }
-        }
-        let panel = unsafe { &*(native as *const NSWindow as *const NSPanel) };
+    /// 为原生 `NSPanel` 配置非激活面板属性，避免显示或聚焦时激活整个应用引发
+    /// 全屏 Space 切回桌面、左上角菜单栏切换为 Sol 或把其它独立窗带到前台。
+    fn configure_panel_behavior(native: &NSWindow) -> bool {
+        let Some(panel) = native.downcast_ref::<NSPanel>() else {
+            log::warn!("目标窗口不是原生 NSPanel，跳过非激活面板属性配置");
+            return false;
+        };
         panel.setStyleMask(panel.styleMask() | NSWindowStyleMask::NonactivatingPanel);
         panel.setHidesOnDeactivate(false);
         panel.setBecomesKeyOnlyIfNeeded(false);
@@ -435,7 +388,7 @@ mod panel {
     }
 
     pub fn is_nonactivating_panel(native: &NSWindow) -> bool {
-        native.isKindOfClass(SolPanel::class())
+        native.downcast_ref::<NSPanel>().is_some()
             && native
                 .styleMask()
                 .contains(NSWindowStyleMask::NonactivatingPanel)
@@ -456,7 +409,7 @@ mod panel {
             let Some(native) = (unsafe { ns_window_ref(&owner) }) else {
                 return;
             };
-            ensure_panel(native);
+            configure_panel_behavior(native);
             native.setCollectionBehavior(panel_collection_behavior());
             native.setLevel(NSFloatingWindowLevel);
             if native.isVisible() {
@@ -488,10 +441,69 @@ mod panel {
             let Some(native) = (unsafe { ns_window_ref(&owner) }) else {
                 return;
             };
-            ensure_panel(native);
+            configure_panel_behavior(native);
             native.setCollectionBehavior(panel_collection_behavior());
             native.setLevel(NSFloatingWindowLevel);
         });
+    }
+
+    /// 预先将确认弹窗转换为非激活 `SolPanel`，避免显示或聚焦时激活整个应用把开发者工具等其他窗口带到前台。
+    pub fn configure_confirm_panel<R: tauri::Runtime>(window: &tauri::Window<R>) {
+        let owner = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            let Some(native) = (unsafe { ns_window_ref(&owner) }) else {
+                return;
+            };
+            configure_panel_behavior(native);
+            native.setCollectionBehavior(panel_collection_behavior());
+        });
+    }
+
+    /// 以非激活面板方式在所属父窗口之上展示确认弹窗并接收键盘焦点，不激活 `NSApp` 也不切换 Space。
+    pub fn show_confirm_panel_on_main_thread<R: tauri::Runtime>(
+        confirm: &tauri::Window<R>,
+        owner: Option<&tauri::Window<R>>,
+        owner_always_on_top: bool,
+    ) {
+        let Some(confirm_ns) = (unsafe { ns_window_ref(confirm) }) else {
+            return;
+        };
+        configure_panel_behavior(confirm_ns);
+        confirm_ns.setCollectionBehavior(panel_collection_behavior());
+        let owner_level = owner
+            .and_then(|w| unsafe { ns_window_ref(w) })
+            .map(|ns| ns.level())
+            .unwrap_or(NSNormalWindowLevel);
+        let target_level = if owner_always_on_top || owner_level >= NSFloatingWindowLevel {
+            owner_level.max(NSFloatingWindowLevel) + 1
+        } else {
+            owner_level
+        };
+        confirm_ns.setLevel(target_level);
+        confirm_ns.orderFrontRegardless();
+        if !confirm_ns.isKeyWindow() {
+            confirm_ns.makeKeyWindow();
+        }
+    }
+
+    pub fn sync_confirm_panel_level<R: tauri::Runtime>(
+        confirm: &tauri::Window<R>,
+        owner: Option<&tauri::Window<R>>,
+        always_on_top: bool,
+    ) {
+        let Some(confirm_ns) = (unsafe { ns_window_ref(confirm) }) else {
+            return;
+        };
+        let owner_level = owner
+            .and_then(|w| unsafe { ns_window_ref(w) })
+            .map(|ns| ns.level())
+            .unwrap_or(NSNormalWindowLevel);
+        let target_level = if always_on_top || owner_level >= NSFloatingWindowLevel {
+            owner_level.max(NSFloatingWindowLevel) + 1
+        } else {
+            owner_level
+        };
+        confirm_ns.setLevel(target_level);
     }
 
     /// 同步配置选区面板与层级，确保随后的 `set_window_frame` 不会在面板就绪前被 AppKit 压到菜单栏下方。
@@ -500,7 +512,7 @@ mod panel {
             let Some(native) = (unsafe { ns_window_ref(owner) }) else {
                 return;
             };
-            ensure_panel(native);
+            configure_panel_behavior(native);
             native.setCollectionBehavior(panel_collection_behavior());
             native.setLevel(overlay_level(true));
         });
@@ -515,7 +527,7 @@ mod panel {
                 return false;
             };
             if above {
-                ensure_panel(native);
+                configure_panel_behavior(native);
                 native.setCollectionBehavior(panel_collection_behavior());
             } else {
                 native.setStyleMask(native.styleMask() & !NSWindowStyleMask::NonactivatingPanel);
@@ -550,7 +562,7 @@ mod panel {
         let Some(native) = (unsafe { ns_window_ref(window) }) else {
             return;
         };
-        ensure_panel(native);
+        configure_panel_behavior(native);
         native.setCollectionBehavior(panel_collection_behavior());
         native.setLevel(overlay_level(true));
         native.setIgnoresMouseEvents(ignore_cursor_events);
@@ -985,12 +997,13 @@ mod panel {
 pub use panel::overlay_level;
 #[cfg(target_os = "macos")]
 pub use panel::{
-    cache_frozen_display, configure_detached_window, configure_launcher_panel,
-    configure_overlay_panel, cursor_logical_point, focus_panel_on_main_thread,
-    overlay_active_logical_frame, prepare_launcher_for_show, set_launcher_level,
-    set_overlay_backdrops, set_overlay_frame_and_backdrops, set_overlay_panel_mode,
-    set_window_frame, show_overlay_panel_on_main_thread, sync_standalone_app_state,
-    window_logical_frame,
+    cache_frozen_display, configure_confirm_panel, configure_detached_window,
+    configure_launcher_panel, configure_overlay_panel, cursor_logical_point,
+    focus_panel_on_main_thread, overlay_active_logical_frame, prepare_launcher_for_show,
+    set_launcher_level, set_overlay_backdrops, set_overlay_frame_and_backdrops,
+    set_overlay_panel_mode, set_window_frame, show_confirm_panel_on_main_thread,
+    show_overlay_panel_on_main_thread, sync_confirm_panel_level, sync_standalone_app_state,
+    window_logical_frame, with_panel_window,
 };
 
 /// 下载后未解除隔离的应用会被 macOS 放到临时路径运行，路径每次都变，
@@ -1148,11 +1161,13 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn sol_panel_instance_size_fits_nswindow() {
-        use objc2::{ClassType, ffi};
-        use objc2_app_kit::NSWindow;
-        let panel_size = unsafe { ffi::class_getInstanceSize(panel::sol_panel_class()) };
-        let window_size = unsafe { ffi::class_getInstanceSize(NSWindow::class()) };
-        assert!(panel_size <= window_size);
+    fn with_panel_window_guard_resets_nested_and_on_unwind() {
+        let result = std::panic::catch_unwind(|| {
+            panel::with_panel_window(|| {
+                panic!("simulated panic inside panel scope");
+            });
+        });
+        assert!(result.is_err());
+        assert_eq!(panel::with_panel_window(|| 42), 42);
     }
 }

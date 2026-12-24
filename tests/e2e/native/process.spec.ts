@@ -214,7 +214,7 @@ test("进程结束复核出生标识，正常关闭与强制结束输出真实�
       result: {
         terminated: false,
         shell: "powershell",
-        manualCommand: expect.stringContaining(`Get-Process -Id ${worker.pid}`),
+        manualCommand: expect.stringContaining(`Stop-Process -Id ${worker.pid}`),
       },
     });
     expect(worker.exitCode).toBeNull();

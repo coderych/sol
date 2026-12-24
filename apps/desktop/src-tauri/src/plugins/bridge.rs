@@ -535,9 +535,9 @@ fn permission(method: &str) -> Option<&'static str> {
         "http.request" => Some("http"),
         "http.getStatus" | "http.authorize" => Some("http"),
         "settings.getSecret" => Some("secrets:read"),
-        "files.list" | "files.readText" | "files.reveal" | "files.open" | "files.select"
-        | "files.restore" | "system.getPath" => Some("files:read"),
-        "files.writeText" | "files.remove" | "files.trash" | "files.selectSave" => {
+        "files.list" | "files.readText" | "files.readBinary" | "files.reveal" | "files.open"
+        | "files.select" | "files.restore" | "system.getPath" => Some("files:read"),
+        "files.writeText" | "files.mkdir" | "files.remove" | "files.trash" | "files.selectSave" => {
             Some("files:write")
         }
         "icons.resolve" => Some("icons:read"),
@@ -827,12 +827,12 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
         method if method.starts_with("developer.") => {
             super::developer::execute(app, &session, &request).await
         }
-        "files.list" | "files.readText" | "files.writeText" | "files.remove" | "files.reveal"
-        | "files.open" | "files.trash" => {
+        "files.list" | "files.readText" | "files.writeText" | "files.mkdir" | "files.remove"
+        | "files.reveal" | "files.open" | "files.trash" => {
             let token = string(params, "pathToken")?;
             let write = matches!(
                 request.method.as_str(),
-                "files.writeText" | "files.remove" | "files.trash"
+                "files.writeText" | "files.mkdir" | "files.remove" | "files.trash"
             );
             let path = {
                 let state = app.state::<AppState>();
@@ -854,9 +854,21 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
                 }
             };
             if request.method == "files.remove" {
+                if string(params, "relativePath")?.is_empty() && path.is_dir() {
+                    return Err(HostError::new("INVALID_ARGUMENT", "不能删除获准根目录本身"));
+                }
                 super::files::remove(&path)?;
                 Ok(Value::Null)
+            } else if request.method == "files.mkdir" {
+                super::files::mkdir(&path)?;
+                Ok(Value::Null)
             } else if request.method == "files.trash" {
+                if string(params, "relativePath")?.is_empty() && path.is_dir() {
+                    return Err(HostError::new(
+                        "INVALID_ARGUMENT",
+                        "不能将获准根目录本身移入回收站",
+                    ));
+                }
                 super::files::trash(&path)?;
                 Ok(Value::Null)
             } else if request.method == "files.open" {

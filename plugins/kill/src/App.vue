@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { sol, type InvocationContext, type ProcessEntry } from "@sol/sdk";
+import { SolError, sol, type InvocationContext, type ProcessEntry } from "@sol/sdk";
 import {
   Button,
   Dialog,
@@ -24,8 +24,10 @@ import {
   PhArrowsDownUp,
   PhCaretDown,
   PhCaretUp,
+  PhCheck,
   PhCircleNotch,
   PhCopy,
+  PhLightning,
   PhPower,
   PhWarning,
   PhX,
@@ -81,6 +83,7 @@ const autoRefreshSeconds = ref(5);
 const visible = ref(true);
 const copying = ref(false);
 const copyStatus = ref<"idle" | "copied" | "failed">("idle");
+const copiedPidKey = ref<string | null>(null);
 const root = ref<HTMLElement | null>(null);
 type SortKey = "name" | "pid" | "memory" | "ports" | "startedAt";
 const sortKey = ref<SortKey>("name");
@@ -164,6 +167,7 @@ const copyLabel = computed(() => {
 
 let refreshTimer: ReturnType<typeof setInterval> | undefined;
 let copyTimer: ReturnType<typeof setTimeout> | undefined;
+let pidCopyTimer: ReturnType<typeof setTimeout> | undefined;
 let pendingRefresh = false;
 let sessionReady = false;
 let disposed = false;
@@ -341,7 +345,10 @@ function reconcileIcons(): void {
   }
 }
 
-async function promptTerminate(entry: ProcessEntry): Promise<void> {
+async function promptTerminate(
+  entry: ProcessEntry,
+  mode: TerminationMode = "graceful",
+): Promise<void> {
   if (failure.value || killOpen.value) return;
   selectedKey.value = processKey(entry);
   if (!context.value) {
@@ -355,18 +362,24 @@ async function promptTerminate(entry: ProcessEntry): Promise<void> {
     focusHeaderInput();
     return;
   }
+  const force = mode === "force";
   killOpen.value = true;
   let confirmed = false;
   try {
-    confirmed = await sol.ui
-      .confirm({
-        title: "结束进程",
-        message: `确定结束 ${entry.name}（PID ${entry.pid}）吗？会先尝试正常关闭。`,
-        tone: "destructive",
-        confirmLabel: "结束进程",
-        cancelLabel: "取消",
-      })
-      .catch(() => false);
+    confirmed = await sol.ui.confirm({
+      title: force ? "强制结束进程" : "结束进程",
+      message: force
+        ? `确定立即强制结束 ${entry.name}（PID ${entry.pid}）吗？未保存的数据可能会丢失。`
+        : `确定结束 ${entry.name}（PID ${entry.pid}）吗？会先尝试正常关闭。`,
+      tone: "destructive",
+      confirmLabel: force ? "强制结束" : "结束进程",
+      cancelLabel: "取消",
+    });
+  } catch (cause) {
+    if (!(cause instanceof SolError && cause.code === "CANCELLED")) {
+      notify(`无法打开确认弹窗：${errorMessage(cause)}`);
+    }
+    confirmed = false;
   } finally {
     killOpen.value = false;
   }
@@ -379,11 +392,7 @@ async function promptTerminate(entry: ProcessEntry): Promise<void> {
     focusHeaderInput();
     return;
   }
-  await runTerminate(
-    { invocationId: latest.invocationId, signal: latest.signal },
-    entry,
-    "graceful",
-  );
+  await runTerminate({ invocationId: latest.invocationId, signal: latest.signal }, entry, mode);
 }
 
 async function runTerminate(
@@ -401,7 +410,7 @@ async function runTerminate(
     if (disposed) return;
     if (result.terminated) {
       if (failure.value?.key === processKey(entry)) dismissFailure();
-      notify(`已结束 ${entry.name}`, "success");
+      notify(mode === "force" ? `已强制结束 ${entry.name}` : `已结束 ${entry.name}`, "success");
       void refresh();
     } else {
       failure.value = {
@@ -451,6 +460,36 @@ function dismissFailure(): void {
 
 function closeFailurePrompt(open: boolean): void {
   if (!open) dismissFailure();
+}
+
+async function copyPid(entry: ProcessEntry): Promise<void> {
+  const ctx = context.value;
+  selectedKey.value = processKey(entry);
+  if (!ctx) {
+    notify("尚未获得调用上下文，无法复制");
+    focusHeaderInput();
+    return;
+  }
+  const key = processKey(entry);
+  try {
+    await sol.clipboard.writeText(String(entry.pid), {
+      invocationId: ctx.invocationId,
+      signal: ctx.signal,
+    });
+    if (disposed) return;
+    copiedPidKey.value = key;
+    if (pidCopyTimer) clearTimeout(pidCopyTimer);
+    pidCopyTimer = setTimeout(() => {
+      if (copiedPidKey.value === key) copiedPidKey.value = null;
+      pidCopyTimer = undefined;
+    }, 1_500);
+    notify(`已复制 PID ${entry.pid}`, "success");
+  } catch (cause) {
+    if (disposed) return;
+    notify(`复制 PID 失败：${errorMessage(cause)}`);
+  } finally {
+    focusHeaderInput();
+  }
 }
 
 async function copyManualCommand(): Promise<void> {
@@ -551,7 +590,7 @@ const unsubscribeHeaderKey = sol.ui.onHeaderKey((event) => {
   }
   if (event.key === "Enter") {
     const entry = selectedEntry.value;
-    if (entry) promptTerminate(entry);
+    if (entry) void promptTerminate(entry, event.shiftKey ? "force" : "graceful");
   }
 });
 
@@ -602,6 +641,7 @@ onBeforeUnmount(() => {
   failedIcons.clear();
   if (refreshTimer) clearInterval(refreshTimer);
   if (copyTimer) clearTimeout(copyTimer);
+  if (pidCopyTimer) clearTimeout(pidCopyTimer);
 });
 </script>
 
@@ -615,11 +655,11 @@ onBeforeUnmount(() => {
       <Table class="table-fixed" container-class="shrink-0 overflow-visible">
         <colgroup>
           <col />
-          <col class="w-20" />
+          <col class="w-24" />
           <col class="w-24" />
           <col class="w-40" />
           <col class="w-44" />
-          <col class="w-16" />
+          <col class="w-20" />
         </colgroup>
         <TableHeader class="bg-sidebar/75 border-b border-border-subtle">
           <TableRow class="hover:bg-transparent">
@@ -697,11 +737,11 @@ onBeforeUnmount(() => {
         <Table v-else class="table-fixed" container-class="overflow-visible py-2">
           <colgroup>
             <col />
-            <col class="w-20" />
+            <col class="w-24" />
             <col class="w-24" />
             <col class="w-40" />
             <col class="w-44" />
-            <col class="w-16" />
+            <col class="w-20" />
           </colgroup>
           <TableBody>
             <TableRow
@@ -710,8 +750,12 @@ onBeforeUnmount(() => {
               :data-process-key="processKey(row)"
               :data-state="isSelected(row) ? 'selected' : undefined"
               class="group/process relative isolate cursor-pointer scroll-my-2 border-0 transition-none hover:bg-transparent data-[state=selected]:bg-transparent"
-              :title="row.terminationAllowed ? '点击结束进程' : PROTECTED_PROCESS_MESSAGE"
-              @click="promptTerminate(row)"
+              :title="
+                row.terminationAllowed
+                  ? '点击结束进程（Shift+点击 强制结束）'
+                  : PROTECTED_PROCESS_MESSAGE
+              "
+              @click="promptTerminate(row, $event.shiftKey ? 'force' : 'graceful')"
             >
               <TableCell
                 class="max-w-0 pl-4 before:pointer-events-none before:absolute before:inset-x-2 before:inset-y-px before:-z-10 before:rounded-lg before:border"
@@ -744,9 +788,27 @@ onBeforeUnmount(() => {
                   >
                 </span>
               </TableCell>
-              <TableCell class="font-mono text-xs tabular-nums text-muted-foreground">{{
-                row.pid
-              }}</TableCell>
+              <TableCell class="font-mono text-xs tabular-nums text-muted-foreground">
+                <button
+                  type="button"
+                  class="group/pid -mx-1.5 inline-flex max-w-full cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-left transition-colors hover:bg-muted/80 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  :aria-label="`复制 PID ${row.pid}`"
+                  :title="copiedPidKey === processKey(row) ? '已复制 PID' : '点击复制 PID'"
+                  @click.stop="copyPid(row)"
+                >
+                  <span class="truncate">{{ row.pid }}</span>
+                  <PhCheck
+                    v-if="copiedPidKey === processKey(row)"
+                    class="size-3 shrink-0 text-emerald-600 dark:text-emerald-400"
+                    aria-hidden="true"
+                  />
+                  <PhCopy
+                    v-else
+                    class="size-3 shrink-0 opacity-0 transition-opacity group-hover/pid:opacity-70 group-focus-visible/pid:opacity-70"
+                    aria-hidden="true"
+                  />
+                </button>
+              </TableCell>
               <TableCell class="font-mono text-xs tabular-nums text-muted-foreground">{{
                 formatMemory(row.memoryBytes)
               }}</TableCell>
@@ -764,16 +826,36 @@ onBeforeUnmount(() => {
                 <span v-if="busyKey === processKey(row)" class="text-xs text-muted-foreground"
                   >结束中…</span
                 >
-                <Button
-                  v-else
-                  variant="ghost"
-                  size="icon-xs"
-                  :aria-label="`结束 ${row.name}`"
-                  title="结束进程"
-                  @click.stop="promptTerminate(row)"
-                >
-                  <PhPower class="size-3.5" />
-                </Button>
+                <span v-else class="inline-flex items-center justify-end gap-0.5">
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    :class="!row.terminationAllowed ? 'opacity-40' : ''"
+                    :aria-label="`结束 ${row.name}`"
+                    :title="
+                      row.terminationAllowed
+                        ? '结束进程（Shift+点击 强制结束）'
+                        : PROTECTED_PROCESS_MESSAGE
+                    "
+                    @click.stop="promptTerminate(row, $event.shiftKey ? 'force' : 'graceful')"
+                  >
+                    <PhPower class="size-3.5" />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    :class="!row.terminationAllowed ? 'opacity-40' : 'hover:text-destructive'"
+                    :aria-label="`强制结束 ${row.name}`"
+                    :title="
+                      row.terminationAllowed
+                        ? '强制结束进程（立即终止）'
+                        : PROTECTED_PROCESS_MESSAGE
+                    "
+                    @click.stop="promptTerminate(row, 'force')"
+                  >
+                    <PhLightning class="size-3.5" />
+                  </Button>
+                </span>
               </TableCell>
             </TableRow>
           </TableBody>
@@ -868,12 +950,13 @@ onBeforeUnmount(() => {
             <Button variant="outline" size="sm">关闭</Button>
           </DialogClose>
           <Button
+            v-if="failure.mode === 'graceful'"
             variant="destructive"
             size="sm"
             :disabled="busyKey !== null"
             @click="forceTerminate"
           >
-            <PhPower class="size-3.5" />强制结束
+            <PhLightning class="size-3.5" />强制结束
           </Button>
         </DialogFooter>
       </DialogContent>

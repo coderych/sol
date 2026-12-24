@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 
 const TEXT_LIMIT: usize = 4 * 1024 * 1024;
+pub const BINARY_LIMIT: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "kebab-case")]
@@ -710,6 +711,26 @@ pub fn read_text(path: &Path) -> HostResult<String> {
         .map_err(|_| HostError::new("UNSUPPORTED_FORMAT", "文件不是 UTF-8 文本"))
 }
 
+pub fn read_binary(path: &Path) -> HostResult<Vec<u8>> {
+    let metadata = std::fs::symlink_metadata(path).map_err(io)?;
+    if is_link(&metadata) {
+        return Err(HostError::new("PERMISSION_DENIED", "获准路径不允许链接"));
+    }
+    if !metadata.is_file() {
+        return Err(HostError::new("INVALID_ARGUMENT", "目标不是普通文件"));
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .map_err(io)?
+        .take(BINARY_LIMIT as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(io)?;
+    if bytes.len() > BINARY_LIMIT {
+        return Err(HostError::new("QUOTA_EXCEEDED", "文件超过 16 MiB"));
+    }
+    Ok(bytes)
+}
+
 pub fn write_text(path: &Path, text: &str, overwrite: bool) -> HostResult<()> {
     if text.len() > TEXT_LIMIT {
         return Err(HostError::new("QUOTA_EXCEEDED", "文本超过 4 MiB"));
@@ -745,10 +766,26 @@ pub fn write_text(path: &Path, text: &str, overwrite: bool) -> HostResult<()> {
 
 pub fn remove(path: &Path) -> HostResult<()> {
     let metadata = std::fs::symlink_metadata(path).map_err(io)?;
-    if !metadata.file_type().is_file() {
-        return Err(HostError::new("INVALID_ARGUMENT", "只能删除普通文件"));
+    if is_link(&metadata) {
+        return Err(HostError::new("PERMISSION_DENIED", "获准路径不允许链接"));
     }
-    std::fs::remove_file(path).map_err(io)
+    if metadata.file_type().is_file() {
+        return std::fs::remove_file(path).map_err(io);
+    }
+    if metadata.file_type().is_dir() {
+        return std::fs::remove_dir_all(path).map_err(io);
+    }
+    Err(HostError::new("INVALID_ARGUMENT", "只能删除普通文件或目录"))
+}
+
+pub fn mkdir(path: &Path) -> HostResult<()> {
+    std::fs::create_dir(path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            HostError::new("CONFLICT", "目标目录或文件已存在")
+        } else {
+            io(error)
+        }
+    })
 }
 
 pub fn open_path(path: &Path) -> HostResult<()> {
@@ -797,22 +834,14 @@ pub fn trash(path: &Path) -> HostResult<()> {
     }
     #[cfg(target_os = "macos")]
     {
-        let status = std::process::Command::new("osascript")
-            .args([
-                "-e",
-                "on run argv",
-                "-e",
-                "tell application \"Finder\" to delete POSIX file (item 1 of argv)",
-                "-e",
-                "end run",
-                "--",
-            ])
-            .arg(path)
-            .status()
-            .map_err(io)?;
-        if !status.success() {
-            return Err(HostError::new("IO_ERROR", "移入废纸篓失败"));
-        }
+        use objc2_foundation::{NSFileManager, NSString, NSURL};
+        let path_str = path.to_string_lossy();
+        let ns_path = NSString::from_str(&path_str);
+        let url = NSURL::fileURLWithPath(&ns_path);
+        let manager = NSFileManager::defaultManager();
+        manager
+            .trashItemAtURL_resultingItemURL_error(&url, None)
+            .map_err(|error| HostError::with_detail("IO_ERROR", "移入废纸篓失败", error))?;
         Ok(())
     }
     #[cfg(all(not(windows), not(target_os = "macos")))]
@@ -826,6 +855,24 @@ pub fn trash(path: &Path) -> HostResult<()> {
             return Err(HostError::new("IO_ERROR", "移入回收站失败"));
         }
         Ok(())
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod macos_tests {
+    use super::trash;
+
+    #[test]
+    fn trash_moves_file_to_macos_trash_without_finder_automation() {
+        let unique = format!("sol-trash-test-{}.txt", std::process::id());
+        let file = std::env::temp_dir().join(&unique);
+        std::fs::write(&file, "trash me").unwrap();
+        trash(&file).unwrap();
+        assert!(!file.exists());
+        if let Some(home) = std::env::var_os("HOME") {
+            let trashed = std::path::PathBuf::from(home).join(".Trash").join(&unique);
+            let _ = std::fs::remove_file(trashed);
+        }
     }
 }
 

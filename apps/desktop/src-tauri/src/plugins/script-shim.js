@@ -18,7 +18,10 @@
       __sol_send_bytes(bytes);
       const frame = JSON.parse(__sol_recv());
       if (frame.type !== "binary-result") throw new Error("宿主二进制响应无效");
-      if (frame.response.ok && request.method === "assets.read")
+      if (
+        frame.response.ok &&
+        (request.method === "assets.read" || request.method === "files.readBinary")
+      )
         frame.response.result = new Uint8Array(__sol_recv_bytes(frame.byteLength));
       return frame.response;
     },

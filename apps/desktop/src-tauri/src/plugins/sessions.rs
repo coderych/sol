@@ -2261,45 +2261,74 @@ pub(super) fn shell(app: &AppHandle, session: &Session) -> HostResult<tauri::Win
     #[cfg(not(target_os = "macos"))]
     let macos_managed_custom = false;
 
-    let mut builder = tauri::WindowBuilder::new(app, &session.window)
-        .title(&session.title)
-        .always_on_top(options.always_on_top.unwrap_or(false) || is_overlay)
-        .transparent(!system)
-        .background_color(tauri::webview::Color(0, 0, 0, 0))
-        .inner_size(width, height)
-        .min_inner_size(min_width, min_height)
-        .resizable(options.resizable.unwrap_or(true))
-        .decorations(system || macos_managed_custom)
-        .shadow(
-            system
-                || (cfg!(target_os = "macos") && !is_overlay && options.transparent != Some(true)),
-        )
-        .skip_taskbar(is_overlay || use_tray)
-        .focused(!is_overlay)
-        .visible(false);
-    #[cfg(windows)]
-    if is_overlay {
-        // 禁用 GDI 重定向位图，避免 tao 对透明全屏覆盖层调用 DwmEnableBlurBehindWindow
-        // 与下方浏览器的硬件视频叠加层 (MPO / DirectComposition) 冲突导致黑屏或模糊。
-        builder = builder.no_redirection_bitmap(true);
-    }
-    if let Some(ref monitor) = overlay_monitor {
+    let overlay_position = overlay_monitor.as_ref().map(|monitor| {
         let scale = monitor.scale_factor().max(1.);
         let pos = monitor.position();
-        builder = builder.position(f64::from(pos.x) / scale, f64::from(pos.y) / scale);
-    }
+        (f64::from(pos.x) / scale, f64::from(pos.y) / scale)
+    });
+    let win_label = session.window.clone();
+    let win_title = session.title.clone();
+    let always_on_top = options.always_on_top.unwrap_or(false) || is_overlay;
+    let resizable = options.resizable.unwrap_or(true);
+    let shadow =
+        system || (cfg!(target_os = "macos") && !is_overlay && options.transparent != Some(true));
+    let center = options.center.unwrap_or(false);
+    let build_window = move |target_app: &AppHandle| {
+        let mut builder = tauri::WindowBuilder::new(target_app, &win_label)
+            .title(&win_title)
+            .always_on_top(always_on_top)
+            .transparent(!system)
+            .background_color(tauri::webview::Color(0, 0, 0, 0))
+            .inner_size(width, height)
+            .min_inner_size(min_width, min_height)
+            .resizable(resizable)
+            .decorations(system || macos_managed_custom)
+            .shadow(shadow)
+            .skip_taskbar(is_overlay || use_tray)
+            .focused(!is_overlay)
+            .visible(false);
+        #[cfg(windows)]
+        if is_overlay {
+            // 禁用 GDI 重定向位图，避免 tao 对透明全屏覆盖层调用 DwmEnableBlurBehindWindow
+            // 与下方浏览器的硬件视频叠加层 (MPO / DirectComposition) 冲突导致黑屏或模糊。
+            builder = builder.no_redirection_bitmap(true);
+        }
+        if let Some((x, y)) = overlay_position {
+            builder = builder.position(x, y);
+        }
+        #[cfg(target_os = "macos")]
+        if system || macos_managed_custom {
+            builder = builder
+                .title_bar_style(tauri::TitleBarStyle::Overlay)
+                .hidden_title(true);
+        }
+        if center {
+            builder = builder.center();
+        }
+        builder.build()
+    };
     #[cfg(target_os = "macos")]
-    if system || macos_managed_custom {
-        builder = builder
-            .title_bar_style(tauri::TitleBarStyle::Overlay)
-            .hidden_title(true);
-    }
-    if options.center.unwrap_or(false) {
-        builder = builder.center();
-    }
-    let window = builder
-        .build()
-        .map_err(|_| HostError::new("IO_ERROR", "无法创建插件窗口"))?;
+    let window = if is_overlay {
+        if objc2::MainThreadMarker::new().is_some() {
+            crate::platform::with_panel_window(|| build_window(app))
+                .map_err(|_| HostError::new("IO_ERROR", "无法创建插件窗口"))?
+        } else {
+            let handle = app.clone();
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            app.run_on_main_thread(move || {
+                let result = crate::platform::with_panel_window(|| build_window(&handle));
+                let _ = tx.send(result);
+            })
+            .map_err(|_| HostError::new("IO_ERROR", "无法创建插件窗口"))?;
+            rx.recv()
+                .map_err(|_| HostError::new("IO_ERROR", "无法创建插件窗口"))?
+                .map_err(|_| HostError::new("IO_ERROR", "无法创建插件窗口"))?
+        }
+    } else {
+        build_window(app).map_err(|_| HostError::new("IO_ERROR", "无法创建插件窗口"))?
+    };
+    #[cfg(not(target_os = "macos"))]
+    let window = build_window(app).map_err(|_| HostError::new("IO_ERROR", "无法创建插件窗口"))?;
     if use_tray {
         window
             .set_skip_taskbar(true)

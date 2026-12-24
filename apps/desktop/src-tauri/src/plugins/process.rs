@@ -384,10 +384,14 @@ mod windows {
         result.sort_by_key(|entry| entry["pid"].as_u64());
         Ok(json!(result))
     }
-    fn denied(reference: &Reference, mode: &str, reason: &str) -> Value {
-        let force = if mode == "force" { " -Force" } else { "" };
-        let birth = reference.birth().unwrap();
-        json!({"terminated":false,"reason":reason,"manualCommand":format!("$p = Get-Process -Id {} -ErrorAction Stop; if ($p.StartTime.ToUniversalTime().ToFileTimeUtc() -ne {birth}) {{ throw 'Target changed' }}; Stop-Process -Id $p.Id{force}",reference.pid),"shell":"powershell"})
+    fn denied(reference: &Reference, force: bool, reason: &str) -> Value {
+        let flag = if force { " -Force" } else { "" };
+        json!({
+            "terminated": false,
+            "reason": reason,
+            "manualCommand": format!("Stop-Process -Id {}{flag}", reference.pid),
+            "shell": "powershell"
+        })
     }
     struct Windows {
         pid: u32,
@@ -414,11 +418,12 @@ mod windows {
             .await
             .map_err(|_| HostError::new("IO_ERROR", "进程查询失败"))??;
         bridge::ensure_active(app, &session.id, request)?;
-        let Some(handle) = open(reference.pid, mode == "force") else {
+        let force = mode == "force";
+        let Some(handle) = open(reference.pid, force) else {
             if !processes.iter().any(|(pid, _, _)| *pid == reference.pid) {
                 return Err(HostError::new("TARGET_UNAVAILABLE", "目标进程已退出"));
             }
-            return Ok(denied(&reference, mode, "操作系统拒绝访问目标进程"));
+            return Ok(denied(&reference, force, "操作系统拒绝访问目标进程"));
         };
         if birth(&handle)? != expected {
             return Err(HostError::new("TARGET_CHANGED", "PID 已被其他进程复用"));
@@ -426,7 +431,7 @@ mod windows {
         if protected(&processes).contains(&reference.pid) {
             return Ok(denied(
                 &reference,
-                mode,
+                force,
                 "系统进程和 Sol 自身进程不能由插件结束",
             ));
         }
@@ -434,9 +439,9 @@ mod windows {
             return Err(HostError::new("TARGET_UNAVAILABLE", "目标进程已退出"));
         }
         bridge::ensure_active(app, &session.id, request)?;
-        if mode == "force" {
+        if force {
             if unsafe { TerminateProcess(handle.0, 1) } == 0 {
-                return Ok(denied(&reference, mode, "操作系统拒绝强制结束目标进程"));
+                return Ok(denied(&reference, true, "操作系统拒绝强制结束目标进程"));
             }
         } else {
             let mut windows = Windows {
@@ -450,7 +455,7 @@ mod windows {
                 )
             } == 0
             {
-                return Ok(denied(&reference, mode, "无法读取目标窗口"));
+                return Ok(denied(&reference, true, "无法读取目标窗口"));
             }
             let mut sent = false;
             for window in windows.handles {
@@ -464,8 +469,8 @@ mod windows {
             if !sent {
                 return Ok(denied(
                     &reference,
-                    mode,
-                    "目标没有可正常关闭的窗口，请选择强制结束或手动结束",
+                    true,
+                    "目标没有可正常关闭的窗口，可点击「强制结束」立即终止",
                 ));
             }
         }
@@ -475,7 +480,14 @@ mod windows {
             match unsafe { WaitForSingleObject(handle.0, 0) } {
                 WAIT_OBJECT_0 => return Ok(json!({"terminated":true})),
                 WAIT_TIMEOUT if Instant::now() < deadline => {}
-                _ => return Ok(denied(&reference, mode, "目标未在三秒内退出，请手动处理")),
+                _ => {
+                    let reason = if force {
+                        "进程未在三秒内退出，请核对 PID 后手动处理"
+                    } else {
+                        "进程未在三秒内响应正常关闭，可点击「强制结束」立即终止"
+                    };
+                    return Ok(denied(&reference, true, reason));
+                }
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }

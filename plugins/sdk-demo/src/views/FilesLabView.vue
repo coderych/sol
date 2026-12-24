@@ -75,6 +75,26 @@ const readFile = () =>
     return text;
   });
 
+const readBinaryFile = () =>
+  runStep("files.readBinary", "读取二进制文件", async () => {
+    const bytes = await sol.files.readBinary(
+      activeToken.value,
+      relativePath.value,
+      invocationOptions() ?? {},
+    );
+    const head = Array.from(bytes.slice(0, 16))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join(" ");
+    return { byteLength: bytes.byteLength, headHex: head };
+  });
+
+const createFolder = () =>
+  runStep("files.mkdir", "新建子目录", async () => {
+    const dir = relativePath.value.trim() || "sol-demo-dir";
+    await sol.files.mkdir(activeToken.value, dir, invocationOptions() ?? {});
+    return { created: dir };
+  });
+
 const saveAs = () =>
   runStep("files.selectSave", "打开另存为并写入", async () => {
     const target = await sol.files.selectSave(
@@ -228,6 +248,22 @@ const openWorkspace = (source: "vscode" | "vscode-insiders" | "idea", path: stri
           <Button size="sm" :disabled="!!busy || !activeToken" @click="writeFile">写入</Button>
           <Button size="sm" variant="outline" :disabled="!!busy || !activeToken" @click="readFile">
             读取
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            :disabled="!!busy || !activeToken"
+            @click="readBinaryFile"
+          >
+            读取二进制
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            :disabled="!!busy || !activeToken"
+            @click="createFolder"
+          >
+            新建目录
           </Button>
           <Button size="sm" variant="outline" :disabled="!!busy" @click="saveAs">另存为</Button>
           <Button size="sm" variant="outline" :disabled="!!busy || !activeToken" @click="trashFile">
