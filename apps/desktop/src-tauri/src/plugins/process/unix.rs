@@ -174,15 +174,28 @@ fn check(reference: &Reference) -> HostResult<u32> {
     }
     Ok(uid)
 }
-fn denied(reference: &Reference, mode: &str, reason: &str) -> Value {
-    let signal = if mode == "force" { 9 } else { 15 };
-    let script = if cfg!(target_os = "linux") {
-        r#"import os,sys; p=int(sys.argv[1]); b=open("/proc/sys/kernel/random/boot_id").read().strip(); t=open("/proc/%d/stat"%p).read().rsplit(")",1)[1].split()[19]; assert "linux-proc:%s:%s"%(b,t)==sys.argv[2], "Target changed"; os.kill(p,int(sys.argv[3]))"#
-    } else {
-        r#"import ctypes,struct,os,sys; p=int(sys.argv[1]); b=ctypes.create_string_buffer(136); l=ctypes.CDLL("/usr/lib/libproc.dylib"); assert l.proc_pidinfo(p,3,0,b,136)==136, "Target unavailable"; s,u=struct.unpack_from("=QQ",b.raw,120); assert "macos-proc:%d:%d"%(s,u)==sys.argv[2], "Target changed"; os.kill(p,int(sys.argv[3]))"#
-    };
-    json!({"terminated":false,"reason":reason,"manualCommand":format!("python3 -c '{script}' {} '{}' {signal}",reference.pid,reference.started_at),"shell":"posix"})
+fn manual_command(pid: u32, force: bool, elevated: bool) -> String {
+    let prefix = if elevated { "sudo " } else { "" };
+    let flag = if force { "-9" } else { "-15" };
+    format!("{prefix}kill {flag} {pid}")
 }
+
+fn denied(reference: &Reference, force: bool, elevated: bool, reason: &str) -> Value {
+    json!({
+        "terminated": false,
+        "reason": reason,
+        "manualCommand": manual_command(reference.pid, force, elevated),
+        "shell": "posix"
+    })
+}
+
+enum SendOutcome {
+    Sent,
+    Protected,
+    PermissionDenied,
+    Refused,
+}
+
 pub(super) async fn terminate(
     app: &AppHandle,
     session: &Session,
@@ -199,26 +212,53 @@ pub(super) async fn terminate(
         started_at: reference.started_at.clone(),
     };
     let force = mode == "force";
-    let sent = tauri::async_runtime::spawn_blocking(move || {
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
         let system = system();
         bridge::ensure_active(&app_handle, &session_id, &request_copy)?;
         let uid = check(&target)?;
-        if uid == 0 || uid != unsafe { libc::geteuid() } || protected(&system).contains(&target.pid)
-        {
-            return Ok(false);
+        if protected(&system).contains(&target.pid) {
+            return Ok(SendOutcome::Protected);
         }
-        signal(&target, force, || {
+        if uid == 0 || uid != unsafe { libc::geteuid() } {
+            return Ok(SendOutcome::PermissionDenied);
+        }
+        let sent = signal(&target, force, || {
             bridge::ensure_active(&app_handle, &session_id, &request_copy)
+        })?;
+        Ok(if sent {
+            SendOutcome::Sent
+        } else {
+            SendOutcome::Refused
         })
     })
     .await
     .map_err(|_| HostError::new("IO_ERROR", "进程结束任务异常"))??;
-    if !sent {
-        return Ok(denied(
-            &reference,
-            mode,
-            "目标受保护、系统拒绝结束或缺少按身份发送信号的接口，请核对目标后手动处理（命令需要 Python 3）",
-        ));
+    match outcome {
+        SendOutcome::Sent => {}
+        SendOutcome::Protected => {
+            return Ok(denied(
+                &reference,
+                force,
+                false,
+                "系统进程和 Sol 自身进程不能由插件结束",
+            ));
+        }
+        SendOutcome::PermissionDenied => {
+            return Ok(denied(
+                &reference,
+                force,
+                true,
+                "目标属于系统或其他用户，请核对 PID 后在终端以管理员权限手动结束",
+            ));
+        }
+        SendOutcome::Refused => {
+            return Ok(denied(
+                &reference,
+                force,
+                true,
+                "操作系统拒绝结束目标进程，请核对 PID 后手动处理",
+            ));
+        }
     }
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
@@ -240,18 +280,20 @@ pub(super) async fn terminate(
                 } else {
                     Ok(denied(
                         &reference,
-                        mode,
-                        "无法确认进程是否退出，请核对目标后手动处理（命令需要 Python 3）",
+                        true,
+                        false,
+                        "无法确认进程是否退出，请核对 PID 后手动处理",
                     ))
                 };
             }
         }
         if Instant::now() >= deadline {
-            return Ok(denied(
-                &reference,
-                mode,
-                "目标未在三秒内退出，请核对目标后手动处理（命令需要 Python 3）",
-            ));
+            let reason = if force {
+                "进程未在三秒内退出，可能正处于系统调用或不可中断状态，请核对 PID 后手动处理"
+            } else {
+                "进程未在三秒内响应正常关闭，可点击「强制结束」立即终止"
+            };
+            return Ok(denied(&reference, true, false, reason));
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
@@ -305,35 +347,32 @@ fn signal(
     }
     type Signal = unsafe extern "C" fn(*mut AuditToken, libc::c_int) -> libc::c_int;
     let signal = if force { libc::SIGKILL } else { libc::SIGTERM };
-    // 较新系统可按不随 PID 复用的 audit token 发信号；动态查询保留 macOS 14 兼容性。
+    // 优先通过不随 PID 复用的 audit token 发信号；旧版 macOS 或受限目标回退到复核出生标识后原生 kill。
     let function =
         unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"proc_signal_with_audittoken".as_ptr()) };
     if !function.is_null() {
         // mach_task_self() 是 SDK 中读取该导出变量的宏。
         let task = unsafe { mach_task_self_ };
         let mut name = 0;
-        if unsafe { task_name_for_pid(task, reference.pid as i32, &mut name) } != 0 || name == 0 {
-            return Ok(false);
+        if unsafe { task_name_for_pid(task, reference.pid as i32, &mut name) } == 0 && name != 0 {
+            let mut token = AuditToken { val: [0; 8] };
+            let mut count = 8;
+            // SDK 的 TASK_AUDIT_TOKEN=15；仅请求 name port，不请求调试或控制权限。
+            let result = unsafe {
+                libc::task_info(name, 15, (&mut token as *mut AuditToken).cast(), &mut count)
+            };
+            unsafe { mach_port_deallocate(task, name) };
+            if result == 0 && count == 8 {
+                active()?;
+                check(reference)?;
+                let send: Signal = unsafe { std::mem::transmute(function) };
+                return Ok(unsafe { send(&mut token, signal) } == 0);
+            }
         }
-        let mut token = AuditToken { val: [0; 8] };
-        let mut count = 8;
-        // SDK 的 TASK_AUDIT_TOKEN=15；仅请求 name port，不请求调试或控制权限。
-        let result = unsafe {
-            libc::task_info(name, 15, (&mut token as *mut AuditToken).cast(), &mut count)
-        };
-        unsafe { mach_port_deallocate(task, name) };
-        if result != 0 || count != 8 {
-            return Ok(false);
-        }
-        active()?;
-        check(reference)?;
-        let send: Signal = unsafe { std::mem::transmute(function) };
-        return Ok(unsafe { send(&mut token, signal) } == 0);
     }
-    // 缺少按身份发送信号的接口时，保留手动反馈，不按可能已复用的 PID 发送。
     active()?;
     check(reference)?;
-    Ok(false)
+    Ok(unsafe { libc::kill(reference.pid as i32, signal) } == 0)
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -347,6 +386,14 @@ mod tests {
             let _ = self.0.kill();
             let _ = self.0.wait();
         }
+    }
+
+    #[test]
+    fn manual_commands_use_plain_posix_kill_without_python() {
+        assert_eq!(manual_command(1234, false, false), "kill -15 1234");
+        assert_eq!(manual_command(1234, true, false), "kill -9 1234");
+        assert_eq!(manual_command(1234, true, true), "sudo kill -9 1234");
+        assert_eq!(manual_command(1234, false, true), "sudo kill -15 1234");
     }
 
     #[test]
@@ -375,13 +422,6 @@ mod tests {
             );
             assert!(child.0.try_wait().unwrap().is_none());
             let sent = signal(&reference, force, || Ok(())).unwrap();
-            if unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"proc_signal_with_audittoken".as_ptr()) }
-                .is_null()
-            {
-                assert!(!sent);
-                assert!(child.0.try_wait().unwrap().is_none());
-                continue;
-            }
             assert!(sent);
             assert_eq!(
                 child.0.wait().unwrap().signal(),
