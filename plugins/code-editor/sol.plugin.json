@@ -1,0 +1,167 @@
+{
+  "changelog": "t:changelog",
+  "commands": [
+    {
+      "argsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "folder": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "code": "editor",
+      "detachable": true,
+      "entry": "dist/index.html",
+      "instance": "single",
+      "matches": [
+        {
+          "mode": "prefix",
+          "type": "keyword",
+          "value": "code"
+        },
+        {
+          "mode": "prefix",
+          "type": "keyword",
+          "value": "subl"
+        },
+        {
+          "mode": "prefix",
+          "type": "keyword",
+          "value": "sublime"
+        },
+        {
+          "mode": "prefix",
+          "type": "keyword",
+          "value": "vscode"
+        },
+        {
+          "mode": "prefix",
+          "type": "keyword",
+          "value": "edit"
+        },
+        {
+          "mode": "prefix",
+          "type": "keyword",
+          "value": "代码"
+        },
+        {
+          "mode": "prefix",
+          "type": "keyword",
+          "value": "草稿"
+        },
+        {
+          "mode": "fuzzy",
+          "type": "keyword",
+          "value": "代码编辑器"
+        },
+        {
+          "mode": "fuzzy",
+          "type": "keyword",
+          "value": "速记"
+        },
+        {
+          "mode": "fuzzy",
+          "type": "keyword",
+          "value": "文本编辑器"
+        }
+      ],
+      "name": "t:command.editor",
+      "presentation": "embedded",
+      "type": "ui",
+      "window": {
+        "center": true,
+        "height": 760,
+        "width": 1220
+      }
+    }
+  ],
+  "description": "t:description",
+  "engines": {
+    "sol": "^0.1.0"
+  },
+  "icon": "public/icon.png",
+  "id": "com.sol.code-editor",
+  "languages": {
+    "en-US": {
+      "changelog": "- Initial release.\n- Sublime-style instant scratchpads with automatic hot-exit persistence across sessions.\n- Multi-folder workspace explorer and standalone file opening with CodeMirror 6 syntax highlighting for 40+ languages.\n- Multi-cursor editing (Ctrl/Cmd+D), code folding, find & replace, JSON formatting, Quick Open (Ctrl/Cmd+P), Command Palette (Ctrl/Cmd+Shift+P), and workspace search (Ctrl/Cmd+Shift+F).\n- Native binary resource viewer via files.readBinary: interactive image viewer (zoom, pan, rotate, background switch, SVG source toggle), PDF/audio/video preview, and Hex + ASCII inspector with file signature & SHA-256 detection.",
+      "command.editor": "Code Editor",
+      "description": "Fast Sublime/VSCode-style scratchpads, code browsing & editing, and binary/image resource inspection",
+      "name": "Code Editor",
+      "settings.autoSave": "Auto-save disk files",
+      "settings.autoSaveHint": "Automatically write disk file edits after 0.8s idle; scratchpads always persist automatically",
+      "settings.fontSize": "Editor font size",
+      "settings.showHiddenFiles": "Show hidden files",
+      "settings.showHiddenFilesHint": "Display dotfiles such as .env and .gitignore in folder workspaces",
+      "settings.tabSize": "Indent width",
+      "settings.wordWrap": "Word wrap"
+    },
+    "zh-CN": {
+      "changelog": "- 首个正式版本发布。\n- Sublime 式即开即写速记草稿，支持跨会话自动持久化（Hot Exit）与另存为磁盘文件。\n- 多文件夹工作区与单文件打开，基于 CodeMirror 6 提供 40+ 种语言语法高亮、代码折叠、多光标选择（Ctrl/Cmd+D）、查找替换与 JSON 格式化。\n- 支持快速跳转（Ctrl/Cmd+P 与 :行号）、命令面板（Ctrl/Cmd+Shift+P）和工作区全文搜索（Ctrl/Cmd+Shift+F）。\n- 支持通过二进制文件通道直接查看图片（缩放、拖拽平移、旋转、透明棋盘格/浅深底色切换、SVG 源码切换）、PDF、音视频以及任意二进制文件的十六进制与 ASCII 检视器（含魔数识别与 SHA-256）。",
+      "command.editor": "代码编辑器",
+      "description": "类 Sublime / VSCode 的轻量代码与速记编辑器，支持多文件夹工作区与图片等二进制资源检视",
+      "name": "代码编辑器",
+      "settings.autoSave": "磁盘文件自动保存",
+      "settings.autoSaveHint": "停止输入约 0.8 秒后写回磁盘文件；内置速记草稿始终自动保存",
+      "settings.fontSize": "编辑器字号",
+      "settings.showHiddenFiles": "显示隐藏文件",
+      "settings.showHiddenFilesHint": "在工作区文件树中展示 .env、.gitignore 等点开头文件",
+      "settings.tabSize": "缩进空格数",
+      "settings.wordWrap": "自动换行"
+    }
+  },
+  "name": "t:name",
+  "permissions": ["files:read", "files:write", "clipboard:write", "system:open-url"],
+  "settingsSchema": {
+    "fields": [
+      {
+        "description": "t:settings.autoSaveHint",
+        "key": "autoSave",
+        "label": "t:settings.autoSave",
+        "type": "boolean",
+        "value": false
+      },
+      {
+        "key": "fontSize",
+        "label": "t:settings.fontSize",
+        "options": [
+          { "label": "12 px", "value": "12" },
+          { "label": "13 px", "value": "13" },
+          { "label": "14 px", "value": "14" },
+          { "label": "15 px", "value": "15" },
+          { "label": "16 px", "value": "16" }
+        ],
+        "type": "select",
+        "value": "13"
+      },
+      {
+        "key": "tabSize",
+        "label": "t:settings.tabSize",
+        "options": [
+          { "label": "2", "value": "2" },
+          { "label": "4", "value": "4" }
+        ],
+        "type": "select",
+        "value": "2"
+      },
+      {
+        "key": "wordWrap",
+        "label": "t:settings.wordWrap",
+        "type": "boolean",
+        "value": true
+      },
+      {
+        "description": "t:settings.showHiddenFilesHint",
+        "key": "showHiddenFiles",
+        "label": "t:settings.showHiddenFiles",
+        "type": "boolean",
+        "value": false
+      }
+    ]
+  },
+  "version": "0.1.0"
+}
