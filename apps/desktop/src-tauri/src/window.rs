@@ -1044,6 +1044,7 @@ pub(crate) fn schedule_blur_hide<R: tauri::Runtime + 'static>(app: &AppHandle<R>
             #[cfg(target_os = "macos")]
             if label == MAIN_LABEL
                 && !always_on_top
+                && !crate::plugins::confirm::is_focused_for_owner(&handle, &label)
                 && let Some(window) = handle.get_window(&label)
                 && !is_focused(&window)
             {
@@ -1343,8 +1344,30 @@ fn hide_detached_settings<R: tauri::Runtime>(app: &AppHandle<R>, window: &tauri:
     crate::plugins::sessions::sync_macos_standalone_state(app, None, false);
 }
 
+fn ensure_main_window<R: tauri::Runtime>(app: &AppHandle<R>) -> HostResult<tauri::Window<R>> {
+    if let Some(window) = app.get_window(MAIN_LABEL) {
+        return Ok(window);
+    }
+    let config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|config| config.label == MAIN_LABEL)
+        .ok_or_else(|| HostError::new(WINDOW_FAILED, "主窗口配置不存在"))?;
+    let builder = tauri::WebviewWindowBuilder::from_config(app, config)
+        .map_err(|error| HostError::with_detail(WINDOW_FAILED, "无法创建主窗口", error))?;
+    #[cfg(target_os = "macos")]
+    let built = crate::platform::with_panel_window(|| builder.build());
+    #[cfg(not(target_os = "macos"))]
+    let built = builder.build();
+    built
+        .map(|window| window.as_ref().window())
+        .map_err(|error| HostError::with_detail(WINDOW_FAILED, "无法创建主窗口", error))
+}
+
 pub fn setup<R: tauri::Runtime>(app: &AppHandle<R>) -> HostResult<()> {
-    let window = main_window(app)?;
+    let window = ensure_main_window(app)?;
     #[cfg(target_os = "macos")]
     configure_launcher_panel(&window);
     ensure_transparent(&window);

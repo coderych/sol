@@ -170,6 +170,7 @@ dependencies = [
  "sha2 0.11.1",
  "svgtypes",
  "sysinfo",
+ "tao",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",
@@ -6168,8 +6169,6 @@ dependencies = [
 [[package]]
 name = "tao"
 version = "0.37.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d5777b06fe6435126ae8d816eba269e050e1e10d302cf5461e9c49eccabc3548"
 dependencies = [
  "bitflags 2.13.2",
  "block2",

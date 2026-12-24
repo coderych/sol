@@ -267,9 +267,15 @@ fn ensure_window(app: &AppHandle) -> HostResult<()> {
             .focused(true)
             .visible(false)
             .inner_size(428.0, 220.0);
-            match builder.build() {
+            #[cfg(target_os = "macos")]
+            let built = crate::platform::with_panel_window(|| builder.build());
+            #[cfg(not(target_os = "macos"))]
+            let built = builder.build();
+            match built {
                 Ok(window) => {
                     let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+                    #[cfg(target_os = "macos")]
+                    crate::platform::configure_confirm_panel(&window.as_ref().window());
                     crate::window::install_focus_guard(&handle, &window.as_ref().window());
                     Ok(())
                 }
@@ -317,9 +323,19 @@ pub fn sync_owner_layer<R: tauri::Runtime>(
         return;
     }
     let handle = app.clone();
+    let owner_label = owner_label.to_owned();
     let _ = app.run_on_main_thread(move || {
         if let Some(window) = handle.get_window(WINDOW_LABEL) {
-            let _ = window.set_always_on_top(always_on_top);
+            #[cfg(target_os = "macos")]
+            {
+                let owner = handle.get_window(&owner_label);
+                crate::platform::sync_confirm_panel_level(&window, owner.as_ref(), always_on_top);
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = owner_label;
+                let _ = window.set_always_on_top(always_on_top);
+            }
         }
     });
 }
@@ -572,11 +588,51 @@ pub fn confirm_dialog_show(
             .and_then(|w| Some((w.outer_position().ok()?, w.outer_size().ok()?)));
 
         let (size, position) = compute_dialog_rect(&area, owner_rect, width, height);
-        let scaled_size = crate::window::scaled_size(&raw_window, size, area.scale);
-        let scaled_pos = crate::window::scaled_position(&raw_window, position, area.scale);
-        let _ = raw_window.set_always_on_top(owner_always_on_top);
-        let _ = raw_window.set_size(scaled_size);
-        let _ = raw_window.set_position(scaled_pos);
+        #[cfg(target_os = "macos")]
+        {
+            let scale = if area.scale.is_finite() && area.scale > 0.0 {
+                area.scale
+            } else {
+                1.0
+            };
+            let logical_w = size.width as f64 / scale;
+            let logical_h = size.height as f64 / scale;
+            let (logical_x, logical_y) = owner_window_ref
+                .as_ref()
+                .and_then(crate::platform::window_logical_frame)
+                .map(|(ox, oy, ow, oh)| {
+                    let area_x = area.x as f64 / scale;
+                    let area_y = area.y as f64 / scale;
+                    let area_w = area.width as f64 / scale;
+                    let area_h = area.height as f64 / scale;
+                    let raw_x = ox + (ow - logical_w) / 2.0;
+                    let raw_y = oy + (oh - logical_h) / 2.0;
+                    let min_x = area_x + MARGIN_LOGICAL.min((area_w - logical_w).max(0.0) / 2.0);
+                    let max_x = (area_x + area_w - logical_w - MARGIN_LOGICAL).max(area_x);
+                    let min_y = area_y + MARGIN_LOGICAL.min((area_h - logical_h).max(0.0) / 2.0);
+                    let max_y = (area_y + area_h - logical_h - MARGIN_LOGICAL).max(area_y);
+                    (
+                        raw_x.clamp(min_x.min(max_x), max_x),
+                        raw_y.clamp(min_y.min(max_y), max_y),
+                    )
+                })
+                .unwrap_or((position.x as f64 / scale, position.y as f64 / scale));
+            let _ = crate::platform::set_window_frame(
+                &raw_window,
+                logical_x,
+                logical_y,
+                logical_w,
+                logical_h,
+            );
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let scaled_size = crate::window::scaled_size(&raw_window, size, area.scale);
+            let scaled_pos = crate::window::scaled_position(&raw_window, position, area.scale);
+            let _ = raw_window.set_always_on_top(owner_always_on_top);
+            let _ = raw_window.set_size(scaled_size);
+            let _ = raw_window.set_position(scaled_pos);
+        }
 
         if let Some(ref label) = owner_window {
             let locked = lock_owner_window(&handle, label);
@@ -607,10 +663,23 @@ pub fn confirm_dialog_show(
                 }
             }
         }
-        let _ = webview_window.show();
-        crate::window::bring_to_front_on_main_thread(&raw_window);
-        crate::window::focus_active_webview(&handle, WINDOW_LABEL);
-        crate::window::focus_window(&handle, WINDOW_LABEL);
+        #[cfg(target_os = "macos")]
+        {
+            let _ = webview_window;
+            crate::platform::show_confirm_panel_on_main_thread(
+                &raw_window,
+                owner_window_ref.as_ref(),
+                owner_always_on_top,
+            );
+            crate::window::focus_active_webview(&handle, WINDOW_LABEL);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = webview_window.show();
+            crate::window::bring_to_front_on_main_thread(&raw_window);
+            crate::window::focus_active_webview(&handle, WINDOW_LABEL);
+            crate::window::focus_window(&handle, WINDOW_LABEL);
+        }
     })
     .map_err(|_| HostError::new("IO_ERROR", "无法显示确认弹窗"))?;
     Ok(())
