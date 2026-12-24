@@ -457,17 +457,19 @@ body.sol-is-dragging {
   background: var(--focus-background);
 }
 
-/* ---------- VSCode 式标签栏 ---------- */
+/* ---------- 胶囊式标签栏（与代码编辑器对齐） ---------- */
 
 .sol-tabs {
   display: flex;
-  align-items: stretch;
+  align-items: center;
+  gap: 4px;
   min-width: 0;
   flex: 1;
   height: 100%;
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
+  user-select: none;
 }
 
 .sol-tabs::-webkit-scrollbar {
@@ -476,71 +478,57 @@ body.sol-is-dragging {
 
 .sol-tab {
   position: relative;
-  display: flex;
+  display: inline-flex;
   align-items: center;
+  gap: 4px;
   flex: 0 0 auto;
-  min-width: 80px;
-  max-width: 168px;
-  border-right: 1px solid var(--border);
+  height: 28px;
+  min-width: 82px;
+  max-width: 204px;
+  padding: 0 6px 0 9px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
   color: var(--muted-foreground);
   transition:
-    background-color 120ms ease,
-    color 120ms ease;
+    background-color 110ms ease,
+    border-color 110ms ease,
+    color 110ms ease;
 }
 
 .sol-tab:hover {
   background: var(--hover-background);
-}
-
-.sol-tab.is-active {
-  background: var(--background);
   color: var(--foreground);
 }
 
-.sol-tab.is-active::after {
-  content: "";
-  position: absolute;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  height: 2px;
-  background: var(--primary);
+.sol-tab.is-active {
+  background: var(--result-selected-background);
+  border-color: var(--result-selected-border);
+  color: var(--foreground);
 }
 
 .sol-tab-title {
   display: flex;
   align-items: center;
-  justify-content: center;
+  gap: 6px;
   min-width: 0;
   flex: 1;
   height: 100%;
-  padding: 0 8px;
-  text-align: center;
+  font-size: 12px;
+  cursor: pointer;
   outline: none;
-  transition: padding 180ms cubic-bezier(0.2, 0, 0, 1);
-}
-
-.sol-tab.is-dirty .sol-tab-title,
-.sol-tab:hover .sol-tab-title,
-.sol-tab:has(:focus-visible) .sol-tab-title {
-  /* 展开关闭键（18px）时，左右内边距差 9px，使文字中心向右微偏 4.5px（1/4 关闭按钮宽度）。 */
-  padding-left: 12px;
-  padding-right: 3px;
 }
 
 .sol-tab-name {
   max-width: 100%;
-  padding-inline: 2px;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  font-size: 12.5px;
 }
 
 .sol-tab.is-preview .sol-tab-name {
   font-style: italic;
-  /* 斜体字形右上角会探出字盒，对称留白可防止 overflow: hidden 裁切并保持居中。 */
-  padding-inline: 4px;
+  padding-right: 4px;
 }
 
 .sol-tab-action {
@@ -549,72 +537,53 @@ body.sol-is-dragging {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  width: 0;
-  height: 18px;
-  margin-right: 0;
-  overflow: hidden;
-  opacity: 0;
-  transition:
-    width 180ms cubic-bezier(0.2, 0, 0, 1),
-    margin-right 180ms cubic-bezier(0.2, 0, 0, 1),
-    opacity 150ms ease;
-}
-
-.sol-tab.is-dirty .sol-tab-action,
-.sol-tab:hover .sol-tab-action,
-.sol-tab:has(:focus-visible) .sol-tab-action {
   width: 18px;
-  margin-right: 6px;
-  opacity: 1;
+  height: 18px;
 }
 
 .sol-tab-dot {
-  position: absolute;
   width: 6px;
   height: 6px;
-  border-radius: 50%;
-  background: var(--primary);
+  border-radius: 9999px;
+  background: oklch(0.65 0.16 250);
   pointer-events: none;
   transition:
-    opacity 140ms ease,
-    transform 140ms ease;
+    opacity 120ms ease,
+    transform 120ms ease;
 }
 
 .sol-tab-close {
+  position: absolute;
+  inset: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
   padding: 0;
   border: 1px solid transparent;
   border-radius: 5px;
   color: var(--muted-foreground);
   opacity: 0;
-  transform: scale(0.75);
-  pointer-events: none;
+  cursor: pointer;
   outline: none;
   transition:
-    background-color 120ms ease,
-    color 120ms ease,
-    opacity 150ms ease,
-    transform 180ms cubic-bezier(0.2, 0, 0, 1);
+    background-color 100ms ease,
+    color 100ms ease,
+    opacity 100ms ease;
 }
 
 .sol-tab:hover .sol-tab-close,
-.sol-tab:has(:focus-visible) .sol-tab-close {
-  opacity: 1;
-  transform: scale(1);
-  pointer-events: auto;
+.sol-tab.is-active:not(.is-dirty) .sol-tab-close,
+.sol-tab:focus-within .sol-tab-close {
+  opacity: 0.78;
 }
 
 .sol-tab:hover .sol-tab-dot,
-.sol-tab:has(:focus-visible) .sol-tab-dot {
+.sol-tab:focus-within .sol-tab-dot {
   opacity: 0;
-  transform: scale(0.6);
 }
 
 .sol-tab-close:hover {
+  opacity: 1 !important;
   background: var(--hover-background);
   color: var(--foreground);
 }
@@ -622,11 +591,32 @@ body.sol-is-dragging {
 .sol-tab-title:focus-visible {
   outline: 1px solid var(--focus-border);
   outline-offset: -2px;
+  border-radius: 5px;
 }
 
 .sol-tab-close:focus-visible {
   border-color: var(--focus-border);
   background: var(--focus-background);
+}
+
+.sol-tab-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  border-radius: 7px;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition:
+    background-color 110ms ease,
+    color 110ms ease;
+}
+
+.sol-tab-add:hover {
+  background: var(--hover-background);
+  color: var(--foreground);
 }
 
 /* ---------- 文档滚动与源码 ---------- */

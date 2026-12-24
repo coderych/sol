@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { nextTick, ref, watch } from "vue";
-import { PhX } from "@phosphor-icons/vue";
+import { PhFileMd, PhFileText, PhNote, PhNotePencil, PhPlus, PhX } from "@phosphor-icons/vue";
 
 export interface TabSummary {
   id: string;
@@ -9,6 +9,7 @@ export interface TabSummary {
   dirty: boolean;
   /** 预览标签：单击打开、下一次单击会被替换，编辑或双击后固定。 */
   preview: boolean;
+  sourceKind?: "folder" | "file" | "note" | "scratch";
 }
 
 const modPrefix =
@@ -77,6 +78,10 @@ function onStripDblClick(event: MouseEvent): void {
   if (event.target !== strip.value) return;
   emit("create");
 }
+
+function isMarkdownName(name: string): boolean {
+  return /\.(md|markdown|mdx)$/i.test(name);
+}
 </script>
 
 <template>
@@ -114,6 +119,22 @@ function onStripDblClick(event: MouseEvent): void {
         :aria-label="`切换到 ${tab.name}`"
         @click="emit('select', tab.id)"
       >
+        <PhNotePencil
+          v-if="tab.sourceKind === 'scratch'"
+          class="size-3.5 shrink-0 text-muted-foreground"
+          aria-hidden="true"
+        />
+        <PhNote
+          v-else-if="tab.sourceKind === 'note'"
+          class="size-3.5 shrink-0 text-sky-400"
+          aria-hidden="true"
+        />
+        <PhFileMd
+          v-else-if="isMarkdownName(tab.name)"
+          class="size-3.5 shrink-0 text-sky-400"
+          aria-hidden="true"
+        />
+        <PhFileText v-else class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
         <span class="sol-tab-name">{{ tab.name }}</span>
       </button>
       <span class="sol-tab-action">
@@ -129,5 +150,15 @@ function onStripDblClick(event: MouseEvent): void {
         </button>
       </span>
     </div>
+
+    <button
+      type="button"
+      class="sol-tab-add"
+      title="新建临时笔记"
+      aria-label="新建临时笔记"
+      @click="emit('create')"
+    >
+      <PhPlus class="size-3.5" aria-hidden="true" />
+    </button>
   </div>
 </template>
