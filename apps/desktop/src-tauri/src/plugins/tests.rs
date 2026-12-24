@@ -2181,6 +2181,83 @@ fn file_text_writes_are_atomic_and_do_not_overwrite_without_opt_in() {
     }));
 }
 
+#[test]
+fn file_binary_reads_raw_bytes_and_enforces_permission_and_limit() {
+    let fixture = Fixture::new();
+    let png = fixture.0.join("sample.png");
+    let raw = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff];
+    std::fs::write(&png, &raw).unwrap();
+    assert_eq!(files::read_binary(&png).unwrap(), raw);
+    assert_eq!(
+        files::read_binary(&fixture.0).unwrap_err().code,
+        "INVALID_ARGUMENT"
+    );
+    let oversized = fixture.0.join("huge.bin");
+    std::fs::write(&oversized, vec![0u8; files::BINARY_LIMIT + 1]).unwrap();
+    assert_eq!(
+        files::read_binary(&oversized).unwrap_err().code,
+        "QUOTA_EXCEEDED"
+    );
+
+    let current = session();
+    let request: bridge::Request = serde_json::from_value(json!({
+        "requestId": "bin-read",
+        "invocationId": "current",
+        "method": "files.readBinary",
+        "params": { "pathToken": "file-1", "relativePath": "sample.png" }
+    }))
+    .unwrap();
+    assert_eq!(
+        bridge::authorize(&current, &[], &request).unwrap_err().code,
+        "PERMISSION_DENIED"
+    );
+    bridge::authorize(&current, &["files:read".into()], &request).unwrap();
+}
+
+#[test]
+fn file_mkdir_creates_directory_and_enforces_write_permission_and_conflict() {
+    let fixture = Fixture::new();
+    let mut grants = files::Grants::default();
+    let token = grants
+        .grant(
+            "plugin",
+            "session",
+            &fixture.0,
+            true,
+            files::Access::ReadWrite,
+        )
+        .unwrap();
+
+    let resolved = grants
+        .resolve("plugin", "session", &token, "sub-folder", true)
+        .unwrap();
+    files::mkdir(&resolved).unwrap();
+    assert!(fixture.0.join("sub-folder").is_dir());
+    assert_eq!(files::mkdir(&resolved).unwrap_err().code, "CONFLICT");
+
+    let current = session();
+    let request: bridge::Request = serde_json::from_value(json!({
+        "requestId": "mkdir-1",
+        "invocationId": "current",
+        "method": "files.mkdir",
+        "params": { "pathToken": token, "relativePath": "sub-folder" }
+    }))
+    .unwrap();
+    assert_eq!(
+        bridge::authorize(&current, &["files:read".into()], &request)
+            .unwrap_err()
+            .code,
+        "PERMISSION_DENIED"
+    );
+    bridge::authorize(&current, &["files:write".into()], &request).unwrap();
+
+    // 验证 files::remove 可删除普通文件与非空子目录
+    let nested = resolved.join("nested.txt");
+    std::fs::write(&nested, "hello").unwrap();
+    files::remove(&resolved).unwrap();
+    assert!(!fixture.0.join("sub-folder").exists());
+}
+
 #[cfg(windows)]
 #[test]
 fn file_tokens_recheck_junctions_and_reject_root_replacement() {

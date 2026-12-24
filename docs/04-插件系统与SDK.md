@@ -867,13 +867,15 @@ log.debug/info/warn/error 接收文本与可选 JsonObject，所有会话可用�
 
 ### 6.13 文件
 
-| API             | 参数与返回                                      | 权限与约束                                                            |
-| --------------- | ----------------------------------------------- | --------------------------------------------------------------------- |
-| files.select    | FileSelectOptions → PathItem[]                  | ui 用户操作触发原生选择器，取消返回空数组；仅授予所选项及显式目录范围 |
-| files.list      | pathToken、relativePath → FileEntry[]           | files:read；列出获准目录下最多 1000 个非链接条目，目录优先            |
-| files.readText  | pathToken、relativePath → string                | files:read；读取获准根下 UTF-8 文本，受大小上限约束                   |
-| files.writeText | pathToken、relativePath、text、overwrite → void | files:write；默认拒绝覆盖，原子写入，禁止越界及包外符号链接           |
-| files.reveal    | pathToken → void                                | files:read；在文件管理器定位获准路径，不执行 shell                    |
+| API              | 参数与返回                                      | 权限与约束                                                                  |
+| ---------------- | ----------------------------------------------- | --------------------------------------------------------------------------- |
+| files.select     | FileSelectOptions → PathItem[]                  | ui 用户操作触发原生选择器，取消返回空数组；仅授予所选项及显式目录范围       |
+| files.list       | pathToken、relativePath → FileEntry[]           | files:read；列出获准目录下最多 1000 个非链接条目，目录优先                  |
+| files.readText   | pathToken、relativePath → string                | files:read；读取获准根下 UTF-8 文本，受 4 MiB 大小上限约束                  |
+| files.readBinary | pathToken、relativePath → Uint8Array            | files:read；通过二进制通道读取获准根下原始字节（图片、PDF 等），上限 16 MiB |
+| files.writeText  | pathToken、relativePath、text、overwrite → void | files:write；默认拒绝覆盖，原子写入，禁止越界及包外符号链接                 |
+| files.mkdir      | pathToken、relativePath → void                  | files:write；在获准目录内新建子目录，禁止覆盖已有项及路径越界               |
+| files.reveal     | pathToken → void                                | files:read；在文件管理器定位获准路径，不执行 shell                          |
 
 files 的令牌由宿主选择器签发并绑定插件、会话、读写模式及目录边界，不接受 displayPath 冒充授权；相对路径必须在真实根内，文件更换或符号链接变化时重新校验。目录写入不使用任意 shell；二进制内容继续经资产服务导出。files.writeText 的覆盖由调用方显式请求且需令牌允许。
 

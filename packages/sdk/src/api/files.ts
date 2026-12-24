@@ -5,7 +5,7 @@ import type {
   FileSelectOptions,
   PathItem,
 } from "@sol/core";
-import { call } from "../core/bridge.js";
+import { call, callBinary } from "../core/bridge.js";
 import { uiCall } from "../core/call.js";
 
 export interface FileRestoreOptions {
@@ -22,6 +22,8 @@ export interface FilesAPI {
   restore(options: FileRestoreOptions, call?: CallOptions): Promise<PathItem>;
   list(pathToken: string, relativePath: string, options?: CallOptions): Promise<FileEntry[]>;
   readText(pathToken: string, relativePath: string, options?: CallOptions): Promise<string>;
+  /** 以原始字节流读取获准文件（适用于图片、PDF、音视频及其他二进制资源，上限 16 MiB）。 */
+  readBinary(pathToken: string, relativePath: string, options?: CallOptions): Promise<Uint8Array>;
   writeText(
     pathToken: string,
     relativePath: string,
@@ -29,6 +31,8 @@ export interface FilesAPI {
     overwrite: boolean,
     options?: CallOptions,
   ): Promise<void>;
+  /** 在已授权目录内新建子目录。 */
+  mkdir(pathToken: string, relativePath: string, options?: CallOptions): Promise<void>;
   remove(pathToken: string, relativePath: string, options?: CallOptions): Promise<void>;
   /** 使用系统默认应用打开已授权文件或目录。 */
   open(pathToken: string, options?: CallOptions): Promise<void>;
@@ -50,8 +54,12 @@ export const files: FilesAPI = {
     call("files.list", { pathToken, relativePath }, options),
   readText: (pathToken, relativePath, options) =>
     call("files.readText", { pathToken, relativePath }, options),
+  readBinary: (pathToken, relativePath, options) =>
+    callBinary("files.readBinary", { pathToken, relativePath }, new Uint8Array(), options),
   writeText: (pathToken, relativePath, text, overwrite, options) =>
     call("files.writeText", { pathToken, relativePath, text, overwrite }, options),
+  mkdir: (pathToken, relativePath, options) =>
+    call("files.mkdir", { pathToken, relativePath }, options),
   remove: (pathToken, relativePath, options) =>
     call("files.remove", { pathToken, relativePath }, options),
   open: (pathToken, options) => call("files.open", { pathToken }, options),

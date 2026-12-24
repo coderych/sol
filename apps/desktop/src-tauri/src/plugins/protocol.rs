@@ -241,7 +241,7 @@ pub fn response(
     plugin_page_response(status, mime, bytes)
 }
 
-const PLUGIN_PAGE_CSP: &str = "default-src 'none'; script-src 'self' sol-plugin:; style-src 'self' sol-plugin: 'unsafe-inline'; img-src 'self' sol-plugin: data: blob:; media-src 'self' sol-plugin:; font-src 'self' sol-plugin: data:; connect-src 'self' sol-plugin: ipc: http://ipc.localhost; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const PLUGIN_PAGE_CSP: &str = "default-src 'none'; script-src 'self' sol-plugin:; style-src 'self' sol-plugin: 'unsafe-inline'; img-src 'self' sol-plugin: data: blob:; media-src 'self' sol-plugin: blob:; font-src 'self' sol-plugin: data:; connect-src 'self' sol-plugin: ipc: http://ipc.localhost; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 fn plugin_page_response(status: u16, mime: &str, bytes: Vec<u8>) -> http::Response<Vec<u8>> {
     // WKWebView 下自定义协议 sol-plugin:// 需要显式放行协议源与 CORS，

@@ -61,7 +61,9 @@
           requestId: request.requestId,
           ok: true,
           result:
-            request.method === "assets.read" || request.method === "screen.freezeDisplay"
+            request.method === "assets.read" ||
+            request.method === "files.readBinary" ||
+            request.method === "screen.freezeDisplay"
               ? new Uint8Array(frame ? await frame : result)
               : JSON.parse(new TextDecoder().decode(result)),
         };

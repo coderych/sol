@@ -650,9 +650,30 @@ pub fn binary(
             let _ = std::fs::remove_file(temporary);
             result
         }
+        "files.readBinary" if bytes.is_empty() => {
+            let plugin = super::installed(app, &session.plugin_id)?;
+            if !plugin.enabled {
+                return Err(HostError::new("INVALID_CONTEXT", "插件已禁用"));
+            }
+            bridge::authorize(&session, &plugin.permissions, request)?;
+            let token = bridge::string(&request.params, "pathToken")?;
+            let relative = bridge::string(&request.params, "relativePath")?;
+            let path = {
+                let state = app.state::<AppState>();
+                let grants = state
+                    .plugins
+                    .files
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                grants.resolve(&session.plugin_id, &session.id, token, relative, false)?
+            };
+            let result = super::files::read_binary(&path)?;
+            bridge::ensure_active(app, session_id, request)?;
+            Ok(result)
+        }
         _ => Err(HostError::new(
             "INVALID_ARGUMENT",
-            "二进制通道只接受资产读取或图像上传",
+            "二进制通道只接受资产读取、图像上传或文件读取",
         )),
     }
 }
