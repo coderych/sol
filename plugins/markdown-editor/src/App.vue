@@ -27,13 +27,17 @@ import {
   PhArrowLineRight,
   PhArrowSquareOut,
   PhArrowUp,
+  PhArrowsClockwise,
   PhArrowsInLineVertical,
+  PhArrowsInSimple,
   PhArrowsOutLineVertical,
   PhBookOpen,
   PhCaretDown,
+  PhCaretRight,
   PhCheck,
   PhCode,
   PhCopy,
+  PhCopySimple,
   PhCrosshair,
   PhDotsThree,
   PhEye,
@@ -43,11 +47,13 @@ import {
   PhFolder,
   PhFolderOpen,
   PhFolderPlus,
+  PhListBullets,
   PhMagnifyingGlass,
   PhNote,
   PhNotePencil,
   PhPencilSimpleLine,
   PhPushPin,
+  PhRepeat,
   PhSidebarSimple,
   PhTarget,
   PhTextAa,
@@ -73,12 +79,16 @@ import {
   type OutlineItem,
 } from "./lib/markdown.js";
 import {
+  buildSearchRegex,
   findTextMatches,
   matchesFileName,
+  replaceAllText,
+  replaceSingleTextMatch,
   searchDocumentLines,
   shouldSkipSearchDirectory,
   splitHighlightSegments,
   type LineMatch,
+  type SearchOptions,
 } from "./lib/search.js";
 import {
   NOTES_PREFIX,
@@ -165,7 +175,7 @@ interface WorkspaceEntry {
 }
 
 interface DialogState {
-  kind: "note" | "group" | "file" | "save-scratch";
+  kind: "note" | "group" | "file" | "folder" | "save-scratch";
   title: string;
   hint: string;
   value: string;
@@ -178,7 +188,7 @@ interface DialogState {
 interface TreeMenuState {
   x: number;
   y: number;
-  node: TreeNode;
+  node: TreeNode | null;
 }
 
 interface MenuItem {
@@ -211,11 +221,19 @@ const activeWorkspaceId = ref(NOTES_WORKSPACE_ID);
 const tabs = ref<OpenTab[]>([]);
 const activeId = ref("");
 const viewMode = ref<ViewMode>("typora");
-const sidebarOpen = ref(true);
+const sidebarOpen = ref(false);
+const sidebarWidth = ref(252);
+const resizingSidebar = ref(false);
 const sidebarTab = ref<"files" | "outline">("files");
+const outlineOpen = ref(false);
+const outlineFilter = ref("");
+const outlineFilterRef = ref<HTMLInputElement | null>(null);
+let hasInitializedSidebar = false;
 const focusMode = ref(false);
 const typewriterMode = ref(false);
 const codeBlockSummary = ref({ total: 0, collapsed: 0 });
+const settingsValues = ref<Record<string, JsonValue>>({});
+const settingsRevision = ref(0);
 const autoSave = ref(true);
 const busy = ref(false);
 const selectedGroup = ref("");
@@ -246,7 +264,7 @@ interface GlobalSearchResult {
   id: string;
   workspaceId: string;
   workspaceName: string;
-  workspaceKind: "notes" | "folder";
+  workspaceKind: "notes" | "folder" | "scratch";
   name: string;
   relativePath: string;
   displayDir: string;
@@ -261,6 +279,9 @@ const fileFindCaseSensitive = ref(false);
 const fileFindIndex = ref(0);
 const fileFindCount = ref(0);
 const fileFindInputRef = ref<HTMLInputElement | null>(null);
+const fileReplaceExpanded = ref(false);
+const fileReplaceQuery = ref("");
+const fileReplaceInputRef = ref<HTMLInputElement | null>(null);
 
 interface GlobalSearchFlatItem {
   key: string;
@@ -271,14 +292,27 @@ interface GlobalSearchFlatItem {
 const globalSearchOpen = ref(false);
 const globalSearchQuery = ref("");
 const globalSearchCaseSensitive = ref(false);
+const globalSearchWholeWord = ref(false);
+const globalSearchRegexp = ref(false);
+const globalSearchInvalidRegex = ref(false);
+const globalReplaceExpanded = ref(false);
+const globalReplaceQuery = ref("");
+const globalReplacing = ref(false);
 const globalSearchScope = ref<"active" | "all">("active");
 const globalSearchBusy = ref(false);
 const globalSearchResults = ref<GlobalSearchResult[]>([]);
 const globalSearchActiveIndex = ref(0);
 const globalSearchInputRef = ref<HTMLInputElement | null>(null);
+const globalReplaceInputRef = ref<HTMLInputElement | null>(null);
 const globalSearchBodyRef = ref<HTMLElement | null>(null);
 let globalSearchTimer: ReturnType<typeof setTimeout> | undefined;
 let globalSearchSeq = 0;
+
+const globalSearchOptions = computed<SearchOptions>(() => ({
+  caseSensitive: globalSearchCaseSensitive.value,
+  wholeWord: globalSearchWholeWord.value,
+  regexp: globalSearchRegexp.value,
+}));
 
 const globalMatchTotal = computed(() =>
   globalSearchResults.value.reduce((sum, item) => sum + item.matches.length, 0),
@@ -366,6 +400,33 @@ const outline = computed<OutlineItem[]>(() =>
   activeTab.value ? extractOutline(activeTab.value.content) : [],
 );
 
+const filteredOutline = computed(() => {
+  const q = outlineFilter.value.trim().toLowerCase();
+  if (!q) return outline.value;
+  return outline.value.filter((item) => item.text.toLowerCase().includes(q));
+});
+
+function countTreeFiles(nodes: TreeNode[]): number {
+  let total = 0;
+  for (const node of nodes) {
+    if (node.kind === "file") total += 1;
+    else if (node.children) total += countTreeFiles(node.children);
+  }
+  return total;
+}
+
+const libraryNoteCount = computed(() => {
+  const lib = workspaces.value.find((workspace) => workspace.id === NOTES_WORKSPACE_ID);
+  return lib ? countTreeFiles(lib.nodes) : 0;
+});
+
+watch(outlineOpen, (open) => {
+  if (open) {
+    outlineFilter.value = "";
+    void nextTick(() => outlineFilterRef.value?.focus());
+  }
+});
+
 const stats = computed(() => documentStats(activeTab.value?.content ?? ""));
 
 const previewHtml = computed(() =>
@@ -399,6 +460,7 @@ const tabMenuItems = computed<MenuItem[]>(() => {
   if (tab.source.kind === "scratch") {
     items.push(
       { label: "保存到我的笔记", icon: PhFloppyDisk, run: () => openSaveScratchDialog(tab) },
+      { label: "另存为…", icon: PhFloppyDisk, run: () => void saveTabAs(tab) },
       { divider: true },
     );
   } else if (tab.preview) {
@@ -432,6 +494,7 @@ const tabMenuItems = computed<MenuItem[]>(() => {
   if (tab.source.kind !== "scratch") {
     items.push(
       { divider: true },
+      { label: "另存为…", icon: PhFloppyDisk, run: () => void saveTabAs(tab) },
       { label: "复制路径", icon: PhCopy, run: () => void copyNotice(tab.pathLabel) },
     );
   }
@@ -467,48 +530,162 @@ const treeMenuItems = computed<MenuItem[]>(() => {
   const workspace = activeWorkspace.value;
   if (!menu || !workspace) return [];
   const node = menu.node;
-  if (workspace.kind === "notes") {
-    if (node.kind === "file") {
+  if (!node) {
+    if (workspace.kind === "notes") {
       return [
-        { label: "打开", icon: PhFileText, run: () => void openNode(node, false) },
-        { label: "重命名", icon: PhPencilSimpleLine, run: () => startInlineRename(node) },
-        {
-          label: "复制路径",
-          icon: PhCopy,
-          run: () => void copyNotice(`我的笔记/${node.path.replace(/\.md$/i, "")}`),
-        },
-        { label: "删除", icon: PhTrash, danger: true, run: () => void deleteNote(node) },
+        { label: "新建笔记", icon: PhNotePencil, run: () => openNoteDialog("") },
+        { label: "新建分组", icon: PhFolderPlus, run: () => openGroupDialog("") },
+        { divider: true },
+        { label: "全部折叠", icon: PhArrowsInSimple, run: () => collapseAllNodes(workspace.nodes) },
+        { label: "刷新笔记库", icon: PhArrowClockwise, run: () => void reloadWorkspace() },
       ];
     }
     return [
-      { label: "新建笔记", icon: PhNotePencil, run: () => openNoteDialog(node.path) },
-      { label: "新建分组", icon: PhFolderPlus, run: () => openGroupDialog(node.path) },
-      { label: "重命名", icon: PhPencilSimpleLine, run: () => startInlineRename(node) },
-      { label: "复制路径", icon: PhCopy, run: () => void copyNotice(`我的笔记/${node.path}`) },
-      { label: "删除分组", icon: PhTrash, danger: true, run: () => void deleteGroup(node) },
+      { label: "新建文件", icon: PhFilePlus, run: () => openFileDialog("") },
+      { label: "新建文件夹", icon: PhFolderPlus, run: () => openFolderDialog("") },
+      { divider: true },
+      { label: "全部折叠", icon: PhArrowsInSimple, run: () => collapseAllNodes(workspace.nodes) },
+      { label: "刷新文件夹", icon: PhArrowClockwise, run: () => void reloadWorkspace() },
+      { label: "在文件夹中显示", icon: PhArrowSquareOut, run: () => void revealWorkspace() },
     ];
   }
-  if (node.kind === "file") {
-    return [
-      { label: "打开", icon: PhFileText, run: () => void openNode(node, false) },
-      { label: "重命名", icon: PhPencilSimpleLine, run: () => startInlineRename(node) },
+  if (workspace.kind === "notes") {
+    if (node.kind === "file") {
+      const displayPath = `我的笔记/${node.path.replace(/\.md$/i, "")}`;
+      const items: MenuItem[] = [
+        { label: "打开", icon: PhFileText, run: () => void openNode(node, false) },
+        { label: "在新窗口打开", icon: PhArrowSquareOut, run: () => void handleOpenNew(node) },
+        { label: "创建副本", icon: PhCopySimple, run: () => void duplicateNote(node) },
+        { label: "另存到本地…", icon: PhFloppyDisk, run: () => void saveNodeAsLocal(node) },
+        { divider: true },
+        { label: "重命名", icon: PhPencilSimpleLine, run: () => startInlineRename(node) },
+      ];
+      if (parentOf(node.path)) {
+        items.push({
+          label: "移到根目录",
+          icon: PhFolderOpen,
+          run: () => void moveEntry(node, ""),
+        });
+      }
+      items.push(
+        { label: "复制路径", icon: PhCopy, run: () => void copyNotice(displayPath) },
+        {
+          label: "复制名称",
+          icon: PhCopy,
+          run: () => void copyTextNotice(node.name, "已复制名称"),
+        },
+        { divider: true },
+        { label: "删除", icon: PhTrash, danger: true, run: () => void deleteNote(node) },
+      );
+      return items;
+    }
+    const items: MenuItem[] = [
+      { label: "新建笔记", icon: PhNotePencil, run: () => openNoteDialog(node.path) },
+      { label: "新建分组", icon: PhFolderPlus, run: () => openGroupDialog(node.path) },
       {
-        label: "复制路径",
+        label: node.expanded ? "折叠分组" : "展开分组",
+        icon: PhFolderOpen,
+        run: () => void handleToggle(node),
+      },
+      { divider: true },
+      { label: "重命名", icon: PhPencilSimpleLine, run: () => startInlineRename(node) },
+    ];
+    if (parentOf(node.path)) {
+      items.push({
+        label: "移到根目录",
+        icon: PhFolderOpen,
+        run: () => void moveEntry(node, ""),
+      });
+    }
+    items.push(
+      { label: "复制路径", icon: PhCopy, run: () => void copyNotice(`我的笔记/${node.path}`) },
+      { divider: true },
+      { label: "删除分组", icon: PhTrash, danger: true, run: () => void deleteGroup(node) },
+    );
+    return items;
+  }
+  const fullPath = joinDisplayPath(workspace.displayPath, node.path, separatorOf(workspace));
+  if (node.kind === "file") {
+    const items: MenuItem[] = [
+      { label: "打开", icon: PhFileText, run: () => void openNode(node, false) },
+      { label: "在新窗口打开", icon: PhArrowSquareOut, run: () => void handleOpenNew(node) },
+      { label: "创建副本", icon: PhCopySimple, run: () => void duplicateFolderFile(node) },
+      { label: "另存为…", icon: PhFloppyDisk, run: () => void saveNodeAsLocal(node) },
+      { divider: true },
+      { label: "重命名", icon: PhPencilSimpleLine, run: () => startInlineRename(node) },
+    ];
+    if (parentOf(node.path)) {
+      items.push({
+        label: "移到根目录",
+        icon: PhFolderOpen,
+        run: () => void moveEntry(node, ""),
+      });
+    }
+    items.push(
+      { label: "复制完整路径", icon: PhCopy, run: () => void copyNotice(fullPath) },
+      {
+        label: "复制相对路径",
         icon: PhCopy,
-        run: () =>
-          void copyNotice(
-            joinDisplayPath(workspace.displayPath, node.path, separatorOf(workspace)),
-          ),
+        run: () => void copyTextNotice(node.path, "已复制相对路径"),
+      },
+      {
+        label: "复制文件名",
+        icon: PhCopy,
+        run: () => void copyTextNotice(node.name, "已复制文件名"),
       },
       { label: "在文件夹中显示", icon: PhArrowSquareOut, run: () => void revealWorkspace() },
       { divider: true },
-      { label: "删除", icon: PhTrash, danger: true, run: () => void deleteFolderFile(node) },
-    ];
+      {
+        label: "移入回收站",
+        icon: PhTrash,
+        danger: true,
+        run: () => void deleteFolderFile(node, false),
+      },
+      {
+        label: "永久删除",
+        icon: PhTrash,
+        danger: true,
+        run: () => void deleteFolderFile(node, true),
+      },
+    );
+    return items;
   }
   return [
     { label: "在此新建文件", icon: PhFilePlus, run: () => openFileDialog(node.path) },
+    { label: "在此新建文件夹", icon: PhFolderPlus, run: () => openFolderDialog(node.path) },
+    { divider: true },
+    {
+      label: node.expanded ? "折叠目录" : "展开目录",
+      icon: PhFolderOpen,
+      run: () => void handleToggle(node),
+    },
     { label: "刷新文件夹", icon: PhArrowClockwise, run: () => void reloadWorkspace() },
+    { divider: true },
+    { label: "复制完整路径", icon: PhCopy, run: () => void copyNotice(fullPath) },
+    {
+      label: "复制相对路径",
+      icon: PhCopy,
+      run: () => void copyTextNotice(node.path, "已复制相对路径"),
+    },
+    {
+      label: "复制文件夹名",
+      icon: PhCopy,
+      run: () => void copyTextNotice(node.name, "已复制文件夹名"),
+    },
     { label: "在文件夹中显示", icon: PhArrowSquareOut, run: () => void revealWorkspace() },
+    { divider: true },
+    {
+      label: "移入回收站",
+      icon: PhTrash,
+      danger: true,
+      run: () => void deleteFolderDirectory(node, false),
+    },
+    {
+      label: "永久删除文件夹",
+      icon: PhTrash,
+      danger: true,
+      run: () => void deleteFolderDirectory(node, true),
+    },
   ];
 });
 
@@ -587,9 +764,13 @@ async function notify(message: string, tone: "info" | "success" | "error" = "inf
   await sol.ui.toast({ message, tone }).catch(() => {});
 }
 
+async function copyTextNotice(value: string, label: string): Promise<void> {
+  if (await copyText(value)) await notify(label, "success");
+  else await notify("复制失败，请手动复制", "error");
+}
+
 async function copyNotice(value: string): Promise<void> {
-  if (await copyText(value)) await notify("已复制路径", "success");
-  else await notify("复制失败，请手动选中路径复制", "error");
+  await copyTextNotice(value, "已复制路径");
 }
 
 function callOptions() {
@@ -615,7 +796,9 @@ const isMac =
 const modPrefix = isMac ? "⌘" : "Ctrl+";
 const modShiftPrefix = isMac ? "⌘⇧" : "Ctrl+Shift+";
 
-function readPreferences(values: Record<string, JsonValue>): void {
+function readPreferences(values: Record<string, JsonValue>, revision?: number): void {
+  if (typeof revision === "number") settingsRevision.value = revision;
+  settingsValues.value = { ...values };
   autoSave.value = values.autoSave !== false;
   if (!preferencesLoaded) {
     const mode = values.defaultView;
@@ -627,10 +810,52 @@ function readPreferences(values: Record<string, JsonValue>): void {
 async function applySettings(): Promise<void> {
   try {
     const snapshot = await sol.settings.get<Record<string, JsonValue>>(callOptions());
-    readPreferences(snapshot.values);
+    readPreferences(snapshot.values, snapshot.revision);
   } catch {
     // 设置读取失败时按默认偏好工作。
   }
+}
+
+async function toggleAutoSave(): Promise<void> {
+  const next = !autoSave.value;
+  autoSave.value = next;
+  const nextValues = { ...settingsValues.value, autoSave: next };
+  try {
+    const updated = await sol.settings.set(nextValues, {
+      expectedRevision: settingsRevision.value,
+    });
+    readPreferences(updated.values, updated.revision);
+  } catch {
+    const latest = await sol.settings
+      .get<Record<string, JsonValue>>(callOptions())
+      .catch(() => null);
+    if (latest) {
+      settingsRevision.value = latest.revision;
+      settingsValues.value = { ...latest.values, autoSave: next };
+      void sol.settings
+        .set(settingsValues.value, { expectedRevision: latest.revision })
+        .then((snap) => readPreferences(snap.values, snap.revision))
+        .catch(() => {});
+    }
+  }
+  if (next) flushAll();
+  await notify(next ? "已开启自动保存" : `已关闭自动保存（手动 ${modPrefix}S 保存）`);
+}
+
+function startSidebarResize(event: PointerEvent): void {
+  resizingSidebar.value = true;
+  const startX = event.clientX;
+  const startWidth = sidebarWidth.value;
+  const onMove = (moveEvent: PointerEvent) => {
+    sidebarWidth.value = Math.max(180, Math.min(440, startWidth + (moveEvent.clientX - startX)));
+  };
+  const onUp = () => {
+    resizingSidebar.value = false;
+    window.removeEventListener("pointermove", onMove);
+    window.removeEventListener("pointerup", onUp);
+  };
+  window.addEventListener("pointermove", onMove);
+  window.addEventListener("pointerup", onUp);
 }
 
 async function loadLibrary(expanded?: Set<string>): Promise<void> {
@@ -702,6 +927,87 @@ async function loadFolderWorkspace(entry: WorkspaceEntry): Promise<void> {
 /* ---------- 文件夹工作区持久化 ---------- */
 
 const WORKSPACE_FILE_KEY = "workspace/folders.json";
+const SCRATCH_SESSION_KEY = "session/scratch-notes.json";
+let scratchPersistTimer: ReturnType<typeof setTimeout> | undefined;
+
+interface PersistedScratchTab {
+  id: string;
+  name: string;
+  content: string;
+}
+
+function persistScratchTabsNow(): void {
+  if (scratchPersistTimer) {
+    clearTimeout(scratchPersistTimer);
+    scratchPersistTimer = undefined;
+  }
+  const scratchList: PersistedScratchTab[] = tabs.value
+    .filter((tab) => tab.source.kind === "scratch")
+    .map((tab) => ({ id: tab.id, name: tab.name, content: tab.content }));
+  const activeScratch = tabs.value.find(
+    (tab) => tab.id === activeId.value && tab.source.kind === "scratch",
+  );
+  void sol.storage
+    .fileWrite(
+      SCRATCH_SESSION_KEY,
+      JSON.stringify({ tabs: scratchList, activeId: activeScratch?.id ?? "" }),
+      callOptions(),
+    )
+    .catch(() => {});
+}
+
+function schedulePersistScratchTabs(): void {
+  if (scratchPersistTimer) clearTimeout(scratchPersistTimer);
+  scratchPersistTimer = setTimeout(() => {
+    persistScratchTabsNow();
+  }, 350);
+}
+
+async function restoreScratchTabs(): Promise<boolean> {
+  let raw: string | null;
+  try {
+    raw = await sol.storage.fileRead(SCRATCH_SESSION_KEY, callOptions());
+  } catch {
+    return false;
+  }
+  if (!raw) return false;
+  try {
+    const parsed = JSON.parse(raw) as {
+      tabs?: Array<{ id?: string; name?: string; content?: string }>;
+      activeId?: string;
+    };
+    const items = Array.isArray(parsed?.tabs) ? parsed.tabs : [];
+    if (!items.length) return false;
+    const restored: OpenTab[] = [];
+    for (const item of items) {
+      const name = typeof item?.name === "string" && item.name ? item.name : "临时笔记";
+      const content = typeof item?.content === "string" ? item.content : "";
+      const id = `scratch:${++scratchSeq}`;
+      restored.push({
+        id,
+        name,
+        pathLabel: name,
+        source: { kind: "scratch" },
+        content,
+        savedContent: "",
+        status: "idle",
+        error: "",
+        savedAt: null,
+        caret: 0,
+        scrollTop: 0,
+        pageScroll: 0,
+        preview: false,
+      });
+    }
+    tabs.value = [...tabs.value, ...restored];
+    const matchIndex = items.findIndex((item) => item?.id && item.id === parsed.activeId);
+    const target = restored[matchIndex >= 0 ? matchIndex : 0];
+    if (target && !activeId.value) activeId.value = target.id;
+    return restored.length > 0;
+  } catch {
+    return false;
+  }
+}
 
 /** 文件夹列表只存名称与路径；令牌由宿主授权记忆在下次会话恢复。 */
 async function persistFolders(): Promise<void> {
@@ -793,8 +1099,10 @@ async function addFolder(): Promise<void> {
       existing.needsGrant = false;
       existing.error = "";
       activeWorkspaceId.value = existing.id;
+      sidebarTab.value = "files";
+      sidebarOpen.value = true;
+      void persistFolders();
       await loadFolderWorkspace(existing);
-      await persistFolders();
       return;
     }
     const entry: WorkspaceEntry = {
@@ -804,14 +1112,15 @@ async function addFolder(): Promise<void> {
       displayPath: item.displayPath,
       token: item.pathToken,
       nodes: [],
-      loading: false,
+      loading: true,
       error: "",
       needsGrant: false,
     };
     workspaces.value = [...workspaces.value, entry];
     activeWorkspaceId.value = entry.id;
     sidebarTab.value = "files";
-    await persistFolders();
+    sidebarOpen.value = true;
+    void persistFolders();
     // 数组里拿到的是响应式代理；直接改原始 entry 不会触发界面更新。
     const created = workspaces.value.find((workspace) => workspace.id === entry.id);
     if (created) await loadFolderWorkspace(created);
@@ -1087,6 +1396,7 @@ function createScratchNote(initialContent = ""): void {
   };
   tabs.value = [...tabs.value, tab];
   activate(tab.id);
+  persistScratchTabsNow();
 }
 
 async function buildTab(seed: TabSeed, preview: boolean): Promise<OpenTab | null> {
@@ -1133,6 +1443,7 @@ async function openTab(seed: TabSeed, preview: boolean): Promise<void> {
   if (!tab) return;
   tabs.value = [...tabs.value, tab];
   activate(tab.id);
+  persistScratchTabsNow();
 }
 
 function promoteTab(tab: OpenTab): void {
@@ -1371,7 +1682,11 @@ function clearTimer(id: string): void {
 }
 
 function scheduleSave(tab: OpenTab): void {
-  if (!autoSave.value || tab.source.kind === "scratch") return;
+  if (tab.source.kind === "scratch") {
+    schedulePersistScratchTabs();
+    return;
+  }
+  if (!autoSave.value) return;
   const existing = saveTimers.get(tab.id);
   if (existing) clearTimeout(existing);
   saveTimers.set(
@@ -1415,6 +1730,43 @@ async function saveActive(): Promise<void> {
   await saveTab(tab, false);
 }
 
+async function saveTabAs(tab: OpenTab | null = activeTab.value): Promise<boolean> {
+  if (!tab) return false;
+  editorRef.value?.flush();
+  clearTimer(tab.id);
+  try {
+    const rawName = tab.name.trim() || "未命名";
+    const suggestedName = /\.(md|markdown|mdx|txt)$/i.test(rawName) ? rawName : `${rawName}.md`;
+    const target = await sol.files.selectSave({ suggestedName }, callOptions());
+    if (!target) return false;
+    await sol.files.writeText(target.pathToken, "", tab.content, true, callOptions());
+    const wasActive = activeId.value === tab.id;
+    tab.id = `file:${target.displayPath}`;
+    tab.name = target.name || target.displayPath.split(/[\\/]/).pop() || target.displayPath;
+    tab.pathLabel = target.displayPath;
+    tab.source = { kind: "file", token: target.pathToken, relativePath: "" };
+    tab.savedContent = tab.content;
+    tab.savedAt = Date.now();
+    tab.status = "saved";
+    tab.error = "";
+    tab.preview = false;
+    if (wasActive) activeId.value = tab.id;
+    persistScratchTabsNow();
+    await notify(`已保存到 ${tab.name}`, "success");
+    return true;
+  } catch (cause) {
+    await notify(`另存为失败：${messageOf(cause)}`, "error");
+    return false;
+  }
+}
+
+async function saveScratchToDisk(): Promise<void> {
+  const tabId = dialog.value?.tabId;
+  const tab = tabId ? tabs.value.find((item) => item.id === tabId) : activeTab.value;
+  closeDialog();
+  if (tab) await saveTabAs(tab);
+}
+
 async function closeTab(id: string): Promise<void> {
   editorRef.value?.flush();
   const index = tabs.value.findIndex((tab) => tab.id === id);
@@ -1435,6 +1787,7 @@ async function closeTab(id: string): Promise<void> {
   }
   const remaining = tabs.value.filter((item) => item.id !== id);
   tabs.value = remaining;
+  if (tab.source.kind === "scratch") persistScratchTabsNow();
   if (activeId.value === id) {
     const next = remaining[Math.min(index, remaining.length - 1)];
     activeId.value = next?.id ?? "";
@@ -1469,6 +1822,7 @@ async function closeExcept(keep: Set<string>): Promise<void> {
   }
   const removed = new Set(targets.map((tab) => tab.id));
   tabs.value = tabs.value.filter((tab) => !removed.has(tab.id));
+  if (targets.some((tab) => tab.source.kind === "scratch")) persistScratchTabsNow();
   if (!tabs.value.some((tab) => tab.id === activeId.value)) {
     activeId.value = tabs.value[0]?.id ?? "";
     void nextTick(() => {
@@ -1691,6 +2045,17 @@ function openFileDialog(target = selectedFolder.value): void {
   dialog.value = { kind: "file", title: "新建文件", hint: folderHint(target), value: "", target };
 }
 
+function openFolderDialog(target = selectedFolder.value): void {
+  dialogError.value = "";
+  dialog.value = {
+    kind: "folder",
+    title: "新建文件夹",
+    hint: folderHint(target),
+    value: "",
+    target,
+  };
+}
+
 function openSaveScratchDialog(tab: OpenTab, target = selectedGroup.value): void {
   dialogError.value = "";
   dialog.value = {
@@ -1799,6 +2164,15 @@ async function submitDialog(): Promise<void> {
     await createFile(state.target, raw.trim());
     return;
   }
+  if (state.kind === "folder") {
+    const error = validateFileName(raw);
+    if (error) {
+      dialogError.value = error.replace(/文件/g, "文件夹");
+      return;
+    }
+    await createFolder(state.target, raw.trim());
+    return;
+  }
   if (state.kind === "note" || state.kind === "group") {
     const typed = normalizeNoteName(raw);
     // 名称留空时用「新笔记 / 新分组」，重名则追加序号，避免阻塞创建流程。
@@ -1869,6 +2243,7 @@ async function saveScratchAsNote(tabId: string, group: string, name: string): Pr
     tab.error = "";
     if (wasActive) activeId.value = tab.id;
     dialog.value = null;
+    persistScratchTabsNow();
     await loadLibrary();
   } catch (cause) {
     dialogError.value = `保存失败：${messageOf(cause)}`;
@@ -1909,6 +2284,44 @@ async function createGroup(parent: string, name: string): Promise<void> {
     selectedGroup.value = path;
     const node = findNode(activeWorkspace.value?.nodes ?? [], path);
     if (node?.kind === "directory") node.expanded = true;
+  } catch (cause) {
+    dialogError.value = `创建失败：${messageOf(cause)}`;
+  } finally {
+    dialogBusy.value = false;
+  }
+}
+
+async function createFolder(target: string, name: string): Promise<void> {
+  const workspace = activeWorkspace.value;
+  if (!workspace || workspace.kind !== "folder") return;
+  dialogBusy.value = true;
+  try {
+    const relative = joinRelativePath(target, name);
+    await sol.files.mkdir(workspace.token, relative, callOptions());
+    dialog.value = null;
+    const node: TreeNode = {
+      kind: "directory",
+      name,
+      path: relative,
+      expanded: true,
+      loading: false,
+      error: "",
+      children: [],
+    };
+    const parent = target ? findNode(workspace.nodes, target) : null;
+    if (parent?.kind === "directory" && parent.children) {
+      parent.expanded = true;
+      parent.children = sortNodes([...parent.children, node]);
+    } else {
+      await loadFolderWorkspace(workspace);
+      const created = findNode(workspace.nodes, relative);
+      if (created?.kind === "directory") {
+        created.expanded = true;
+        created.children = [];
+      }
+    }
+    selectedFolder.value = relative;
+    await notify(`已创建文件夹「${name}」`, "success");
   } catch (cause) {
     dialogError.value = `创建失败：${messageOf(cause)}`;
   } finally {
@@ -2041,27 +2454,164 @@ async function renameFolderFile(node: TreeNode, name: string): Promise<void> {
   }
 }
 
-async function deleteFolderFile(node: TreeNode): Promise<void> {
+async function deleteFolderFile(node: TreeNode, permanent = false): Promise<void> {
   const workspace = activeWorkspace.value;
   if (!workspace || workspace.kind !== "folder" || node.kind !== "file") return;
   const discard = await sol.ui
     .confirm({
-      title: "删除文件",
-      message: `确定删除「${node.name}」吗？删除后无法恢复，未保存的修改也会丢失。`,
-      confirmLabel: "删除",
+      title: permanent ? "永久删除文件" : "移入回收站",
+      message: permanent
+        ? `确定永久删除「${node.name}」吗？删除后无法恢复，未保存的修改也会丢失。`
+        : `确定将「${node.name}」移入回收站吗？`,
+      confirmLabel: permanent ? "永久删除" : "移入回收站",
       cancelLabel: "取消",
+      tone: "destructive",
     })
     .catch(() => false);
   if (!discard) return;
   try {
     closeFolderTabs(workspace.id, node.path);
-    await sol.files.remove(workspace.token, node.path, callOptions());
+    if (permanent) await sol.files.remove(workspace.token, node.path, callOptions());
+    else await sol.files.trash(workspace.token, node.path, callOptions());
     updateFolderSiblings(workspace, parentOf(node.path), (siblings) =>
       siblings.filter((item) => item.path !== node.path),
+    );
+    await notify(
+      permanent ? `已永久删除「${node.name}」` : `已移入回收站「${node.name}」`,
+      "success",
     );
   } catch (cause) {
     await notify(`删除失败：${messageOf(cause)}`, "error");
   }
+}
+
+async function deleteFolderDirectory(node: TreeNode, permanent = false): Promise<void> {
+  const workspace = activeWorkspace.value;
+  if (!workspace || workspace.kind !== "folder" || node.kind !== "directory") return;
+  const discard = await sol.ui
+    .confirm({
+      title: permanent ? "永久删除文件夹" : "移入回收站",
+      message: permanent
+        ? `确定永久删除文件夹「${node.name}」及其全部内容吗？删除后无法恢复。`
+        : `确定将文件夹「${node.name}」及其内容移入回收站吗？`,
+      confirmLabel: permanent ? "永久删除" : "移入回收站",
+      cancelLabel: "取消",
+      tone: "destructive",
+    })
+    .catch(() => false);
+  if (!discard) return;
+  try {
+    const prefix = `${node.path}/`;
+    const affected = tabs.value.filter(
+      (tab) =>
+        tab.source.kind === "folder" &&
+        tab.source.workspaceId === workspace.id &&
+        (tab.source.relativePath === node.path || tab.source.relativePath.startsWith(prefix)),
+    );
+    for (const tab of affected)
+      closeFolderTabs(workspace.id, (tab.source as { relativePath: string }).relativePath);
+    if (permanent) await sol.files.remove(workspace.token, node.path, callOptions());
+    else await sol.files.trash(workspace.token, node.path, callOptions());
+    updateFolderSiblings(workspace, parentOf(node.path), (siblings) =>
+      siblings.filter((item) => item.path !== node.path),
+    );
+    if (selectedFolder.value === node.path || selectedFolder.value.startsWith(prefix)) {
+      selectedFolder.value = parentOf(node.path);
+    }
+    await notify(
+      permanent ? `已永久删除「${node.name}」` : `已移入回收站「${node.name}」`,
+      "success",
+    );
+  } catch (cause) {
+    await notify(`删除失败：${messageOf(cause)}`, "error");
+  }
+}
+
+function collapseAllNodes(nodes: TreeNode[]): void {
+  for (const node of nodes) {
+    if (node.kind === "directory") {
+      node.expanded = false;
+      if (node.children) collapseAllNodes(node.children);
+    }
+  }
+}
+
+async function duplicateNote(node: TreeNode): Promise<void> {
+  if (node.kind !== "file") return;
+  const group = parentOf(node.path);
+  const baseName = node.name.replace(/\.md$/i, "");
+  const copyName = nextAvailableName(`${baseName} 副本`, (candidate) =>
+    noteExists(group, candidate),
+  );
+  try {
+    const text = (await sol.storage.fileRead(`${NOTES_PREFIX}${node.path}`, callOptions())) ?? "";
+    const nextKey = noteKey(group, copyName);
+    await sol.storage.fileWrite(nextKey, text, callOptions());
+    await loadLibrary();
+    const created = findNode(
+      activeWorkspace.value?.nodes ?? [],
+      `${group ? `${group}/` : ""}${copyName}.md`,
+    );
+    if (created) await openNode(created, false);
+    await notify(`已创建副本「${copyName}」`, "success");
+  } catch (cause) {
+    await notify(`创建副本失败：${messageOf(cause)}`, "error");
+  }
+}
+
+async function duplicateFolderFile(node: TreeNode): Promise<void> {
+  const workspace = activeWorkspace.value;
+  if (!workspace || workspace.kind !== "folder" || node.kind !== "file") return;
+  const parentPath = parentOf(node.path);
+  const dot = node.name.lastIndexOf(".");
+  const stem = dot > 0 ? node.name.slice(0, dot) : node.name;
+  const ext = dot > 0 ? node.name.slice(dot) : "";
+  const copyName = nextAvailableName(`${stem}-copy`, (candidate) =>
+    Boolean(findNode(workspace.nodes, joinRelativePath(parentPath, `${candidate}${ext}`))),
+  );
+  const fullName = `${copyName}${ext}`;
+  const destPath = joinRelativePath(parentPath, fullName);
+  try {
+    const content = await sol.files.readText(workspace.token, node.path, callOptions());
+    await sol.files.writeText(workspace.token, destPath, content, false, callOptions());
+    const created: TreeNode = { kind: "file", name: fullName, path: destPath };
+    updateFolderSiblings(workspace, parentPath, (siblings) => sortNodes([...siblings, created]));
+    await openNode(created, false);
+    await notify(`已创建副本「${fullName}」`, "success");
+  } catch (cause) {
+    await notify(`创建副本失败：${messageOf(cause)}`, "error");
+  }
+}
+
+async function saveNodeAsLocal(node: TreeNode): Promise<void> {
+  const workspace = activeWorkspace.value;
+  if (!workspace || node.kind !== "file") return;
+  try {
+    const content =
+      workspace.kind === "notes"
+        ? ((await sol.storage.fileRead(`${NOTES_PREFIX}${node.path}`, callOptions())) ?? "")
+        : await sol.files.readText(workspace.token, node.path, callOptions());
+    const rawName = node.name.trim() || "未命名";
+    const suggestedName = /\.(md|markdown|mdx|txt)$/i.test(rawName) ? rawName : `${rawName}.md`;
+    const target = await sol.files.selectSave({ suggestedName }, callOptions());
+    if (!target) return;
+    await sol.files.writeText(target.pathToken, "", content, true, callOptions());
+    await notify(`已另存为 ${target.name || target.displayPath}`, "success");
+  } catch (cause) {
+    await notify(`另存为失败：${messageOf(cause)}`, "error");
+  }
+}
+
+function openSidebarEmptyMenu(event: MouseEvent): void {
+  if (!activeWorkspace.value) return;
+  workspaceMenuOpen.value = false;
+  tabMenu.value = null;
+  blockMenu.value = null;
+  treeMenu.value = {
+    x: Math.max(8, Math.min(event.clientX, window.innerWidth - 200)),
+    y: Math.max(8, Math.min(event.clientY, window.innerHeight - 200)),
+    node: null,
+  };
 }
 
 /** 笔记键变更后同步已打开标签的 id、标题与路径，避免出现指向旧键的死标签。 */
@@ -2595,19 +3145,76 @@ function selectedEditorText(): string {
   return "";
 }
 
-function openFileFind(initialQuery?: string, initialIndex = 0, focusInput = true): void {
+function openFileFind(
+  initialQuery?: string,
+  initialIndex = 0,
+  focusInput = true,
+  withReplace = false,
+): void {
   if (!activeTab.value) return;
   const seed = initialQuery !== undefined ? initialQuery : selectedEditorText();
   if (seed) fileFindQuery.value = seed;
   fileFindIndex.value = initialIndex;
   fileFindOpen.value = true;
+  if (withReplace) fileReplaceExpanded.value = true;
   void nextTick(() => {
     applyFileFind(true);
     if (focusInput) {
-      fileFindInputRef.value?.focus();
-      fileFindInputRef.value?.select();
+      if (withReplace && fileFindQuery.value) {
+        fileReplaceInputRef.value?.focus();
+        fileReplaceInputRef.value?.select();
+      } else {
+        fileFindInputRef.value?.focus();
+        fileFindInputRef.value?.select();
+      }
     }
   });
+}
+
+function applyTabContentReplacement(tab: OpenTab, nextContent: string): void {
+  tab.content = nextContent;
+  tab.status = "idle";
+  promoteTab(tab);
+  scheduleSave(tab);
+  if (activeTab.value?.id === tab.id && viewMode.value === "typora") {
+    editorRef.value?.replaceMarkdown(nextContent);
+  }
+}
+
+function replaceFileFindNext(): void {
+  const tab = activeTab.value;
+  const query = fileFindQuery.value;
+  if (!tab || !query || viewMode.value === "reading") return;
+  const matches = findTextMatches(tab.content, query, {
+    caseSensitive: fileFindCaseSensitive.value,
+  });
+  if (!matches.length) return;
+  const normalized = ((fileFindIndex.value % matches.length) + matches.length) % matches.length;
+  const target = matches[normalized]!;
+  const res = replaceSingleTextMatch(
+    tab.content,
+    target.start,
+    target.end,
+    query,
+    fileReplaceQuery.value,
+    { caseSensitive: fileFindCaseSensitive.value },
+  );
+  if (!res.replaced) return;
+  applyTabContentReplacement(tab, res.text);
+  void nextTick(() => applyFileFind(true));
+}
+
+function replaceFileFindAll(): void {
+  const tab = activeTab.value;
+  const query = fileFindQuery.value;
+  if (!tab || !query || viewMode.value === "reading") return;
+  const res = replaceAllText(tab.content, query, fileReplaceQuery.value, {
+    caseSensitive: fileFindCaseSensitive.value,
+  });
+  if (res.count === 0) return;
+  applyTabContentReplacement(tab, res.text);
+  void notify(`已替换 ${res.count} 处`, "success");
+  void nextTick(() => applyFileFind(false));
 }
 
 function closeFileFind(): void {
@@ -2664,16 +3271,22 @@ watch(viewMode, (mode) => {
   }
 });
 
-function openGlobalSearch(initialQuery?: string): void {
+function openGlobalSearch(initialQuery?: string, withReplace = false): void {
   closeMenus();
   const seed = initialQuery !== undefined ? initialQuery : selectedEditorText();
   if (seed) globalSearchQuery.value = seed;
   globalSearchOpen.value = true;
+  if (withReplace) globalReplaceExpanded.value = true;
   globalSearchActiveIndex.value = 0;
   void nextTick(() => {
-    globalSearchInputRef.value?.focus();
-    globalSearchInputRef.value?.select();
-    if (globalSearchQuery.value.trim()) scheduleGlobalSearch(0);
+    if (withReplace && globalSearchQuery.value) {
+      globalReplaceInputRef.value?.focus();
+      globalReplaceInputRef.value?.select();
+    } else {
+      globalSearchInputRef.value?.focus();
+      globalSearchInputRef.value?.select();
+    }
+    if (globalSearchQuery.value) scheduleGlobalSearch(0);
   });
 }
 
@@ -2681,6 +3294,15 @@ function closeGlobalSearch(): void {
   if (!globalSearchOpen.value) return;
   globalSearchOpen.value = false;
   void nextTick(() => focusEditor());
+}
+
+function toggleGlobalReplaceBar(): void {
+  globalReplaceExpanded.value = !globalReplaceExpanded.value;
+  if (globalReplaceExpanded.value) {
+    void nextTick(() => globalReplaceInputRef.value?.focus());
+  } else {
+    void nextTick(() => globalSearchInputRef.value?.focus());
+  }
 }
 
 function stepGlobalSearch(delta: number): void {
@@ -2702,9 +3324,10 @@ function confirmGlobalSearch(): void {
 
 function scheduleGlobalSearch(delay = 180): void {
   clearTimeout(globalSearchTimer);
-  if (!globalSearchQuery.value.trim()) {
+  if (!globalSearchQuery.value) {
     globalSearchSeq++;
     globalSearchResults.value = [];
+    globalSearchInvalidRegex.value = false;
     globalSearchBusy.value = false;
     return;
   }
@@ -2712,16 +3335,26 @@ function scheduleGlobalSearch(delay = 180): void {
 }
 
 async function runGlobalSearch(): Promise<void> {
-  const query = globalSearchQuery.value.trim();
+  const query = globalSearchQuery.value;
   const seq = ++globalSearchSeq;
   if (!query) {
     globalSearchResults.value = [];
+    globalSearchInvalidRegex.value = false;
     globalSearchBusy.value = false;
     return;
   }
 
+  const opts = globalSearchOptions.value;
+  const { invalid } = buildSearchRegex(query, opts);
+  if (invalid) {
+    globalSearchInvalidRegex.value = true;
+    globalSearchResults.value = [];
+    globalSearchBusy.value = false;
+    return;
+  }
+  globalSearchInvalidRegex.value = false;
   globalSearchBusy.value = true;
-  const caseSensitive = globalSearchCaseSensitive.value;
+  const caseSensitive = Boolean(opts.caseSensitive);
   const openContentById = new Map<string, string>();
   for (const tab of tabs.value) {
     openContentById.set(tab.id, tab.content);
@@ -2739,6 +3372,33 @@ async function runGlobalSearch(): Promise<void> {
   const MAX_FOLDER_DEPTH = 10;
 
   try {
+    // 0. 已打开的临时笔记
+    for (const tab of tabs.value) {
+      if (seq !== globalSearchSeq) return;
+      if (tab.source.kind !== "scratch") continue;
+      const matches = searchDocumentLines(tab.content, query, { ...opts, maxMatches: 30 });
+      const nameMatched = !opts.regexp && matchesFileName(tab.name, tab.name, query, caseSensitive);
+      if (nameMatched || matches.length) {
+        collected.push({
+          id: tab.id,
+          workspaceId: "__scratch__",
+          workspaceName: "临时笔记",
+          workspaceKind: "scratch",
+          name: tab.name,
+          relativePath: tab.name,
+          displayDir: "临时笔记",
+          nameMatched,
+          matches,
+          seed: {
+            id: tab.id,
+            name: tab.name,
+            pathLabel: tab.pathLabel,
+            source: tab.source,
+          },
+        });
+      }
+    }
+
     for (const workspace of targetWorkspaces) {
       if (seq !== globalSearchSeq) return;
 
@@ -2758,7 +3418,8 @@ async function runGlobalSearch(): Promise<void> {
           const displayName = rawName.replace(/\.md$/i, "");
           const displayDir = segments.length > 1 ? segments.slice(0, -1).join(" / ") : "";
           const tabId = `note:${key}`;
-          const nameMatched = matchesFileName(displayName, relative, query, caseSensitive);
+          const nameMatched =
+            !opts.regexp && matchesFileName(displayName, relative, query, caseSensitive);
 
           let content = openContentById.get(tabId);
           if (content === undefined) {
@@ -2769,7 +3430,7 @@ async function runGlobalSearch(): Promise<void> {
             }
           }
           const matches = searchDocumentLines(content, query, {
-            caseSensitive,
+            ...opts,
             maxMatches: 30,
           });
           if (nameMatched || matches.length) {
@@ -2823,7 +3484,8 @@ async function runGlobalSearch(): Promise<void> {
           if (scannedFiles > MAX_FOLDER_FILES) break;
 
           const tabId = `folder:${workspace.id}:${relative}`;
-          const nameMatched = matchesFileName(entry.name, relative, query, caseSensitive);
+          const nameMatched =
+            !opts.regexp && matchesFileName(entry.name, relative, query, caseSensitive);
           let content = openContentById.get(tabId);
           if (content === undefined) {
             try {
@@ -2833,7 +3495,7 @@ async function runGlobalSearch(): Promise<void> {
             }
           }
           const matches = content
-            ? searchDocumentLines(content, query, { caseSensitive, maxMatches: 30 })
+            ? searchDocumentLines(content, query, { ...opts, maxMatches: 30 })
             : [];
           if (nameMatched || matches.length) {
             collected.push({
@@ -2875,11 +3537,191 @@ async function runGlobalSearch(): Promise<void> {
   }
 }
 
+async function readGlobalResultContent(result: GlobalSearchResult): Promise<string | null> {
+  const open = tabs.value.find((tab) => tab.id === result.id);
+  if (open) return open.content;
+  const source = result.seed.source;
+  if (source.kind === "note") {
+    return (await sol.storage.fileRead(source.key, callOptions()).catch(() => null)) ?? "";
+  }
+  if (source.kind === "folder") {
+    return await sol.files
+      .readText(source.token, source.relativePath, callOptions())
+      .catch(() => null);
+  }
+  return null;
+}
+
+async function writeGlobalResultContent(
+  result: GlobalSearchResult,
+  nextContent: string,
+): Promise<boolean> {
+  const open = tabs.value.find((tab) => tab.id === result.id);
+  const source = result.seed.source;
+  if (source.kind === "scratch") {
+    if (!open) return false;
+    open.content = nextContent;
+    open.status = "idle";
+    schedulePersistScratchTabs();
+    if (activeTab.value?.id === open.id && viewMode.value === "typora") {
+      editorRef.value?.replaceMarkdown(nextContent);
+    }
+    return true;
+  }
+  if (source.kind === "note") {
+    try {
+      await sol.storage.fileWrite(source.key, nextContent, callOptions());
+      if (open) {
+        open.content = nextContent;
+        open.savedContent = nextContent;
+        open.status = "saved";
+        if (activeTab.value?.id === open.id && viewMode.value === "typora") {
+          editorRef.value?.replaceMarkdown(nextContent);
+        }
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  if (source.kind === "folder") {
+    try {
+      await sol.files.writeText(
+        source.token,
+        source.relativePath,
+        nextContent,
+        true,
+        callOptions(),
+      );
+      if (open) {
+        open.content = nextContent;
+        open.savedContent = nextContent;
+        open.status = "saved";
+        if (activeTab.value?.id === open.id && viewMode.value === "typora") {
+          editorRef.value?.replaceMarkdown(nextContent);
+        }
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+async function replaceGlobalFile(result: GlobalSearchResult): Promise<void> {
+  if (globalReplacing.value || !globalSearchQuery.value || globalSearchInvalidRegex.value) return;
+  globalReplacing.value = true;
+  try {
+    const content = await readGlobalResultContent(result);
+    if (content === null) {
+      void notify("无法读取目标文档", "error");
+      return;
+    }
+    const res = replaceAllText(
+      content,
+      globalSearchQuery.value,
+      globalReplaceQuery.value,
+      globalSearchOptions.value,
+    );
+    if (res.invalid) {
+      globalSearchInvalidRegex.value = true;
+      return;
+    }
+    if (res.count === 0) return;
+    const ok = await writeGlobalResultContent(result, res.text);
+    if (!ok) {
+      void notify("写入文档失败，未能完成替换", "error");
+      return;
+    }
+    void notify(`已替换 ${res.count} 处`, "success");
+    await runGlobalSearch();
+  } finally {
+    globalReplacing.value = false;
+  }
+}
+
+async function replaceGlobalHit(result: GlobalSearchResult, match: LineMatch): Promise<void> {
+  if (globalReplacing.value || !globalSearchQuery.value || globalSearchInvalidRegex.value) return;
+  globalReplacing.value = true;
+  try {
+    const content = await readGlobalResultContent(result);
+    if (content === null) {
+      void notify("无法读取目标文档", "error");
+      return;
+    }
+    const res = replaceSingleTextMatch(
+      content,
+      match.start,
+      match.end,
+      globalSearchQuery.value,
+      globalReplaceQuery.value,
+      globalSearchOptions.value,
+    );
+    if (!res.replaced) return;
+    const ok = await writeGlobalResultContent(result, res.text);
+    if (!ok) {
+      void notify("写入文档失败，未能完成替换", "error");
+      return;
+    }
+    void notify("已替换 1 处", "success");
+    await runGlobalSearch();
+  } finally {
+    globalReplacing.value = false;
+  }
+}
+
+async function replaceGlobalAll(): Promise<void> {
+  if (globalReplacing.value || !globalSearchQuery.value || globalSearchInvalidRegex.value) return;
+  const targets = globalSearchResults.value.filter((item) => item.matches.length > 0);
+  if (!targets.length) return;
+  globalReplacing.value = true;
+  let totalCount = 0;
+  let touchedFiles = 0;
+  let failedFiles = 0;
+  try {
+    for (const result of targets) {
+      const content = await readGlobalResultContent(result);
+      if (content === null) {
+        failedFiles += 1;
+        continue;
+      }
+      const res = replaceAllText(
+        content,
+        globalSearchQuery.value,
+        globalReplaceQuery.value,
+        globalSearchOptions.value,
+      );
+      if (res.invalid) {
+        globalSearchInvalidRegex.value = true;
+        return;
+      }
+      if (res.count === 0) continue;
+      const ok = await writeGlobalResultContent(result, res.text);
+      if (ok) {
+        totalCount += res.count;
+        touchedFiles += 1;
+      } else {
+        failedFiles += 1;
+      }
+    }
+    if (totalCount > 0) {
+      const suffix = failedFiles > 0 ? `（${failedFiles} 个文件写入失败）` : "";
+      void notify(`已替换 ${totalCount} 处（${touchedFiles} 个文件）${suffix}`, "success");
+    } else if (failedFiles > 0) {
+      void notify("替换失败：目标文档不可写入", "error");
+    }
+    await runGlobalSearch();
+  } finally {
+    globalReplacing.value = false;
+  }
+}
+
 async function openGlobalResult(result: GlobalSearchResult, match?: LineMatch): Promise<void> {
   globalSearchOpen.value = false;
   await openTab(result.seed, false);
   if (!match) return;
-  const query = globalSearchQuery.value.trim();
+  const query = globalSearchQuery.value;
   if (!query) return;
   fileFindCaseSensitive.value = globalSearchCaseSensitive.value;
   fileFindQuery.value = query;
@@ -2889,9 +3731,18 @@ async function openGlobalResult(result: GlobalSearchResult, match?: LineMatch): 
   applyFileFind(true);
 }
 
-watch([globalSearchQuery, globalSearchCaseSensitive, globalSearchScope], () => {
-  if (globalSearchOpen.value) scheduleGlobalSearch();
-});
+watch(
+  [
+    globalSearchQuery,
+    globalSearchCaseSensitive,
+    globalSearchWholeWord,
+    globalSearchRegexp,
+    globalSearchScope,
+  ],
+  () => {
+    if (globalSearchOpen.value) scheduleGlobalSearch();
+  },
+);
 
 watch(activeWorkspaceId, () => {
   if (globalSearchOpen.value && globalSearchScope.value === "active") {
@@ -2913,6 +3764,11 @@ function onKeydown(event: KeyboardEvent): void {
     closeFileFind();
     return;
   }
+  if (event.key === "Escape" && outlineOpen.value) {
+    event.preventDefault();
+    outlineOpen.value = false;
+    return;
+  }
   if (event.key === "Escape" && renamingPath.value) {
     event.preventDefault();
     cancelInlineRename();
@@ -2932,6 +3788,18 @@ function onKeydown(event: KeyboardEvent): void {
   const editing = Boolean(
     (event.target as HTMLElement | null)?.closest?.('[contenteditable="true"], textarea'),
   );
+  if (key === "h" && event.shiftKey) {
+    event.preventDefault();
+    if (globalSearchOpen.value && globalReplaceExpanded.value) closeGlobalSearch();
+    else openGlobalSearch(undefined, true);
+    return;
+  }
+  if (key === "h" && !event.shiftKey) {
+    event.preventDefault();
+    if (activeTab.value) openFileFind(undefined, 0, true, true);
+    else openGlobalSearch(undefined, true);
+    return;
+  }
   if (
     (key === "f" && event.shiftKey) ||
     (key === "k" && !(editing && viewMode.value === "typora"))
@@ -2949,7 +3817,8 @@ function onKeydown(event: KeyboardEvent): void {
   }
   if (key === "s") {
     event.preventDefault();
-    void saveActive();
+    if (event.shiftKey) void saveTabAs();
+    else void saveActive();
     return;
   }
   if (key === "w") {
@@ -2977,7 +3846,11 @@ function onKeydown(event: KeyboardEvent): void {
   }
   if (key === "o") {
     event.preventDefault();
-    void (event.shiftKey ? addFolder() : pickFiles());
+    if (event.shiftKey) {
+      if (activeTab.value) outlineOpen.value = !outlineOpen.value;
+    } else {
+      void pickFiles();
+    }
     return;
   }
   if (key === "tab" && event.shiftKey) {
@@ -3007,11 +3880,15 @@ watch(dialog, (state) => {
 });
 
 function flushAll(): void {
+  editorRef.value?.flush();
+  persistScratchTabsNow();
   for (const tab of tabs.value) {
     clearTimer(tab.id);
     if (autoSave.value && tab.content !== tab.savedContent) void saveTab(tab, true);
   }
 }
+
+let scratchRestored = false;
 
 onMounted(async () => {
   unsubscribers.push(
@@ -3021,19 +3898,32 @@ onMounted(async () => {
       const library = workspaces.value.find((workspace) => workspace.id === NOTES_WORKSPACE_ID);
       if (library && !library.nodes.length && !library.loading) await loadLibrary();
       await restoreFolders();
+      if (!scratchRestored) {
+        scratchRestored = true;
+        await restoreScratchTabs();
+      }
       const args =
         next.args && typeof next.args === "object" && !Array.isArray(next.args) ? next.args : null;
       const note = typeof args?.note === "string" ? args.note : "";
       const folder = typeof args?.folder === "string" ? args.folder : "";
       const file = typeof args?.file === "string" ? args.file : "";
       const targetWorkspace = typeof args?.workspace === "string" ? args.workspace : "";
+      if (!hasInitializedSidebar) {
+        hasInitializedSidebar = true;
+        sidebarOpen.value =
+          folderWorkspaces.value.length > 0 ||
+          Boolean(folder) ||
+          targetWorkspace === NOTES_WORKSPACE_ID;
+      }
       if (note && !activeTab.value) {
         await openNoteByPath(note);
       } else if (folder && file && !activeTab.value) {
         await openFolderFileByPath(folder, file);
       } else if (folder && !activeTab.value) {
+        sidebarOpen.value = true;
         await openFolderWorkspaceByPath(folder);
       } else if (targetWorkspace === NOTES_WORKSPACE_ID && !activeTab.value) {
+        sidebarOpen.value = true;
         await switchWorkspace(NOTES_WORKSPACE_ID);
       } else {
         const matchedText =
@@ -3052,7 +3942,7 @@ onMounted(async () => {
       }
     }),
     sol.lifecycle.onHide(() => flushAll()),
-    sol.settings.onChange((snapshot) => readPreferences(snapshot.values)),
+    sol.settings.onChange((snapshot) => readPreferences(snapshot.values, snapshot.revision)),
     sol.ui.onDefaultAction((event) => {
       if (event.action !== "escape") return;
       if (globalSearchOpen.value) {
@@ -3063,6 +3953,11 @@ onMounted(async () => {
       if (fileFindOpen.value) {
         event.preventDefault();
         closeFileFind();
+        return;
+      }
+      if (outlineOpen.value) {
+        event.preventDefault();
+        outlineOpen.value = false;
         return;
       }
       if (renamingPath.value) {
@@ -3106,6 +4001,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   editorRef.value?.flush();
+  persistScratchTabsNow();
   for (const [tabId, timer] of saveTimers.entries()) {
     clearTimeout(timer);
     const pendingTab = tabs.value.find((tab) => tab.id === tabId);
@@ -3125,33 +4021,107 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="flex h-full min-h-0 flex-col bg-background text-foreground">
-    <div class="flex min-h-0 flex-1">
+  <div class="sol-ide">
+    <div class="sol-ide-main">
       <aside
-        class="sol-sidebar border-r border-border bg-[var(--background)]"
-        :class="{ 'is-collapsed': !sidebarOpen }"
+        class="sol-sidebar"
+        :class="{ 'is-collapsed': !sidebarOpen, 'is-resizing': resizingSidebar }"
+        :style="{ width: sidebarOpen ? `${sidebarWidth}px` : '0px' }"
         :aria-hidden="!sidebarOpen"
       >
-        <div class="sol-sidebar-inner" :inert="!sidebarOpen">
-          <div class="flex h-10 shrink-0 items-center gap-0.5 border-b border-border px-1.5">
-            <button
-              type="button"
-              class="sol-workspace"
-              :title="activeWorkspace?.displayPath ?? ''"
-              :aria-expanded="workspaceMenuOpen"
-              @click.stop="workspaceMenuOpen = !workspaceMenuOpen"
-            >
-              <PhBookOpen
-                v-if="isLibrary"
-                class="size-3.5 shrink-0 text-muted-foreground"
-                aria-hidden="true"
-              />
-              <PhFolder v-else class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-              <span class="min-w-0 flex-1 truncate text-left">
-                {{ activeWorkspace?.name ?? "我的笔记" }}
-              </span>
-              <PhCaretDown class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
-            </button>
+        <div
+          class="sol-sidebar-inner"
+          :style="{ width: `${sidebarWidth}px` }"
+          :inert="!sidebarOpen"
+        >
+          <div class="sol-sidebar-header">
+            <div class="sol-sidebar-header-left">
+              <button
+                type="button"
+                class="sol-workspace"
+                :class="{ 'is-open': workspaceMenuOpen }"
+                :title="activeWorkspace?.displayPath ?? ''"
+                :aria-expanded="workspaceMenuOpen"
+                @click.stop="workspaceMenuOpen = !workspaceMenuOpen"
+              >
+                <PhBookOpen
+                  v-if="isLibrary"
+                  class="size-3.5 shrink-0 text-muted-foreground"
+                  aria-hidden="true"
+                />
+                <PhFolder
+                  v-else
+                  class="size-3.5 shrink-0 text-muted-foreground"
+                  aria-hidden="true"
+                />
+                <span class="min-w-0 flex-1 truncate text-left">
+                  {{ activeWorkspace?.name ?? "我的笔记" }}
+                </span>
+                <PhCaretDown class="size-3 shrink-0 opacity-65" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div class="sol-sidebar-header-actions">
+              <template v-if="isLibrary">
+                <button
+                  type="button"
+                  class="sol-icon-button sol-icon-button-sm"
+                  :title="`新建笔记 (${modPrefix}N)`"
+                  aria-label="新建笔记"
+                  @click="openNoteDialog()"
+                >
+                  <PhNotePencil class="size-3.5" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  class="sol-icon-button sol-icon-button-sm"
+                  title="新建分组"
+                  aria-label="新建分组"
+                  @click="openGroupDialog()"
+                >
+                  <PhFolderPlus class="size-3.5" aria-hidden="true" />
+                </button>
+              </template>
+              <template v-else>
+                <button
+                  type="button"
+                  class="sol-icon-button sol-icon-button-sm"
+                  :title="`新建文件 (${modPrefix}N)`"
+                  aria-label="新建文件"
+                  @click="openFileDialog()"
+                >
+                  <PhFilePlus class="size-3.5" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  class="sol-icon-button sol-icon-button-sm"
+                  title="新建文件夹"
+                  aria-label="新建文件夹"
+                  @click="openFolderDialog()"
+                >
+                  <PhFolderPlus class="size-3.5" aria-hidden="true" />
+                </button>
+              </template>
+              <button
+                type="button"
+                class="sol-icon-button sol-icon-button-sm"
+                title="刷新"
+                aria-label="刷新"
+                :disabled="activeWorkspace?.loading"
+                @click="reloadWorkspace()"
+              >
+                <PhArrowClockwise class="size-3.5" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                class="sol-icon-button sol-icon-button-sm"
+                :title="`折叠侧边栏 (${modPrefix}B)`"
+                aria-label="折叠侧边栏"
+                @click="sidebarOpen = false"
+              >
+                <PhSidebarSimple class="size-3.5" aria-hidden="true" />
+              </button>
+            </div>
 
             <div v-if="workspaceMenuOpen" class="sol-workspace-menu" role="menu" @pointerdown.stop>
               <button
@@ -3161,9 +4131,14 @@ onBeforeUnmount(() => {
                 :title="`我的笔记　${modPrefix}点击在新窗口打开`"
                 @click="onWorkspacePick(NOTES_WORKSPACE_ID, $event)"
               >
-                <PhBookOpen class="size-3.5 shrink-0" aria-hidden="true" />
+                <PhBookOpen class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                 <span class="min-w-0 flex-1 truncate text-left">我的笔记</span>
-                <PhCheck v-if="isLibrary" class="size-3.5 shrink-0" aria-hidden="true" />
+                <span class="text-[11px] text-muted-foreground tabular-nums">
+                  {{ libraryNoteCount }}
+                </span>
+                <span v-if="isLibrary" class="sol-workspace-check">
+                  <PhCheck class="size-3.5" aria-hidden="true" />
+                </span>
               </button>
               <div v-if="folderWorkspaces.length" class="sol-workspace-divider"></div>
               <div
@@ -3178,112 +4153,61 @@ onBeforeUnmount(() => {
                   :title="`${workspace.displayPath}　${modPrefix}点击在新窗口打开`"
                   @click="onWorkspacePick(workspace.id, $event)"
                 >
-                  <PhFolder class="size-3.5 shrink-0" aria-hidden="true" />
-                  <span class="flex min-w-0 flex-1 flex-col">
-                    <span class="truncate">{{ workspace.name }}</span>
-                    <span class="truncate text-[10px] text-muted-foreground">
-                      {{ workspace.displayPath }}
-                    </span>
-                  </span>
+                  <PhFolder class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <span class="min-w-0 flex-1 truncate">{{ workspace.name }}</span>
+                </button>
+                <span class="sol-workspace-tail">
                   <PhCheck
                     v-if="workspace.id === activeWorkspaceId"
-                    class="size-3.5 shrink-0"
+                    class="sol-workspace-check-icon size-3.5"
                     aria-hidden="true"
                   />
-                </button>
-                <button
-                  type="button"
-                  class="sol-workspace-remove"
-                  :aria-label="`移除 ${workspace.name}`"
-                  title="移除文件夹"
-                  @click.stop="removeWorkspace(workspace.id)"
-                >
-                  <PhX class="size-3" aria-hidden="true" />
-                </button>
+                  <button
+                    type="button"
+                    class="sol-workspace-remove"
+                    :aria-label="`移除 ${workspace.name}`"
+                    title="移除文件夹"
+                    @click.stop="removeWorkspace(workspace.id)"
+                  >
+                    <PhX class="size-3" aria-hidden="true" />
+                  </button>
+                </span>
               </div>
               <div class="sol-workspace-divider"></div>
               <button type="button" class="sol-workspace-item" :disabled="busy" @click="addFolder">
-                <PhFolderPlus class="size-3.5 shrink-0" aria-hidden="true" />
+                <PhFolderPlus class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                 <span class="min-w-0 flex-1 truncate text-left">添加文件夹…</span>
               </button>
-            </div>
-            <div class="flex shrink-0 items-center gap-0.5">
-              <button
-                v-if="isLibrary"
-                type="button"
-                class="sol-icon-button sol-icon-button-sm"
-                :title="`新建笔记 (${modPrefix}N)`"
-                aria-label="新建笔记"
-                @click="openNoteDialog()"
-              >
-                <PhNotePencil class="size-3.5" aria-hidden="true" />
-              </button>
-              <button
-                v-if="isLibrary"
-                type="button"
-                class="sol-icon-button sol-icon-button-sm"
-                title="新建分组"
-                aria-label="新建分组"
-                @click="openGroupDialog()"
-              >
-                <PhFolderPlus class="size-3.5" aria-hidden="true" />
-              </button>
-              <button
-                v-else
-                type="button"
-                class="sol-icon-button sol-icon-button-sm"
-                :title="`新建文件 (${modPrefix}N)`"
-                aria-label="新建文件"
-                @click="openFileDialog()"
-              >
-                <PhFilePlus class="size-3.5" aria-hidden="true" />
-              </button>
               <button
                 type="button"
-                class="sol-icon-button sol-icon-button-sm"
-                :title="`搜索文档 (${modPrefix}K / ${modShiftPrefix}F)`"
-                aria-label="搜索文档"
-                @click="openGlobalSearch()"
+                class="sol-workspace-item"
+                @click="
+                  workspaceMenuOpen = false;
+                  pickFiles();
+                "
               >
-                <PhMagnifyingGlass class="size-3.5" aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                class="sol-icon-button sol-icon-button-sm"
-                title="刷新"
-                aria-label="刷新"
-                :disabled="activeWorkspace?.loading"
-                @click="reloadWorkspace()"
-              >
-                <PhArrowClockwise class="size-3.5" aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                class="sol-icon-button sol-icon-button-sm"
-                :title="`折叠侧栏 (${modPrefix}B)`"
-                aria-label="折叠侧栏"
-                @click="sidebarOpen = false"
-              >
-                <PhSidebarSimple class="size-3.5" aria-hidden="true" />
+                <PhFilePlus class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                <span class="min-w-0 flex-1 truncate text-left">打开本地文件…</span>
+                <span class="text-[11px] text-muted-foreground">{{ modPrefix }}O</span>
               </button>
             </div>
           </div>
 
-          <div class="shrink-0 border-b border-border px-2 py-1.5">
+          <div class="sol-sidebar-tabs">
             <Tabs v-model="sidebarTab" class="gap-0">
               <TabsList
-                class="grid h-8 w-full grid-cols-2 gap-0 rounded-lg border-0 bg-muted p-[3px]"
+                class="grid h-7 w-full grid-cols-2 gap-0.5 rounded-[7px] border border-border-subtle bg-muted/60 p-[2px]"
                 aria-label="侧栏视图"
               >
                 <TabsTrigger
                   value="files"
-                  class="mb-0 h-full rounded-md border-0 px-2 text-xs font-medium data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs"
+                  class="mb-0 h-full rounded-[5px] border border-transparent px-2 text-[11.5px] font-medium text-muted-foreground data-[state=active]:border-border-subtle data-[state=active]:bg-card data-[state=active]:text-foreground data-[state=active]:shadow-xs"
                 >
                   文件
                 </TabsTrigger>
                 <TabsTrigger
                   value="outline"
-                  class="mb-0 h-full rounded-md border-0 px-2 text-xs font-medium data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs"
+                  class="mb-0 h-full rounded-[5px] border border-transparent px-2 text-[11.5px] font-medium text-muted-foreground data-[state=active]:border-border-subtle data-[state=active]:bg-card data-[state=active]:text-foreground data-[state=active]:shadow-xs"
                 >
                   大纲
                 </TabsTrigger>
@@ -3291,8 +4215,14 @@ onBeforeUnmount(() => {
             </Tabs>
           </div>
 
-          <ScrollArea class="min-h-0 flex-1">
-            <div class="px-1.5 py-1">
+          <ScrollArea
+            class="min-h-0 flex-1"
+            @contextmenu.self.prevent="openSidebarEmptyMenu($event)"
+          >
+            <div
+              class="sol-sidebar-scroll-inner"
+              @contextmenu.self.prevent="openSidebarEmptyMenu($event)"
+            >
               <template v-if="sidebarTab === 'files'">
                 <div
                   v-if="!activeWorkspace"
@@ -3301,32 +4231,42 @@ onBeforeUnmount(() => {
                   正在准备笔记库…
                 </div>
                 <div
+                  v-else-if="activeWorkspace.loading && !visibleWorkspaceNodes.length"
+                  class="sol-tree-hint"
+                  style="padding-left: 10px"
+                >
+                  读取中…
+                </div>
+                <div
                   v-else-if="
                     !visibleWorkspaceNodes.length &&
                     !activeWorkspace.loading &&
                     !activeWorkspace.error
                   "
-                  class="sol-library-empty"
+                  class="sol-sidebar-empty"
                 >
-                  <div class="sol-library-empty-icon">
+                  <div class="sol-sidebar-empty-icon">
                     <PhNote class="size-5 text-muted-foreground" aria-hidden="true" />
                   </div>
-                  <p class="text-[12px] font-medium">
+                  <p class="text-[12.5px] font-medium text-foreground">
                     {{ isLibrary ? "还没有笔记" : "没有 Markdown 文件" }}
                   </p>
-                  <p class="text-[11px] leading-relaxed text-muted-foreground">
-                    {{ isLibrary ? "新建笔记，或用分组整理主题" : "可以在这里新建 Markdown 文件" }}
+                  <p class="text-[11.5px] leading-relaxed text-muted-foreground">
+                    {{ isLibrary ? "新建笔记，或用分组整理主题" : "可以在这里新建文件或文件夹" }}
                   </p>
                   <div v-if="isLibrary" class="mt-2 flex w-full flex-col gap-1.5">
                     <Button size="sm" @click="openNoteDialog()">新建第一篇笔记</Button>
-                    <Button size="sm" variant="outline" @click="openGroupDialog()">
-                      新建分组
-                    </Button>
+                    <Button size="sm" variant="outline" @click="openGroupDialog()">新建分组</Button>
                   </div>
-                  <Button v-else size="sm" class="mt-2" @click="openFileDialog()">新建文件</Button>
+                  <div v-else class="mt-2 flex w-full flex-col gap-1.5">
+                    <Button size="sm" @click="openFileDialog()">新建文件</Button>
+                    <Button size="sm" variant="outline" @click="openFolderDialog()"
+                      >新建文件夹</Button
+                    >
+                  </div>
                 </div>
                 <template v-else>
-                  <p v-if="activeWorkspace.error" class="sol-tree-note text-destructive">
+                  <p v-if="activeWorkspace.error" class="sol-tree-hint text-destructive">
                     {{ activeWorkspace.error }}
                   </p>
                   <Button
@@ -3354,7 +4294,9 @@ onBeforeUnmount(() => {
                     @open="handleOpen"
                     @open-new="handleOpenNew"
                     @pin="handlePin"
-                    @create-note="openNoteDialog($event.path)"
+                    @create-note="
+                      isLibrary ? openNoteDialog($event.path) : openFileDialog($event.path)
+                    "
                     @contextmenu="openTreeMenu"
                     @pointer-down-node="beginPointerDrag"
                     @update:renaming-value="renamingValue = $event"
@@ -3366,7 +4308,7 @@ onBeforeUnmount(() => {
                     class="sol-drop-root"
                     :class="{ 'is-over': dropValid && dropTargetPath === '' }"
                   >
-                    拖到这里移到根目录
+                    拖到此处移回根目录
                   </div>
                 </template>
               </template>
@@ -3395,21 +4337,28 @@ onBeforeUnmount(() => {
         </div>
       </aside>
 
-      <section class="relative flex min-w-0 flex-1 flex-col">
-        <div
-          v-if="tabs.length"
-          class="sol-top-strip flex h-10 shrink-0 items-center gap-1 border-b border-border-subtle bg-[var(--sidebar)] px-2"
-        >
-          <button
-            v-if="!sidebarOpen"
-            type="button"
-            class="sol-icon-button shrink-0"
-            :title="`展开侧栏 (${modPrefix}B)`"
-            aria-label="展开侧栏"
-            @click="sidebarOpen = true"
-          >
-            <PhSidebarSimple class="size-4" aria-hidden="true" />
-          </button>
+      <div
+        v-if="sidebarOpen"
+        class="sol-resizer"
+        :class="{ 'is-dragging': resizingSidebar }"
+        @pointerdown="startSidebarResize"
+      />
+
+      <main class="sol-workspace-pane">
+        <div class="sol-top-strip">
+          <div class="sol-top-left-actions" :class="{ 'is-hidden': sidebarOpen }">
+            <button
+              type="button"
+              class="sol-icon-button"
+              :title="`展开侧边栏 (${modPrefix}B)`"
+              aria-label="展开侧边栏"
+              :tabindex="sidebarOpen ? -1 : 0"
+              @click="sidebarOpen = true"
+            >
+              <PhSidebarSimple class="size-4" aria-hidden="true" />
+            </button>
+          </div>
+
           <TabBar
             :tabs="tabSummaries"
             :active-id="activeId"
@@ -3421,8 +4370,8 @@ onBeforeUnmount(() => {
             @contextmenu="openTabMenu"
           />
 
-          <div class="flex shrink-0 items-center gap-0.5 pl-1">
-            <div class="sol-segmented" role="group" aria-label="视图模式">
+          <div class="sol-top-right-actions">
+            <div v-if="activeTab" class="sol-segmented" role="group" aria-label="视图模式">
               <button
                 v-for="mode in viewModes"
                 :key="mode.value"
@@ -3438,7 +4387,18 @@ onBeforeUnmount(() => {
               </button>
             </div>
             <button
-              v-if="codeBlockSummary.total > 0 && viewMode !== 'source'"
+              v-if="activeTab"
+              type="button"
+              class="sol-icon-button"
+              :class="{ 'is-active': outlineOpen }"
+              :title="`悬浮大纲 (${modShiftPrefix}O)`"
+              aria-label="悬浮大纲"
+              @click="outlineOpen = !outlineOpen"
+            >
+              <PhListBullets class="size-4" aria-hidden="true" />
+            </button>
+            <button
+              v-if="activeTab && codeBlockSummary.total > 0 && viewMode !== 'source'"
               type="button"
               class="sol-icon-button"
               :class="{ 'is-active': allCodeBlocksCollapsed }"
@@ -3454,39 +4414,42 @@ onBeforeUnmount(() => {
               <PhArrowsInLineVertical v-else class="size-4" aria-hidden="true" />
             </button>
             <button
-              type="button"
-              class="sol-icon-button"
-              :class="{ 'is-active': fileFindOpen }"
-              :title="`在文件中查找 (${modPrefix}F)`"
-              aria-label="在文件中查找"
-              :disabled="!activeTab"
-              @click="fileFindOpen ? closeFileFind() : openFileFind()"
-            >
-              <PhMagnifyingGlass class="size-4" aria-hidden="true" />
-            </button>
-            <button
+              v-if="activeTab"
               type="button"
               class="sol-icon-button"
               :title="`保存 (${modPrefix}S)`"
               aria-label="保存"
               :disabled="
-                !activeTab ||
-                (activeTab.source.kind !== 'scratch' &&
-                  activeTab.content === activeTab.savedContent)
+                activeTab.source.kind !== 'scratch' && activeTab.content === activeTab.savedContent
               "
               @click="saveActive"
             >
               <PhFloppyDisk class="size-4" aria-hidden="true" />
             </button>
+            <button
+              type="button"
+              class="sol-icon-button"
+              :class="{ 'is-active': globalSearchOpen }"
+              :title="`搜索文档 (${modPrefix}K / ${modShiftPrefix}F)`"
+              aria-label="搜索文档"
+              @click="openGlobalSearch()"
+            >
+              <PhMagnifyingGlass class="size-4" aria-hidden="true" />
+            </button>
             <DropdownMenu>
               <DropdownMenuTrigger as-child>
-                <button type="button" class="sol-icon-button" title="更多" aria-label="更多操作">
+                <button
+                  type="button"
+                  class="sol-icon-button"
+                  title="更多操作"
+                  aria-label="更多操作"
+                >
                   <PhDotsThree class="size-4" aria-hidden="true" />
                 </button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" class="min-w-52 border border-border">
                 <DropdownMenuItem @select="pickFiles">
-                  <PhFilePlus class="size-4" aria-hidden="true" /> 打开文件…
+                  <PhFilePlus class="size-4" aria-hidden="true" /> 打开本地文件…
                 </DropdownMenuItem>
                 <DropdownMenuItem :disabled="busy" @select="addFolder">
                   <PhFolderOpen class="size-4" aria-hidden="true" /> 添加文件夹…
@@ -3494,10 +4457,18 @@ onBeforeUnmount(() => {
                 <DropdownMenuItem :disabled="!isLibrary" @select="openNoteDialog()">
                   <PhNotePencil class="size-4" aria-hidden="true" /> 新建笔记
                 </DropdownMenuItem>
+                <DropdownMenuItem v-if="!isLibrary" @select="openFolderDialog()">
+                  <PhFolderPlus class="size-4" aria-hidden="true" /> 新建文件夹
+                </DropdownMenuItem>
                 <DropdownMenuItem @select="reloadWorkspace()">
                   <PhArrowClockwise class="size-4" aria-hidden="true" /> 刷新侧栏
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
+                <DropdownMenuItem :disabled="!activeTab" @select="outlineOpen = !outlineOpen">
+                  <PhListBullets class="size-4" aria-hidden="true" />
+                  <span>悬浮大纲</span>
+                  <PhCheck v-if="outlineOpen" class="ml-auto size-3.5" aria-hidden="true" />
+                </DropdownMenuItem>
                 <DropdownMenuItem
                   :disabled="viewMode !== 'typora'"
                   @select="focusMode = !focusMode"
@@ -3536,12 +4507,42 @@ onBeforeUnmount(() => {
                   <span>文内查找</span>
                   <span class="ml-auto pl-4 text-xs text-muted-foreground">{{ modPrefix }}F</span>
                 </DropdownMenuItem>
+                <DropdownMenuItem
+                  class="whitespace-nowrap"
+                  :disabled="!activeTab"
+                  @select="openFileFind(undefined, 0, true, true)"
+                >
+                  <PhRepeat class="size-4 shrink-0" aria-hidden="true" />
+                  <span>查找并替换</span>
+                  <span class="ml-auto pl-4 text-xs text-muted-foreground">{{ modPrefix }}H</span>
+                </DropdownMenuItem>
                 <DropdownMenuItem class="whitespace-nowrap" @select="openGlobalSearch()">
                   <PhMagnifyingGlass class="size-4 shrink-0" aria-hidden="true" />
                   <span>搜索文档</span>
                   <span class="ml-auto pl-4 text-xs text-muted-foreground">{{ modPrefix }}K</span>
                 </DropdownMenuItem>
+                <DropdownMenuItem
+                  class="whitespace-nowrap"
+                  @select="openGlobalSearch(undefined, true)"
+                >
+                  <PhRepeat class="size-4 shrink-0" aria-hidden="true" />
+                  <span>全文搜索替换</span>
+                  <span class="ml-auto pl-4 text-xs text-muted-foreground"
+                    >{{ modShiftPrefix }}H</span
+                  >
+                </DropdownMenuItem>
                 <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  class="whitespace-nowrap"
+                  :disabled="!activeTab"
+                  @select="saveTabAs()"
+                >
+                  <PhFloppyDisk class="size-4 shrink-0" aria-hidden="true" />
+                  <span>另存为…</span>
+                  <span class="ml-auto pl-4 text-xs text-muted-foreground"
+                    >{{ modShiftPrefix }}S</span
+                  >
+                </DropdownMenuItem>
                 <DropdownMenuItem
                   :disabled="!activeTab || activeTab.source.kind === 'scratch'"
                   @select="copyActivePath"
@@ -3566,36 +4567,24 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div v-if="!activeTab" class="flex min-h-0 flex-1 items-center justify-center px-6">
-          <button
-            v-if="!sidebarOpen"
-            type="button"
-            class="sol-icon-button absolute left-2 top-2"
-            :title="`展开侧栏 (${modPrefix}B)`"
-            aria-label="展开侧栏"
-            @click="sidebarOpen = true"
-          >
-            <PhSidebarSimple class="size-4" aria-hidden="true" />
-          </button>
-          <div class="max-w-[400px] text-center">
-            <div
-              class="mx-auto flex size-12 items-center justify-center rounded-xl border border-border bg-card"
-            >
+        <div class="sol-editor-body">
+          <div v-if="!activeTab" class="sol-center-panel">
+            <div class="sol-center-icon">
               <PhNote class="size-6 text-muted-foreground" aria-hidden="true" />
             </div>
-            <h1 class="mt-3 text-[15px] font-semibold">Markdown</h1>
-            <!-- 新建入口在左侧空状态里，这里只保留打开类操作与快捷键提示，避免两处重复。 -->
-            <p class="mt-1 text-[12px] leading-relaxed text-muted-foreground">
-              在左侧新建笔记；也可以把一个文件夹作为工作区按目录浏览
+            <h1 class="text-[15px] font-semibold text-foreground">Markdown</h1>
+            <p class="max-w-sm text-[12px] leading-relaxed text-muted-foreground">
+              在左侧新建笔记或点击顶部 + 快速记录，也可以添加文件夹按目录浏览
             </p>
-            <div class="mt-4 flex justify-center gap-2">
-              <Button size="sm" variant="outline" :disabled="busy" @click="addFolder">
-                <PhFolderOpen class="size-4" aria-hidden="true" />
+            <div class="mt-1 flex flex-wrap justify-center gap-2">
+              <Button size="sm" @click="createScratchNote()">新建临时笔记</Button>
+              <Button size="sm" variant="secondary" :disabled="busy" @click="addFolder">
                 添加文件夹
               </Button>
+              <Button size="sm" variant="outline" @click="pickFiles">打开文件</Button>
             </div>
             <div
-              class="mt-4 flex flex-wrap justify-center gap-x-4 gap-y-1 text-xs text-muted-foreground"
+              class="mt-3 flex flex-wrap justify-center gap-x-4 gap-y-1 text-xs text-muted-foreground"
             >
               <span>{{ modPrefix }}S 保存</span>
               <span>{{ modPrefix }}F 文内查找</span>
@@ -3605,79 +4594,198 @@ onBeforeUnmount(() => {
               <span>{{ modPrefix }}E 切换视图</span>
             </div>
           </div>
-        </div>
 
-        <template v-else>
-          <div class="relative flex min-h-0 flex-1 flex-col">
+          <template v-else>
             <div
               v-if="fileFindOpen"
               class="sol-find-bar"
               role="search"
-              aria-label="在当前文件中查找"
+              aria-label="在当前文件中查找与替换"
             >
-              <PhMagnifyingGlass
-                class="size-3.5 shrink-0 text-muted-foreground"
-                aria-hidden="true"
-              />
-              <input
-                ref="fileFindInputRef"
-                v-model="fileFindQuery"
-                type="text"
-                data-sol-search-input
-                class="sol-find-input"
-                placeholder="查找…"
-                aria-label="查找内容"
-                spellcheck="false"
-                @keydown.enter.prevent="stepFileFind($event.shiftKey ? -1 : 1)"
-                @keydown.escape.prevent="closeFileFind"
-              />
-              <span class="sol-find-count">
-                <template v-if="!fileFindQuery"></template>
-                <template v-else-if="fileFindCount > 0">
-                  {{ fileFindIndex + 1 }} / {{ fileFindCount }}
-                </template>
-                <template v-else>无结果</template>
-              </span>
               <button
                 type="button"
-                class="sol-search-tool"
-                :class="{ 'is-active': fileFindCaseSensitive }"
-                :aria-pressed="fileFindCaseSensitive"
-                title="区分大小写"
-                aria-label="区分大小写"
-                @click="fileFindCaseSensitive = !fileFindCaseSensitive"
+                class="sol-find-expand"
+                :title="fileReplaceExpanded ? '收起替换' : '展开替换'"
+                aria-label="展开或收起替换"
+                @click="fileReplaceExpanded = !fileReplaceExpanded"
               >
-                Aa
+                <PhCaretRight
+                  class="size-3.5 transition-transform"
+                  :class="fileReplaceExpanded ? 'rotate-90' : ''"
+                  aria-hidden="true"
+                />
               </button>
-              <button
-                type="button"
-                class="sol-search-tool"
-                title="上一个 (Shift+Enter)"
-                aria-label="上一个匹配"
-                :disabled="!fileFindCount"
-                @click="stepFileFind(-1)"
-              >
-                <PhArrowUp class="size-3.5" aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                class="sol-search-tool"
-                title="下一个 (Enter)"
-                aria-label="下一个匹配"
-                :disabled="!fileFindCount"
-                @click="stepFileFind(1)"
-              >
-                <PhArrowDown class="size-3.5" aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                class="sol-search-tool"
-                title="关闭 (Esc)"
-                aria-label="关闭查找"
-                @click="closeFileFind"
-              >
-                <PhX class="size-3.5" aria-hidden="true" />
-              </button>
+              <div class="sol-find-rows">
+                <div class="sol-find-row">
+                  <PhMagnifyingGlass
+                    class="size-3.5 shrink-0 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  <input
+                    ref="fileFindInputRef"
+                    v-model="fileFindQuery"
+                    type="text"
+                    data-sol-search-input
+                    class="sol-find-input"
+                    placeholder="查找…"
+                    aria-label="查找内容"
+                    spellcheck="false"
+                    @keydown.enter.prevent="stepFileFind($event.shiftKey ? -1 : 1)"
+                    @keydown.escape.prevent="closeFileFind"
+                  />
+                  <span class="sol-find-count">
+                    <template v-if="!fileFindQuery"></template>
+                    <template v-else-if="fileFindCount > 0">
+                      {{ fileFindIndex + 1 }} / {{ fileFindCount }}
+                    </template>
+                    <template v-else>无结果</template>
+                  </span>
+                  <button
+                    type="button"
+                    class="sol-search-tool"
+                    :class="{ 'is-active': fileFindCaseSensitive }"
+                    :aria-pressed="fileFindCaseSensitive"
+                    title="区分大小写"
+                    aria-label="区分大小写"
+                    @click="fileFindCaseSensitive = !fileFindCaseSensitive"
+                  >
+                    Aa
+                  </button>
+                  <button
+                    type="button"
+                    class="sol-search-tool"
+                    title="上一个 (Shift+Enter)"
+                    aria-label="上一个匹配"
+                    :disabled="!fileFindCount"
+                    @click="stepFileFind(-1)"
+                  >
+                    <PhArrowUp class="size-3.5" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    class="sol-search-tool"
+                    title="下一个 (Enter)"
+                    aria-label="下一个匹配"
+                    :disabled="!fileFindCount"
+                    @click="stepFileFind(1)"
+                  >
+                    <PhArrowDown class="size-3.5" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    class="sol-search-tool"
+                    title="关闭 (Esc)"
+                    aria-label="关闭查找"
+                    @click="closeFileFind"
+                  >
+                    <PhX class="size-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+
+                <div v-if="fileReplaceExpanded" class="sol-find-row">
+                  <PhRepeat class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <input
+                    ref="fileReplaceInputRef"
+                    v-model="fileReplaceQuery"
+                    type="text"
+                    class="sol-find-input"
+                    placeholder="替换为…"
+                    aria-label="替换内容"
+                    spellcheck="false"
+                    @keydown.enter.prevent="
+                      $event.metaKey || $event.ctrlKey
+                        ? replaceFileFindAll()
+                        : replaceFileFindNext()
+                    "
+                    @keydown.escape.prevent="closeFileFind"
+                  />
+                  <button
+                    type="button"
+                    class="sol-search-tool"
+                    :title="viewMode === 'reading' ? '阅读模式下不可替换' : '替换当前项 (Enter)'"
+                    aria-label="替换当前项"
+                    :disabled="!fileFindCount || viewMode === 'reading'"
+                    @click="replaceFileFindNext"
+                  >
+                    <PhArrowsClockwise class="size-3.5" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    class="sol-search-tool"
+                    :title="
+                      viewMode === 'reading' ? '阅读模式下不可替换' : '全部替换 (⌘/Ctrl+Enter)'
+                    "
+                    aria-label="全部替换"
+                    :disabled="!fileFindCount || viewMode === 'reading'"
+                    @click="replaceFileFindAll"
+                  >
+                    <PhRepeat class="size-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div
+              v-if="outlineOpen"
+              class="sol-outline-float"
+              :class="{ 'is-below-find': fileFindOpen }"
+              role="complementary"
+              aria-label="文档大纲"
+            >
+              <div class="sol-outline-head">
+                <div class="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                  <PhListBullets class="size-3.5 text-muted-foreground" aria-hidden="true" />
+                  <span>大纲</span>
+                  <span class="text-[11px] font-normal text-muted-foreground tabular-nums">
+                    {{ outline.length }}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  class="sol-search-tool"
+                  title="关闭大纲 (Esc)"
+                  aria-label="关闭大纲"
+                  @click="outlineOpen = false"
+                >
+                  <PhX class="size-3.5" aria-hidden="true" />
+                </button>
+              </div>
+              <div class="sol-outline-search">
+                <PhMagnifyingGlass
+                  class="size-3.5 shrink-0 text-muted-foreground"
+                  aria-hidden="true"
+                />
+                <input
+                  ref="outlineFilterRef"
+                  v-model="outlineFilter"
+                  type="text"
+                  data-sol-search-input
+                  class="sol-outline-search-input"
+                  placeholder="筛选标题…"
+                  spellcheck="false"
+                  @keydown.escape.prevent.stop="outlineOpen = false"
+                />
+              </div>
+              <ScrollArea class="min-h-0 flex-auto">
+                <div class="sol-outline-list">
+                  <button
+                    v-for="(item, index) in filteredOutline"
+                    :key="`${item.line}-${index}`"
+                    type="button"
+                    class="sol-outline-item"
+                    :style="{ paddingLeft: `${8 + (item.level - 1) * 12}px` }"
+                    :title="`${item.text} (第 ${item.line + 1} 行)`"
+                    @click="jumpToHeading(item.line)"
+                  >
+                    <span class="sol-outline-badge">H{{ item.level }}</span>
+                    <span class="min-w-0 flex-1 truncate">{{ item.text }}</span>
+                    <span class="sol-outline-line">{{ item.line + 1 }}</span>
+                  </button>
+                  <div v-if="!filteredOutline.length" class="sol-outline-empty">
+                    {{ outline.length ? "无匹配标题" : "当前文档没有标题" }}
+                  </div>
+                </div>
+              </ScrollArea>
             </div>
             <ScrollArea
               v-if="viewMode !== 'source'"
@@ -3727,33 +4835,57 @@ onBeforeUnmount(() => {
                 @keyup="updateCursor"
               ></textarea>
             </div>
-          </div>
-        </template>
-
-        <footer
-          class="flex h-7 shrink-0 items-center gap-3 border-t border-border px-3 text-xs text-muted-foreground"
-        >
-          <span class="min-w-0 flex-1 truncate" :title="activeTab?.pathLabel ?? ''">
-            {{ activeTab?.pathLabel ?? "就绪" }}
-          </span>
-          <template v-if="activeTab">
-            <span>{{ stats.lines }} 行</span>
-            <span>{{ stats.words }} 字</span>
           </template>
-          <span v-if="activeTab && viewMode === 'source'">
-            第 {{ cursor.line }} 行，第 {{ cursor.column }} 列
-          </span>
-          <span>{{ autoSave ? "自动保存" : "手动保存" }}</span>
-          <span>UTF-8</span>
-          <span
-            :class="activeTab?.status === 'error' ? 'text-destructive' : ''"
-            :title="activeTab?.error ?? ''"
-          >
-            {{ activeTab ? saveLabel : "" }}
-          </span>
-        </footer>
-      </section>
+        </div>
+      </main>
     </div>
+
+    <footer class="sol-statusbar">
+      <div class="sol-status-left">
+        <span class="truncate" :title="activeTab?.pathLabel ?? ''">
+          {{ activeTab?.pathLabel ?? "就绪" }}
+        </span>
+        <span
+          v-if="activeTab && activeTab.status === 'error'"
+          class="shrink-0 text-destructive"
+          :title="activeTab.error"
+        >
+          ● 保存失败
+        </span>
+        <span
+          v-else-if="
+            activeTab &&
+            activeTab.source.kind !== 'scratch' &&
+            activeTab.content !== activeTab.savedContent
+          "
+          class="shrink-0 text-foreground"
+        >
+          ● 未保存
+        </span>
+        <span v-else-if="activeTab" class="shrink-0 opacity-75">
+          {{ saveLabel }}
+        </span>
+      </div>
+
+      <div class="sol-status-right">
+        <template v-if="activeTab">
+          <span class="tabular-nums">{{ stats.lines }} 行</span>
+          <span class="tabular-nums">{{ stats.words }} 字</span>
+        </template>
+        <span v-if="activeTab && viewMode === 'source'" class="tabular-nums">
+          行 {{ cursor.line }}, 列 {{ cursor.column }}
+        </span>
+        <button
+          type="button"
+          class="sol-status-btn"
+          title="切换自动保存（同步写入插件配置）"
+          @click="toggleAutoSave"
+        >
+          自动保存: {{ autoSave ? "开" : "关" }}
+        </button>
+        <span class="opacity-80">UTF-8</span>
+      </div>
+    </footer>
 
     <Dialog
       :open="dialog !== null"
@@ -3763,28 +4895,40 @@ onBeforeUnmount(() => {
         }
       "
     >
-      <DialogContent v-if="dialog" class="sol-dialog border border-border bg-card sm:max-w-[400px]">
-        <DialogHeader>
-          <DialogTitle>{{ dialog.title }}</DialogTitle>
-          <DialogDescription>{{ dialog.hint }}</DialogDescription>
+      <DialogContent v-if="dialog" class="sm:max-w-[380px]">
+        <DialogHeader class="gap-1">
+          <DialogTitle class="text-[14px]">{{ dialog.title }}</DialogTitle>
+          <DialogDescription class="text-xs">{{ dialog.hint }}</DialogDescription>
         </DialogHeader>
         <Input
           v-model="dialog.value"
-          class="sol-dialog-input"
+          class="sol-dialog-input h-9 text-[13px]"
           :placeholder="
             dialog.kind === 'file'
               ? '文件名（例如 notes.md）'
-              : dialog.kind === 'note' || dialog.kind === 'save-scratch'
-                ? '名称（留空自动命名为「新笔记」）'
-                : '名称（留空自动命名为「新分组」）'
+              : dialog.kind === 'folder'
+                ? '文件夹名（例如 guides、assets）'
+                : dialog.kind === 'note' || dialog.kind === 'save-scratch'
+                  ? '名称（留空自动命名为「新笔记」）'
+                  : '名称（留空自动命名为「新分组」）'
           "
           spellcheck="false"
           @keydown.enter.prevent="submitDialog"
         />
-        <p v-if="dialogError" class="text-[12px] leading-relaxed text-destructive">
+        <p v-if="dialogError" class="text-xs leading-relaxed text-destructive">
           {{ dialogError }}
         </p>
         <DialogFooter>
+          <Button
+            v-if="dialog.kind === 'save-scratch'"
+            variant="ghost"
+            size="sm"
+            class="mr-auto"
+            :disabled="dialogBusy"
+            @click="saveScratchToDisk"
+          >
+            另存到本地…
+          </Button>
           <Button variant="outline" size="sm" :disabled="dialogBusy" @click="closeDialog">
             取消
           </Button>
@@ -3861,18 +5005,31 @@ onBeforeUnmount(() => {
       class="sol-docsearch-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="搜索文档"
+      aria-label="全文搜索与替换"
       @pointerdown.self="closeGlobalSearch"
     >
       <div class="sol-docsearch-modal" @pointerdown.stop>
         <div class="sol-docsearch-header">
-          <PhMagnifyingGlass class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <button
+            type="button"
+            class="sol-find-expand"
+            :title="globalReplaceExpanded ? '收起替换' : '展开全文替换'"
+            aria-label="展开或收起全文替换"
+            @click="toggleGlobalReplaceBar"
+          >
+            <PhCaretRight
+              class="size-3.5 transition-transform"
+              :class="globalReplaceExpanded ? 'rotate-90' : ''"
+              aria-hidden="true"
+            />
+          </button>
           <input
             ref="globalSearchInputRef"
             v-model="globalSearchQuery"
             type="text"
             data-sol-search-input
             class="sol-docsearch-input"
+            :class="{ 'text-destructive': globalSearchInvalidRegex }"
             placeholder="搜索笔记、文件名或正文内容…"
             aria-label="搜索文档"
             spellcheck="false"
@@ -3901,6 +5058,28 @@ onBeforeUnmount(() => {
             @click="globalSearchCaseSensitive = !globalSearchCaseSensitive"
           >
             Aa
+          </button>
+          <button
+            type="button"
+            class="sol-search-tool"
+            :class="{ 'is-active': globalSearchWholeWord }"
+            :aria-pressed="globalSearchWholeWord"
+            title="全词匹配"
+            aria-label="全词匹配"
+            @click="globalSearchWholeWord = !globalSearchWholeWord"
+          >
+            W
+          </button>
+          <button
+            type="button"
+            class="sol-search-tool"
+            :class="{ 'is-active': globalSearchRegexp }"
+            :aria-pressed="globalSearchRegexp"
+            title="使用正则表达式"
+            aria-label="使用正则表达式"
+            @click="globalSearchRegexp = !globalSearchRegexp"
+          >
+            .*
           </button>
           <div
             v-if="workspaces.length > 1"
@@ -3936,41 +5115,198 @@ onBeforeUnmount(() => {
           </button>
         </div>
 
-        <div ref="globalSearchBodyRef" class="sol-docsearch-body">
-          <div v-if="!globalSearchQuery.trim()" class="sol-docsearch-empty">
-            <PhMagnifyingGlass class="size-6 opacity-40" aria-hidden="true" />
-            <p class="text-[13px] font-medium text-foreground">
-              搜索{{
-                globalSearchScope === "all" && workspaces.length > 1
-                  ? "全部工作区"
-                  : `「${activeWorkspace?.name ?? "我的笔记"}」`
-              }}
-            </p>
-            <p class="text-[12px] text-muted-foreground">
-              输入关键词检索 Markdown 文件名与正文内容
-            </p>
-          </div>
-          <div
-            v-else-if="globalSearchBusy && !globalSearchResults.length"
-            class="sol-docsearch-empty"
+        <div v-if="globalReplaceExpanded" class="sol-docsearch-replace-bar">
+          <PhRepeat class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <input
+            ref="globalReplaceInputRef"
+            v-model="globalReplaceQuery"
+            type="text"
+            class="sol-docsearch-replace-input"
+            placeholder="替换为…（回车执行全部替换）"
+            aria-label="全文替换为"
+            spellcheck="false"
+            @keydown.enter.prevent="replaceGlobalAll"
+            @keydown.escape.prevent="closeGlobalSearch"
+          />
+          <button
+            type="button"
+            class="sol-docsearch-replace-btn"
+            :disabled="
+              !globalSearchQuery || !globalMatchTotal || globalSearchInvalidRegex || globalReplacing
+            "
+            @click="replaceGlobalAll"
           >
-            <p class="text-[12.5px] text-muted-foreground">正在搜索…</p>
-          </div>
-          <div v-else-if="!globalSearchResults.length" class="sol-docsearch-empty">
-            <p class="text-[13px] font-medium text-foreground">没有找到匹配结果</p>
-            <p class="text-[12px] text-muted-foreground">换个关键词试试，或切换大小写 / 搜索范围</p>
-          </div>
-          <div v-else class="sol-docsearch-list">
-            <div v-for="result in globalSearchResults" :key="result.id" class="sol-docsearch-group">
-              <template v-if="result.matches.length">
+            {{ globalReplacing ? "替换中…" : "全部替换" }}
+          </button>
+        </div>
+
+        <ScrollArea class="min-h-0 flex-auto">
+          <div ref="globalSearchBodyRef" class="sol-docsearch-body">
+            <div v-if="!globalSearchQuery" class="sol-docsearch-empty">
+              <PhMagnifyingGlass class="size-6 opacity-40" aria-hidden="true" />
+              <p class="text-[13px] font-medium text-foreground">
+                搜索{{
+                  globalSearchScope === "all" && workspaces.length > 1
+                    ? "全部工作区"
+                    : `「${activeWorkspace?.name ?? "我的笔记"}」`
+                }}
+              </p>
+              <p class="text-[12px] text-muted-foreground">
+                输入关键词检索 Markdown 文件名与正文内容，点击左侧箭头可展开全文替换
+              </p>
+            </div>
+            <div v-else-if="globalSearchInvalidRegex" class="sol-docsearch-empty">
+              <p class="text-[13px] font-medium text-destructive">正则表达式语法无效</p>
+              <p class="text-[12px] text-muted-foreground">请检查表达式语法或关闭正则模式</p>
+            </div>
+            <div
+              v-else-if="globalSearchBusy && !globalSearchResults.length"
+              class="sol-docsearch-empty"
+            >
+              <p class="text-[12.5px] text-muted-foreground">正在搜索…</p>
+            </div>
+            <div v-else-if="!globalSearchResults.length" class="sol-docsearch-empty">
+              <p class="text-[13px] font-medium text-foreground">没有找到匹配结果</p>
+              <p class="text-[12px] text-muted-foreground">
+                换个关键词试试，或切换大小写 / 搜索范围
+              </p>
+            </div>
+            <div v-else class="sol-docsearch-list">
+              <div
+                v-for="result in globalSearchResults"
+                :key="result.id"
+                class="sol-docsearch-group"
+              >
+                <template v-if="result.matches.length">
+                  <div class="sol-docsearch-group-row">
+                    <button
+                      type="button"
+                      class="sol-docsearch-group-header"
+                      :title="result.seed.pathLabel"
+                      @click="openGlobalResult(result)"
+                    >
+                      <PhNote
+                        v-if="result.workspaceKind !== 'folder'"
+                        class="size-3.5 shrink-0 text-muted-foreground"
+                        aria-hidden="true"
+                      />
+                      <PhFileText
+                        v-else
+                        class="size-3.5 shrink-0 text-muted-foreground"
+                        aria-hidden="true"
+                      />
+                      <span class="min-w-0 truncate font-medium text-foreground">
+                        <template
+                          v-for="(seg, sIdx) in splitHighlightSegments(
+                            result.name,
+                            globalSearchQuery,
+                            globalSearchCaseSensitive,
+                          )"
+                          :key="sIdx"
+                        >
+                          <mark v-if="seg.matched" class="sol-search-mark">{{ seg.text }}</mark>
+                          <template v-else>{{ seg.text }}</template>
+                        </template>
+                      </span>
+                      <span
+                        v-if="
+                          result.displayDir ||
+                          (globalSearchScope === 'all' && workspaces.length > 1)
+                        "
+                        class="min-w-0 flex-1 truncate text-left text-[11px] text-muted-foreground"
+                      >
+                        <template
+                          v-if="
+                            result.workspaceKind !== 'scratch' &&
+                            globalSearchScope === 'all' &&
+                            workspaces.length > 1
+                          "
+                        >
+                          {{ result.workspaceName
+                          }}<template v-if="result.displayDir"> / {{ result.displayDir }}</template>
+                        </template>
+                        <template v-else>{{ result.displayDir }}</template>
+                      </span>
+                      <span class="sol-global-badge ml-auto">{{ result.matches.length }}</span>
+                    </button>
+                    <button
+                      v-if="globalReplaceExpanded"
+                      type="button"
+                      class="sol-docsearch-inline-action"
+                      :disabled="globalReplacing"
+                      title="替换此文档中的全部匹配"
+                      @click.stop="replaceGlobalFile(result)"
+                    >
+                      <PhRepeat class="size-3" aria-hidden="true" />
+                      <span>替换此文件</span>
+                    </button>
+                  </div>
+                  <div class="sol-docsearch-hits">
+                    <div
+                      v-for="match in result.matches"
+                      :key="`${result.id}:${match.start}`"
+                      class="sol-docsearch-hit-row"
+                      :class="{
+                        'is-active':
+                          globalSearchIndexMap.get(`${result.id}:${match.start}`) ===
+                          globalSearchActiveIndex,
+                      }"
+                      @mouseenter="
+                        globalSearchActiveIndex =
+                          globalSearchIndexMap.get(`${result.id}:${match.start}`) ?? 0
+                      "
+                    >
+                      <button
+                        type="button"
+                        class="sol-docsearch-hit"
+                        :data-search-index="globalSearchIndexMap.get(`${result.id}:${match.start}`)"
+                        @click="openGlobalResult(result, match)"
+                      >
+                        <span class="sol-global-lineno">{{ match.line + 1 }}</span>
+                        <span class="min-w-0 flex-1 truncate text-left">
+                          <span>{{ match.snippet.before }}</span
+                          ><mark
+                            class="sol-search-mark"
+                            :class="{ 'is-replaced': globalReplaceExpanded }"
+                            >{{ match.snippet.match }}</mark
+                          ><span v-if="globalReplaceExpanded" class="sol-replace-preview">{{
+                            globalReplaceQuery
+                          }}</span
+                          ><span>{{ match.snippet.after }}</span>
+                        </span>
+                      </button>
+                      <button
+                        v-if="globalReplaceExpanded"
+                        type="button"
+                        class="sol-docsearch-hit-replace"
+                        :disabled="globalReplacing"
+                        title="仅替换这一处"
+                        aria-label="仅替换这一处"
+                        @click.stop="replaceGlobalHit(result, match)"
+                      >
+                        <PhArrowsClockwise class="size-3" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                </template>
+
                 <button
+                  v-else
                   type="button"
-                  class="sol-docsearch-group-header"
+                  class="sol-docsearch-hit sol-docsearch-file-only"
+                  :class="{
+                    'is-active':
+                      globalSearchIndexMap.get(`${result.id}:file`) === globalSearchActiveIndex,
+                  }"
+                  :data-search-index="globalSearchIndexMap.get(`${result.id}:file`)"
                   :title="result.seed.pathLabel"
+                  @mouseenter="
+                    globalSearchActiveIndex = globalSearchIndexMap.get(`${result.id}:file`) ?? 0
+                  "
                   @click="openGlobalResult(result)"
                 >
                   <PhNote
-                    v-if="result.workspaceKind === 'notes'"
+                    v-if="result.workspaceKind !== 'folder'"
                     class="size-3.5 shrink-0 text-muted-foreground"
                     aria-hidden="true"
                   />
@@ -3983,7 +5319,7 @@ onBeforeUnmount(() => {
                     <template
                       v-for="(seg, sIdx) in splitHighlightSegments(
                         result.name,
-                        globalSearchQuery.trim(),
+                        globalSearchQuery,
                         globalSearchCaseSensitive,
                       )"
                       :key="sIdx"
@@ -3998,94 +5334,23 @@ onBeforeUnmount(() => {
                     "
                     class="min-w-0 flex-1 truncate text-left text-[11px] text-muted-foreground"
                   >
-                    <template v-if="globalSearchScope === 'all' && workspaces.length > 1">
+                    <template
+                      v-if="
+                        result.workspaceKind !== 'scratch' &&
+                        globalSearchScope === 'all' &&
+                        workspaces.length > 1
+                      "
+                    >
                       {{ result.workspaceName
                       }}<template v-if="result.displayDir"> / {{ result.displayDir }}</template>
                     </template>
                     <template v-else>{{ result.displayDir }}</template>
                   </span>
-                  <span class="sol-global-badge ml-auto">{{ result.matches.length }}</span>
                 </button>
-                <div class="sol-docsearch-hits">
-                  <button
-                    v-for="match in result.matches"
-                    :key="`${result.id}:${match.start}`"
-                    type="button"
-                    class="sol-docsearch-hit"
-                    :class="{
-                      'is-active':
-                        globalSearchIndexMap.get(`${result.id}:${match.start}`) ===
-                        globalSearchActiveIndex,
-                    }"
-                    :data-search-index="globalSearchIndexMap.get(`${result.id}:${match.start}`)"
-                    @mouseenter="
-                      globalSearchActiveIndex =
-                        globalSearchIndexMap.get(`${result.id}:${match.start}`) ?? 0
-                    "
-                    @click="openGlobalResult(result, match)"
-                  >
-                    <span class="sol-global-lineno">{{ match.line + 1 }}</span>
-                    <span class="min-w-0 flex-1 truncate text-left">
-                      <span>{{ match.snippet.before }}</span
-                      ><mark class="sol-search-mark">{{ match.snippet.match }}</mark
-                      ><span>{{ match.snippet.after }}</span>
-                    </span>
-                  </button>
-                </div>
-              </template>
-
-              <button
-                v-else
-                type="button"
-                class="sol-docsearch-hit sol-docsearch-file-only"
-                :class="{
-                  'is-active':
-                    globalSearchIndexMap.get(`${result.id}:file`) === globalSearchActiveIndex,
-                }"
-                :data-search-index="globalSearchIndexMap.get(`${result.id}:file`)"
-                :title="result.seed.pathLabel"
-                @mouseenter="
-                  globalSearchActiveIndex = globalSearchIndexMap.get(`${result.id}:file`) ?? 0
-                "
-                @click="openGlobalResult(result)"
-              >
-                <PhNote
-                  v-if="result.workspaceKind === 'notes'"
-                  class="size-3.5 shrink-0 text-muted-foreground"
-                  aria-hidden="true"
-                />
-                <PhFileText
-                  v-else
-                  class="size-3.5 shrink-0 text-muted-foreground"
-                  aria-hidden="true"
-                />
-                <span class="min-w-0 truncate font-medium text-foreground">
-                  <template
-                    v-for="(seg, sIdx) in splitHighlightSegments(
-                      result.name,
-                      globalSearchQuery.trim(),
-                      globalSearchCaseSensitive,
-                    )"
-                    :key="sIdx"
-                  >
-                    <mark v-if="seg.matched" class="sol-search-mark">{{ seg.text }}</mark>
-                    <template v-else>{{ seg.text }}</template>
-                  </template>
-                </span>
-                <span
-                  v-if="result.displayDir || (globalSearchScope === 'all' && workspaces.length > 1)"
-                  class="min-w-0 flex-1 truncate text-left text-[11px] text-muted-foreground"
-                >
-                  <template v-if="globalSearchScope === 'all' && workspaces.length > 1">
-                    {{ result.workspaceName
-                    }}<template v-if="result.displayDir"> / {{ result.displayDir }}</template>
-                  </template>
-                  <template v-else>{{ result.displayDir }}</template>
-                </span>
-              </button>
+              </div>
             </div>
           </div>
-        </div>
+        </ScrollArea>
 
         <div class="sol-docsearch-footer">
           <div class="flex items-center gap-3">
@@ -4093,7 +5358,7 @@ onBeforeUnmount(() => {
             <span><kbd class="sol-kbd">Enter</kbd> 打开</span>
             <span><kbd class="sol-kbd">Esc</kbd> 关闭</span>
           </div>
-          <span v-if="globalSearchQuery.trim() && !globalSearchBusy && globalSearchResults.length">
+          <span v-if="globalSearchQuery && !globalSearchBusy && globalSearchResults.length">
             {{ globalSearchResults.length }} 个文件<template v-if="globalMatchTotal">
               · {{ globalMatchTotal }} 处匹配</template
             >

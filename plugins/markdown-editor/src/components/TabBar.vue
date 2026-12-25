@@ -32,6 +32,7 @@ const emit = defineEmits<{
 }>();
 
 const dragIndex = ref<number | null>(null);
+const dragOverIndex = ref<number | null>(null);
 
 function startDrag(index: number, event: DragEvent): void {
   dragIndex.value = index;
@@ -41,9 +42,22 @@ function startDrag(index: number, event: DragEvent): void {
   }
 }
 
+function onDragOver(index: number): void {
+  if (dragIndex.value === null || dragIndex.value === index) {
+    dragOverIndex.value = null;
+    return;
+  }
+  dragOverIndex.value = index;
+}
+
+function endDrag(): void {
+  dragIndex.value = null;
+  dragOverIndex.value = null;
+}
+
 function dropAt(index: number): void {
   const from = dragIndex.value;
-  dragIndex.value = null;
+  endDrag();
   if (from === null || from === index) return;
   emit("reorder", from, index);
 }
@@ -100,6 +114,7 @@ function isMarkdownName(name: string): boolean {
         'is-active': tab.id === props.activeId,
         'is-preview': tab.preview,
         'is-dirty': tab.dirty,
+        'is-drag-over': dragOverIndex === index,
       }"
       :data-tab-active="tab.id === props.activeId"
       draggable="true"
@@ -110,7 +125,8 @@ function isMarkdownName(name: string): boolean {
       @auxclick="closeWithMiddle(tab.id, $event)"
       @contextmenu.prevent="emit('contextmenu', tab.id, $event)"
       @dragstart="startDrag(index, $event)"
-      @dragover.prevent
+      @dragover.prevent="onDragOver(index)"
+      @dragend="endDrag"
       @drop.prevent="dropAt(index)"
     >
       <button

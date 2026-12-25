@@ -3,6 +3,8 @@ import {
   buildSnippet,
   findTextMatches,
   matchesFileName,
+  replaceAllText,
+  replaceSingleTextMatch,
   searchDocumentLines,
   shouldSkipSearchDirectory,
   splitHighlightSegments,
@@ -87,5 +89,17 @@ describe("matchesFileName & splitHighlightSegments & shouldSkipSearchDirectory",
     expect(shouldSkipSearchDirectory("node_modules")).toBe(true);
     expect(shouldSkipSearchDirectory(".git")).toBe(true);
     expect(shouldSkipSearchDirectory("docs")).toBe(false);
+  });
+
+  it("支持全文与单处替换（含大小写、全词、正则）", () => {
+    const src = "note Note notebook\nnote";
+    const whole = replaceAllText(src, "note", "$&doc", { caseSensitive: true, wholeWord: true });
+    expect(whole).toEqual({ text: "$&doc Note notebook\n$&doc", count: 2, invalid: false });
+
+    const regex = replaceAllText("h1 h22", "h(\\d+)", "H-$1", { regexp: true });
+    expect(regex).toEqual({ text: "H-1 H-22", count: 2, invalid: false });
+
+    const single = replaceSingleTextMatch("foo bar foo", 8, 11, "foo", "baz");
+    expect(single).toEqual({ text: "foo bar baz", replaced: true });
   });
 });

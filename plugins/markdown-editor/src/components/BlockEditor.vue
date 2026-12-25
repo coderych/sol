@@ -2739,7 +2739,7 @@ function isValidTableWidths(value: unknown): value is number[][] {
 }
 
 function tableWidthScope(docKey: string): "global" | "device" {
-  return docKey.startsWith("notes/") ? "global" : "device";
+  return docKey.startsWith("note:") ? "global" : "device";
 }
 
 async function loadSavedTableWidths(docKey: string): Promise<number[][] | null> {
@@ -2774,9 +2774,9 @@ function saveTableWidths(docKey: string, doc: ProseNode): void {
     return false;
   });
   const key = `${TABLE_WIDTH_STORAGE_PREFIX}${docKey}`;
+  const scope = tableWidthScope(docKey);
   const hasWidths = all.some((row) => row.some((w) => w > 0));
   tableWidthCache.set(docKey, hasWidths ? all : null);
-  const scope = tableWidthScope(docKey);
   void (
     hasWidths ? sol.storage.set(key, all, { scope }) : sol.storage.remove(key, { scope })
   ).catch(() => {});
@@ -3378,11 +3378,16 @@ function setSearch(
   return count;
 }
 
+function replaceMarkdown(next: string): void {
+  void build(next);
+}
+
 defineExpose({
   focus,
   flush,
   transform,
   setSearch,
+  replaceMarkdown,
   foldAllCodeBlocks,
   dismissOverlays,
 });

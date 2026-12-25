@@ -1,6 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
-import { PhCaretRight, PhFilePlus, PhFileText, PhFolder, PhNote } from "@phosphor-icons/vue";
+import {
+  PhCaretRight,
+  PhFileMd,
+  PhFilePlus,
+  PhFileText,
+  PhFolder,
+  PhFolderOpen,
+  PhNote,
+} from "@phosphor-icons/vue";
 import { isVisibleEntry, type TreeNode } from "../lib/workspace.js";
 
 const modPrefix =
@@ -80,10 +88,13 @@ const children = computed(() => {
   return node.children.filter((child) => isVisibleEntry(child));
 });
 
-const indent = computed(() => 8 + props.depth * 12);
+const indent = computed(() => 8 + props.depth * 14);
 const expanded = computed(() => props.node.kind === "directory" && props.node.expanded);
 const empty = computed(
   () => props.node.kind === "directory" && props.node.children !== null && !children.value.length,
+);
+const isMarkdownFile = computed(
+  () => props.node.kind === "file" && /\.(md|markdown|mdx)$/i.test(props.node.name),
 );
 
 function activate(): void {
@@ -130,16 +141,21 @@ function onRenameInput(event: Event): void {
       @contextmenu.prevent="emit('contextmenu', node, $event)"
     >
       <PhCaretRight
-        class="size-3 shrink-0 text-muted-foreground transition-transform"
+        class="size-3 shrink-0 text-muted-foreground/75 transition-transform"
         :class="expanded ? 'rotate-90' : ''"
         aria-hidden="true"
       />
-      <PhFolder class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+      <PhFolderOpen
+        v-if="expanded"
+        class="size-3.5 shrink-0 text-muted-foreground"
+        aria-hidden="true"
+      />
+      <PhFolder v-else class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
       <input
         v-if="isRenaming"
         ref="renameInput"
         type="text"
-        class="sol-tree-rename"
+        class="sol-inline-input"
         :value="renamingValue"
         spellcheck="false"
         aria-label="重命名"
@@ -151,16 +167,19 @@ function onRenameInput(event: Event): void {
         @dblclick.stop
         @pointerdown.stop
       />
-      <span v-else class="truncate">{{ node.name }}</span>
+      <span v-else class="min-w-0 flex-1 truncate">{{ node.name }}</span>
       <button
-        v-if="variant === 'library' && !isRenaming"
+        v-if="!isRenaming"
         type="button"
         class="sol-tree-action"
-        :aria-label="`在 ${node.name} 中新建笔记`"
-        title="新建笔记"
+        :aria-label="
+          variant === 'library' ? `在 ${node.name} 中新建笔记` : `在 ${node.name} 中新建文件`
+        "
+        :title="variant === 'library' ? '新建笔记' : `在 ${node.name} 中新建文件`"
+        @pointerdown.stop
         @click.stop="emit('create-note', node)"
       >
-        <PhFilePlus class="size-3.5" aria-hidden="true" />
+        <PhFilePlus class="size-3" aria-hidden="true" />
       </button>
       <span v-if="node.loading" class="ml-auto text-[10px] text-muted-foreground">…</span>
     </div>
@@ -190,12 +209,12 @@ function onRenameInput(event: Event): void {
       />
       <p
         v-if="node.error"
-        class="sol-tree-note text-destructive"
+        class="sol-tree-hint text-destructive"
         :style="{ paddingLeft: `${indent + 20}px` }"
       >
         {{ node.error }}
       </p>
-      <p v-else-if="empty" class="sol-tree-note" :style="{ paddingLeft: `${indent + 20}px` }">
+      <p v-else-if="empty" class="sol-tree-hint" :style="{ paddingLeft: `${indent + 20}px` }">
         {{ variant === "library" ? "空分组" : "没有可显示的文件" }}
       </p>
     </template>
@@ -220,7 +239,12 @@ function onRenameInput(event: Event): void {
   >
     <PhNote
       v-if="variant === 'library'"
-      class="size-3.5 shrink-0 text-muted-foreground"
+      class="size-3.5 shrink-0 text-sky-400"
+      aria-hidden="true"
+    />
+    <PhFileMd
+      v-else-if="isMarkdownFile"
+      class="size-3.5 shrink-0 text-sky-400"
       aria-hidden="true"
     />
     <PhFileText v-else class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -228,7 +252,7 @@ function onRenameInput(event: Event): void {
       v-if="isRenaming"
       ref="renameInput"
       type="text"
-      class="sol-tree-rename"
+      class="sol-inline-input"
       :value="renamingValue"
       spellcheck="false"
       aria-label="重命名"
@@ -240,6 +264,6 @@ function onRenameInput(event: Event): void {
       @dblclick.stop
       @pointerdown.stop
     />
-    <span v-else class="truncate">{{ node.name }}</span>
+    <span v-else class="min-w-0 flex-1 truncate">{{ node.name }}</span>
   </div>
 </template>

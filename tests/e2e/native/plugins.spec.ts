@@ -151,6 +151,7 @@ test("window.create 从 Markdown 笔记库打开独立工作区", async ({ page,
   const first = await run(page, command);
   await expect.poll(() => views().length).toBe(1);
   const main = views()[0]!;
+  await main.getByRole("button", { name: "展开侧边栏" }).click();
   await main.locator(".sol-workspace").click();
   await main
     .getByRole("menu")

@@ -1,5 +1,7 @@
 export interface SearchOptions {
   caseSensitive?: boolean;
+  wholeWord?: boolean;
+  regexp?: boolean;
   /** 单个文件内最多返回多少条行匹配，默认 100。 */
   maxMatches?: number;
 }
@@ -42,8 +44,27 @@ export interface TextSegment {
   matched: boolean;
 }
 
+export function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export function buildSearchRegex(
+  query: string,
+  options: SearchOptions = {},
+): { regex: RegExp | null; invalid: boolean } {
+  if (!query) return { regex: null, invalid: false };
+  const flags = options.caseSensitive ? "g" : "gi";
+  try {
+    const core = options.regexp ? query : escapeRegExp(query);
+    const pattern = options.wholeWord ? `\\b(?:${core})\\b` : core;
+    return { regex: new RegExp(pattern, flags), invalid: false };
+  } catch {
+    return { regex: null, invalid: true };
+  }
+}
+
 /**
- * 在文本中查找所有非重叠匹配（普通子串匹配，支持大小写开关）。
+ * 在文本中查找所有非重叠匹配（支持大小写、全词与正则开关）。
  */
 export function findTextMatches(
   content: string,
@@ -51,19 +72,25 @@ export function findTextMatches(
   options: SearchOptions = {},
 ): TextMatch[] {
   if (!query || !content) return [];
-  const caseSensitive = Boolean(options.caseSensitive);
-  const haystack = caseSensitive ? content : content.toLowerCase();
-  const needle = caseSensitive ? query : query.toLowerCase();
   const maxMatches = options.maxMatches ?? Number.POSITIVE_INFINITY;
+  const { regex } = buildSearchRegex(query, options);
+  if (!regex) return [];
 
   const matches: TextMatch[] = [];
   let line = 0;
   let lineStart = 0;
   let cursor = 0;
 
-  while (cursor <= haystack.length - needle.length && matches.length < maxMatches) {
-    const found = haystack.indexOf(needle, cursor);
-    if (found < 0) break;
+  let hit = regex.exec(content);
+  while (hit !== null && matches.length < maxMatches) {
+    const matchedText = hit[0] ?? "";
+    const found = hit.index;
+    if (matchedText.length === 0) {
+      regex.lastIndex = found + 1;
+      if (regex.lastIndex > content.length) break;
+      hit = regex.exec(content);
+      continue;
+    }
 
     // 推进到 found 所在的行与行首偏移
     for (let i = cursor; i < found; i++) {
@@ -75,14 +102,14 @@ export function findTextMatches(
 
     matches.push({
       start: found,
-      end: found + needle.length,
+      end: found + matchedText.length,
       line,
       column: found - lineStart,
       index: matches.length,
     });
 
-    // 推进 cursor 并同步统计跨越的换行（支持多行 query）
-    const nextCursor = found + needle.length;
+    // 推进 cursor 并同步统计跨越的换行（支持多行匹配）
+    const nextCursor = found + matchedText.length;
     for (let i = found; i < nextCursor; i++) {
       if (content.charCodeAt(i) === 10) {
         line++;
@@ -90,9 +117,82 @@ export function findTextMatches(
       }
     }
     cursor = nextCursor;
+    hit = regex.exec(content);
   }
 
   return matches;
+}
+
+/**
+ * 在文本中执行全文替换（支持大小写、全词与正则捕获组替换）。
+ */
+export function replaceAllText(
+  content: string,
+  query: string,
+  replacement: string,
+  options: SearchOptions = {},
+): { text: string; count: number; invalid: boolean } {
+  if (!query) return { text: content, count: 0, invalid: false };
+  const { regex, invalid } = buildSearchRegex(query, options);
+  if (invalid || !regex) return { text: content, count: 0, invalid };
+
+  let count = 0;
+  let out = "";
+  let lastIndex = 0;
+  let hit = regex.exec(content);
+
+  while (hit !== null) {
+    const matched = hit[0] ?? "";
+    const start = hit.index;
+    if (matched.length === 0) {
+      regex.lastIndex = start + 1;
+      if (regex.lastIndex > content.length) break;
+      hit = regex.exec(content);
+      continue;
+    }
+    out += content.slice(lastIndex, start);
+    if (options.regexp) {
+      const single = new RegExp(regex.source, options.caseSensitive ? "" : "i");
+      out += matched.replace(single, replacement);
+    } else {
+      out += replacement;
+    }
+    lastIndex = start + matched.length;
+    count += 1;
+    hit = regex.exec(content);
+  }
+
+  if (count === 0) return { text: content, count: 0, invalid: false };
+  out += content.slice(lastIndex);
+  return { text: out, count, invalid: false };
+}
+
+/**
+ * 替换指定字符区间的单处匹配。
+ */
+export function replaceSingleTextMatch(
+  content: string,
+  start: number,
+  end: number,
+  query: string,
+  replacement: string,
+  options: SearchOptions = {},
+): { text: string; replaced: boolean } {
+  if (start < 0 || end <= start || end > content.length) {
+    return { text: content, replaced: false };
+  }
+  const segment = content.slice(start, end);
+  let nextSegment = replacement;
+  if (options.regexp && query) {
+    const { regex, invalid } = buildSearchRegex(query, options);
+    if (invalid || !regex) return { text: content, replaced: false };
+    const single = new RegExp(regex.source, options.caseSensitive ? "" : "i");
+    nextSegment = segment.replace(single, replacement);
+  }
+  return {
+    text: content.slice(0, start) + nextSegment + content.slice(end),
+    replaced: true,
+  };
 }
 
 /**
@@ -138,6 +238,8 @@ export function searchDocumentLines(
   const maxMatches = options.maxMatches ?? 50;
   const matches = findTextMatches(content, query, {
     caseSensitive: options.caseSensitive,
+    wholeWord: options.wholeWord,
+    regexp: options.regexp,
     maxMatches,
   });
   if (!matches.length) return [];
