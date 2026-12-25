@@ -265,12 +265,7 @@ function listItemControlId(field: SettingsField, index: number, sub: SettingsFie
                   <span class="sr-only">{{ description(field) }}</span>
                 </span>
               </TooltipTrigger>
-              <TooltipContent
-                side="top"
-                align="start"
-                :collision-padding="12"
-                class="max-w-64 leading-relaxed"
-              >
+              <TooltipContent side="top" :collision-padding="12" class="max-w-64 leading-relaxed">
                 {{ description(field) }}
               </TooltipContent>
             </Tooltip>
@@ -300,12 +295,7 @@ function listItemControlId(field: SettingsField, index: number, sub: SettingsFie
                     <span class="sr-only">{{ description(field) }}</span>
                   </span>
                 </TooltipTrigger>
-                <TooltipContent
-                  side="top"
-                  align="start"
-                  :collision-padding="12"
-                  class="max-w-64 leading-relaxed"
-                >
+                <TooltipContent side="top" :collision-padding="12" class="max-w-64 leading-relaxed">
                   {{ description(field) }}
                 </TooltipContent>
               </Tooltip>
@@ -477,12 +467,7 @@ function listItemControlId(field: SettingsField, index: number, sub: SettingsFie
                   <span class="sr-only">{{ description(field) }}</span>
                 </span>
               </TooltipTrigger>
-              <TooltipContent
-                side="top"
-                align="start"
-                :collision-padding="12"
-                class="max-w-64 leading-relaxed"
-              >
+              <TooltipContent side="top" :collision-padding="12" class="max-w-64 leading-relaxed">
                 {{ description(field) }}
               </TooltipContent>
             </Tooltip>
@@ -516,12 +501,7 @@ function listItemControlId(field: SettingsField, index: number, sub: SettingsFie
                   <span class="sr-only">{{ description(field) }}</span>
                 </span>
               </TooltipTrigger>
-              <TooltipContent
-                side="top"
-                align="start"
-                :collision-padding="12"
-                class="max-w-64 leading-relaxed"
-              >
+              <TooltipContent side="top" :collision-padding="12" class="max-w-64 leading-relaxed">
                 {{ description(field) }}
               </TooltipContent>
             </Tooltip>
@@ -560,12 +540,7 @@ function listItemControlId(field: SettingsField, index: number, sub: SettingsFie
                   <span class="sr-only">{{ description(field) }}</span>
                 </span>
               </TooltipTrigger>
-              <TooltipContent
-                side="top"
-                align="start"
-                :collision-padding="12"
-                class="max-w-64 leading-relaxed"
-              >
+              <TooltipContent side="top" :collision-padding="12" class="max-w-64 leading-relaxed">
                 {{ description(field) }}
               </TooltipContent>
             </Tooltip>
@@ -610,12 +585,7 @@ function listItemControlId(field: SettingsField, index: number, sub: SettingsFie
                   <span class="sr-only">{{ description(field) }}</span>
                 </span>
               </TooltipTrigger>
-              <TooltipContent
-                side="top"
-                align="start"
-                :collision-padding="12"
-                class="max-w-64 leading-relaxed"
-              >
+              <TooltipContent side="top" :collision-padding="12" class="max-w-64 leading-relaxed">
                 {{ description(field) }}
               </TooltipContent>
             </Tooltip>

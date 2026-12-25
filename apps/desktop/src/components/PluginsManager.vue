@@ -948,111 +948,113 @@ onBeforeUnmount(() => {
           </DialogDescription>
         </DialogHeader>
         <div v-if="draft" class="flex min-h-0 flex-1 flex-col gap-4">
-          <div class="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
-            <div class="flex items-start gap-3 rounded-xl bg-muted/50 p-3">
-              <EntityIcon kind="asset" :src="draft.icon" :size="36" />
-              <div class="min-w-0 flex-1 space-y-1">
-                <p class="truncate text-sm font-medium">
-                  {{ draft.source?.name ?? t("plugins.market.local") }}
-                </p>
-                <p
-                  v-if="draft.source"
-                  class="truncate font-mono text-xs text-muted-foreground"
-                  :title="draft.source.url"
-                >
-                  {{ draft.source.url }}
-                </p>
-                <p class="break-all font-mono text-xs text-muted-foreground">
-                  SHA-256 {{ draft.digest }}
-                </p>
+          <ScrollArea class="min-h-0 flex-auto">
+            <div class="space-y-4 pr-1">
+              <div class="flex items-start gap-3 rounded-xl bg-muted/50 p-3">
+                <EntityIcon kind="asset" :src="draft.icon" :size="36" />
+                <div class="min-w-0 flex-1 space-y-1">
+                  <p class="truncate text-sm font-medium">
+                    {{ draft.source?.name ?? t("plugins.market.local") }}
+                  </p>
+                  <p
+                    v-if="draft.source"
+                    class="truncate font-mono text-xs text-muted-foreground"
+                    :title="draft.source.url"
+                  >
+                    {{ draft.source.url }}
+                  </p>
+                  <p class="break-all font-mono text-xs text-muted-foreground">
+                    SHA-256 {{ draft.digest }}
+                  </p>
+                </div>
               </div>
-            </div>
-            <div v-if="draft.scopes?.http" class="border-t border-border pt-3">
-              <PluginHttpScopes :scopes="draft.scopes.http as unknown as PluginHttpScope[]" />
-            </div>
-            <div v-if="draft.commands?.length" class="space-y-2 border-t border-border pt-3">
-              <p class="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-                {{ t("plugins.commandScopes") }}
-                <span class="rounded-full border border-border px-1.5 py-px text-xs">{{
-                  draft.commands.length
-                }}</span>
-              </p>
-              <div class="flex flex-wrap gap-2">
-                <span
-                  v-for="command in draft.commands"
-                  :key="command.id"
-                  :title="command.id"
-                  class="rounded-md border border-border bg-accent px-2 py-0.5 text-xs leading-4"
-                  >{{ command.name }}</span
-                >
+              <div v-if="draft.scopes?.http" class="border-t border-border pt-3">
+                <PluginHttpScopes :scopes="draft.scopes.http as unknown as PluginHttpScope[]" />
               </div>
-            </div>
-            <div v-if="draft.permissions.length" class="space-y-3 border-t border-border pt-3">
-              <div v-if="draftPermissionGroups.standard.length" class="space-y-2">
+              <div v-if="draft.commands?.length" class="space-y-2 border-t border-border pt-3">
                 <p class="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-                  {{ t("plugins.detail.permissions") }}
+                  {{ t("plugins.commandScopes") }}
                   <span class="rounded-full border border-border px-1.5 py-px text-xs">{{
-                    draftPermissionGroups.standard.length
+                    draft.commands.length
                   }}</span>
                 </p>
                 <div class="flex flex-wrap gap-2">
-                  <label
-                    v-for="permission in draftPermissionGroups.standard"
-                    :key="permission"
-                    class="inline-flex cursor-pointer items-center gap-2 rounded-md border px-2 py-1 text-xs leading-4"
-                    :class="
-                      approved.includes(permission)
-                        ? 'border-primary bg-accent text-foreground'
-                        : 'border-border text-muted-foreground'
-                    "
+                  <span
+                    v-for="command in draft.commands"
+                    :key="command.id"
+                    :title="command.id"
+                    class="rounded-md border border-border bg-accent px-2 py-0.5 text-xs leading-4"
+                    >{{ command.name }}</span
                   >
-                    <input
-                      v-model="approved"
-                      type="checkbox"
-                      :value="permission"
-                      class="size-3.5 shrink-0 accent-primary"
-                    />
-                    <span class="min-w-0 break-all font-mono">{{ permission }}</span>
-                  </label>
                 </div>
               </div>
-              <div
-                v-if="draftPermissionGroups.highRisk.length"
-                class="space-y-2 rounded-md border border-destructive/50 bg-destructive/5 p-2.5"
-              >
-                <p class="flex items-center gap-2 text-xs font-semibold text-destructive">
-                  {{ t("plugins.permissions.highRiskTitle") }}
-                  <span class="rounded-full border border-destructive/40 px-1.5 py-px text-xs">{{
-                    draftPermissionGroups.highRisk.length
-                  }}</span>
-                </p>
-                <p class="text-xs text-muted-foreground">
-                  {{ t("plugins.permissions.highRiskHint") }}
-                </p>
-                <div class="flex flex-wrap gap-2">
-                  <label
-                    v-for="permission in draftPermissionGroups.highRisk"
-                    :key="permission"
-                    class="inline-flex cursor-pointer items-center gap-2 rounded-md border px-2 py-1 text-xs leading-4"
-                    :class="
-                      approved.includes(permission)
-                        ? 'border-destructive bg-destructive/15 text-destructive'
-                        : 'border-destructive/40 bg-background text-foreground'
-                    "
-                  >
-                    <input
-                      v-model="approved"
-                      type="checkbox"
-                      :value="permission"
-                      class="size-3.5 shrink-0 accent-destructive"
-                    />
-                    <span class="min-w-0 break-all font-mono font-medium">{{ permission }}</span>
-                  </label>
+              <div v-if="draft.permissions.length" class="space-y-3 border-t border-border pt-3">
+                <div v-if="draftPermissionGroups.standard.length" class="space-y-2">
+                  <p class="flex items-center gap-2 text-xs font-medium text-muted-foreground">
+                    {{ t("plugins.detail.permissions") }}
+                    <span class="rounded-full border border-border px-1.5 py-px text-xs">{{
+                      draftPermissionGroups.standard.length
+                    }}</span>
+                  </p>
+                  <div class="flex flex-wrap gap-2">
+                    <label
+                      v-for="permission in draftPermissionGroups.standard"
+                      :key="permission"
+                      class="inline-flex cursor-pointer items-center gap-2 rounded-md border px-2 py-1 text-xs leading-4"
+                      :class="
+                        approved.includes(permission)
+                          ? 'border-primary bg-accent text-foreground'
+                          : 'border-border text-muted-foreground'
+                      "
+                    >
+                      <input
+                        v-model="approved"
+                        type="checkbox"
+                        :value="permission"
+                        class="size-3.5 shrink-0 accent-primary"
+                      />
+                      <span class="min-w-0 break-all font-mono">{{ permission }}</span>
+                    </label>
+                  </div>
+                </div>
+                <div
+                  v-if="draftPermissionGroups.highRisk.length"
+                  class="space-y-2 rounded-md border border-destructive/50 bg-destructive/5 p-2.5"
+                >
+                  <p class="flex items-center gap-2 text-xs font-semibold text-destructive">
+                    {{ t("plugins.permissions.highRiskTitle") }}
+                    <span class="rounded-full border border-destructive/40 px-1.5 py-px text-xs">{{
+                      draftPermissionGroups.highRisk.length
+                    }}</span>
+                  </p>
+                  <p class="text-xs text-muted-foreground">
+                    {{ t("plugins.permissions.highRiskHint") }}
+                  </p>
+                  <div class="flex flex-wrap gap-2">
+                    <label
+                      v-for="permission in draftPermissionGroups.highRisk"
+                      :key="permission"
+                      class="inline-flex cursor-pointer items-center gap-2 rounded-md border px-2 py-1 text-xs leading-4"
+                      :class="
+                        approved.includes(permission)
+                          ? 'border-destructive bg-destructive/15 text-destructive'
+                          : 'border-destructive/40 bg-background text-foreground'
+                      "
+                    >
+                      <input
+                        v-model="approved"
+                        type="checkbox"
+                        :value="permission"
+                        class="size-3.5 shrink-0 accent-destructive"
+                      />
+                      <span class="min-w-0 break-all font-mono font-medium">{{ permission }}</span>
+                    </label>
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
-          <DialogFooter class="shrink-0 gap-2 border-t border-border bg-transparent px-4 py-2">
+          </ScrollArea>
+          <DialogFooter class="shrink-0 gap-2 pt-2">
             <Button size="sm" :disabled="busy" @click="approveAll">{{
               t(
                 hasUnapprovedHighRisk
@@ -1089,7 +1091,7 @@ onBeforeUnmount(() => {
           <label class="flex items-center gap-2 text-sm"
             ><input v-model="removeData" type="checkbox" />{{ t("plugins.removeData") }}</label
           >
-          <DialogFooter class="shrink-0 gap-2 border-t border-border bg-transparent px-4 py-2">
+          <DialogFooter class="shrink-0 gap-2 pt-2">
             <Button size="sm" :disabled="busy" @click="uninstall">{{
               t("plugins.uninstall")
             }}</Button>

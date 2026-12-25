@@ -237,7 +237,7 @@ async function reload(): Promise<void> {
                 <PhInfo class="size-3.5" aria-hidden="true" />
               </span>
             </TooltipTrigger>
-            <TooltipContent side="top" align="start" :collision-padding="12" class="max-w-64">
+            <TooltipContent side="top" :collision-padding="12" class="max-w-64">
               {{ t("plugins.behavior." + key + (!availability[key] ? "Unavailable" : "Hint")) }}
             </TooltipContent>
           </Tooltip>
@@ -266,7 +266,7 @@ async function reload(): Promise<void> {
                 <PhInfo class="size-3.5" aria-hidden="true" />
               </span>
             </TooltipTrigger>
-            <TooltipContent side="top" align="start" :collision-padding="12" class="max-w-64">
+            <TooltipContent side="top" :collision-padding="12" class="max-w-64">
               {{ t("plugins.behavior.minimizeHint") }}
             </TooltipContent>
           </Tooltip>

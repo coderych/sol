@@ -331,7 +331,6 @@ textarea:focus-visible {
 }
 
 [data-slot="tooltip-content"] {
-  border: 1px solid var(--border);
   box-shadow: var(--shadow-popover);
 }
 

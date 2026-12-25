@@ -236,7 +236,10 @@ test("快捷动作再次按下隐藏已聚焦的分离窗口，第三次恢复",
   await expect.poll(async () => (await state()).visible).toBe(true);
 });
 
-test("快捷中心通过名称选择插件命令并保存查询，失效绑定显示状态", async ({ page, native }) => {
+test("快捷中心通过名称选择插件命令且不显示搜索内容输入框，失效绑定显示状态", async ({
+  page,
+  native,
+}) => {
   await install(page, native);
   await save(page, { quickActions: [binding(a)] });
   await invoke(page, "commands_run", { commandId: "sol:quick-center" });
@@ -253,12 +256,8 @@ test("快捷中心通过名称选择插件命令并保存查询，失效绑定�
   await expect
     .poll(async () => (await nativeSettings(page)).value.quickActions[0]!.commandId)
     .toBe(b);
-  const query = page.getByPlaceholder("搜索内容", { exact: true });
-  await query.fill("选择器输入");
-  await query.press("Tab");
-  await expect
-    .poll(async () => (await nativeSettings(page)).value.quickActions[0]!.query)
-    .toBe("选择器输入");
+  await expect(page.getByPlaceholder("搜索内容", { exact: true })).toHaveCount(0);
+  expect((await nativeSettings(page)).value.quickActions[0]!.query).toBeNull();
   await configure(page, [engines[0]!]);
   const unavailableBadge = page.getByRole("button", { name: /绑定的指令不可用/ });
   await expect(unavailableBadge).toBeVisible();

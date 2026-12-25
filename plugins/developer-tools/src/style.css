@@ -16,7 +16,7 @@ body {
 }
 
 .devtools-scroll {
-  scrollbar-width: thin;
+  scrollbar-width: none;
 }
 
 /**

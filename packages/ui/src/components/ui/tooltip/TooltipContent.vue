@@ -13,6 +13,7 @@ const props = withDefaults(
   defineProps<TooltipContentProps & { class?: HTMLAttributes["class"] }>(),
   {
     sideOffset: 6,
+    arrowPadding: 10,
   },
 );
 
@@ -36,9 +37,7 @@ const forwarded = useForwardPropsEmits(delegatedProps, emits);
     >
       <slot />
 
-      <TooltipArrow
-        class="size-2.5 rotate-45 rounded-xs bg-foreground fill-foreground z-50 translate-y-[calc(-50%_-_2px)]"
-      />
+      <TooltipArrow :width="10" :height="5" class="fill-foreground -translate-y-px" />
     </TooltipContent>
   </TooltipPortal>
 </template>

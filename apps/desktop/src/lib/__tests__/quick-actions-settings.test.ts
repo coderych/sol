@@ -78,8 +78,44 @@ describe("quick action changes", () => {
     expect(options).toHaveLength(1);
     expect(options[0]!.disabled).toBe(false);
     options[0]!.click();
+    await nextTick();
     expect(draft.quickActions[0]!.commandId).toBe(id);
+    expect(draft.quickActions[0]!.query).toBeNull();
+    expect(root.querySelector('input[placeholder="搜索内容"]')).toBeNull();
     expect(commit).toHaveBeenCalledOnce();
+  });
+  it("仅带入搜索内容动作显示搜索内容输入框，插件指令不显示第二输入框", async () => {
+    const id = "com.sol.clipboard:history";
+    mocks.plugins.mockResolvedValue([
+      { id, pluginId: "com.sol.clipboard", name: "剪贴板历史", matches: [] },
+    ]);
+    const draft = reactive(structuredClone(DEFAULT_SETTINGS));
+    root = document.createElement("div");
+    document.body.append(root);
+    app = createApp(QuickActionsSettings, { active: true, draft });
+    app.mount(root);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const picker = root.querySelector("input")!;
+    picker.focus();
+    await nextTick();
+    [...root.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+      .find((button) => button.textContent?.includes("带入搜索内容"))!
+      .click();
+    await nextTick();
+    expect(draft.quickActions[0]!.kind).toBe("search");
+    expect(root.querySelector('input[placeholder="搜索内容"]')).not.toBeNull();
+
+    picker.blur();
+    picker.focus();
+    await nextTick();
+    [...root.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+      .find((button) => button.textContent?.includes("剪贴板历史"))!
+      .click();
+    await nextTick();
+    expect(draft.quickActions[0]!.kind).toBe("command");
+    expect(draft.quickActions[0]!.commandId).toBe(id);
+    expect(draft.quickActions[0]!.query).toBeNull();
+    expect(root.querySelector('input[placeholder="搜索内容"]')).toBeNull();
   });
   it("插件指令目标显示插件提供的图标", async () => {
     const id = "com.example.search:google";

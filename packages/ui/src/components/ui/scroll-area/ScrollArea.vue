@@ -24,13 +24,13 @@ const delegatedProps = reactiveOmit(props, "class", "horizontal", "vertical");
   <ScrollAreaRoot
     data-slot="scroll-area"
     v-bind="delegatedProps"
-    :class="cn('relative', props.class)"
+    :class="cn('relative flex flex-col overflow-hidden', props.class)"
   >
     <ScrollAreaViewport
       data-slot="scroll-area-viewport"
       :class="
         cn(
-          'size-full rounded-[inherit] transition-[color,box-shadow] outline-none',
+          'min-h-0 w-full flex-auto rounded-[inherit] transition-[color,box-shadow] outline-none',
           !props.horizontal && 'overflow-x-hidden! [&>div]:block! [&>div]:w-full [&>div]:min-w-0!',
         )
       "

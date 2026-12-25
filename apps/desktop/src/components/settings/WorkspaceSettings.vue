@@ -478,7 +478,6 @@ onBeforeUnmount(() => {
             </TooltipTrigger>
             <TooltipContent
               side="bottom"
-              align="start"
               :collision-padding="12"
               class="grid w-64 gap-2 p-3 leading-relaxed"
             >
@@ -514,12 +513,7 @@ onBeforeUnmount(() => {
                   <PhInfo class="size-4" aria-hidden="true" />
                 </Button>
               </TooltipTrigger>
-              <TooltipContent
-                side="bottom"
-                align="start"
-                :collision-padding="12"
-                class="grid w-64 gap-2.5 p-3"
-              >
+              <TooltipContent side="bottom" :collision-padding="12" class="grid w-64 gap-2.5 p-3">
                 <dl class="workspace-metrics">
                   <dt>{{ t("workspace.payload") }}</dt>
                   <dd>{{ bytes(usage?.payloadBytes) }}</dd>
