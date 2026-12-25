@@ -139,6 +139,7 @@ test("插件管理精简 Header，导入选择器不隐藏，Esc 返回", async 
     "aria-current",
     "page",
   );
+  await expect.poll(() => page.evaluate(() => window.innerHeight)).toBeGreaterThanOrEqual(400);
   await page.screenshot({ path: test.info().outputPath("settings-page.png") });
   await expect(page.getByRole("button", { name: "更多", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "分离窗口", exact: true })).toBeVisible();

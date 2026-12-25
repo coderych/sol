@@ -655,6 +655,9 @@ watch(
 
 onMounted(async () => {
   document.addEventListener("keydown", onKeydown, true);
+  if (props.active && !props.detached) {
+    void host.windowSetSize(900, 620).catch(() => undefined);
+  }
   await store.ensureLoaded();
   if (disposed) return;
   if (snapshot.value) {
@@ -662,20 +665,14 @@ onMounted(async () => {
   }
   await applyTransfer();
   if (disposed) return;
-  trackListener(
-    await listenHost("settings:attach-request", () => {
+  const listeners = await Promise.all([
+    listenHost("settings:attach-request", () => {
       if (props.detached) void attachToMain();
     }),
-  );
-  if (disposed) return;
-  trackListener(
-    await listenHost("nav:settings", () => {
+    listenHost("nav:settings", () => {
       if (!props.detached) void applyTransfer();
     }),
-  );
-  if (disposed) return;
-  trackListener(
-    await listenHost("window:shown", () => {
+    listenHost("window:shown", () => {
       if (props.detached) {
         void applyTransfer();
         void syncPinned();
@@ -684,13 +681,13 @@ onMounted(async () => {
         focusSearch();
       }
     }),
-  );
-  if (disposed) return;
-  trackListener(
-    await listenHost("window:hidden", () => {
+    listenHost("window:hidden", () => {
       void host.hotkeySetRecording(false).catch(() => undefined);
     }),
-  );
+  ]);
+  for (const unlisten of listeners) {
+    trackListener(unlisten);
+  }
   if (disposed) return;
   if (props.detached) await syncPinned();
   if (disposed) return;

@@ -298,13 +298,25 @@ test("终止实际安装进程后启动回滚未提交激活，保留旧 revisio
   const db = new DatabaseSync(join(native.root, "sol.db"));
   // 在安装事务开始前持有写锁，配置和恢复日志写入仍可完成。
   db.exec("BEGIN IMMEDIATE");
-  const installing = activate(page, draft.token).catch(() => undefined);
+  let installError: unknown;
+  const installing = activate(page, draft.token).catch((error) => {
+    installError = error;
+  });
   try {
-    await expect.poll(() => document(native.root)).not.toBe(before);
+    // 轮询新版本目录而非配置文件本身，避免 Windows 上读句柄与 MoveFileExW 竞争替换锁。
+    await expect
+      .poll(
+        async () => {
+          if (installError) throw installError;
+          return readdir(join(native.root, "plugins", pluginId));
+        },
+        { intervals: [25, 50, 100] },
+      )
+      .toContain("0.2.0");
+    expect(await document(native.root)).not.toBe(before);
     expect(JSON.parse(await readFile(journalFile(native.root), "utf8"))).toMatchObject({
       directory: "0.2.0",
     });
-    expect(await readdir(join(native.root, "plugins", pluginId))).toContain("0.2.0");
     await native.terminate();
     await installing;
   } finally {

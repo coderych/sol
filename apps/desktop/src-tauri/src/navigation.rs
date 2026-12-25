@@ -506,8 +506,8 @@ pub(crate) fn open_settings_embedded<R: tauri::Runtime>(
     if old_top != Frame::Settings {
         hide_frame(app, &old_top);
     }
-    emit_settings(app, section);
     window::show_main(app);
+    emit_settings(app, section);
     Ok(())
 }
 
