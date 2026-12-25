@@ -82,7 +82,7 @@ fn schema_entries(
     connection: &Connection,
 ) -> rusqlite::Result<Vec<(String, String, Option<String>)>> {
     let mut stmt = connection.prepare(
-        "SELECT type, name, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
+        "SELECT type, name, sql FROM sqlite_schema WHERE type IN ('table', 'index') AND name NOT LIKE 'sqlite_%' ORDER BY type, name",
     )?;
     stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
         .collect()
