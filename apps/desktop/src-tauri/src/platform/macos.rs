@@ -32,11 +32,6 @@ fn system_preferred_languages() -> Vec<String> {
     .unwrap_or_default()
 }
 
-#[cfg(not(target_os = "macos"))]
-fn system_preferred_languages() -> Vec<String> {
-    Vec::new()
-}
-
 /// 将 macOS 系统首选语言（如 `zh-Hans-CN`、`en-US`）展开为 `.lproj` / `InfoPlist.loctable` 的匹配优先级列表。
 fn language_candidates(preferred: &[String]) -> Vec<String> {
     let mut out = Vec::new();
@@ -106,20 +101,23 @@ fn language_candidates(preferred: &[String]) -> Vec<String> {
     out
 }
 
+fn decode_utf16_bytes(bytes: &[u8], decode: fn([u8; 2]) -> u16) -> Option<String> {
+    let units: Vec<u16> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .copied()
+        .map(decode)
+        .collect();
+    String::from_utf16(&units).ok()
+}
+
 fn decode_strings_bytes(bytes: &[u8]) -> Option<String> {
     if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
-        let units: Vec<u16> = rest
-            .chunks_exact(2)
-            .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
-            .collect();
-        return String::from_utf16(&units).ok();
+        return decode_utf16_bytes(rest, u16::from_le_bytes);
     }
     if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
-        let units: Vec<u16> = rest
-            .chunks_exact(2)
-            .map(|chunk| u16::from_be_bytes([chunk[0], chunk[1]]))
-            .collect();
-        return String::from_utf16(&units).ok();
+        return decode_utf16_bytes(rest, u16::from_be_bytes);
     }
     if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
         return String::from_utf8(rest.to_vec()).ok();
@@ -137,18 +135,10 @@ fn decode_strings_bytes(bytes: &[u8]) -> Option<String> {
             .filter(|&&b| b == 0)
             .count();
         if odd_zeros > sample_len / 6 && even_zeros == 0 {
-            let units: Vec<u16> = bytes
-                .chunks_exact(2)
-                .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
-                .collect();
-            return String::from_utf16(&units).ok();
+            return decode_utf16_bytes(bytes, u16::from_le_bytes);
         }
         if even_zeros > sample_len / 6 && odd_zeros == 0 {
-            let units: Vec<u16> = bytes
-                .chunks_exact(2)
-                .map(|chunk| u16::from_be_bytes([chunk[0], chunk[1]]))
-                .collect();
-            return String::from_utf16(&units).ok();
+            return decode_utf16_bytes(bytes, u16::from_be_bytes);
         }
     }
     String::from_utf8(bytes.to_vec()).ok()
@@ -1668,6 +1658,23 @@ mod tests {
         let zh_calc = bundle_entry_with_languages(&calc, &["zh-Hans-CN".into()]).unwrap();
         assert_eq!(zh_calc.name, "计算器");
         assert!(zh_calc.keywords.contains(&"Calculator".to_string()));
+    }
+
+    #[test]
+    fn decodes_utf16_le_and_be_strings_with_and_without_bom() {
+        let sample = "\"CFBundleDisplayName\" = \"微信\";\n";
+        let le_body: Vec<u8> = sample.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let be_body: Vec<u8> = sample.encode_utf16().flat_map(u16::to_be_bytes).collect();
+
+        let mut le_bom = vec![0xFF, 0xFE];
+        le_bom.extend_from_slice(&le_body);
+        let mut be_bom = vec![0xFE, 0xFF];
+        be_bom.extend_from_slice(&be_body);
+
+        assert_eq!(decode_strings_bytes(&le_bom).as_deref(), Some(sample));
+        assert_eq!(decode_strings_bytes(&be_bom).as_deref(), Some(sample));
+        assert_eq!(decode_strings_bytes(&le_body).as_deref(), Some(sample));
+        assert_eq!(decode_strings_bytes(&be_body).as_deref(), Some(sample));
     }
 
     #[cfg(target_os = "macos")]
