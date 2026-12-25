@@ -888,48 +888,46 @@ onBeforeUnmount(() => {
           @keydown="onVersionKeydown"
         />
       </div>
-      <div
-        role="listbox"
-        :aria-label="t('plugins.version.title')"
-        class="max-h-[min(420px,55vh)] overflow-y-auto p-1.5"
-      >
-        <button
-          v-for="(offer, index) in visibleOffers"
-          :key="offer.offerId"
-          type="button"
-          role="option"
-          :aria-selected="index === versionIndex"
-          class="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm"
-          :class="
-            index === versionIndex
-              ? 'bg-accent text-foreground'
-              : 'text-muted-foreground hover:bg-hover-background'
-          "
-          @mouseenter="versionIndex = index"
-          @click="selectVersion(offer)"
-        >
-          <span class="font-mono text-xs font-medium">{{ offer.version }}</span>
-          <span class="min-w-0 flex-1 truncate text-xs">{{
-            marketSourceName(offer.sourceId)
-          }}</span>
-          <span
-            v-if="
-              offer.version === versionPicker.currentVersion ||
-              offer.offerId === versionPicker.selectedOfferId
+      <ScrollArea class="max-h-[min(420px,55vh)]">
+        <div role="listbox" :aria-label="t('plugins.version.title')" class="p-1.5">
+          <button
+            v-for="(offer, index) in visibleOffers"
+            :key="offer.offerId"
+            type="button"
+            role="option"
+            :aria-selected="index === versionIndex"
+            class="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm"
+            :class="
+              index === versionIndex
+                ? 'bg-accent text-foreground'
+                : 'text-muted-foreground hover:bg-hover-background'
             "
-            class="shrink-0 rounded-full border border-border px-1.5 py-0.5 text-xs"
-            >{{ t("plugins.version.current") }}</span
+            @mouseenter="versionIndex = index"
+            @click="selectVersion(offer)"
           >
-          <span
-            v-else-if="isLatest(offer)"
-            class="shrink-0 rounded-full bg-primary px-1.5 py-0.5 text-xs text-primary-foreground"
-            >{{ t("plugins.version.latest") }}</span
-          >
-        </button>
-        <p v-if="!visibleOffers.length" class="px-3 py-2 text-sm text-muted-foreground">
-          {{ t("plugins.version.empty") }}
-        </p>
-      </div>
+            <span class="font-mono text-xs font-medium">{{ offer.version }}</span>
+            <span class="min-w-0 flex-1 truncate text-xs">{{
+              marketSourceName(offer.sourceId)
+            }}</span>
+            <span
+              v-if="
+                offer.version === versionPicker.currentVersion ||
+                offer.offerId === versionPicker.selectedOfferId
+              "
+              class="shrink-0 rounded-full border border-border px-1.5 py-0.5 text-xs"
+              >{{ t("plugins.version.current") }}</span
+            >
+            <span
+              v-else-if="isLatest(offer)"
+              class="shrink-0 rounded-full bg-primary px-1.5 py-0.5 text-xs text-primary-foreground"
+              >{{ t("plugins.version.latest") }}</span
+            >
+          </button>
+          <p v-if="!visibleOffers.length" class="px-3 py-2 text-sm text-muted-foreground">
+            {{ t("plugins.version.empty") }}
+          </p>
+        </div>
+      </ScrollArea>
     </div>
     <Dialog
       :open="!!draft"

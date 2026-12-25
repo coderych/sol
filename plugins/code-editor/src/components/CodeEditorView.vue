@@ -105,14 +105,17 @@ const replaceInputRef = ref<HTMLInputElement | null>(null);
 const outlineFilterRef = ref<HTMLInputElement | null>(null);
 
 // ---------- 自定义悬浮滚动条（替代原生滚动条，样式与 @sol/ui ScrollArea 对齐） ----------
-const MIN_THUMB_SIZE = 28;
+const SCROLLBAR_SIZE = 6;
+const SCROLLBAR_PADDING = 1;
+const MIN_THUMB_SIZE = 18;
+const SCROLL_HIDE_DELAY = 600;
 const vScrollVisible = ref(false);
-const vThumbTop = ref(0);
+const vThumbTop = ref(SCROLLBAR_PADDING);
 const vThumbHeight = ref(MIN_THUMB_SIZE);
 const vDragging = ref(false);
 const hScrollVisible = ref(false);
-const hTrackLeft = ref(2);
-const hThumbLeft = ref(0);
+const hTrackLeft = ref(0);
+const hThumbLeft = ref(SCROLLBAR_PADDING);
 const hThumbWidth = ref(MIN_THUMB_SIZE);
 const hDragging = ref(false);
 const editorScrolling = ref(false);
@@ -141,32 +144,39 @@ function syncOverlayScrollbars(): void {
 
   if (hasV) {
     const trackH =
-      vTrackRef.value?.clientHeight || Math.max(1, scroller.clientHeight - (hasH ? 12 : 4));
+      vTrackRef.value?.clientHeight ||
+      Math.max(1, scroller.clientHeight - (hasH ? SCROLLBAR_SIZE : 0));
+    const usableTrackH = Math.max(1, trackH - SCROLLBAR_PADDING * 2);
     const thumbH = Math.min(
-      trackH,
+      usableTrackH,
       Math.max(
         MIN_THUMB_SIZE,
-        Math.round((scroller.clientHeight / scroller.scrollHeight) * trackH),
+        Math.round((scroller.clientHeight / scroller.scrollHeight) * usableTrackH),
       ),
     );
-    const maxThumbTop = Math.max(0, trackH - thumbH);
+    const maxThumbTop = Math.max(0, usableTrackH - thumbH);
     vThumbHeight.value = thumbH;
-    vThumbTop.value = Math.round((scroller.scrollTop / maxScrollY) * maxThumbTop);
+    vThumbTop.value =
+      SCROLLBAR_PADDING + Math.round((scroller.scrollTop / maxScrollY) * maxThumbTop);
   }
 
   if (hasH) {
     const gutterWidth = view?.dom.querySelector<HTMLElement>(".cm-gutters")?.offsetWidth ?? 0;
-    hTrackLeft.value = gutterWidth + 2;
-    const trackW = Math.max(1, scroller.clientWidth - gutterWidth - (hasV ? 14 : 4));
+    hTrackLeft.value = gutterWidth;
+    const trackW =
+      hTrackRef.value?.clientWidth ||
+      Math.max(1, scroller.clientWidth - gutterWidth - (hasV ? SCROLLBAR_SIZE : 0));
+    const usableTrackW = Math.max(1, trackW - SCROLLBAR_PADDING * 2);
     const visibleCodeW = Math.max(1, scroller.clientWidth - gutterWidth);
     const totalCodeW = Math.max(visibleCodeW, scroller.scrollWidth - gutterWidth);
     const thumbW = Math.min(
-      trackW,
-      Math.max(MIN_THUMB_SIZE, Math.round((visibleCodeW / totalCodeW) * trackW)),
+      usableTrackW,
+      Math.max(MIN_THUMB_SIZE, Math.round((visibleCodeW / totalCodeW) * usableTrackW)),
     );
-    const maxThumbLeft = Math.max(0, trackW - thumbW);
+    const maxThumbLeft = Math.max(0, usableTrackW - thumbW);
     hThumbWidth.value = thumbW;
-    hThumbLeft.value = Math.round((scroller.scrollLeft / maxScrollX) * maxThumbLeft);
+    hThumbLeft.value =
+      SCROLLBAR_PADDING + Math.round((scroller.scrollLeft / maxScrollX) * maxThumbLeft);
   }
 }
 
@@ -181,7 +191,7 @@ function pulseEditorScrolling(): void {
   scrollPulseTimer = setTimeout(() => {
     editorScrolling.value = false;
     scrollPulseTimer = null;
-  }, 900);
+  }, SCROLL_HIDE_DELAY);
 }
 
 function onVerticalTrackPointerDown(event: PointerEvent): void {
@@ -194,8 +204,12 @@ function onVerticalTrackPointerDown(event: PointerEvent): void {
   const localY = event.clientY - rect.top;
   const insideThumb = localY >= vThumbTop.value && localY <= vThumbTop.value + vThumbHeight.value;
   if (!insideThumb) {
-    const maxThumbTop = Math.max(1, rect.height - vThumbHeight.value);
-    const targetTop = Math.max(0, Math.min(maxThumbTop, localY - vThumbHeight.value / 2));
+    const usableTrackH = Math.max(1, rect.height - SCROLLBAR_PADDING * 2);
+    const maxThumbTop = Math.max(1, usableTrackH - vThumbHeight.value);
+    const targetTop = Math.max(
+      0,
+      Math.min(maxThumbTop, localY - SCROLLBAR_PADDING - vThumbHeight.value / 2),
+    );
     scroller.scrollTop = (targetTop / maxThumbTop) * maxScrollY;
     syncOverlayScrollbars();
   }
@@ -209,7 +223,8 @@ function onVerticalTrackPointerMove(event: PointerEvent): void {
   if (!vDragging.value || !view || !vTrackRef.value) return;
   const scroller = view.scrollDOM;
   const maxScrollY = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-  const maxThumbTop = Math.max(1, vTrackRef.value.clientHeight - vThumbHeight.value);
+  const usableTrackH = Math.max(1, vTrackRef.value.clientHeight - SCROLLBAR_PADDING * 2);
+  const maxThumbTop = Math.max(1, usableTrackH - vThumbHeight.value);
   if (maxScrollY <= 0) return;
   const deltaY = event.clientY - vDragStartClientY;
   scroller.scrollTop = Math.max(
@@ -233,8 +248,12 @@ function onHorizontalTrackPointerDown(event: PointerEvent): void {
   const localX = event.clientX - rect.left;
   const insideThumb = localX >= hThumbLeft.value && localX <= hThumbLeft.value + hThumbWidth.value;
   if (!insideThumb) {
-    const maxThumbLeft = Math.max(1, rect.width - hThumbWidth.value);
-    const targetLeft = Math.max(0, Math.min(maxThumbLeft, localX - hThumbWidth.value / 2));
+    const usableTrackW = Math.max(1, rect.width - SCROLLBAR_PADDING * 2);
+    const maxThumbLeft = Math.max(1, usableTrackW - hThumbWidth.value);
+    const targetLeft = Math.max(
+      0,
+      Math.min(maxThumbLeft, localX - SCROLLBAR_PADDING - hThumbWidth.value / 2),
+    );
     scroller.scrollLeft = (targetLeft / maxThumbLeft) * maxScrollX;
     syncOverlayScrollbars();
   }
@@ -248,7 +267,8 @@ function onHorizontalTrackPointerMove(event: PointerEvent): void {
   if (!hDragging.value || !view || !hTrackRef.value) return;
   const scroller = view.scrollDOM;
   const maxScrollX = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
-  const maxThumbLeft = Math.max(1, hTrackRef.value.clientWidth - hThumbWidth.value);
+  const usableTrackW = Math.max(1, hTrackRef.value.clientWidth - SCROLLBAR_PADDING * 2);
+  const maxThumbLeft = Math.max(1, usableTrackW - hThumbWidth.value);
   if (maxScrollX <= 0) return;
   const deltaX = event.clientX - hDragStartClientX;
   scroller.scrollLeft = Math.max(

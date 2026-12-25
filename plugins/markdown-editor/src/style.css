@@ -824,12 +824,7 @@ body.sol-is-dragging {
   margin: 0 -4px;
   overflow-x: auto;
   overflow-y: hidden;
-  scrollbar-width: none;
   user-select: none;
-}
-
-.sol-tabs::-webkit-scrollbar {
-  display: none;
 }
 
 .sol-tab {
@@ -1063,11 +1058,6 @@ body.sol-is-dragging {
   line-height: 1.8;
   tab-size: 4;
   overflow-y: auto;
-  scrollbar-width: none;
-}
-
-.sol-editor::-webkit-scrollbar {
-  display: none;
 }
 
 .sol-editor::selection {

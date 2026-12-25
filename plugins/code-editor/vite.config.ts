@@ -3,14 +3,17 @@ import { defineConfig, lazyPlugins } from "vite-plus";
 import vue from "@vitejs/plugin-vue";
 import tailwind from "@tailwindcss/vite";
 
-const pluginRoot = path.resolve(import.meta.dirname).replace(/\\/g, "/");
-const watchedRootFiles = new Set([
-  `${pluginRoot}/index.html`,
-  `${pluginRoot}/package.json`,
-  `${pluginRoot}/sol.plugin.json`,
-  `${pluginRoot}/vite.config.ts`,
-  `${pluginRoot}/tsconfig.json`,
-]);
+const normalizeWatchPath = (filePath: string) => {
+  const normalized = filePath.replace(/\\/g, "/");
+  return process.platform === "win32" ? normalized.toLowerCase() : normalized;
+};
+
+const pluginRoot = normalizeWatchPath(path.resolve(import.meta.dirname));
+const watchedRootFiles = new Set(
+  ["index.html", "package.json", "sol.plugin.json", "vite.config.ts", "tsconfig.json"].map(
+    (name) => `${pluginRoot}/${name}`,
+  ),
+);
 
 export default defineConfig({
   base: "./",
@@ -20,11 +23,18 @@ export default defineConfig({
       // 开发态下在插件目录内保存任意测试文件（及宿主原子写临时文件 `.sol-write*`）时，
       // 忽略非源码文件，避免 Vite / Tailwind 触发整页刷新或闪烁。
       ignored: (filePath: string) => {
-        const normalized = filePath.replace(/\\/g, "/");
+        const normalized = normalizeWatchPath(filePath);
         if (normalized.includes("/.sol-write")) return true;
         if (!normalized.startsWith(`${pluginRoot}/`)) return false;
-        if (normalized.startsWith(`${pluginRoot}/src/`)) return false;
-        if (normalized.startsWith(`${pluginRoot}/public/`)) return false;
+        if (normalized === `${pluginRoot}/src` || normalized.startsWith(`${pluginRoot}/src/`)) {
+          return false;
+        }
+        if (
+          normalized === `${pluginRoot}/public` ||
+          normalized.startsWith(`${pluginRoot}/public/`)
+        ) {
+          return false;
+        }
         if (watchedRootFiles.has(normalized)) return false;
         return true;
       },

@@ -1781,7 +1781,7 @@ onBeforeUnmount(() => {
         </span>
         <div
           v-if="capsuleItems.length"
-          class="flex max-w-[38%] shrink-0 items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          class="flex max-w-[38%] shrink-0 items-center gap-1.5 overflow-x-auto"
         >
           <ClipboardCapsule
             :items="capsuleItems"

@@ -17,7 +17,7 @@ import {
   PhTrash as Trash,
   PhX as X,
 } from "@phosphor-icons/vue";
-import { Button, EmptyState } from "@sol/ui";
+import { Button, EmptyState, ScrollArea } from "@sol/ui";
 
 const props = defineProps<{
   callOpts: () => CallOptions;
@@ -97,8 +97,9 @@ async function ensureThumb(item: RecordingHistoryItem) {
 
 function observeThumbCards() {
   thumbObserver?.disconnect();
-  const root = gridEl.value;
-  if (!root || typeof IntersectionObserver === "undefined") {
+  const content = gridEl.value;
+  const root = content?.closest<HTMLElement>('[data-slot="scroll-area-viewport"]') ?? content;
+  if (!content || !root || typeof IntersectionObserver === "undefined") {
     for (const item of filteredItems.value) void ensureThumb(item);
     return;
   }
@@ -115,7 +116,7 @@ function observeThumbCards() {
     },
     { root, rootMargin: "200px" },
   );
-  for (const card of root.querySelectorAll<HTMLElement>("[data-task-id]")) {
+  for (const card of content.querySelectorAll<HTMLElement>("[data-task-id]")) {
     thumbObserver.observe(card);
   }
 }
@@ -387,111 +388,113 @@ onBeforeUnmount(() => {
     </EmptyState>
 
     <!-- 媒体卡片网格 -->
-    <div v-else ref="gridEl" class="flex-1 overflow-y-auto p-3.5">
-      <div class="grid grid-cols-2 gap-3 sm:grid-cols-3">
-        <div
-          v-for="item in filteredItems"
-          :key="item.taskId"
-          :data-task-id="item.taskId"
-          class="group relative flex flex-col overflow-hidden rounded-xl border border-border bg-card shadow-[var(--shadow-card)] transition-[border-color,box-shadow,transform] duration-[140ms] hover:border-foreground/25 hover:shadow-[var(--shadow-popover)]"
-        >
-          <button
-            type="button"
-            class="relative flex aspect-[16/10] w-full items-center justify-center overflow-hidden bg-zinc-950/90"
-            @click="void openLightbox(item)"
+    <ScrollArea v-else class="min-h-0 flex-1">
+      <div ref="gridEl" class="p-3.5">
+        <div class="grid grid-cols-2 gap-3 sm:grid-cols-3">
+          <div
+            v-for="item in filteredItems"
+            :key="item.taskId"
+            :data-task-id="item.taskId"
+            class="group relative flex flex-col overflow-hidden rounded-xl border border-border bg-card shadow-[var(--shadow-card)] transition-[border-color,box-shadow,transform] duration-[140ms] hover:border-foreground/25 hover:shadow-[var(--shadow-popover)]"
           >
-            <img
-              v-if="thumbUrls[item.taskId] && item.format === 'gif'"
-              :src="thumbUrls[item.taskId]"
-              alt="录屏预览"
-              class="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
-            />
-            <video
-              v-else-if="thumbUrls[item.taskId]"
-              :src="`${thumbUrls[item.taskId]}#t=0.1`"
-              muted
-              preload="metadata"
-              playsinline
-              class="pointer-events-none h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
-            />
-            <div
-              class="absolute inset-0 flex items-center justify-center transition-colors"
-              :class="thumbUrls[item.taskId] ? 'bg-black/15 group-hover:bg-black/30' : ''"
+            <button
+              type="button"
+              class="relative flex aspect-[16/10] w-full items-center justify-center overflow-hidden bg-zinc-950/90"
+              @click="void openLightbox(item)"
             >
+              <img
+                v-if="thumbUrls[item.taskId] && item.format === 'gif'"
+                :src="thumbUrls[item.taskId]"
+                alt="录屏预览"
+                class="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+              />
+              <video
+                v-else-if="thumbUrls[item.taskId]"
+                :src="`${thumbUrls[item.taskId]}#t=0.1`"
+                muted
+                preload="metadata"
+                playsinline
+                class="pointer-events-none h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+              />
               <div
-                class="flex size-10 items-center justify-center rounded-full shadow-md transition-transform duration-200 group-hover:scale-110"
-                :class="
-                  thumbUrls[item.taskId]
-                    ? 'bg-black/55 text-white backdrop-blur-xs'
-                    : 'bg-primary/90 text-primary-foreground'
-                "
+                class="absolute inset-0 flex items-center justify-center transition-colors"
+                :class="thumbUrls[item.taskId] ? 'bg-black/15 group-hover:bg-black/30' : ''"
               >
-                <Play class="size-4.5 translate-x-[1px]" />
+                <div
+                  class="flex size-10 items-center justify-center rounded-full shadow-md transition-transform duration-200 group-hover:scale-110"
+                  :class="
+                    thumbUrls[item.taskId]
+                      ? 'bg-black/55 text-white backdrop-blur-xs'
+                      : 'bg-primary/90 text-primary-foreground'
+                  "
+                >
+                  <Play class="size-4.5 translate-x-[1px]" />
+                </div>
               </div>
-            </div>
 
-            <span
-              class="absolute top-2 left-2 rounded-md bg-white/15 px-1.5 py-0.5 font-mono text-xs font-semibold text-white uppercase backdrop-blur-xs"
-            >
-              {{ item.format }}
-            </span>
+              <span
+                class="absolute top-2 left-2 rounded-md bg-white/15 px-1.5 py-0.5 font-mono text-xs font-semibold text-white uppercase backdrop-blur-xs"
+              >
+                {{ item.format }}
+              </span>
 
-            <span
-              class="absolute right-2 bottom-2 rounded-md bg-black/70 px-1.5 py-0.5 font-mono text-xs text-white tabular-nums backdrop-blur-xs"
-            >
-              {{ formatDuration(item.elapsedMs) }}
-            </span>
+              <span
+                class="absolute right-2 bottom-2 rounded-md bg-black/70 px-1.5 py-0.5 font-mono text-xs text-white tabular-nums backdrop-blur-xs"
+              >
+                {{ formatDuration(item.elapsedMs) }}
+              </span>
 
-            <span
-              v-if="item.width && item.height"
-              class="absolute bottom-2 left-2 rounded-md bg-black/70 px-1.5 py-0.5 font-mono text-xs text-white/90 tabular-nums backdrop-blur-xs"
-            >
-              {{ item.width }}×{{ item.height }}
-            </span>
-          </button>
+              <span
+                v-if="item.width && item.height"
+                class="absolute bottom-2 left-2 rounded-md bg-black/70 px-1.5 py-0.5 font-mono text-xs text-white/90 tabular-nums backdrop-blur-xs"
+              >
+                {{ item.width }}×{{ item.height }}
+              </span>
+            </button>
 
-          <div class="flex items-center justify-between gap-1.5 px-2.5 py-1.5">
-            <div class="min-w-0">
-              <div class="truncate text-xs font-medium text-foreground/90 tabular-nums">
-                {{ formatTime(item.createdAt) || "刚刚录制" }}
+            <div class="flex items-center justify-between gap-1.5 px-2.5 py-1.5">
+              <div class="min-w-0">
+                <div class="truncate text-xs font-medium text-foreground/90 tabular-nums">
+                  {{ formatTime(item.createdAt) || "刚刚录制" }}
+                </div>
+                <div class="text-xs text-muted-foreground tabular-nums">
+                  {{ formatBytes(item.byteSize) }}
+                </div>
               </div>
-              <div class="text-xs text-muted-foreground tabular-nums">
-                {{ formatBytes(item.byteSize) }}
+              <div class="flex shrink-0 items-center gap-0.5">
+                <button
+                  type="button"
+                  title="复制"
+                  :disabled="busy"
+                  class="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition hover:bg-accent hover:text-foreground disabled:opacity-40"
+                  @click.stop="void copyItem(item)"
+                >
+                  <Copy class="size-3.5" />
+                </button>
+                <button
+                  type="button"
+                  title="导出"
+                  :disabled="busy"
+                  class="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition hover:bg-accent hover:text-foreground disabled:opacity-40"
+                  @click.stop="void exportItem(item)"
+                >
+                  <DownloadSimple class="size-3.5" />
+                </button>
+                <button
+                  type="button"
+                  title="删除"
+                  :disabled="busy"
+                  class="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition hover:bg-destructive/15 hover:text-destructive disabled:opacity-40"
+                  @click.stop="void removeItem(item.taskId)"
+                >
+                  <Trash class="size-3.5" />
+                </button>
               </div>
-            </div>
-            <div class="flex shrink-0 items-center gap-0.5">
-              <button
-                type="button"
-                title="复制"
-                :disabled="busy"
-                class="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition hover:bg-accent hover:text-foreground disabled:opacity-40"
-                @click.stop="void copyItem(item)"
-              >
-                <Copy class="size-3.5" />
-              </button>
-              <button
-                type="button"
-                title="导出"
-                :disabled="busy"
-                class="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition hover:bg-accent hover:text-foreground disabled:opacity-40"
-                @click.stop="void exportItem(item)"
-              >
-                <DownloadSimple class="size-3.5" />
-              </button>
-              <button
-                type="button"
-                title="删除"
-                :disabled="busy"
-                class="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition hover:bg-destructive/15 hover:text-destructive disabled:opacity-40"
-                @click.stop="void removeItem(item.taskId)"
-              >
-                <Trash class="size-3.5" />
-              </button>
             </div>
           </div>
         </div>
       </div>
-    </div>
+    </ScrollArea>
 
     <!-- 播放器灯箱预览 -->
     <div

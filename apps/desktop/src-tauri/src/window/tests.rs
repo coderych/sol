@@ -36,6 +36,7 @@ fn focus_on_a_detached_window_still_triggers_blur_action() {
             true,
             blur_keeps_focus(MAIN_LABEL, false, Some("plugin-window-session"), true),
             false,
+            false,
             false
         ),
         Some(BlurAction::Hide)
@@ -45,6 +46,7 @@ fn focus_on_a_detached_window_still_triggers_blur_action() {
             SETTINGS_LABEL,
             true,
             blur_keeps_focus(SETTINGS_LABEL, false, Some("plugin-window-session"), true),
+            false,
             false,
             false
         ),
@@ -75,11 +77,11 @@ fn schedule_blur_hide_hides_launcher_even_when_detached_plugin_window_exists() {
 fn focus_outside_the_app_still_hides_the_launcher() {
     assert!(!blur_keeps_focus(MAIN_LABEL, false, None, false));
     assert_eq!(
-        blur_action(MAIN_LABEL, true, false, false, false),
+        blur_action(MAIN_LABEL, true, false, false, false, false),
         Some(BlurAction::Hide)
     );
     assert_eq!(
-        blur_action(SETTINGS_LABEL, true, false, false, false),
+        blur_action(SETTINGS_LABEL, true, false, false, false, false),
         Some(BlurAction::Minimize)
     );
 }
@@ -94,7 +96,7 @@ fn launcher_layer_is_opt_in_and_blur_hiding_is_independent() {
     values["alwaysOnTop"] = serde_json::json!(true);
     assert!(crate::settings::validated(&values).unwrap().always_on_top);
     assert_eq!(
-        blur_action(MAIN_LABEL, true, false, true, false),
+        blur_action(MAIN_LABEL, true, false, true, false, false),
         Some(BlurAction::Hide)
     );
     assert_eq!(blur_delay("never", 200), None);
@@ -261,39 +263,58 @@ fn blur_policy_respects_never_immediate_and_delay_bounds() {
 #[test]
 fn launcher_hides_but_detached_window_minimizes_to_preserve_the_taskbar_entry() {
     assert_eq!(
-        blur_action(MAIN_LABEL, true, false, true, false),
+        blur_action(MAIN_LABEL, true, false, true, false, false),
         Some(BlurAction::Hide)
     );
     assert_eq!(
-        blur_action(SETTINGS_LABEL, true, false, false, false),
+        blur_action(SETTINGS_LABEL, true, false, false, false, false),
         Some(BlurAction::Minimize)
     );
 }
 
 #[test]
 fn pinning_prevents_blur_minimization_and_unpinning_restores_it() {
-    assert_eq!(blur_action(SETTINGS_LABEL, true, false, true, false), None);
     assert_eq!(
-        blur_action(SETTINGS_LABEL, true, false, false, false),
+        blur_action(SETTINGS_LABEL, true, false, true, false, false),
+        None
+    );
+    assert_eq!(
+        blur_action(SETTINGS_LABEL, true, false, false, false, false),
         Some(BlurAction::Minimize)
+    );
+    assert_eq!(
+        blur_action("plugin-window-s1", true, false, true, false, true),
+        None
+    );
+    assert_eq!(
+        blur_action("plugin-window-s1", true, false, false, false, true),
+        Some(BlurAction::HideDetachedPlugin)
+    );
+    assert_eq!(
+        blur_action("plugin-window-s1", true, false, false, false, false),
+        None
     );
 }
 
 #[test]
 fn blur_does_nothing_after_refocus_while_hidden_or_while_a_menu_is_open() {
-    for label in [MAIN_LABEL, SETTINGS_LABEL] {
+    for (label, detached_hides) in [
+        (MAIN_LABEL, false),
+        (SETTINGS_LABEL, false),
+        ("plugin-window-s1", true),
+    ] {
         for (visible, focused, suppressed) in [
             (true, true, false),
             (false, false, false),
             (true, false, true),
         ] {
             assert_eq!(
-                blur_action(label, visible, focused, false, suppressed),
+                blur_action(label, visible, focused, false, suppressed, detached_hides),
                 None
             );
         }
     }
-    assert_eq!(blur_action("other", true, false, false, false), None);
+    assert_eq!(blur_action("other", true, false, false, false, false), None);
 }
 
 #[test]
@@ -713,4 +734,240 @@ fn active_webview_label_tracks_authoritative_view_for_main_detached_and_confirm_
         active_webview_label(handle, "plugin-window-s7").as_deref(),
         Some("plugin-s7")
     );
+}
+
+fn detached_test_session(
+    id: &str,
+    command_id: &str,
+    minimize_to: Option<crate::plugins::manifest::MinimizeTarget>,
+) -> crate::plugins::sessions::Session {
+    let window_options = crate::plugins::manifest::WindowOptions {
+        minimize_to,
+        ..Default::default()
+    };
+    crate::plugins::sessions::Session {
+        id: id.into(),
+        plugin_id: "com.sol.clipboard".into(),
+        command_id: Some(command_id.into()),
+        window: format!("plugin-window-{id}"),
+        webview: Some(format!("plugin-{id}")),
+        presentation: "detached".into(),
+        header: "host".into(),
+        chrome: "host".into(),
+        title: "Clipboard".into(),
+        window_options,
+        window_size: None,
+        context: serde_json::Value::Null,
+        ready: true,
+        precreated: false,
+        shown: true,
+        shell_ready: true,
+        entered: tokio::sync::watch::channel(Some(true)).0,
+        visible: true,
+        minimized: false,
+        skip_taskbar: true,
+        escape_enabled: true,
+        launcher_return: None,
+        idle: Default::default(),
+        terminal: None,
+        sub_input: serde_json::Value::Null,
+        input_resources: Default::default(),
+        parent: None,
+        call_chain: Vec::new(),
+        paste_target: None,
+        overlay_return_window: None,
+        origin: None,
+    }
+}
+
+#[test]
+fn detached_plugin_with_minimize_none_follows_blur_policy() {
+    let app = test_app();
+    let handle = app.handle();
+    let state = handle.state::<AppState>();
+    let command_id = "com.sol.clipboard:history";
+
+    let detached = WebviewWindowBuilder::new(&app, "plugin-window-clip", Default::default())
+        .build()
+        .unwrap();
+    state.plugins.sessions.lock().unwrap().entries.insert(
+        "clip".into(),
+        detached_test_session("clip", command_id, None),
+    );
+    state
+        .settings
+        .lock()
+        .unwrap()
+        .value
+        .command_preferences
+        .insert(
+            command_id.into(),
+            crate::settings::CommandPreference {
+                enabled: true,
+                minimize_to: "none".into(),
+            },
+        );
+
+    let (confirm_tx, mut confirm_rx) = tokio::sync::oneshot::channel();
+    crate::plugins::confirm::insert_active_for_test(handle, Some("plugin-window-clip"), confirm_tx);
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.listen("plugins:sessions", move |_| {
+        let _ = tx.send(());
+    });
+
+    handle_window_event(&detached.as_ref().window(), &WindowEvent::Focused(false));
+    assert!(
+        rx.recv_timeout(Duration::from_millis(500)).is_ok(),
+        "最小化配置为不显示时，分离插件窗口失焦应遵循失焦隐藏配置自动隐藏"
+    );
+    let session = state
+        .plugins
+        .sessions
+        .lock()
+        .unwrap()
+        .entries
+        .get("clip")
+        .unwrap()
+        .clone();
+    assert!(!session.visible);
+    assert!(!session.minimized);
+    assert_eq!(confirm_rx.try_recv().ok(), Some(false));
+}
+
+#[test]
+fn detached_plugin_blur_hide_respects_never_policy_manifest_none_and_taskbar_target() {
+    let app = test_app();
+    let handle = app.handle();
+    let state = handle.state::<AppState>();
+
+    // 清单声明 minimizeTo = none 且策略为 never 时不隐藏。
+    let manifest_none = WebviewWindowBuilder::new(&app, "plugin-window-m1", Default::default())
+        .build()
+        .unwrap();
+    state.plugins.sessions.lock().unwrap().entries.insert(
+        "m1".into(),
+        detached_test_session(
+            "m1",
+            "com.sol.demo:m1",
+            Some(crate::plugins::manifest::MinimizeTarget::None),
+        ),
+    );
+    state.settings.lock().unwrap().value.blur_policy = "never".into();
+    handle_window_event(
+        &manifest_none.as_ref().window(),
+        &WindowEvent::Focused(false),
+    );
+    std::thread::sleep(Duration::from_millis(150));
+    assert!(
+        state
+            .plugins
+            .sessions
+            .lock()
+            .unwrap()
+            .entries
+            .get("m1")
+            .unwrap()
+            .visible
+    );
+
+    // 切换为 always 后，清单声明 minimizeTo = none 的分离窗口失焦自动隐藏。
+    state.settings.lock().unwrap().value.blur_policy = "always".into();
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.listen("plugins:sessions", move |_| {
+        let _ = tx.send(());
+    });
+    handle_window_event(
+        &manifest_none.as_ref().window(),
+        &WindowEvent::Focused(false),
+    );
+    assert!(rx.recv_timeout(Duration::from_millis(500)).is_ok());
+    assert!(
+        !state
+            .plugins
+            .sessions
+            .lock()
+            .unwrap()
+            .entries
+            .get("m1")
+            .unwrap()
+            .visible
+    );
+
+    // 任务栏或系统托盘模式的分离窗口不因失焦隐藏。
+    let taskbar_win = WebviewWindowBuilder::new(&app, "plugin-window-t1", Default::default())
+        .build()
+        .unwrap();
+    state.plugins.sessions.lock().unwrap().entries.insert(
+        "t1".into(),
+        detached_test_session(
+            "t1",
+            "com.sol.demo:t1",
+            Some(crate::plugins::manifest::MinimizeTarget::Taskbar),
+        ),
+    );
+    handle_window_event(&taskbar_win.as_ref().window(), &WindowEvent::Focused(false));
+    std::thread::sleep(Duration::from_millis(150));
+    assert!(
+        state
+            .plugins
+            .sessions
+            .lock()
+            .unwrap()
+            .entries
+            .get("t1")
+            .unwrap()
+            .visible
+    );
+}
+
+#[test]
+fn confirm_blur_hides_owning_detached_plugin_when_minimize_none() {
+    let app = test_app();
+    let handle = app.handle();
+    let state = handle.state::<AppState>();
+
+    let _detached = WebviewWindowBuilder::new(&app, "plugin-window-c1", Default::default())
+        .build()
+        .unwrap();
+    let confirm = WebviewWindowBuilder::new(
+        &app,
+        crate::plugins::confirm::WINDOW_LABEL,
+        Default::default(),
+    )
+    .build()
+    .unwrap();
+    state.plugins.sessions.lock().unwrap().entries.insert(
+        "c1".into(),
+        detached_test_session(
+            "c1",
+            "com.sol.demo:c1",
+            Some(crate::plugins::manifest::MinimizeTarget::None),
+        ),
+    );
+    let (confirm_tx, mut confirm_rx) = tokio::sync::oneshot::channel();
+    crate::plugins::confirm::insert_active_for_test(handle, Some("plugin-window-c1"), confirm_tx);
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.listen("plugins:sessions", move |_| {
+        let _ = tx.send(());
+    });
+
+    handle_window_event(&confirm.as_ref().window(), &WindowEvent::Focused(false));
+    assert!(
+        rx.recv_timeout(Duration::from_millis(500)).is_ok(),
+        "归属不显示分离插件窗口的确认框失焦离开应用时，应隐藏该分离窗口"
+    );
+    assert!(
+        !state
+            .plugins
+            .sessions
+            .lock()
+            .unwrap()
+            .entries
+            .get("c1")
+            .unwrap()
+            .visible
+    );
+    assert_eq!(confirm_rx.try_recv().ok(), Some(false));
 }

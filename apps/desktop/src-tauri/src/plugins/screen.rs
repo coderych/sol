@@ -377,7 +377,7 @@ pub fn revoke(app: &AppHandle, session: &str) {
         .unwrap_or_else(|e| e.into_inner())
         .revoke(session);
 }
-pub(crate) fn window_hidden(app: &AppHandle, label: &str) {
+pub(crate) fn window_hidden<R: tauri::Runtime>(app: &AppHandle<R>, label: &str) {
     app.state::<AppState>()
         .plugins
         .screen

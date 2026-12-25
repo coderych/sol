@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
 import { PhArrowsInSimple, PhArrowsOutSimple } from "@phosphor-icons/vue";
+import { ScrollArea } from "@sol/ui";
 import type { DipRect } from "../lib/geometry";
 
 const props = defineProps<{
@@ -77,8 +78,11 @@ watch(
   () => [props.previewUrl, props.physHeight] as const,
   () => {
     void nextTick(() => {
-      if (scrollBodyRef.value) {
-        scrollBodyRef.value.scrollTop = scrollBodyRef.value.scrollHeight;
+      const viewport =
+        scrollBodyRef.value?.closest<HTMLElement>('[data-slot="scroll-area-viewport"]') ??
+        scrollBodyRef.value;
+      if (viewport) {
+        viewport.scrollTop = viewport.scrollHeight;
       }
       notifyBounds();
     });
@@ -113,17 +117,19 @@ watch(
         </button>
       </div>
     </div>
-    <div ref="scrollBodyRef" class="overflow-y-auto bg-background/60 p-1.5">
-      <img
-        v-if="previewUrl"
-        :src="previewUrl"
-        alt="长截图预览"
-        draggable="false"
-        class="block w-full rounded-xs"
-      />
-      <div v-else class="py-8 text-center text-xs text-muted-foreground">
-        {{ capturing ? "正在采集首屏..." : "等待滚动" }}
+    <ScrollArea class="min-h-0 flex-1 bg-background/60">
+      <div ref="scrollBodyRef" class="p-1.5">
+        <img
+          v-if="previewUrl"
+          :src="previewUrl"
+          alt="长截图预览"
+          draggable="false"
+          class="block w-full rounded-xs"
+        />
+        <div v-else class="py-8 text-center text-xs text-muted-foreground">
+          {{ capturing ? "正在采集首屏..." : "等待滚动" }}
+        </div>
       </div>
-    </div>
+    </ScrollArea>
   </div>
 </template>

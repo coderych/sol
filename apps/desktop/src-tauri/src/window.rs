@@ -117,6 +117,7 @@ mod tests;
 enum BlurAction {
     Hide,
     Minimize,
+    HideDetachedPlugin,
 }
 
 fn blur_delay(policy: &str, delay_ms: i64) -> Option<Duration> {
@@ -127,12 +128,18 @@ fn blur_delay(policy: &str, delay_ms: i64) -> Option<Duration> {
     }
 }
 
+fn tracks_blur_hide(label: &str) -> bool {
+    matches!(label, MAIN_LABEL | SETTINGS_LABEL)
+        || crate::plugins::sessions::is_plugin_window(label)
+}
+
 fn blur_action(
     label: &str,
     visible: bool,
     focused: bool,
     pinned: bool,
     suppressed: bool,
+    detached_hides_on_blur: bool,
 ) -> Option<BlurAction> {
     if !visible || focused || suppressed {
         return None;
@@ -140,6 +147,7 @@ fn blur_action(
     match label {
         MAIN_LABEL => Some(BlurAction::Hide),
         SETTINGS_LABEL if !pinned => Some(BlurAction::Minimize),
+        _ if detached_hides_on_blur && !pinned => Some(BlurAction::HideDetachedPlugin),
         _ => None,
     }
 }
@@ -1166,12 +1174,20 @@ pub(crate) fn schedule_blur_hide<R: tauri::Runtime + 'static>(app: &AppHandle<R>
             let _ = always_on_top;
             return;
         };
+        let is_plugin_window = crate::plugins::sessions::is_plugin_window(&label);
+        if is_plugin_window
+            && !crate::plugins::sessions::blur_hides_detached_window(&handle, &label)
+        {
+            return;
+        }
         tokio::time::sleep(wait).await;
         let state = handle.state::<AppState>();
         if let Some(window) = handle.get_window(&label) {
             if window.is_minimized().unwrap_or(false) {
                 return;
             }
+            let detached_hides_on_blur = is_plugin_window
+                && crate::plugins::sessions::blur_hides_detached_window(&handle, &label);
             match blur_action(
                 &label,
                 window.is_visible().unwrap_or(false),
@@ -1180,6 +1196,7 @@ pub(crate) fn schedule_blur_hide<R: tauri::Runtime + 'static>(app: &AppHandle<R>
                 state.blur_suppressed.load(Ordering::SeqCst)
                     || state.active_dialogs.load(Ordering::SeqCst) > 0
                     || state.native_menu_open.load(Ordering::SeqCst),
+                detached_hides_on_blur,
             ) {
                 Some(BlurAction::Hide) => {
                     crate::navigation::hide_main(&handle, crate::navigation::HideKind::Stashed);
@@ -1187,6 +1204,9 @@ pub(crate) fn schedule_blur_hide<R: tauri::Runtime + 'static>(app: &AppHandle<R>
                 Some(BlurAction::Minimize) => {
                     let _ = window.minimize();
                     crate::plugins::confirm::cancel_for_owner(&handle, &label);
+                }
+                Some(BlurAction::HideDetachedPlugin) => {
+                    crate::plugins::sessions::hide_detached_on_blur(&handle, &label);
                 }
                 None => {}
             }
@@ -1271,12 +1291,12 @@ pub fn handle_window_event<R: tauri::Runtime + 'static>(window: &Window<R>, even
                 false,
             );
         }
-        WindowEvent::Focused(false) if matches!(window.label(), MAIN_LABEL | SETTINGS_LABEL) => {
+        WindowEvent::Focused(false) if tracks_blur_hide(window.label()) => {
             schedule_blur_hide(&app, window.label());
         }
         WindowEvent::Focused(false) if window.label() == crate::plugins::confirm::WINDOW_LABEL => {
             if let Some(owner) = crate::plugins::confirm::active_owner(&app)
-                && matches!(owner.as_str(), MAIN_LABEL | SETTINGS_LABEL)
+                && tracks_blur_hide(&owner)
             {
                 schedule_blur_hide(&app, &owner);
             }

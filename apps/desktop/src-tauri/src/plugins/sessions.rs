@@ -252,7 +252,12 @@ fn mark_launcher_return_shown<R: tauri::Runtime>(app: &AppHandle<R>, session: &S
     }
 }
 
-pub fn event(app: &AppHandle, session: &Session, kind: &str, payload: &Value) {
+pub fn event<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    session: &Session,
+    kind: &str,
+    payload: &Value,
+) {
     if let Some(view) = session
         .webview
         .as_ref()
@@ -302,7 +307,7 @@ pub fn broadcast_all_plugins(app: &AppHandle, kind: &str, payload: &Value) {
 
 /// 正在运行的插件：存在已显示的 ui 会话（含隐藏/最小化的分离窗口）。
 /// 预创建、未显示的页面、插件设置页与脚本会话不计入。
-pub fn running_plugins(app: &AppHandle) -> Vec<String> {
+pub fn running_plugins<R: tauri::Runtime>(app: &AppHandle<R>) -> Vec<String> {
     let mut running: Vec<String> = app
         .state::<AppState>()
         .plugins
@@ -327,7 +332,7 @@ pub fn running_plugins(app: &AppHandle) -> Vec<String> {
     running
 }
 
-pub(super) fn emit_running(app: &AppHandle) {
+pub(super) fn emit_running<R: tauri::Runtime>(app: &AppHandle<R>) {
     let _ = app.emit("plugins:sessions", running_plugins(app));
 }
 
@@ -537,6 +542,78 @@ pub(super) fn minimize_window_placement(
         super::manifest::MinimizeTarget::None => (true, false),
         super::manifest::MinimizeTarget::Taskbar => ((!minimized && base_skip_taskbar), false),
     }
+}
+
+pub(crate) fn is_plugin_window(label: &str) -> bool {
+    label.starts_with("plugin-window-")
+}
+
+fn detached_session_for_window<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    window_label: &str,
+) -> Option<Session> {
+    app.state::<AppState>()
+        .plugins
+        .sessions
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .entries
+        .values()
+        .find(|session| {
+            session.window == window_label
+                && session.presentation == "detached"
+                && !session.idle.disposing
+                && session.visible
+        })
+        .cloned()
+}
+
+pub(crate) fn blur_hides_detached_window<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    window_label: &str,
+) -> bool {
+    detached_session_for_window(app, window_label).is_some_and(|session| {
+        minimize_target(app, &session) == super::manifest::MinimizeTarget::None
+    })
+}
+
+pub(crate) fn hide_detached_on_blur<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    window_label: &str,
+) -> bool {
+    let Some(session) = detached_session_for_window(app, window_label) else {
+        return false;
+    };
+    if minimize_target(app, &session) != super::manifest::MinimizeTarget::None {
+        return false;
+    }
+    let Some(window) = app.get_window(&session.window) else {
+        return false;
+    };
+    super::screen::window_hidden(app, &session.window);
+    if window.hide().is_err() {
+        return false;
+    }
+    super::confirm::cancel_for_owner(app, &session.window);
+    if let Some(current) = app
+        .state::<AppState>()
+        .plugins
+        .sessions
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .entries
+        .get_mut(&session.id)
+    {
+        current.visible = false;
+        current.minimized = false;
+        current.launcher_return = None;
+        current.idle.reset();
+    }
+    event(app, &session, "visibility", &json!(false));
+    emit_running(app);
+    #[cfg(target_os = "macos")]
+    sync_macos_standalone_state(app, None, false);
+    true
 }
 
 fn minimize_target<R: tauri::Runtime>(

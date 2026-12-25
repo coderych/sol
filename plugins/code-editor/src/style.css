@@ -586,12 +586,7 @@ body.sol-is-dragging {
   margin: 0 -4px;
   overflow-x: auto;
   overflow-y: hidden;
-  scrollbar-width: none;
   user-select: none;
-}
-
-.sol-tabs::-webkit-scrollbar {
-  display: none;
 }
 
 .sol-tab {
@@ -908,7 +903,7 @@ body.sol-is-dragging {
   z-index: 12;
   touch-action: none;
   user-select: none;
-  opacity: 0.72;
+  opacity: 0;
   transition: opacity 150ms ease;
 }
 
@@ -919,47 +914,47 @@ body.sol-is-dragging {
 }
 
 .sol-cm-scrollbar-y {
-  top: 2px;
-  right: 2px;
-  bottom: 2px;
-  width: 8px;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: var(--scrollbar-size);
 }
 
 .sol-cm-scrollbar-y.has-both {
-  bottom: 12px;
+  bottom: var(--scrollbar-size);
 }
 
 .sol-cm-scrollbar-x {
-  left: 2px;
-  right: 2px;
-  bottom: 2px;
-  height: 8px;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: var(--scrollbar-size);
 }
 
 .sol-cm-scrollbar-x.has-both {
-  right: 12px;
+  right: var(--scrollbar-size);
 }
 
 .sol-cm-scrollbar-thumb {
   position: absolute;
   border-radius: 9999px;
-  background: color-mix(in oklab, var(--foreground) 18%, transparent);
-  transition: background-color 120ms ease;
+  background: var(--scrollbar-thumb);
+  transition: background-color 150ms ease;
 }
 
 .sol-cm-scrollbar-y .sol-cm-scrollbar-thumb {
-  left: 1px;
-  right: 1px;
+  left: var(--scrollbar-padding);
+  right: var(--scrollbar-padding);
 }
 
 .sol-cm-scrollbar-x .sol-cm-scrollbar-thumb {
-  top: 1px;
-  bottom: 1px;
+  top: var(--scrollbar-padding);
+  bottom: var(--scrollbar-padding);
 }
 
 .sol-cm-scrollbar:hover .sol-cm-scrollbar-thumb,
 .sol-cm-scrollbar.is-dragging .sol-cm-scrollbar-thumb {
-  background: color-mix(in oklab, var(--foreground) 36%, transparent);
+  background: var(--scrollbar-thumb-hover);
 }
 
 /* 代码折叠线框箭头图标（替代实体三角） */

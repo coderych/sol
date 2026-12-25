@@ -11,7 +11,7 @@ import {
   PhTrash as Trash,
   PhX as X,
 } from "@phosphor-icons/vue";
-import { Button, EmptyState } from "@sol/ui";
+import { Button, EmptyState, ScrollArea } from "@sol/ui";
 import {
   clearScreenshotHistory,
   dataUrlToBytes,
@@ -79,8 +79,9 @@ async function ensureThumb(id: string) {
 
 function observeThumbCards() {
   thumbObserver?.disconnect();
-  const root = gridEl.value;
-  if (!root || typeof IntersectionObserver === "undefined") {
+  const content = gridEl.value;
+  const root = content?.closest<HTMLElement>('[data-slot="scroll-area-viewport"]') ?? content;
+  if (!content || !root || typeof IntersectionObserver === "undefined") {
     for (const item of items.value) void ensureThumb(item.id);
     return;
   }
@@ -95,7 +96,7 @@ function observeThumbCards() {
     },
     { root, rootMargin: "200px" },
   );
-  for (const card of root.querySelectorAll<HTMLElement>("[data-history-id]")) {
+  for (const card of content.querySelectorAll<HTMLElement>("[data-history-id]")) {
     thumbObserver.observe(card);
   }
 }
@@ -320,90 +321,92 @@ watch(
     </EmptyState>
 
     <!-- 画廊网格 -->
-    <div v-else ref="gridEl" class="flex-1 overflow-y-auto p-3.5">
-      <div class="grid grid-cols-2 gap-3 sm:grid-cols-3">
-        <div
-          v-for="item in items"
-          :key="item.id"
-          :data-history-id="item.id"
-          class="group relative flex flex-col overflow-hidden rounded-xl border border-border bg-card shadow-[var(--shadow-card)] transition-[border-color,box-shadow,transform] duration-[140ms] hover:border-foreground/25 hover:shadow-[var(--shadow-popover)]"
-        >
-          <button
-            type="button"
-            class="relative aspect-[16/10] w-full overflow-hidden bg-muted/50"
-            @click="openLightbox(item.id)"
+    <ScrollArea v-else class="min-h-0 flex-1">
+      <div ref="gridEl" class="p-3.5">
+        <div class="grid grid-cols-2 gap-3 sm:grid-cols-3">
+          <div
+            v-for="item in items"
+            :key="item.id"
+            :data-history-id="item.id"
+            class="group relative flex flex-col overflow-hidden rounded-xl border border-border bg-card shadow-[var(--shadow-card)] transition-[border-color,box-shadow,transform] duration-[140ms] hover:border-foreground/25 hover:shadow-[var(--shadow-popover)]"
           >
-            <img
-              v-if="thumbs[item.id]"
-              :src="thumbs[item.id]"
-              alt="历史截屏"
-              class="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
-            />
-            <div v-else class="flex h-full w-full items-center justify-center">
-              <ImageIcon class="size-6 text-muted-foreground/40" />
-            </div>
-
-            <!-- 悬停快捷操作遮罩 -->
-            <div
-              class="absolute inset-0 flex items-center justify-center gap-1.5 bg-black/45 opacity-0 backdrop-blur-[1px] transition-opacity group-hover:opacity-100"
+            <button
+              type="button"
+              class="relative aspect-[16/10] w-full overflow-hidden bg-muted/50"
+              @click="openLightbox(item.id)"
             >
+              <img
+                v-if="thumbs[item.id]"
+                :src="thumbs[item.id]"
+                alt="历史截屏"
+                class="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+              />
+              <div v-else class="flex h-full w-full items-center justify-center">
+                <ImageIcon class="size-6 text-muted-foreground/40" />
+              </div>
+
+              <!-- 悬停快捷操作遮罩 -->
+              <div
+                class="absolute inset-0 flex items-center justify-center gap-1.5 bg-black/45 opacity-0 backdrop-blur-[1px] transition-opacity group-hover:opacity-100"
+              >
+                <span
+                  class="inline-flex size-8 items-center justify-center rounded-full bg-background/90 text-foreground shadow-sm"
+                  title="查看大图"
+                >
+                  <ZoomIn class="size-4" />
+                </span>
+              </div>
+
               <span
-                class="inline-flex size-8 items-center justify-center rounded-full bg-background/90 text-foreground shadow-sm"
-                title="查看大图"
+                class="absolute bottom-1.5 left-1.5 rounded-md bg-black/65 px-1.5 py-0.5 font-mono text-xs text-white tabular-nums backdrop-blur-xs"
               >
-                <ZoomIn class="size-4" />
+                {{ item.width }}×{{ item.height }}
               </span>
-            </div>
+            </button>
 
-            <span
-              class="absolute bottom-1.5 left-1.5 rounded-md bg-black/65 px-1.5 py-0.5 font-mono text-xs text-white tabular-nums backdrop-blur-xs"
-            >
-              {{ item.width }}×{{ item.height }}
-            </span>
-          </button>
-
-          <div class="flex items-center justify-between gap-1.5 px-2.5 py-1.5">
-            <div class="min-w-0">
-              <div class="truncate text-xs font-medium text-foreground/90 tabular-nums">
-                {{ formatTime(item.createdAt) }}
+            <div class="flex items-center justify-between gap-1.5 px-2.5 py-1.5">
+              <div class="min-w-0">
+                <div class="truncate text-xs font-medium text-foreground/90 tabular-nums">
+                  {{ formatTime(item.createdAt) }}
+                </div>
+                <div class="text-xs text-muted-foreground tabular-nums">
+                  {{ formatBytes(item.byteSize) }}
+                </div>
               </div>
-              <div class="text-xs text-muted-foreground tabular-nums">
-                {{ formatBytes(item.byteSize) }}
+              <div class="flex shrink-0 items-center gap-0.5">
+                <button
+                  type="button"
+                  title="复制"
+                  :disabled="busy"
+                  class="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition hover:bg-accent hover:text-foreground disabled:opacity-40"
+                  @click.stop="void copyItem(item)"
+                >
+                  <Copy class="size-3.5" />
+                </button>
+                <button
+                  type="button"
+                  title="导出"
+                  :disabled="busy"
+                  class="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition hover:bg-accent hover:text-foreground disabled:opacity-40"
+                  @click.stop="void exportItem(item)"
+                >
+                  <DownloadSimple class="size-3.5" />
+                </button>
+                <button
+                  type="button"
+                  title="删除"
+                  :disabled="busy"
+                  class="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition hover:bg-destructive/15 hover:text-destructive disabled:opacity-40"
+                  @click.stop="void removeItem(item.id)"
+                >
+                  <Trash class="size-3.5" />
+                </button>
               </div>
-            </div>
-            <div class="flex shrink-0 items-center gap-0.5">
-              <button
-                type="button"
-                title="复制"
-                :disabled="busy"
-                class="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition hover:bg-accent hover:text-foreground disabled:opacity-40"
-                @click.stop="void copyItem(item)"
-              >
-                <Copy class="size-3.5" />
-              </button>
-              <button
-                type="button"
-                title="导出"
-                :disabled="busy"
-                class="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition hover:bg-accent hover:text-foreground disabled:opacity-40"
-                @click.stop="void exportItem(item)"
-              >
-                <DownloadSimple class="size-3.5" />
-              </button>
-              <button
-                type="button"
-                title="删除"
-                :disabled="busy"
-                class="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition hover:bg-destructive/15 hover:text-destructive disabled:opacity-40"
-                @click.stop="void removeItem(item.id)"
-              >
-                <Trash class="size-3.5" />
-              </button>
             </div>
           </div>
         </div>
       </div>
-    </div>
+    </ScrollArea>
 
     <!-- 大图灯箱预览 -->
     <div

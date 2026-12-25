@@ -15,10 +15,6 @@ body {
   font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
 }
 
-.devtools-scroll {
-  scrollbar-width: none;
-}
-
 /**
  * 宿主全局样式会给 input:focus-visible 铺一层焦点底色，用于独立输入框。
  * 插件里嵌在容器中的输入框（搜索、勾选、滑杆）不需要这层底色，否则聚焦后
