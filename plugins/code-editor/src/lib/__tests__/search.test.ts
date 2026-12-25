@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
-import { parseQuickOpenQuery, scoreFuzzyMatch, searchTextLines } from "../search.js";
+import {
+  parseQuickOpenQuery,
+  replaceAllText,
+  replaceSingleTextMatch,
+  scoreFuzzyMatch,
+  searchTextLines,
+} from "../search.js";
 
 describe("quick open and workspace text search", () => {
   it("parses goto line, command palette, and file:line queries", () => {
@@ -36,5 +42,31 @@ describe("quick open and workspace text search", () => {
       matchStart: 6,
       matchEnd: 16,
     });
+  });
+
+  it("supports caseSensitive, wholeWord, regexp search and replace", () => {
+    const src = "foo bar fooBar Foo\nfoo_1 foo";
+    expect(searchTextLines(src, "foo", 40, { caseSensitive: true, wholeWord: true })).toHaveLength(
+      2,
+    );
+    const replaced = replaceAllText(src, "foo", "$&baz", {
+      caseSensitive: true,
+      wholeWord: true,
+    });
+    expect(replaced).toEqual({
+      text: "$&baz bar fooBar Foo\nfoo_1 $&baz",
+      count: 2,
+      invalid: false,
+    });
+
+    const regexReplaced = replaceAllText("v1 v22", "v(\\d+)", "rev-$1", { regexp: true });
+    expect(regexReplaced).toEqual({ text: "rev-1 rev-22", count: 2, invalid: false });
+
+    const bad = replaceAllText("abc", "[", "x", { regexp: true });
+    expect(bad.invalid).toBe(true);
+    expect(bad.count).toBe(0);
+
+    const single = replaceSingleTextMatch("alpha beta alpha", 11, 16, "alpha", "gamma");
+    expect(single).toEqual({ text: "alpha beta gamma", replaced: true });
   });
 });

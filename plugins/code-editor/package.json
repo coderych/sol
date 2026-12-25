@@ -19,10 +19,12 @@
     "@phosphor-icons/vue": "catalog:",
     "@sol/sdk": "workspace:*",
     "@sol/ui": "workspace:*",
+    "markdown-it": "catalog:",
     "vue": "^3.5.42"
   },
   "devDependencies": {
     "@tailwindcss/vite": "catalog:",
+    "@types/markdown-it": "catalog:",
     "@vitejs/plugin-vue": "^6.0.8",
     "typescript": "~6.0.0",
     "vite-plus": "catalog:",

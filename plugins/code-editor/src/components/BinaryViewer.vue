@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { ScrollArea } from "@sol/ui";
 import {
   PhArrowClockwise,
   PhArrowSquareOut,
@@ -20,6 +19,7 @@ import {
   PhSun,
   PhVideoCamera,
 } from "@phosphor-icons/vue";
+import { ScrollArea } from "@sol/ui";
 import {
   HEX_BYTES_PER_ROW,
   buildHexRows,
@@ -397,75 +397,57 @@ const imageStyle = computed(() => {
     </div>
 
     <!-- PDF Info & Launch Card (plugin CSP keeps frame-src 'none') -->
-    <ScrollArea
-      v-else-if="kind === 'pdf' && mode === 'preview'"
-      class="sol-media-scroll"
-      type="auto"
-    >
-      <div class="sol-media-stage">
-        <div class="sol-media-card">
-          <div class="sol-media-icon">
-            <PhFilePdf class="size-7 text-foreground" aria-hidden="true" />
-          </div>
-          <div class="text-center">
-            <p class="text-sm font-medium text-foreground">{{ name }}</p>
-            <p class="mt-1 text-xs text-muted-foreground">
-              PDF {{ pdfSummary?.version }}
-              <template v-if="pdfSummary?.pages"> · 约 {{ pdfSummary.pages }} 页</template>
-              · {{ sizeLabel }}
-            </p>
-          </div>
-          <div class="flex flex-wrap items-center justify-center gap-2">
-            <button
-              v-if="canOpenExternal"
-              type="button"
-              class="sol-pager-btn"
-              @click="emit('openExternal')"
-            >
-              使用系统默认应用打开
-            </button>
-            <button type="button" class="sol-pager-btn" @click="mode = 'hex'">切换 Hex 检视</button>
-          </div>
+    <div v-else-if="kind === 'pdf' && mode === 'preview'" class="sol-media-stage">
+      <div class="sol-media-card">
+        <div class="sol-media-icon">
+          <PhFilePdf class="size-7 text-foreground" aria-hidden="true" />
+        </div>
+        <div class="text-center">
+          <p class="text-sm font-medium text-foreground">{{ name }}</p>
+          <p class="mt-1 text-xs text-muted-foreground">
+            PDF {{ pdfSummary?.version }}
+            <template v-if="pdfSummary?.pages"> · 约 {{ pdfSummary.pages }} 页</template>
+            · {{ sizeLabel }}
+          </p>
+        </div>
+        <div class="flex flex-wrap items-center justify-center gap-2">
+          <button
+            v-if="canOpenExternal"
+            type="button"
+            class="sol-pager-btn"
+            @click="emit('openExternal')"
+          >
+            使用系统默认应用打开
+          </button>
+          <button type="button" class="sol-pager-btn" @click="mode = 'hex'">切换 Hex 检视</button>
         </div>
       </div>
-    </ScrollArea>
+    </div>
 
     <!-- Audio Preview -->
-    <ScrollArea
-      v-else-if="kind === 'audio' && mode === 'preview'"
-      class="sol-media-scroll"
-      type="auto"
-    >
-      <div class="sol-media-stage">
-        <div class="sol-media-card">
-          <div class="sol-media-icon">
-            <PhMusicNote class="size-7 text-foreground" aria-hidden="true" />
-          </div>
-          <div class="text-center">
-            <p class="text-sm font-medium text-foreground">{{ name }}</p>
-            <p class="mt-0.5 text-xs text-muted-foreground">{{ signature }} · {{ sizeLabel }}</p>
-          </div>
-          <audio v-if="objectUrl" :src="objectUrl" controls class="w-full max-w-md" />
+    <div v-else-if="kind === 'audio' && mode === 'preview'" class="sol-media-stage">
+      <div class="sol-media-card">
+        <div class="sol-media-icon">
+          <PhMusicNote class="size-7 text-foreground" aria-hidden="true" />
         </div>
+        <div class="text-center">
+          <p class="text-sm font-medium text-foreground">{{ name }}</p>
+          <p class="mt-0.5 text-xs text-muted-foreground">{{ signature }} · {{ sizeLabel }}</p>
+        </div>
+        <audio v-if="objectUrl" :src="objectUrl" controls class="w-full max-w-md" />
       </div>
-    </ScrollArea>
+    </div>
 
     <!-- Video Preview -->
-    <ScrollArea
-      v-else-if="kind === 'video' && mode === 'preview'"
-      class="sol-media-scroll"
-      type="auto"
-    >
-      <div class="sol-media-stage">
-        <div class="sol-video-wrap">
-          <video v-if="objectUrl" :src="objectUrl" controls class="sol-video-el" />
-          <div v-else class="sol-binary-fallback">
-            <PhVideoCamera class="size-10 text-muted-foreground" aria-hidden="true" />
-            <p class="text-sm">视频加载失败</p>
-          </div>
+    <div v-else-if="kind === 'video' && mode === 'preview'" class="sol-media-stage">
+      <div class="sol-video-wrap">
+        <video v-if="objectUrl" :src="objectUrl" controls class="sol-video-el" />
+        <div v-else class="sol-binary-fallback">
+          <PhVideoCamera class="size-10 text-muted-foreground" aria-hidden="true" />
+          <p class="text-sm">视频加载失败</p>
         </div>
       </div>
-    </ScrollArea>
+    </div>
 
     <!-- Hex + ASCII Inspector -->
     <div v-else class="sol-hex-stage">
@@ -526,8 +508,8 @@ const imageStyle = computed(() => {
         </form>
       </div>
 
-      <ScrollArea class="sol-hex-scroll" type="auto" horizontal>
-        <div class="sol-hex-table">
+      <ScrollArea :horizontal="true" class="min-h-0 flex-1">
+        <div class="sol-hex-scroll">
           <div class="sol-hex-header">
             <span class="sol-hex-offset">OFFSET</span>
             <span class="sol-hex-cols">00 01 02 03 04 05 06 07</span>

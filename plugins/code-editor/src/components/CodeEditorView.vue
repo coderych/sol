@@ -1,10 +1,8 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
-import { Compartment, EditorState, type EditorSelection, type Text } from "@codemirror/state";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { Compartment, EditorState, type EditorSelection } from "@codemirror/state";
 import {
-  Decoration,
   EditorView,
-  ViewPlugin,
   crosshairCursor,
   drawSelection,
   dropCursor,
@@ -14,8 +12,6 @@ import {
   keymap,
   lineNumbers,
   rectangularSelection,
-  type DecorationSet,
-  type ViewUpdate,
 } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import {
@@ -31,7 +27,6 @@ import {
   SearchQuery,
   findNext,
   findPrevious,
-  getSearchQuery,
   highlightSelectionMatches,
   replaceAll,
   replaceNext,
@@ -46,11 +41,19 @@ import {
   PhArrowUp,
   PhArrowsClockwise,
   PhCaretRight,
+  PhListBullets,
+  PhMagnifyingGlass,
   PhRepeat,
   PhX,
 } from "@phosphor-icons/vue";
-import { getLoadedLanguageExtension, loadLanguageExtension } from "../lib/languages.js";
-import CodeMinimap from "./CodeMinimap.vue";
+import { highlightLine, ScrollArea } from "@sol/ui";
+import { loadLanguageExtension } from "../lib/languages.js";
+import {
+  extractOutline,
+  findActiveSymbolIndex,
+  type OutlineSymbol,
+  type OutlineSymbolKind,
+} from "../lib/outline.js";
 
 export interface CursorSnapshot {
   line: number;
@@ -70,6 +73,7 @@ const props = withDefaults(
     fontSize?: number;
     readOnly?: boolean;
     initialScrollTop?: number;
+    outlineOpen?: boolean;
     minimapOpen?: boolean;
   }>(),
   {
@@ -78,25 +82,520 @@ const props = withDefaults(
     fontSize: 13,
     readOnly: false,
     initialScrollTop: 0,
+    outlineOpen: false,
     minimapOpen: true,
   },
 );
 
 const emit = defineEmits<{
   "update:modelValue": [value: string];
-  dirty: [];
+  "update:outlineOpen": [value: boolean];
   cursorChange: [snapshot: CursorSnapshot];
   save: [];
   editorContextMenu: [event: MouseEvent];
 }>();
 
 const container = ref<HTMLElement | null>(null);
+const minimapWrapRef = ref<HTMLElement | null>(null);
+const minimapCanvasRef = ref<HTMLCanvasElement | null>(null);
+const vTrackRef = ref<HTMLElement | null>(null);
+const hTrackRef = ref<HTMLElement | null>(null);
 const findInputRef = ref<HTMLInputElement | null>(null);
 const replaceInputRef = ref<HTMLInputElement | null>(null);
+const outlineFilterRef = ref<HTMLInputElement | null>(null);
+
+// ---------- 自定义悬浮滚动条（替代原生滚动条，样式与 @sol/ui ScrollArea 对齐） ----------
+const MIN_THUMB_SIZE = 28;
+const vScrollVisible = ref(false);
+const vThumbTop = ref(0);
+const vThumbHeight = ref(MIN_THUMB_SIZE);
+const vDragging = ref(false);
+const hScrollVisible = ref(false);
+const hTrackLeft = ref(2);
+const hThumbLeft = ref(0);
+const hThumbWidth = ref(MIN_THUMB_SIZE);
+const hDragging = ref(false);
+const editorScrolling = ref(false);
+let scrollbarRaf: number | null = null;
+let scrollPulseTimer: ReturnType<typeof setTimeout> | null = null;
+let vDragStartClientY = 0;
+let vDragStartScrollTop = 0;
+let hDragStartClientX = 0;
+let hDragStartScrollLeft = 0;
+
+function syncOverlayScrollbars(): void {
+  scrollbarRaf = null;
+  const scroller = view?.scrollDOM;
+  if (!scroller) {
+    vScrollVisible.value = false;
+    hScrollVisible.value = false;
+    return;
+  }
+
+  const maxScrollY = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+  const maxScrollX = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
+  const hasV = maxScrollY > 1;
+  const hasH = maxScrollX > 1;
+  vScrollVisible.value = hasV;
+  hScrollVisible.value = hasH;
+
+  if (hasV) {
+    const trackH =
+      vTrackRef.value?.clientHeight || Math.max(1, scroller.clientHeight - (hasH ? 12 : 4));
+    const thumbH = Math.min(
+      trackH,
+      Math.max(
+        MIN_THUMB_SIZE,
+        Math.round((scroller.clientHeight / scroller.scrollHeight) * trackH),
+      ),
+    );
+    const maxThumbTop = Math.max(0, trackH - thumbH);
+    vThumbHeight.value = thumbH;
+    vThumbTop.value = Math.round((scroller.scrollTop / maxScrollY) * maxThumbTop);
+  }
+
+  if (hasH) {
+    const gutterWidth = view?.dom.querySelector<HTMLElement>(".cm-gutters")?.offsetWidth ?? 0;
+    hTrackLeft.value = gutterWidth + 2;
+    const trackW = Math.max(1, scroller.clientWidth - gutterWidth - (hasV ? 14 : 4));
+    const visibleCodeW = Math.max(1, scroller.clientWidth - gutterWidth);
+    const totalCodeW = Math.max(visibleCodeW, scroller.scrollWidth - gutterWidth);
+    const thumbW = Math.min(
+      trackW,
+      Math.max(MIN_THUMB_SIZE, Math.round((visibleCodeW / totalCodeW) * trackW)),
+    );
+    const maxThumbLeft = Math.max(0, trackW - thumbW);
+    hThumbWidth.value = thumbW;
+    hThumbLeft.value = Math.round((scroller.scrollLeft / maxScrollX) * maxThumbLeft);
+  }
+}
+
+function scheduleScrollbarSync(): void {
+  if (scrollbarRaf !== null) return;
+  scrollbarRaf = window.requestAnimationFrame(syncOverlayScrollbars);
+}
+
+function pulseEditorScrolling(): void {
+  editorScrolling.value = true;
+  if (scrollPulseTimer) clearTimeout(scrollPulseTimer);
+  scrollPulseTimer = setTimeout(() => {
+    editorScrolling.value = false;
+    scrollPulseTimer = null;
+  }, 900);
+}
+
+function onVerticalTrackPointerDown(event: PointerEvent): void {
+  if (event.button !== 0 || !view || !vTrackRef.value) return;
+  event.preventDefault();
+  const scroller = view.scrollDOM;
+  const maxScrollY = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+  if (maxScrollY <= 0) return;
+  const rect = vTrackRef.value.getBoundingClientRect();
+  const localY = event.clientY - rect.top;
+  const insideThumb = localY >= vThumbTop.value && localY <= vThumbTop.value + vThumbHeight.value;
+  if (!insideThumb) {
+    const maxThumbTop = Math.max(1, rect.height - vThumbHeight.value);
+    const targetTop = Math.max(0, Math.min(maxThumbTop, localY - vThumbHeight.value / 2));
+    scroller.scrollTop = (targetTop / maxThumbTop) * maxScrollY;
+    syncOverlayScrollbars();
+  }
+  vDragging.value = true;
+  vDragStartClientY = event.clientY;
+  vDragStartScrollTop = scroller.scrollTop;
+  (event.currentTarget as HTMLElement | null)?.setPointerCapture(event.pointerId);
+}
+
+function onVerticalTrackPointerMove(event: PointerEvent): void {
+  if (!vDragging.value || !view || !vTrackRef.value) return;
+  const scroller = view.scrollDOM;
+  const maxScrollY = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+  const maxThumbTop = Math.max(1, vTrackRef.value.clientHeight - vThumbHeight.value);
+  if (maxScrollY <= 0) return;
+  const deltaY = event.clientY - vDragStartClientY;
+  scroller.scrollTop = Math.max(
+    0,
+    Math.min(maxScrollY, vDragStartScrollTop + (deltaY / maxThumbTop) * maxScrollY),
+  );
+  syncOverlayScrollbars();
+}
+
+function onVerticalTrackPointerUp(): void {
+  vDragging.value = false;
+}
+
+function onHorizontalTrackPointerDown(event: PointerEvent): void {
+  if (event.button !== 0 || !view || !hTrackRef.value) return;
+  event.preventDefault();
+  const scroller = view.scrollDOM;
+  const maxScrollX = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
+  if (maxScrollX <= 0) return;
+  const rect = hTrackRef.value.getBoundingClientRect();
+  const localX = event.clientX - rect.left;
+  const insideThumb = localX >= hThumbLeft.value && localX <= hThumbLeft.value + hThumbWidth.value;
+  if (!insideThumb) {
+    const maxThumbLeft = Math.max(1, rect.width - hThumbWidth.value);
+    const targetLeft = Math.max(0, Math.min(maxThumbLeft, localX - hThumbWidth.value / 2));
+    scroller.scrollLeft = (targetLeft / maxThumbLeft) * maxScrollX;
+    syncOverlayScrollbars();
+  }
+  hDragging.value = true;
+  hDragStartClientX = event.clientX;
+  hDragStartScrollLeft = scroller.scrollLeft;
+  (event.currentTarget as HTMLElement | null)?.setPointerCapture(event.pointerId);
+}
+
+function onHorizontalTrackPointerMove(event: PointerEvent): void {
+  if (!hDragging.value || !view || !hTrackRef.value) return;
+  const scroller = view.scrollDOM;
+  const maxScrollX = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
+  const maxThumbLeft = Math.max(1, hTrackRef.value.clientWidth - hThumbWidth.value);
+  if (maxScrollX <= 0) return;
+  const deltaX = event.clientX - hDragStartClientX;
+  scroller.scrollLeft = Math.max(
+    0,
+    Math.min(maxScrollX, hDragStartScrollLeft + (deltaX / maxThumbLeft) * maxScrollX),
+  );
+  syncOverlayScrollbars();
+}
+
+function onHorizontalTrackPointerUp(): void {
+  hDragging.value = false;
+}
+
+// ---------- VSCode 风格右侧代码 Minimap（含高亮行与精准悬停预览） ----------
+const MINIMAP_PITCH = 3.6;
+const MINIMAP_BAR_H = 1.8;
+const MINIMAP_PAD_X = 7;
+const MINIMAP_PAD_Y = 0;
+const MINIMAP_PREVIEW_RADIUS = 4;
+const minimapDragging = ref(false);
+const minimapSliderTop = ref(0);
+const minimapSliderHeight = ref(28);
+const minimapHoverLine = ref<number | null>(null);
+const minimapHoverBandTop = ref(0);
+const minimapPreviewTop = ref(8);
+let minimapDragOffset = 0;
+let minimapDownClientY = 0;
+let minimapDownLine: number | null = null;
+let minimapDidDrag = false;
+let minimapClickedOutside = false;
+let minimapRaf: number | null = null;
+let minimapResizeObserver: ResizeObserver | null = null;
+let minimapThemeObserver: MutationObserver | null = null;
+let minimapScrollListener: (() => void) | null = null;
+
+interface MinimapPreviewRow {
+  line: number;
+  html: string;
+  isFocus: boolean;
+}
+
+const minimapPreviewData = computed(() => {
+  const focusLine = minimapHoverLine.value;
+  if (focusLine === null || minimapDragging.value || !props.minimapOpen) return null;
+  const lines = props.modelValue.split("\n");
+  const total = Math.max(1, lines.length);
+  const clamped = Math.max(1, Math.min(total, focusLine));
+  const from = Math.max(1, clamped - MINIMAP_PREVIEW_RADIUS);
+  const to = Math.min(total, from + MINIMAP_PREVIEW_RADIUS * 2);
+  const adjustedFrom = Math.max(1, to - MINIMAP_PREVIEW_RADIUS * 2);
+  const rows: MinimapPreviewRow[] = [];
+  for (let lineNo = adjustedFrom; lineNo <= to; lineNo += 1) {
+    const raw = lines[lineNo - 1] ?? "";
+    rows.push({
+      line: lineNo,
+      html: raw ? highlightLine(raw, props.languageId) : " ",
+      isFocus: lineNo === clamped,
+    });
+  }
+  const symIdx = findActiveSymbolIndex(outlineSymbols.value, clamped);
+  const symbolName = symIdx >= 0 ? outlineSymbols.value[symIdx]!.name : "";
+  return {
+    from: adjustedFrom,
+    to,
+    symbolName,
+    rows,
+  };
+});
+
+function computeMinimapMetrics(height: number) {
+  const scroller = view?.scrollDOM;
+  const totalLines = view?.state.doc.lines ?? 1;
+  const usableH = Math.max(1, height - MINIMAP_PAD_Y * 2);
+  const contentH = totalLines * MINIMAP_PITCH;
+  const maxEditorScroll = scroller ? Math.max(0, scroller.scrollHeight - scroller.clientHeight) : 0;
+  const scrollRatio = scroller && maxEditorScroll > 0 ? scroller.scrollTop / maxEditorScroll : 0;
+  const maxMapOffset = Math.max(0, contentH - usableH);
+  const mapOffsetY = scrollRatio * maxMapOffset;
+  return { totalLines, usableH, contentH, maxEditorScroll, scrollRatio, mapOffsetY };
+}
+
+function classifyMinimapLine(
+  trimmed: string,
+  lang: string,
+): "comment" | "heading" | "keyword" | "string" | "code" {
+  if (!trimmed) return "code";
+  if (
+    trimmed.startsWith("//") ||
+    trimmed.startsWith("/*") ||
+    trimmed.startsWith("* ") ||
+    trimmed.startsWith("*/") ||
+    trimmed.startsWith("<!--") ||
+    (lang === "sql" && trimmed.startsWith("--")) ||
+    ((lang === "python" || lang === "shell" || lang === "yaml" || lang === "toml") &&
+      trimmed.startsWith("#"))
+  ) {
+    return "comment";
+  }
+  if (lang === "markdown" && /^#{1,6}\s/.test(trimmed)) return "heading";
+  if (
+    /^(?:export\s+|import\s+|async\s+|function\s+|class\s+|interface\s+|type\s+|const\s+|let\s+|var\s+|return\b|def\s+|fn\s+|pub\s+|struct\s+|enum\s+|impl\s+|SELECT\b|FROM\b|CREATE\b)/i.test(
+      trimmed,
+    )
+  ) {
+    return "keyword";
+  }
+  if (
+    trimmed.startsWith('"') ||
+    trimmed.startsWith("'") ||
+    trimmed.startsWith("`") ||
+    /^"[^"]+"\s*:/.test(trimmed)
+  ) {
+    return "string";
+  }
+  return "code";
+}
+
+function drawMinimap(): void {
+  minimapRaf = null;
+  if (!props.minimapOpen || !view) return;
+  const wrap = minimapWrapRef.value;
+  const canvas = minimapCanvasRef.value;
+  if (!wrap || !canvas) return;
+
+  const width = wrap.clientWidth;
+  const height = wrap.clientHeight;
+  if (width <= 0 || height <= 0) return;
+
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const targetW = Math.round(width * dpr);
+  const targetH = Math.round(height * dpr);
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+  }
+
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+
+  const scroller = view.scrollDOM;
+  const { totalLines, usableH, contentH, scrollRatio, mapOffsetY } = computeMinimapMetrics(height);
+
+  const visibleRatio =
+    scroller.scrollHeight > 0 ? Math.min(1, scroller.clientHeight / scroller.scrollHeight) : 1;
+  const drawnContentH = Math.min(contentH, usableH);
+  const rawSliderH = Math.max(24, Math.round(drawnContentH * visibleRatio));
+  const sliderH = Math.min(usableH, rawSliderH);
+  const maxSliderTravel = Math.max(0, drawnContentH - sliderH);
+  minimapSliderHeight.value = sliderH;
+  minimapSliderTop.value = MINIMAP_PAD_Y + Math.round(scrollRatio * maxSliderTravel);
+
+  const startLine = Math.max(1, Math.floor(mapOffsetY / MINIMAP_PITCH) + 1);
+  const visibleLineSlots = Math.ceil(usableH / MINIMAP_PITCH) + 2;
+  const endLine = Math.min(totalLines, startLine + visibleLineSlots);
+
+  const isDark = document.documentElement.classList.contains("dark");
+  const palette = isDark
+    ? {
+        comment: "rgba(161, 161, 170, 0.28)",
+        heading: "rgba(96, 165, 250, 0.72)",
+        keyword: "rgba(192, 132, 252, 0.56)",
+        string: "rgba(74, 222, 128, 0.46)",
+        code: "rgba(228, 228, 231, 0.34)",
+        cursor: "rgba(96, 165, 250, 0.65)",
+      }
+    : {
+        comment: "rgba(113, 113, 122, 0.28)",
+        heading: "rgba(37, 99, 235, 0.64)",
+        keyword: "rgba(126, 34, 206, 0.48)",
+        string: "rgba(21, 128, 61, 0.42)",
+        code: "rgba(24, 24, 27, 0.28)",
+        cursor: "rgba(37, 99, 235, 0.55)",
+      };
+
+  // 绘制当前活动行定位线
+  const activeY = MINIMAP_PAD_Y + (currentLine.value - 1) * MINIMAP_PITCH - mapOffsetY;
+  if (
+    activeY >= MINIMAP_PAD_Y - MINIMAP_PITCH &&
+    activeY <= height - MINIMAP_PAD_Y + MINIMAP_PITCH
+  ) {
+    ctx.fillStyle = palette.cursor;
+    ctx.fillRect(0, activeY, width, MINIMAP_BAR_H);
+  }
+
+  const maxBarW = Math.max(8, width - MINIMAP_PAD_X * 2);
+  const charW = 0.85;
+  const lang = props.languageId;
+
+  for (let lineNo = startLine; lineNo <= endLine; lineNo += 1) {
+    const text = view.state.doc.line(lineNo).text;
+    if (!text) continue;
+    const trimmed = text.trim();
+    if (!trimmed) continue;
+
+    let indentCols = 0;
+    for (let i = 0; i < text.length; i += 1) {
+      const ch = text[i];
+      if (ch === " ") indentCols += 1;
+      else if (ch === "\t") indentCols += props.tabSize;
+      else break;
+    }
+
+    const y = MINIMAP_PAD_Y + (lineNo - 1) * MINIMAP_PITCH - mapOffsetY;
+    if (y + MINIMAP_BAR_H < MINIMAP_PAD_Y - 2 || y > height - MINIMAP_PAD_Y + 2) continue;
+
+    const x = MINIMAP_PAD_X + Math.min(maxBarW - 4, indentCols * charW);
+    const barW = Math.max(3, Math.min(maxBarW - (x - MINIMAP_PAD_X), trimmed.length * charW));
+    const kind = classifyMinimapLine(trimmed, lang);
+    ctx.fillStyle = palette[kind];
+    ctx.fillRect(x, y, barW, MINIMAP_BAR_H);
+  }
+}
+
+function scheduleMinimapDraw(): void {
+  if (!props.minimapOpen) return;
+  if (minimapRaf !== null) return;
+  minimapRaf = window.requestAnimationFrame(drawMinimap);
+}
+
+function lineFromMinimapY(
+  clientY: number,
+): { line: number; bandTop: number; previewTop: number } | null {
+  if (!view || !minimapWrapRef.value) return null;
+  const rect = minimapWrapRef.value.getBoundingClientRect();
+  const { totalLines, mapOffsetY } = computeMinimapMetrics(rect.height);
+  const localY = Math.max(0, Math.min(rect.height, clientY - rect.top));
+  const rawLine = Math.floor((localY - MINIMAP_PAD_Y + mapOffsetY) / MINIMAP_PITCH) + 1;
+  const line = Math.max(1, Math.min(totalLines, rawLine));
+  const bandTop = MINIMAP_PAD_Y + (line - 1) * MINIMAP_PITCH - mapOffsetY;
+  const previewApproxHeight = 228;
+  const previewTop = Math.max(
+    8,
+    Math.min(rect.height - previewApproxHeight - 8, localY - previewApproxHeight / 2),
+  );
+  return { line, bandTop, previewTop };
+}
+
+function jumpToMinimapLine(lineNumber: number): void {
+  if (!view) return;
+  const clamped = Math.max(1, Math.min(view.state.doc.lines, lineNumber));
+  const line = view.state.doc.line(clamped);
+  view.dispatch({
+    selection: { anchor: line.from },
+    effects: EditorView.scrollIntoView(line.from, { y: "center" }),
+  });
+  view.focus();
+  scheduleMinimapDraw();
+  scheduleScrollbarSync();
+}
+
+function scrollEditorBySliderTop(targetSliderTop: number): void {
+  if (!view || !minimapWrapRef.value) return;
+  const rect = minimapWrapRef.value.getBoundingClientRect();
+  const scroller = view.scrollDOM;
+  const { usableH, contentH, maxEditorScroll } = computeMinimapMetrics(rect.height);
+  if (maxEditorScroll <= 0) return;
+  const drawnH = Math.min(contentH, usableH);
+  const sliderH = minimapSliderHeight.value;
+  const maxTravel = Math.max(1, drawnH - sliderH);
+  const ratio = Math.max(0, Math.min(1, (targetSliderTop - MINIMAP_PAD_Y) / maxTravel));
+  scroller.scrollTop = ratio * maxEditorScroll;
+  scheduleMinimapDraw();
+  scheduleScrollbarSync();
+}
+
+function onMinimapPointerDown(event: PointerEvent): void {
+  if (event.button !== 0 || !minimapWrapRef.value) return;
+  event.preventDefault();
+  const rect = minimapWrapRef.value.getBoundingClientRect();
+  const localY = event.clientY - rect.top;
+  const insideSlider =
+    localY >= minimapSliderTop.value &&
+    localY <= minimapSliderTop.value + minimapSliderHeight.value;
+  const hit = lineFromMinimapY(event.clientY);
+
+  minimapDragging.value = true;
+  minimapDidDrag = false;
+  minimapDownClientY = event.clientY;
+  minimapDownLine = hit?.line ?? null;
+  minimapClickedOutside = !insideSlider;
+  minimapHoverLine.value = null;
+  (event.currentTarget as HTMLElement | null)?.setPointerCapture(event.pointerId);
+
+  if (insideSlider) {
+    minimapDragOffset = localY - minimapSliderTop.value;
+  } else {
+    // 精准跳转到当前悬停预览对应的行并将光标聚焦到该行
+    if (hit) jumpToMinimapLine(hit.line);
+    minimapDragOffset = minimapSliderHeight.value / 2;
+  }
+}
+
+function onMinimapPointerMove(event: PointerEvent): void {
+  if (minimapDragging.value && minimapWrapRef.value) {
+    if (!minimapDidDrag && Math.abs(event.clientY - minimapDownClientY) < 3) {
+      return;
+    }
+    minimapDidDrag = true;
+    const rect = minimapWrapRef.value.getBoundingClientRect();
+    const localY = event.clientY - rect.top;
+    scrollEditorBySliderTop(localY - minimapDragOffset);
+    return;
+  }
+  const hit = lineFromMinimapY(event.clientY);
+  if (!hit) {
+    minimapHoverLine.value = null;
+    return;
+  }
+  minimapHoverLine.value = hit.line;
+  minimapHoverBandTop.value = hit.bandTop;
+  minimapPreviewTop.value = hit.previewTop;
+}
+
+function onMinimapPointerUp(): void {
+  const wasDragging = minimapDragging.value;
+  const didDrag = minimapDidDrag;
+  const targetLine = minimapDownLine;
+  const clickedOutside = minimapClickedOutside;
+  minimapDragging.value = false;
+  minimapDidDrag = false;
+  minimapDownLine = null;
+  minimapClickedOutside = false;
+  if (!wasDragging) return;
+  if (!didDrag && targetLine !== null) {
+    if (!clickedOutside) {
+      jumpToMinimapLine(targetLine);
+    } else {
+      view?.focus();
+    }
+  }
+}
+
+function onMinimapPointerLeave(): void {
+  if (!minimapDragging.value) {
+    minimapHoverLine.value = null;
+  }
+}
+
+function onMinimapWheel(event: WheelEvent): void {
+  if (!view) return;
+  view.scrollDOM.scrollTop += event.deltaY;
+  scheduleMinimapDraw();
+}
 
 // ---------- VSCode 风格悬浮查找替换状态 ----------
-const MAX_COUNTED_MATCHES = 2000;
-const LARGE_DOC_CHAR_THRESHOLD = 32 * 1024;
 const findOpen = ref(false);
 const replaceExpanded = ref(false);
 const searchText = ref("");
@@ -105,245 +604,66 @@ const caseSensitive = ref(false);
 const wholeWord = ref(false);
 const useRegexp = ref(false);
 const matchCount = ref(0);
-const matchCountCapped = ref(false);
 const activeMatchIndex = ref(0);
 const invalidRegexp = ref(false);
 
-// ---------- 原生 CodeMirror scrollDOM + Shadcn 浮层滚动条与 Minimap 同步 ----------
+// ---------- VSCode 风格悬浮大纲状态 ----------
 const currentLine = ref(1);
-const currentDoc = shallowRef<Text | null>(null);
-const currentState = shallowRef<EditorState | null>(null);
-const scrollTop = ref(0);
-const scrollHeight = ref(0);
-const viewportHeight = ref(0);
-const firstVisibleLine = ref(1);
-const lastVisibleLine = ref(1);
-const scrollLeft = ref(0);
-const scrollWidth = ref(0);
-const viewportWidth = ref(0);
-const gutterWidth = ref(0);
-
-const vScrollTrackRef = ref<HTMLElement | null>(null);
-const hScrollTrackRef = ref<HTMLElement | null>(null);
-const draggingAxis = ref<"" | "y" | "x">("");
-let dragStartCoord = 0;
-let dragStartScroll = 0;
-let dragTrackTravel = 1;
-let dragMaxScroll = 0;
-
-interface CachedTabState {
-  state: EditorState;
-  languageId: string;
-  tabSize: number;
-  wordWrap: boolean;
-  fontSize: number;
-  readOnly: boolean;
-  docRef: string;
-}
-
-const MAX_CACHED_TAB_STATES = 24;
-const tabStateCache = new Map<string, CachedTabState>();
-let lastEmittedDoc = "";
-let activeStateTabId = "";
-let pendingEmitTimer: ReturnType<typeof setTimeout> | null = null;
-let hasPendingDocEmit = false;
-let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
-
-function flushContent(): void {
-  if (pendingEmitTimer) {
-    clearTimeout(pendingEmitTimer);
-    pendingEmitTimer = null;
-  }
-  if (!hasPendingDocEmit || !view) return;
-  hasPendingDocEmit = false;
-  const nextText = view.state.doc.toString();
-  lastEmittedDoc = nextText;
-  emit("update:modelValue", nextText);
-}
-
-function saveTabState(tabId: string): void {
-  if (!view || !tabId) return;
-  tabStateCache.delete(tabId);
-  tabStateCache.set(tabId, {
-    state: view.state,
-    languageId: props.languageId,
-    tabSize: props.tabSize,
-    wordWrap: props.wordWrap,
-    fontSize: props.fontSize,
-    readOnly: props.readOnly,
-    docRef: lastEmittedDoc,
-  });
-  while (tabStateCache.size > MAX_CACHED_TAB_STATES) {
-    const oldest = tabStateCache.keys().next().value;
-    if (oldest !== undefined) tabStateCache.delete(oldest);
-    else break;
-  }
-}
-
-function evictTabState(tabId: string): void {
-  tabStateCache.delete(tabId);
-}
-
-let containerResizeObserver: ResizeObserver | null = null;
-let metricsRaf: number | null = null;
-
-function syncScrollMetrics(): void {
-  metricsRaf = null;
-  const el = view?.scrollDOM;
-  if (!el || !view) return;
-  const st = el.scrollTop;
-  const ch = el.clientHeight;
-  scrollTop.value = st;
-  scrollHeight.value = el.scrollHeight;
-  viewportHeight.value = ch;
-  scrollLeft.value = el.scrollLeft;
-  scrollWidth.value = el.scrollWidth;
-  viewportWidth.value = el.clientWidth;
-  const gutters = view.dom.querySelector<HTMLElement>(".cm-gutters");
-  gutterWidth.value = gutters?.offsetWidth ?? 0;
-
-  // 直接从 CodeMirror 高度表 O(log N) 读取当前可见逻辑行范围，
-  // 彻底消除自动换行、代码折叠与底部留白导致的 Minimap 偏移。
-  const doc = view.state.doc;
-  if (doc.lines > 0 && ch > 0) {
-    const topBlock = view.lineBlockAtHeight(Math.max(0, st));
-    const topLine = doc.lineAt(topBlock.from).number;
-    const topFrac =
-      topBlock.height > 0 ? Math.min(1, Math.max(0, (st - topBlock.top) / topBlock.height)) : 0;
-    const first = topLine + topFrac;
-
-    const maxBottom = Math.max(0, view.contentHeight);
-    const botY = Math.min(maxBottom, st + ch);
-    const botBlock = view.lineBlockAtHeight(Math.max(0, botY - 0.5));
-    const botLine = doc.lineAt(botBlock.from).number;
-    const botFrac =
-      botBlock.height > 0 ? Math.min(1, Math.max(0, (botY - botBlock.top) / botBlock.height)) : 1;
-    firstVisibleLine.value = first;
-    lastVisibleLine.value = Math.min(doc.lines + 1, Math.max(first, botLine + botFrac));
-  } else {
-    firstVisibleLine.value = 1;
-    lastVisibleLine.value = Math.max(1, doc.lines + 1);
-  }
-}
-
-function scheduleSyncScrollMetrics(): void {
-  if (metricsRaf !== null) return;
-  metricsRaf = requestAnimationFrame(syncScrollMetrics);
-}
-
-function onEditorScroll(): void {
-  scheduleSyncScrollMetrics();
-}
-
-const vScrollMetrics = computed(() => {
-  const maxScroll = Math.max(0, scrollHeight.value - viewportHeight.value);
-  if (maxScroll <= 1 || viewportHeight.value <= 0) {
-    return { visible: false, size: 0, offset: 0, travel: 0, maxScroll: 0 };
-  }
-  const track = Math.max(1, viewportHeight.value - 2);
-  const size = Math.max(24, Math.min(track, (viewportHeight.value / scrollHeight.value) * track));
-  const travel = Math.max(0, track - size);
-  const ratio = Math.min(1, Math.max(0, scrollTop.value / maxScroll));
-  return { visible: true, size, offset: ratio * travel, travel, maxScroll };
-});
-
-const hScrollMetrics = computed(() => {
-  const maxScroll = Math.max(0, scrollWidth.value - viewportWidth.value);
-  const codeViewportWidth = Math.max(0, viewportWidth.value - gutterWidth.value);
-  if (props.wordWrap || maxScroll <= 1 || codeViewportWidth <= 0) {
-    return { visible: false, size: 0, offset: 0, travel: 0, maxScroll: 0 };
-  }
-  const track = Math.max(1, codeViewportWidth - 8);
-  const size = Math.max(24, Math.min(track, (viewportWidth.value / scrollWidth.value) * track));
-  const travel = Math.max(0, track - size);
-  const ratio = Math.min(1, Math.max(0, scrollLeft.value / maxScroll));
-  return { visible: true, size, offset: ratio * travel, travel, maxScroll };
-});
-
-function startScrollbarDrag(axis: "y" | "x", event: PointerEvent): void {
-  const scroller = view?.scrollDOM;
-  if (!scroller || event.button !== 0) return;
-  const metrics = axis === "y" ? vScrollMetrics.value : hScrollMetrics.value;
-  if (!metrics.visible || metrics.travel <= 0) return;
-
-  const trackEl = axis === "y" ? vScrollTrackRef.value : hScrollTrackRef.value;
-  if (!trackEl) return;
-  const rect = trackEl.getBoundingClientRect();
-  const pointerPos = axis === "y" ? event.clientY - rect.top : event.clientX - rect.left;
-  const insideThumb = pointerPos >= metrics.offset && pointerPos <= metrics.offset + metrics.size;
-
-  if (!insideThumb) {
-    const targetOffset = Math.max(0, Math.min(metrics.travel, pointerPos - metrics.size / 2));
-    const nextScroll = (targetOffset / metrics.travel) * metrics.maxScroll;
-    if (axis === "y") scroller.scrollTop = nextScroll;
-    else scroller.scrollLeft = nextScroll;
-    syncScrollMetrics();
-  }
-
-  draggingAxis.value = axis;
-  dragStartCoord = axis === "y" ? event.clientY : event.clientX;
-  dragStartScroll = axis === "y" ? scroller.scrollTop : scroller.scrollLeft;
-  dragTrackTravel = metrics.travel;
-  dragMaxScroll = metrics.maxScroll;
-  (event.currentTarget as HTMLElement | null)?.setPointerCapture(event.pointerId);
-}
-
-function moveScrollbarDrag(axis: "y" | "x", event: PointerEvent): void {
-  if (draggingAxis.value !== axis || !view) return;
-  const delta = (axis === "y" ? event.clientY : event.clientX) - dragStartCoord;
-  const next = Math.max(
-    0,
-    Math.min(dragMaxScroll, dragStartScroll + (delta / dragTrackTravel) * dragMaxScroll),
+const outlineFilter = ref("");
+const outlineSymbols = computed<OutlineSymbol[]>(() =>
+  extractOutline(props.modelValue, props.languageId),
+);
+const filteredOutline = computed(() => {
+  const q = outlineFilter.value.trim().toLowerCase();
+  if (!q) return outlineSymbols.value;
+  return outlineSymbols.value.filter(
+    (s) => s.name.toLowerCase().includes(q) || (s.detail?.toLowerCase().includes(q) ?? false),
   );
-  if (axis === "y") view.scrollDOM.scrollTop = next;
-  else view.scrollDOM.scrollLeft = next;
-  scheduleSyncScrollMetrics();
+});
+const activeSymbolLine = computed(() => {
+  const idx = findActiveSymbolIndex(outlineSymbols.value, currentLine.value);
+  return idx >= 0 ? outlineSymbols.value[idx]!.line : -1;
+});
+
+function symbolBadge(kind: OutlineSymbolKind): { text: string; color: string } {
+  switch (kind) {
+    case "function":
+      return { text: "f", color: "#a855f7" };
+    case "class":
+      return { text: "C", color: "#f59e0b" };
+    case "interface":
+      return { text: "I", color: "#38bdf8" };
+    case "struct":
+      return { text: "S", color: "#fb923c" };
+    case "heading":
+      return { text: "H", color: "#60a5fa" };
+    case "key":
+      return { text: "K", color: "#34d399" };
+    case "tag":
+      return { text: "<>", color: "#f472b6" };
+    default:
+      return { text: "§", color: "#94a3b8" };
+  }
 }
 
-function endScrollbarDrag(): void {
-  draggingAxis.value = "";
-}
-
-function onScrollbarWheel(axis: "y" | "x", event: WheelEvent): void {
-  const scroller = view?.scrollDOM;
-  if (!scroller) return;
-  if (axis === "y") scroller.scrollTop += event.deltaY;
-  else scroller.scrollLeft += event.deltaX || event.deltaY;
-  scheduleSyncScrollMetrics();
-}
-
-function scrollEditorTo(nextScrollTop: number): void {
-  const el = view?.scrollDOM;
-  if (!el) return;
-  el.scrollTop = nextScrollTop;
-  scheduleSyncScrollMetrics();
-}
-
-function scrollEditorToLine(lineNumber: number): void {
-  if (!view) return;
-  const clamped = Math.max(1, Math.min(lineNumber, view.state.doc.lines));
-  const line = view.state.doc.line(clamped);
-  const block = view.lineBlockAt(line.from);
-  const targetTop = Math.max(0, block.top + block.height / 2 - view.scrollDOM.clientHeight / 2);
-  view.scrollDOM.scrollTop = targetTop;
-  scheduleSyncScrollMetrics();
-}
-
-function wheelEditorBy(deltaY: number): void {
-  const el = view?.scrollDOM;
-  if (!el) return;
-  el.scrollTop += deltaY;
-  scheduleSyncScrollMetrics();
-}
+watch(
+  () => props.outlineOpen,
+  (isOpen) => {
+    if (isOpen) {
+      outlineFilter.value = "";
+      void nextTick(() => outlineFilterRef.value?.focus());
+    }
+  },
+);
 
 const matchLabel = computed(() => {
   if (!searchText.value) return "无结果";
-  if (invalidRegexp.value || matchCount.value === 0) return "无结果";
-  const totalText = matchCountCapped.value ? `${matchCount.value}+` : String(matchCount.value);
+  if (invalidRegexp.value) return "正则无效";
+  if (matchCount.value === 0) return "无结果";
   if (activeMatchIndex.value > 0) {
-    return `第 ${activeMatchIndex.value} 项，共 ${totalText} 项`;
+    return `第 ${activeMatchIndex.value} 项，共 ${matchCount.value} 项`;
   }
-  return `共 ${totalText} 项`;
+  return `共 ${matchCount.value} 项`;
 });
 
 let view: EditorView | null = null;
@@ -459,59 +779,6 @@ const solHighlightStyle = HighlightStyle.define([
   { tag: [tags.invalid], class: "cm-tok-invalid" },
 ]);
 
-const searchMatchMark = Decoration.mark({ class: "cm-searchMatch" });
-const searchSelectedMark = Decoration.mark({ class: "cm-searchMatch cm-searchMatch-selected" });
-
-const visibleSearchHighlighter = ViewPlugin.fromClass(
-  class {
-    decorations: DecorationSet;
-
-    constructor(editorView: EditorView) {
-      this.decorations = this.build(editorView);
-    }
-
-    update(update: ViewUpdate) {
-      if (
-        update.docChanged ||
-        update.viewportChanged ||
-        update.selectionSet ||
-        update.transactions.some((tr) => tr.effects.some((e) => e.is(setSearchQuery)))
-      ) {
-        this.decorations = this.build(update.view);
-      }
-    }
-
-    build(editorView: EditorView): DecorationSet {
-      const query = getSearchQuery(editorView.state);
-      if (!query.search || !query.valid) return Decoration.none;
-      const sel = editorView.state.selection.main;
-      const marks = [];
-      for (const { from, to } of editorView.visibleRanges) {
-        const cursor = query.getCursor(editorView.state.doc, from, to);
-        let step = cursor.next();
-        let count = 0;
-        while (!step.done && count < 500) {
-          if (step.value.from < step.value.to) {
-            const isSelected = step.value.from === sel.from && step.value.to === sel.to;
-            marks.push(
-              (isSelected ? searchSelectedMark : searchMatchMark).range(
-                step.value.from,
-                step.value.to,
-              ),
-            );
-            count += 1;
-          }
-          step = cursor.next();
-        }
-      }
-      return Decoration.set(marks, true);
-    }
-  },
-  {
-    decorations: (plugin) => plugin.decorations,
-  },
-);
-
 const solBaseTheme = EditorView.theme({
   "&": {
     height: "100%",
@@ -523,10 +790,9 @@ const solBaseTheme = EditorView.theme({
     overflow: "auto",
     fontFamily: "var(--font-mono)",
     lineHeight: "1.65",
-    scrollbarWidth: "none",
   },
   ".cm-content": {
-    padding: "0 0 64px",
+    padding: "0",
     caretColor: "var(--foreground)",
   },
   ".cm-line": {
@@ -572,20 +838,12 @@ const solBaseTheme = EditorView.theme({
   },
   ".cm-searchMatch": {
     backgroundColor: "var(--editor-search-match)",
-    outline: "1px solid var(--editor-search-match-border)",
     borderRadius: "2px",
   },
   ".cm-searchMatch.cm-searchMatch-selected": {
     backgroundColor: "var(--editor-search-selected)",
-    color: "var(--editor-search-selected-fg) !important",
-    outline: "1.5px solid var(--editor-search-selected-border)",
-    boxShadow: "0 0 0 2px var(--editor-search-selected-glow)",
+    outline: "1px solid var(--focus-border)",
     borderRadius: "2px",
-    position: "relative",
-    zIndex: "1",
-  },
-  ".cm-searchMatch.cm-searchMatch-selected *": {
-    color: "inherit !important",
   },
   ".cm-matchingBracket, .cm-nonmatchingBracket": {
     backgroundColor: "var(--editor-bracket)",
@@ -593,13 +851,13 @@ const solBaseTheme = EditorView.theme({
     borderRadius: "2px",
   },
   ".cm-foldGutter": {
-    width: "12px",
+    width: "16px",
   },
   ".cm-foldGutter .cm-gutterElement": {
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
-    width: "12px",
+    width: "16px",
     padding: "0",
     cursor: "pointer",
     opacity: "0",
@@ -661,7 +919,6 @@ function makeQuery(): SearchQuery {
 function recomputeMatchStats(): void {
   if (!view || !findOpen.value || !searchText.value) {
     matchCount.value = 0;
-    matchCountCapped.value = false;
     activeMatchIndex.value = 0;
     invalidRegexp.value = false;
     return;
@@ -670,7 +927,6 @@ function recomputeMatchStats(): void {
   if (!query.valid) {
     invalidRegexp.value = true;
     matchCount.value = 0;
-    matchCountCapped.value = false;
     activeMatchIndex.value = 0;
     return;
   }
@@ -679,7 +935,6 @@ function recomputeMatchStats(): void {
   const cursor = query.getCursor(view.state.doc);
   let total = 0;
   let active = 0;
-  let capped = false;
   let step = cursor.next();
   while (!step.done) {
     total += 1;
@@ -688,14 +943,10 @@ function recomputeMatchStats(): void {
     } else if (active === 0 && step.value.from >= sel.from && step.value.to <= sel.to) {
       active = total;
     }
-    if (total >= MAX_COUNTED_MATCHES) {
-      capped = true;
-      break;
-    }
+    if (total >= 9999) break;
     step = cursor.next();
   }
   matchCount.value = total;
-  matchCountCapped.value = capped;
   activeMatchIndex.value = active;
 }
 
@@ -817,20 +1068,7 @@ function onReplaceKeydown(event: KeyboardEvent): void {
 }
 
 watch([searchText, caseSensitive, wholeWord, useRegexp], () => {
-  if (!findOpen.value) return;
-  if (searchDebounceTimer) {
-    clearTimeout(searchDebounceTimer);
-    searchDebounceTimer = null;
-  }
-  const isLarge = (view?.state.doc.length ?? 0) > 64 * 1024;
-  if (isLarge) {
-    searchDebounceTimer = setTimeout(() => {
-      searchDebounceTimer = null;
-      syncSearchQuery(true);
-    }, 65);
-  } else {
-    syncSearchQuery(true);
-  }
+  if (findOpen.value) syncSearchQuery(true);
 });
 
 watch(replaceText, () => {
@@ -839,14 +1077,6 @@ watch(replaceText, () => {
 
 async function applyLanguage(languageId: string): Promise<void> {
   const token = ++languageRequestToken;
-  const cached = getLoadedLanguageExtension(languageId);
-  if (cached !== undefined) {
-    if (!view) return;
-    view.dispatch({
-      effects: languageCompartment.reconfigure(cached ?? []),
-    });
-    return;
-  }
   const support = await loadLanguageExtension(languageId);
   if (token !== languageRequestToken || !view) return;
   view.dispatch({
@@ -854,8 +1084,7 @@ async function applyLanguage(languageId: string): Promise<void> {
   });
 }
 
-function createEditorState(doc: string, languageId: string): EditorState {
-  const syncLanguage = getLoadedLanguageExtension(languageId);
+function createEditorState(doc: string): EditorState {
   return EditorState.create({
     doc,
     extensions: [
@@ -866,10 +1095,10 @@ function createEditorState(doc: string, languageId: string): EditorState {
       foldGutter({
         markerDOM: (open) => {
           const span = document.createElement("span");
-          span.textContent = open ? "▾" : "▸";
+          span.className = "sol-fold-chevron";
           span.dataset.folded = open ? "false" : "true";
-          span.style.fontSize = "11px";
-          span.style.lineHeight = "1";
+          span.innerHTML =
+            '<svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true"><path d="M5.5 3.5L10.5 8l-5 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
           return span;
         },
       }),
@@ -883,9 +1112,8 @@ function createEditorState(doc: string, languageId: string): EditorState {
       rectangularSelection(),
       crosshairCursor(),
       highlightActiveLine(),
-      highlightSelectionMatches({ maxMatches: 200 }),
+      highlightSelectionMatches(),
       search(),
-      visibleSearchHighlighter,
       solBaseTheme,
       // 阻止 macOS WKWebView 右键自动选中光标下单词，并转发给自定义右键菜单
       EditorState.transactionFilter.of((tr) => {
@@ -921,7 +1149,7 @@ function createEditorState(doc: string, languageId: string): EditorState {
           return true;
         },
       }),
-      languageCompartment.of(syncLanguage ?? []),
+      languageCompartment.of([]),
       tabSizeCompartment.of([
         EditorState.tabSize.of(props.tabSize),
         indentUnit.of(" ".repeat(props.tabSize)),
@@ -963,31 +1191,21 @@ function createEditorState(doc: string, languageId: string): EditorState {
         indentWithTab,
       ]),
       EditorView.updateListener.of((update) => {
-        if (update.docChanged) {
-          currentDoc.value = update.state.doc;
-          currentState.value = update.state;
-          if (!suppressEmit) {
-            if (update.state.doc.length <= LARGE_DOC_CHAR_THRESHOLD) {
-              const nextText = update.state.doc.toString();
-              lastEmittedDoc = nextText;
-              hasPendingDocEmit = false;
-              emit("update:modelValue", nextText);
-            } else {
-              if (!hasPendingDocEmit) {
-                hasPendingDocEmit = true;
-                emit("dirty");
-              }
-              if (pendingEmitTimer) clearTimeout(pendingEmitTimer);
-              pendingEmitTimer = setTimeout(flushContent, 220);
-            }
-          }
+        if (update.docChanged && !suppressEmit) {
+          emit("update:modelValue", update.state.doc.toString());
         }
         if (update.selectionSet || update.docChanged) {
           emitCursor(update.state);
-          if (findOpen.value && !searchDebounceTimer) recomputeMatchStats();
+          if (findOpen.value) recomputeMatchStats();
         }
-        if (update.docChanged || update.geometryChanged) {
-          scheduleSyncScrollMetrics();
+        if (
+          update.docChanged ||
+          update.selectionSet ||
+          update.viewportChanged ||
+          update.geometryChanged
+        ) {
+          scheduleMinimapDraw();
+          scheduleScrollbarSync();
         }
       }),
     ],
@@ -996,128 +1214,103 @@ function createEditorState(doc: string, languageId: string): EditorState {
 
 onMounted(() => {
   if (!container.value) return;
-  activeStateTabId = props.tabId;
-  lastEmittedDoc = props.modelValue;
   view = new EditorView({
-    state: createEditorState(props.modelValue, props.languageId),
+    state: createEditorState(props.modelValue),
     parent: container.value,
   });
-  currentDoc.value = view.state.doc;
-  currentState.value = view.state;
   emitCursor(view.state);
-
   if (props.initialScrollTop > 0) {
     view.scrollDOM.scrollTop = props.initialScrollTop;
   }
-  view.scrollDOM.addEventListener("scroll", onEditorScroll, { passive: true });
-  containerResizeObserver = new ResizeObserver(scheduleSyncScrollMetrics);
-  containerResizeObserver.observe(container.value);
-  scheduleSyncScrollMetrics();
-  void nextTick(scheduleSyncScrollMetrics);
-
-  if (getLoadedLanguageExtension(props.languageId) === undefined) {
-    void applyLanguage(props.languageId);
-  }
+  void applyLanguage(props.languageId);
+  minimapScrollListener = () => {
+    pulseEditorScrolling();
+    scheduleMinimapDraw();
+    scheduleScrollbarSync();
+  };
+  view.scrollDOM.addEventListener("scroll", minimapScrollListener, { passive: true });
+  minimapResizeObserver = new ResizeObserver(() => {
+    scheduleMinimapDraw();
+    scheduleScrollbarSync();
+  });
+  minimapResizeObserver.observe(container.value);
+  minimapResizeObserver.observe(view.contentDOM);
+  minimapThemeObserver = new MutationObserver(() => scheduleMinimapDraw());
+  minimapThemeObserver.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["class"],
+  });
+  scheduleMinimapDraw();
+  scheduleScrollbarSync();
   document.addEventListener("selectionchange", handleGlobalSelectionChange);
   window.addEventListener("mouseup", handleGlobalMouseup, true);
 });
 
 onBeforeUnmount(() => {
-  flushContent();
-  if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
-  if (metricsRaf !== null) cancelAnimationFrame(metricsRaf);
-  view?.scrollDOM.removeEventListener("scroll", onEditorScroll);
-  containerResizeObserver?.disconnect();
   document.removeEventListener("selectionchange", handleGlobalSelectionChange);
   window.removeEventListener("mouseup", handleGlobalMouseup, true);
+  if (minimapRaf !== null) {
+    window.cancelAnimationFrame(minimapRaf);
+    minimapRaf = null;
+  }
+  if (scrollbarRaf !== null) {
+    window.cancelAnimationFrame(scrollbarRaf);
+    scrollbarRaf = null;
+  }
+  if (scrollPulseTimer) {
+    clearTimeout(scrollPulseTimer);
+    scrollPulseTimer = null;
+  }
+  if (view && minimapScrollListener) {
+    view.scrollDOM.removeEventListener("scroll", minimapScrollListener);
+  }
+  minimapResizeObserver?.disconnect();
+  minimapThemeObserver?.disconnect();
   clearRightClickGuard();
-  tabStateCache.clear();
   view?.destroy();
   view = null;
 });
 
 watch(
-  () => props.tabId,
-  (nextTabId, prevTabId) => {
-    if (!view) return;
-    flushContent();
-    if (prevTabId && prevTabId === activeStateTabId) {
-      saveTabState(prevTabId);
-    }
-    activeStateTabId = nextTabId;
-    const cached = tabStateCache.get(nextTabId);
-    let needAsyncLanguage = false;
+  () => [props.minimapOpen, props.languageId, props.tabSize, props.wordWrap, props.fontSize],
+  () => {
+    void nextTick(() => {
+      scheduleMinimapDraw();
+      scheduleScrollbarSync();
+    });
+  },
+);
 
+watch(
+  () => props.tabId,
+  () => {
+    if (!view) return;
     suppressEmit = true;
     try {
-      if (cached && cached.docRef === props.modelValue) {
-        // 命中缓存：直接复用已有 EditorState（保留语法树、高度缓存、折叠与撤销栈）
-        view.setState(cached.state);
-        const effects = [];
-        if (cached.tabSize !== props.tabSize) {
-          effects.push(
-            tabSizeCompartment.reconfigure([
-              EditorState.tabSize.of(props.tabSize),
-              indentUnit.of(" ".repeat(props.tabSize)),
-            ]),
-          );
-        }
-        if (cached.wordWrap !== props.wordWrap) {
-          effects.push(wrapCompartment.reconfigure(props.wordWrap ? EditorView.lineWrapping : []));
-        }
-        if (cached.fontSize !== props.fontSize) {
-          effects.push(fontSizeCompartment.reconfigure(fontSizeExtension(props.fontSize)));
-        }
-        if (cached.readOnly !== props.readOnly) {
-          effects.push(readOnlyCompartment.reconfigure(EditorState.readOnly.of(props.readOnly)));
-        }
-        if (cached.languageId !== props.languageId) {
-          const syncLang = getLoadedLanguageExtension(props.languageId);
-          if (syncLang !== undefined) {
-            effects.push(languageCompartment.reconfigure(syncLang ?? []));
-          } else {
-            needAsyncLanguage = true;
-          }
-        }
-        if (effects.length) {
-          view.dispatch({ effects });
-        }
-      } else {
-        view.setState(createEditorState(props.modelValue, props.languageId));
-        needAsyncLanguage = getLoadedLanguageExtension(props.languageId) === undefined;
-      }
-      lastEmittedDoc = props.modelValue;
-      hasPendingDocEmit = false;
-      currentDoc.value = view.state.doc;
-      currentState.value = view.state;
+      view.setState(createEditorState(props.modelValue));
       view.scrollDOM.scrollTop = props.initialScrollTop;
       emitCursor(view.state);
     } finally {
       suppressEmit = false;
     }
-
     if (findOpen.value) syncSearchQuery(false);
-    if (needAsyncLanguage) {
-      void applyLanguage(props.languageId);
-    }
-    scheduleSyncScrollMetrics();
+    void applyLanguage(props.languageId);
+    scheduleMinimapDraw();
+    scheduleScrollbarSync();
   },
 );
 
 watch(
   () => props.modelValue,
   (next) => {
-    if (!view || next === lastEmittedDoc) return;
-    lastEmittedDoc = next;
-    const currentLen = view.state.doc.length;
-    if (next.length === currentLen && next === view.state.doc.toString()) return;
+    if (!view) return;
+    const current = view.state.doc.toString();
+    if (next === current) return;
     suppressEmit = true;
     try {
       view.dispatch({
-        changes: { from: 0, to: currentLen, insert: next },
+        changes: { from: 0, to: current.length, insert: next },
       });
-      currentDoc.value = view.state.doc;
-      currentState.value = view.state;
     } finally {
       suppressEmit = false;
     }
@@ -1144,21 +1337,11 @@ watch(
 );
 
 watch(
-  () => props.minimapOpen,
-  (open) => {
-    if (open) {
-      void nextTick(scheduleSyncScrollMetrics);
-    }
-  },
-);
-
-watch(
   () => props.wordWrap,
   (next) => {
     view?.dispatch({
       effects: wrapCompartment.reconfigure(next ? EditorView.lineWrapping : []),
     });
-    scheduleSyncScrollMetrics();
   },
 );
 
@@ -1168,7 +1351,6 @@ watch(
     view?.dispatch({
       effects: fontSizeCompartment.reconfigure(fontSizeExtension(next)),
     });
-    scheduleSyncScrollMetrics();
   },
 );
 
@@ -1230,209 +1412,299 @@ defineExpose({
   getScrollTop,
   getSelectedText,
   selectAllText,
-  evictTabState,
-  flushContent,
 });
 </script>
 
 <template>
   <div class="sol-cm-wrapper">
-    <div class="sol-cm-stage">
-      <div class="sol-cm-editor-pane">
-        <!-- VSCode 风格悬浮查找与替换浮层 -->
-        <div v-if="findOpen" class="sol-find-widget" role="search" aria-label="文件内查找与替换">
-          <button
-            type="button"
-            class="sol-find-expand"
-            :title="replaceExpanded ? '收起替换' : '展开替换'"
-            @click="replaceExpanded = !replaceExpanded"
-          >
-            <PhCaretRight
-              class="size-3.5 transition-transform"
-              :class="replaceExpanded ? 'rotate-90' : ''"
-              aria-hidden="true"
+    <!-- VSCode 风格悬浮查找与替换浮层 -->
+    <div
+      v-if="findOpen"
+      class="sol-find-widget"
+      :class="{ 'has-minimap': minimapOpen }"
+      role="search"
+      aria-label="文件内查找与替换"
+    >
+      <button
+        type="button"
+        class="sol-find-expand"
+        :title="replaceExpanded ? '收起替换' : '展开替换'"
+        @click="replaceExpanded = !replaceExpanded"
+      >
+        <PhCaretRight
+          class="size-3.5 transition-transform"
+          :class="replaceExpanded ? 'rotate-90' : ''"
+          aria-hidden="true"
+        />
+      </button>
+
+      <div class="sol-find-rows">
+        <div class="sol-find-row">
+          <div class="sol-find-input-box" :class="{ 'is-error': invalidRegexp }">
+            <input
+              ref="findInputRef"
+              v-model="searchText"
+              type="text"
+              class="sol-find-input"
+              placeholder="查找"
+              spellcheck="false"
+              @keydown="onFindKeydown"
             />
-          </button>
-
-          <div class="sol-find-rows">
-            <div class="sol-find-row">
-              <div class="sol-find-input-box">
-                <input
-                  ref="findInputRef"
-                  v-model="searchText"
-                  type="text"
-                  class="sol-find-input"
-                  placeholder="查找"
-                  spellcheck="false"
-                  @keydown="onFindKeydown"
-                />
-                <div class="sol-find-flags">
-                  <button
-                    type="button"
-                    class="sol-find-flag"
-                    :class="{ 'is-active': caseSensitive }"
-                    title="区分大小写"
-                    @click="caseSensitive = !caseSensitive"
-                  >
-                    Aa
-                  </button>
-                  <button
-                    type="button"
-                    class="sol-find-flag"
-                    :class="{ 'is-active': wholeWord }"
-                    title="全词匹配"
-                    @click="wholeWord = !wholeWord"
-                  >
-                    W
-                  </button>
-                  <button
-                    type="button"
-                    class="sol-find-flag"
-                    :class="{ 'is-active': useRegexp }"
-                    title="使用正则表达式"
-                    @click="useRegexp = !useRegexp"
-                  >
-                    .*
-                  </button>
-                </div>
-              </div>
-
-              <span class="sol-find-count">
-                {{ matchLabel }}
-              </span>
-
-              <div class="sol-find-actions">
-                <button
-                  type="button"
-                  class="sol-find-btn"
-                  title="上一个匹配项 (Shift+Enter)"
-                  :disabled="!matchCount"
-                  @click="stepFindPrev"
-                >
-                  <PhArrowUp class="size-3.5" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  class="sol-find-btn"
-                  title="下一个匹配项 (Enter)"
-                  :disabled="!matchCount"
-                  @click="stepFindNext"
-                >
-                  <PhArrowDown class="size-3.5" aria-hidden="true" />
-                </button>
-                <button type="button" class="sol-find-btn" title="关闭 (Esc)" @click="closeFind">
-                  <PhX class="size-3.5" aria-hidden="true" />
-                </button>
-              </div>
+            <div class="sol-find-flags">
+              <button
+                type="button"
+                class="sol-find-flag"
+                :class="{ 'is-active': caseSensitive }"
+                title="区分大小写"
+                @click="caseSensitive = !caseSensitive"
+              >
+                Aa
+              </button>
+              <button
+                type="button"
+                class="sol-find-flag"
+                :class="{ 'is-active': wholeWord }"
+                title="全词匹配"
+                @click="wholeWord = !wholeWord"
+              >
+                W
+              </button>
+              <button
+                type="button"
+                class="sol-find-flag"
+                :class="{ 'is-active': useRegexp }"
+                title="使用正则表达式"
+                @click="useRegexp = !useRegexp"
+              >
+                .*
+              </button>
             </div>
+          </div>
 
-            <div v-if="replaceExpanded" class="sol-find-row">
-              <div class="sol-find-input-box">
-                <input
-                  ref="replaceInputRef"
-                  v-model="replaceText"
-                  type="text"
-                  class="sol-find-input"
-                  placeholder="替换"
-                  spellcheck="false"
-                  @keydown="onReplaceKeydown"
-                />
-              </div>
-              <div class="sol-find-actions">
-                <button
-                  type="button"
-                  class="sol-find-btn"
-                  title="替换当前项 (Enter)"
-                  :disabled="!matchCount || readOnly"
-                  @click="runReplaceNext"
-                >
-                  <PhArrowsClockwise class="size-3.5" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  class="sol-find-btn"
-                  title="全部替换 (⌘/Ctrl+Enter)"
-                  :disabled="!matchCount || readOnly"
-                  @click="runReplaceAll"
-                >
-                  <PhRepeat class="size-3.5" aria-hidden="true" />
-                </button>
-              </div>
-            </div>
+          <span
+            class="sol-find-count"
+            :class="{ 'is-empty': Boolean(searchText) && (matchCount === 0 || invalidRegexp) }"
+          >
+            {{ matchLabel }}
+          </span>
+
+          <div class="sol-find-actions">
+            <button
+              type="button"
+              class="sol-find-btn"
+              title="上一个匹配项 (Shift+Enter)"
+              :disabled="!matchCount"
+              @click="stepFindPrev"
+            >
+              <PhArrowUp class="size-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              class="sol-find-btn"
+              title="下一个匹配项 (Enter)"
+              :disabled="!matchCount"
+              @click="stepFindNext"
+            >
+              <PhArrowDown class="size-3.5" aria-hidden="true" />
+            </button>
+            <button type="button" class="sol-find-btn" title="关闭 (Esc)" @click="closeFind">
+              <PhX class="size-3.5" aria-hidden="true" />
+            </button>
           </div>
         </div>
 
-        <div ref="container" class="sol-cm-host" />
+        <div v-if="replaceExpanded" class="sol-find-row">
+          <div class="sol-find-input-box">
+            <input
+              ref="replaceInputRef"
+              v-model="replaceText"
+              type="text"
+              class="sol-find-input"
+              placeholder="替换"
+              spellcheck="false"
+              @keydown="onReplaceKeydown"
+            />
+          </div>
+          <div class="sol-find-actions">
+            <button
+              type="button"
+              class="sol-find-btn"
+              title="替换当前项 (Enter)"
+              :disabled="!matchCount || readOnly"
+              @click="runReplaceNext"
+            >
+              <PhArrowsClockwise class="size-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              class="sol-find-btn"
+              title="全部替换 (⌘/Ctrl+Enter)"
+              :disabled="!matchCount || readOnly"
+              @click="runReplaceAll"
+            >
+              <PhRepeat class="size-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
 
-        <!-- Shadcn 风格纵向滚动条（直接驱动 CodeMirror 原生 scrollDOM，零外部重排） -->
+    <!-- VSCode 风格悬浮大纲面板 -->
+    <div
+      v-if="outlineOpen"
+      class="sol-outline-float"
+      :class="{ 'is-below-find': findOpen, 'has-minimap': minimapOpen }"
+      role="complementary"
+      aria-label="文档与代码大纲"
+    >
+      <div class="sol-outline-head">
+        <div class="flex items-center gap-1.5 text-xs font-medium text-foreground">
+          <PhListBullets class="size-3.5 text-muted-foreground" aria-hidden="true" />
+          <span>大纲</span>
+          <span class="text-[11px] font-normal text-muted-foreground tabular-nums">
+            {{ outlineSymbols.length }}
+          </span>
+        </div>
+        <button
+          type="button"
+          class="sol-find-btn"
+          title="关闭大纲 (Esc)"
+          @click="emit('update:outlineOpen', false)"
+        >
+          <PhX class="size-3.5" aria-hidden="true" />
+        </button>
+      </div>
+
+      <div class="sol-outline-search">
+        <PhMagnifyingGlass class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+        <input
+          ref="outlineFilterRef"
+          v-model="outlineFilter"
+          type="text"
+          class="sol-lang-search-input"
+          placeholder="筛选符号 / 标题 / 键名…"
+          spellcheck="false"
+          @keydown.escape.prevent.stop="emit('update:outlineOpen', false)"
+        />
+      </div>
+
+      <ScrollArea class="min-h-0 flex-auto">
+        <div class="sol-outline-list">
+          <button
+            v-for="sym in filteredOutline"
+            :key="`${sym.line}-${sym.name}`"
+            type="button"
+            class="sol-outline-item"
+            :class="{ 'is-active': sym.line === activeSymbolLine }"
+            :style="{ paddingLeft: `${8 + sym.depth * 12}px` }"
+            :title="`${sym.name} (第 ${sym.line} 行)`"
+            @click="gotoLine(sym.line)"
+          >
+            <span class="sol-outline-badge" :style="{ color: symbolBadge(sym.kind).color }">
+              {{ symbolBadge(sym.kind).text }}
+            </span>
+            <span class="min-w-0 flex-1 truncate">{{ sym.name }}</span>
+            <span class="sol-outline-line">{{ sym.line }}</span>
+          </button>
+          <div v-if="!filteredOutline.length" class="sol-palette-empty py-6">
+            {{ outlineSymbols.length ? "无匹配符号" : "当前文档暂无大纲结构" }}
+          </div>
+        </div>
+      </ScrollArea>
+    </div>
+
+    <div class="sol-cm-stage">
+      <div
+        class="sol-cm-host-wrap"
+        :class="{ 'is-scrolling': editorScrolling || vDragging || hDragging }"
+      >
+        <div ref="container" class="sol-cm-host" />
         <div
-          v-if="vScrollMetrics.visible"
-          ref="vScrollTrackRef"
-          data-slot="scroll-area-scrollbar"
-          data-orientation="vertical"
+          v-if="vScrollVisible"
+          ref="vTrackRef"
           class="sol-cm-scrollbar sol-cm-scrollbar-y"
-          :class="{ 'is-dragging': draggingAxis === 'y' }"
-          @pointerdown.prevent="startScrollbarDrag('y', $event)"
-          @pointermove="moveScrollbarDrag('y', $event)"
-          @pointerup="endScrollbarDrag"
-          @pointercancel="endScrollbarDrag"
-          @wheel.prevent="onScrollbarWheel('y', $event)"
+          :class="{ 'has-both': hScrollVisible, 'is-dragging': vDragging }"
+          aria-hidden="true"
+          @pointerdown="onVerticalTrackPointerDown"
+          @pointermove="onVerticalTrackPointerMove"
+          @pointerup="onVerticalTrackPointerUp"
+          @pointercancel="onVerticalTrackPointerUp"
         >
           <div
-            data-slot="scroll-area-thumb"
             class="sol-cm-scrollbar-thumb"
-            :style="{
-              height: `${vScrollMetrics.size}px`,
-              transform: `translate3d(0, ${vScrollMetrics.offset}px, 0)`,
-            }"
+            :style="{ top: `${vThumbTop}px`, height: `${vThumbHeight}px` }"
           />
         </div>
-
-        <!-- Shadcn 风格横向滚动条（限制在行号右侧的编码区内） -->
         <div
-          v-if="hScrollMetrics.visible"
-          ref="hScrollTrackRef"
-          data-slot="scroll-area-scrollbar"
-          data-orientation="horizontal"
+          v-if="hScrollVisible"
+          ref="hTrackRef"
           class="sol-cm-scrollbar sol-cm-scrollbar-x"
-          :class="{ 'is-dragging': draggingAxis === 'x' }"
-          :style="{ left: `${gutterWidth}px` }"
-          @pointerdown.prevent="startScrollbarDrag('x', $event)"
-          @pointermove="moveScrollbarDrag('x', $event)"
-          @pointerup="endScrollbarDrag"
-          @pointercancel="endScrollbarDrag"
-          @wheel.prevent="onScrollbarWheel('x', $event)"
+          :class="{ 'has-both': vScrollVisible, 'is-dragging': hDragging }"
+          :style="{ left: `${hTrackLeft}px` }"
+          aria-hidden="true"
+          @pointerdown="onHorizontalTrackPointerDown"
+          @pointermove="onHorizontalTrackPointerMove"
+          @pointerup="onHorizontalTrackPointerUp"
+          @pointercancel="onHorizontalTrackPointerUp"
         >
           <div
-            data-slot="scroll-area-thumb"
             class="sol-cm-scrollbar-thumb"
-            :style="{
-              width: `${hScrollMetrics.size}px`,
-              transform: `translate3d(${hScrollMetrics.offset}px, 0, 0)`,
-            }"
+            :style="{ left: `${hThumbLeft}px`, width: `${hThumbWidth}px` }"
           />
         </div>
       </div>
+      <div
+        v-if="minimapOpen"
+        ref="minimapWrapRef"
+        class="sol-minimap"
+        aria-hidden="true"
+        @pointerdown="onMinimapPointerDown"
+        @pointermove="onMinimapPointerMove"
+        @pointerup="onMinimapPointerUp"
+        @pointercancel="onMinimapPointerUp"
+        @pointerleave="onMinimapPointerLeave"
+        @wheel.prevent="onMinimapWheel"
+      >
+        <canvas ref="minimapCanvasRef" class="sol-minimap-canvas" />
+        <div
+          v-if="minimapHoverLine !== null && !minimapDragging"
+          class="sol-minimap-hover-band"
+          :style="{ top: `${minimapHoverBandTop - 3}px` }"
+        />
+        <div
+          class="sol-minimap-slider"
+          :class="{ 'is-dragging': minimapDragging }"
+          :style="{ top: `${minimapSliderTop}px`, height: `${minimapSliderHeight}px` }"
+        />
+      </div>
+    </div>
 
-      <CodeMinimap
-        v-if="props.minimapOpen"
-        :doc="currentDoc"
-        :editor-state="currentState"
-        :highlight-style="solHighlightStyle"
-        :language-id="props.languageId"
-        :active-line="currentLine"
-        :tab-size="props.tabSize"
-        :word-wrap="props.wordWrap"
-        :scroll-top="scrollTop"
-        :scroll-height="scrollHeight"
-        :viewport-height="viewportHeight"
-        :first-visible-line="firstVisibleLine"
-        :last-visible-line="lastVisibleLine"
-        @scroll-to="scrollEditorTo"
-        @scroll-to-line="scrollEditorToLine"
-        @jump-to-line="gotoLine"
-        @wheel-scroll="wheelEditorBy"
-      />
+    <!-- Minimap 悬停代码预览浮层 -->
+    <div
+      v-if="minimapPreviewData"
+      class="sol-minimap-preview"
+      :style="{ top: `${minimapPreviewTop}px` }"
+      aria-hidden="true"
+    >
+      <div class="sol-minimap-preview-head">
+        <span class="tabular-nums">
+          第 {{ minimapPreviewData.from }}–{{ minimapPreviewData.to }} 行
+        </span>
+        <span v-if="minimapPreviewData.symbolName" class="truncate opacity-80">
+          {{ minimapPreviewData.symbolName }}
+        </span>
+      </div>
+      <div class="sol-minimap-preview-body">
+        <div
+          v-for="row in minimapPreviewData.rows"
+          :key="row.line"
+          class="sol-minimap-preview-row"
+          :class="{ 'is-focus': row.isFocus }"
+        >
+          <span class="sol-minimap-preview-ln">{{ row.line }}</span>
+          <span class="sol-minimap-preview-code" v-html="row.html" />
+        </div>
+      </div>
     </div>
   </div>
 </template>

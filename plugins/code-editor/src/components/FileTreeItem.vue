@@ -64,7 +64,7 @@ const children = computed(() => {
   return props.node.children.filter((child) => isVisibleTreeEntry(child, props.showHidden));
 });
 
-const indent = computed(() => 10 + props.depth * 14);
+const indent = computed(() => 8 + props.depth * 14);
 const expanded = computed(() => props.node.kind === "directory" && props.node.expanded);
 const isTempDir = computed(
   () => props.node.kind === "directory" && isTempDirectoryName(props.node.name),
@@ -176,7 +176,7 @@ function onRenameInput(event: Event): void {
       'is-dragging': draggingPath === node.path,
     }"
     :data-node-path="node.path"
-    :style="{ paddingLeft: `${indent + 16}px` }"
+    :style="{ paddingLeft: `${indent + 18}px` }"
     role="button"
     tabindex="0"
     :title="node.path"

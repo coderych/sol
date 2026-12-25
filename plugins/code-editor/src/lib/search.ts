@@ -4,6 +4,12 @@ export interface ParsedQuickOpen {
   line: number | null;
 }
 
+export interface TextSearchOptions {
+  caseSensitive?: boolean;
+  wholeWord?: boolean;
+  regexp?: boolean;
+}
+
 export function parseQuickOpenQuery(raw: string): ParsedQuickOpen {
   const trimmed = raw.trim();
   if (trimmed.startsWith(">")) {
@@ -65,40 +71,169 @@ export function scoreFuzzyMatch(query: string, target: string): number | null {
 export interface LineSearchMatch {
   line: number;
   column: number;
+  start: number;
+  end: number;
   preview: string;
   matchStart: number;
   matchEnd: number;
 }
 
-export function searchTextLines(text: string, query: string, maxMatches = 40): LineSearchMatch[] {
-  const needle = query.trim().toLowerCase();
-  if (!needle) return [];
+export function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export function buildSearchRegex(
+  query: string,
+  options: TextSearchOptions = {},
+): { regex: RegExp | null; invalid: boolean } {
+  if (!query) return { regex: null, invalid: false };
+  const flags = options.caseSensitive ? "g" : "gi";
+  try {
+    const core = options.regexp ? query : escapeRegExp(query);
+    const pattern = options.wholeWord ? `\\b(?:${core})\\b` : core;
+    return { regex: new RegExp(pattern, flags), invalid: false };
+  } catch {
+    return { regex: null, invalid: true };
+  }
+}
+
+export function searchTextLines(
+  text: string,
+  query: string,
+  maxMatches = 40,
+  options: TextSearchOptions = {},
+): LineSearchMatch[] {
+  if (!text || !query) return [];
+  const { regex } = buildSearchRegex(query, options);
+  if (!regex) return [];
+
   const results: LineSearchMatch[] = [];
+  const lineStarts: number[] = [0];
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) === 10) lineStarts.push(i + 1);
+  }
   const lines = text.split(/\r?\n/);
-  for (let i = 0; i < lines.length; i += 1) {
-    const rawLine = lines[i]!;
-    const lower = rawLine.toLowerCase();
-    const index = lower.indexOf(needle);
-    if (index < 0) continue;
+
+  const findLineIndex = (offset: number): number => {
+    let lo = 0;
+    let hi = lineStarts.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (lineStarts[mid]! <= offset) lo = mid + 1;
+      else hi = mid - 1;
+    }
+    return Math.max(0, hi);
+  };
+
+  let match = regex.exec(text);
+  while (match !== null && results.length < maxMatches) {
+    const matchedText = match[0] ?? "";
+    const start = match.index;
+    const end = start + matchedText.length;
+
+    if (matchedText.length === 0) {
+      regex.lastIndex = start + 1;
+      if (regex.lastIndex > text.length) break;
+      match = regex.exec(text);
+      continue;
+    }
+
+    const lineIdx = findLineIndex(start);
+    const lineStartOffset = lineStarts[lineIdx] ?? 0;
+    const rawLine = lines[lineIdx] ?? "";
+    const col0 = Math.max(0, start - lineStartOffset);
     const trimmedStart = rawLine.length - rawLine.trimStart().length;
     const previewFull = rawLine.trim();
-    const relIndex = Math.max(0, index - trimmedStart);
+    const relIndex = Math.max(0, col0 - trimmedStart);
+    const lineMatchLen = Math.min(matchedText.length, Math.max(1, rawLine.length - col0));
+
     let preview = previewFull;
     let matchStart = relIndex;
     if (preview.length > 140) {
-      const start = Math.max(0, relIndex - 40);
-      preview = (start > 0 ? "…" : "") + preview.slice(start, start + 140);
-      matchStart = relIndex - start + (start > 0 ? 1 : 0);
+      const sliceStart = Math.max(0, relIndex - 40);
+      preview = (sliceStart > 0 ? "…" : "") + preview.slice(sliceStart, sliceStart + 140);
+      matchStart = relIndex - sliceStart + (sliceStart > 0 ? 1 : 0);
     }
-    const matchEnd = Math.min(preview.length, matchStart + needle.length);
+    const matchEnd = Math.min(preview.length, matchStart + lineMatchLen);
+
     results.push({
-      line: i + 1,
-      column: index + 1,
+      line: lineIdx + 1,
+      column: col0 + 1,
+      start,
+      end,
       preview,
       matchStart,
       matchEnd,
     });
-    if (results.length >= maxMatches) break;
+
+    match = regex.exec(text);
   }
+
   return results;
+}
+
+export function replaceAllText(
+  text: string,
+  query: string,
+  replacement: string,
+  options: TextSearchOptions = {},
+): { text: string; count: number; invalid: boolean } {
+  if (!query) return { text, count: 0, invalid: false };
+  const { regex, invalid } = buildSearchRegex(query, options);
+  if (invalid || !regex) return { text, count: 0, invalid };
+
+  let count = 0;
+  let out = "";
+  let lastIndex = 0;
+  let match = regex.exec(text);
+
+  while (match !== null) {
+    const matched = match[0] ?? "";
+    const start = match.index;
+    if (matched.length === 0) {
+      regex.lastIndex = start + 1;
+      if (regex.lastIndex > text.length) break;
+      match = regex.exec(text);
+      continue;
+    }
+    out += text.slice(lastIndex, start);
+    if (options.regexp) {
+      const single = new RegExp(regex.source, options.caseSensitive ? "" : "i");
+      out += matched.replace(single, replacement);
+    } else {
+      out += replacement;
+    }
+    lastIndex = start + matched.length;
+    count += 1;
+    match = regex.exec(text);
+  }
+
+  if (count === 0) return { text, count: 0, invalid: false };
+  out += text.slice(lastIndex);
+  return { text: out, count, invalid: false };
+}
+
+export function replaceSingleTextMatch(
+  text: string,
+  start: number,
+  end: number,
+  query: string,
+  replacement: string,
+  options: TextSearchOptions = {},
+): { text: string; replaced: boolean } {
+  if (start < 0 || end <= start || end > text.length) {
+    return { text, replaced: false };
+  }
+  const segment = text.slice(start, end);
+  let nextSegment = replacement;
+  if (options.regexp && query) {
+    const { regex, invalid } = buildSearchRegex(query, options);
+    if (invalid || !regex) return { text, replaced: false };
+    const single = new RegExp(regex.source, options.caseSensitive ? "" : "i");
+    nextSegment = segment.replace(single, replacement);
+  }
+  return {
+    text: text.slice(0, start) + nextSegment + text.slice(end),
+    replaced: true,
+  };
 }

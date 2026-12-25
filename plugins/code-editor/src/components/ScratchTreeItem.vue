@@ -64,7 +64,7 @@ const isDragging = computed(() => props.draggingKey === nodeDragKey.value);
 const isDropTarget = computed(
   () => props.dropActive && props.node.kind === "group" && props.dropGroupId === props.node.id,
 );
-const indent = computed(() => 10 + props.depth * 14);
+const indent = computed(() => 8 + props.depth * 14);
 const draftBadge = computed(() =>
   props.node.kind === "draft" ? props.badgeFor(props.node.record) : null,
 );
@@ -216,7 +216,7 @@ function onKeydown(event: KeyboardEvent): void {
     }"
     data-scratch-kind="draft"
     :data-scratch-id="node.id"
-    :style="{ paddingLeft: `${indent + (depth > 0 ? 16 : 2)}px` }"
+    :style="{ paddingLeft: `${indent + (depth > 0 ? 18 : 2)}px` }"
     role="button"
     tabindex="0"
     :title="node.title"
