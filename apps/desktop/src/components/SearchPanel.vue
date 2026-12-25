@@ -21,6 +21,7 @@ import {
   bestMatches,
   groupResults,
   matchCommandContents,
+  rankResults,
   resolveTabCompletion,
   searchColumnar,
   normalizeQuery,
@@ -543,7 +544,7 @@ async function loadFiles(rescan = false): Promise<void> {
 
 async function loadUsage(): Promise<void> {
   try {
-    usage.value = await host.usageList(80);
+    usage.value = await host.usageList(500);
   } catch {
     usage.value = [];
   }
@@ -635,7 +636,7 @@ async function appendPluginSuggestions(
     }
   }
   if (extra.length === 0) return;
-  const merged = [...baseResults, ...extra];
+  const merged = rankResults([...baseResults, ...extra], settings.value.maxResults);
   results.value = merged;
   groups.value = groupResults(merged);
   if (selectedIndex.value < 0 && currentResults.value.length > 0) {

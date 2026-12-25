@@ -404,6 +404,22 @@ pub async fn files_icon(app: AppHandle, path: String, size: u32) -> HostResult<O
     .map_err(|error| HostError::with_detail(FILE_UNAVAILABLE, "无法读取文件图标", error))?
 }
 
+/// 与前端 `fileResultKey` 保持一致：仅 Windows 路径归一化小写，POSIX 路径保留大小写。
+pub(crate) fn file_result_key(path: &str, is_directory: bool) -> String {
+    let bytes = path.as_bytes();
+    let is_windows_path = (bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/'))
+        || path.starts_with("\\\\");
+    let prefix = if is_directory { "dir" } else { "file" };
+    if is_windows_path {
+        format!("{prefix}:{}", path.to_lowercase())
+    } else {
+        format!("{prefix}:{path}")
+    }
+}
+
 #[tauri::command]
 pub fn files_open(state: State<'_, AppState>, path: String) -> HostResult<()> {
     require_known(&state, &path)?;
@@ -412,11 +428,7 @@ pub fn files_open(state: State<'_, AppState>, path: String) -> HostResult<()> {
     let target = Path::new(&path);
     let is_directory = target.is_dir();
     let request = crate::usage::UsageRecordRequest {
-        key: format!(
-            "{}:{}",
-            if is_directory { "dir" } else { "file" },
-            path.to_lowercase()
-        ),
+        key: file_result_key(&path, is_directory),
         kind: if is_directory { "directory" } else { "file" }.into(),
         title: target
             .file_name()
@@ -571,6 +583,26 @@ mod tests {
                 .path
                 .as_str(),
             "new.txt"
+        );
+    }
+
+    #[test]
+    fn file_result_key_lowercases_only_windows_paths() {
+        assert_eq!(
+            file_result_key("C:\\Users\\Alice\\README.md", false),
+            "file:c:\\users\\alice\\readme.md"
+        );
+        assert_eq!(
+            file_result_key("\\\\Server\\Share\\Docs", true),
+            "dir:\\\\server\\share\\docs"
+        );
+        assert_eq!(
+            file_result_key("/Users/Alice/README.md", false),
+            "file:/Users/Alice/README.md"
+        );
+        assert_eq!(
+            file_result_key("/Users/Alice/Docs", true),
+            "dir:/Users/Alice/Docs"
         );
     }
 

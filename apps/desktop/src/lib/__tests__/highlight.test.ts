@@ -27,5 +27,13 @@ it("highlights separated compact and fuzzy characters without altering the sourc
       .map((part) => part.text)
       .join(""),
   ).toBe("Crm");
+  expect(highlightParts("Visual Studio Code", "vsc", "fuzzy")).toEqual([
+    { text: "V", match: true },
+    { text: "isual ", match: false },
+    { text: "S", match: true },
+    { text: "tudio ", match: false },
+    { text: "C", match: true },
+    { text: "ode", match: false },
+  ]);
   expect(highlightParts("Chrome", "chrome", "target")).toEqual([{ text: "Chrome", match: false }]);
 });

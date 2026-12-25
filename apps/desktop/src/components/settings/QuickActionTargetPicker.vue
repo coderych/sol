@@ -258,7 +258,7 @@ async function ensurePickerReady(): Promise<void> {
       })
       .catch(() => undefined),
     host
-      .usageList(80)
+      .usageList(500)
       .then((records) => {
         if (!disposed) usage.value = records;
       })

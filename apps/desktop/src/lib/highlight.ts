@@ -1,4 +1,4 @@
-import { compactQuery, normalizeQuery, type AppMatchKind } from "@sol/core";
+import { compactQuery, findFuzzyMatchIndices, normalizeQuery, type AppMatchKind } from "@sol/core";
 
 export interface HighlightPart {
   text: string;
@@ -6,6 +6,7 @@ export interface HighlightPart {
 }
 
 const graphemeSegmenter = new Intl.Segmenter("und", { granularity: "grapheme" });
+const SEPARATOR_RE = /[\s\-_.·/\\]/;
 
 /** 将规范化匹配位置映射回原始字素，不切断组合音标或代理对。 */
 export function highlightParts(
@@ -23,28 +24,42 @@ export function highlightParts(
   if (!needle.length) {
     return [{ text, match: false }];
   }
-  const slots: { char: string; segmentIndex: number }[] = [];
+  const slots: { char: string; segmentIndex: number; boundary: boolean }[] = [];
   const segments = [...graphemeSegmenter.segment(text)];
   for (let segIdx = 0; segIdx < segments.length; segIdx++) {
     const segment = segments[segIdx]!;
-    const normalized = /^\s+$/u.test(segment.segment) ? " " : normalizeQuery(segment.segment);
+    const rawSeg = segment.segment;
+    const prevRaw = segIdx > 0 ? segments[segIdx - 1]!.segment : "";
+    const isCamelBoundary =
+      segIdx > 0 &&
+      rawSeg !== rawSeg.toLowerCase() &&
+      rawSeg === rawSeg.toUpperCase() &&
+      prevRaw !== prevRaw.toUpperCase() &&
+      prevRaw === prevRaw.toLowerCase();
+    const normalized = /^\s+$/u.test(rawSeg) ? " " : normalizeQuery(rawSeg);
+    let firstInSeg = true;
     for (const char of normalized) {
       if (kind === "compact" && !compactQuery(char)) continue;
       if (char === " " && slots.at(-1)?.char === " ") continue;
-      slots.push({ char, segmentIndex: segIdx });
+      const prevSlot = slots.at(-1);
+      const boundary =
+        !prevSlot || SEPARATOR_RE.test(prevSlot.char) || (firstInSeg && isCamelBoundary);
+      slots.push({ char, segmentIndex: segIdx, boundary });
+      firstInSeg = false;
     }
   }
   const matchedSegments = new Set<number>();
   if (kind === "fuzzy") {
-    let cursor = 0;
-    for (let index = 0; index < slots.length; index++) {
-      if (slots[index]!.char === needle[cursor]) {
+    const indices = findFuzzyMatchIndices(
+      slots.map((slot) => slot.char),
+      needle,
+      slots.map((slot) => slot.boundary),
+    );
+    if (indices) {
+      for (const index of indices) {
         matchedSegments.add(slots[index]!.segmentIndex);
-        cursor++;
-        if (cursor === needle.length) break;
       }
     }
-    if (cursor !== needle.length) matchedSegments.clear();
   } else {
     const index = slots.findIndex((_, start) =>
       needle.every((char, offset) => slots[start + offset]?.char === char),

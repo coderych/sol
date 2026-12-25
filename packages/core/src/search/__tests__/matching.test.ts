@@ -75,6 +75,52 @@ describe("文档评分矩阵", () => {
     expect(matchApplication(app("微信"), "wei")?.score).toBe(784);
   });
 
+  it("支持多语言关键词双向搜索、多音字、带空格/词中/混输拼音与多词乱序查询", () => {
+    const devtools: AppEntry = {
+      ...app("微信开发者工具", "devtools"),
+      keywords: ["wechatwebdevtools", "Wechat Devtools"],
+    };
+    expect(matchApplication(devtools, "微信开发者工具")?.score).toBe(1000);
+    expect(matchApplication(devtools, "wechatwebdevtools")?.score).toBe(880);
+    expect(matchApplication(devtools, "Wechat Devtools")?.score).toBe(880);
+    expect(matchApplication(devtools, "wxkfzgj")?.score).toBe(830);
+    expect(matchApplication(devtools, "wei xin")?.score).toBeGreaterThanOrEqual(750);
+    expect(matchApplication(devtools, "wxkaifa")?.score).toBeGreaterThanOrEqual(730);
+    expect(matchApplication(devtools, "wx开发")?.score).toBeGreaterThanOrEqual(730);
+    expect(matchApplication(devtools, "微信kfz")?.score).toBeGreaterThanOrEqual(730);
+    expect(matchApplication(devtools, "kfz")?.score).toBeGreaterThanOrEqual(650);
+    expect(matchApplication(devtools, "gongju")?.score).toBeGreaterThanOrEqual(650);
+    expect(matchApplication(devtools, "微信 工具")?.score).toBeGreaterThanOrEqual(450);
+    expect(matchApplication(devtools, "工具 微信")?.score).toBeGreaterThanOrEqual(450);
+    expect(matchApplication(devtools, "wechat tools")?.score).toBeGreaterThanOrEqual(450);
+
+    // 多音字与词中拼音
+    expect(matchApplication(app("重命名"), "chongmingming")?.score).toBe(830);
+    expect(matchApplication(app("重命名"), "cmm")?.score).toBe(830);
+    expect(matchApplication(app("Safari浏览器"), "llq")?.score).toBeGreaterThanOrEqual(700);
+    expect(matchApplication(app("Safari浏览器"), "liulanqi")?.score).toBeGreaterThanOrEqual(700);
+    expect(matchApplication(app("腾讯会议"), "huiyi")?.score).toBeGreaterThanOrEqual(700);
+    // 单字母不误命中词中拼音
+    expect(matchApplication(app("微信开发者工具"), "k")).toBeNull();
+
+    // 英文多词乱序
+    expect(
+      matchApplication(app("Visual Studio Code"), "code studio")?.score,
+    ).toBeGreaterThanOrEqual(450);
+  });
+
+  it("同分时宿主命令优先于插件命令", () => {
+    const outcome = searchColumnar({
+      ...search([]),
+      query: "工具",
+      commands: [
+        { id: "com.example.tools:run", pluginId: "com.example.tools", name: "工具" },
+        { id: "sol:tools", name: "工具" },
+      ],
+    });
+    expect(outcome.results.map((r) => r.commandId)).toEqual(["sol:tools", "com.example.tools:run"]);
+  });
+
   it("模糊间隙与连续奖励按整数计算，路径只兜底", () => {
     expect(matchApplication(app("abcdef"), "abdf")?.score).toBe(580);
     expect(matchApplication(app("Notes", "chrome"), "chrome")?.score).toBe(300);

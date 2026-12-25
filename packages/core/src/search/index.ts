@@ -4,4 +4,4 @@ export * from "./content-rules";
 export * from "./normalize";
 export * from "./results";
 export * from "./providers";
-export { prepareSearchIndex } from "./matching";
+export { findFuzzyMatchIndices, prepareSearchIndex } from "./matching";

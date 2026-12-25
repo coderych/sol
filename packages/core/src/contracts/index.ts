@@ -11,6 +11,8 @@ export type AppSource = "start-menu" | "app-paths" | "app-bundle" | "store" | "h
 export interface AppEntry {
   id: string;
   name: string;
+  /** 应用自身的其他本地化名称、原始包名或元数据关键词，用于多语言双向检索。 */
+  keywords?: string[];
   target: string;
   args: string;
   workingDir: string | null;

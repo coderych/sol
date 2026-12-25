@@ -126,10 +126,44 @@ fn strip_field_codes(token: &str) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
+fn linux_locale_candidates() -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push_locale = |raw: &str| {
+        let base = raw.split(['.', '@']).next().unwrap_or("").trim();
+        if base.is_empty() || base.eq_ignore_ascii_case("c") || base.eq_ignore_ascii_case("posix") {
+            return;
+        }
+        let normalized = base.replace('-', "_");
+        if !out.contains(&normalized) {
+            out.push(normalized.clone());
+        }
+        if let Some((lang, _)) = normalized.split_once('_') {
+            let lang = lang.to_string();
+            if !lang.is_empty() && !out.contains(&lang) {
+                out.push(lang);
+            }
+        }
+    };
+    if let Ok(language) = std::env::var("LANGUAGE") {
+        for part in language.split(':') {
+            push_locale(part);
+        }
+    }
+    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(value) = std::env::var(key) {
+            push_locale(&value);
+        }
+    }
+    out
+}
+
 fn parse_entry(path: &Path) -> Option<AppEntry> {
     let raw = std::fs::read_to_string(path).ok()?;
+    let locales = linux_locale_candidates();
     let mut in_desktop_entry = false;
-    let mut name = None;
+    let mut default_name = None;
+    let mut localized_names: Vec<(String, String)> = Vec::new();
+    let mut extra_keywords: Vec<String> = Vec::new();
     let mut exec = None;
     let mut icon = None;
     let mut working_dir = None;
@@ -149,7 +183,49 @@ fn parse_entry(path: &Path) -> Option<AppEntry> {
             continue;
         }
         if let Some(value) = line.strip_prefix("Name=") {
-            name.get_or_insert(value.trim().to_string());
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                default_name.get_or_insert_with(|| trimmed.to_string());
+            }
+        } else if let Some(rest) = line.strip_prefix("Name[")
+            && let Some((locale, value)) = rest.split_once("]=")
+        {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                localized_names.push((locale.trim().to_string(), trimmed.to_string()));
+            }
+        } else if let Some(value) = line.strip_prefix("GenericName=") {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                extra_keywords.push(trimmed.to_string());
+            }
+        } else if let Some(rest) = line.strip_prefix("GenericName[")
+            && let Some((locale, value)) = rest.split_once("]=")
+        {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() && locales.iter().any(|l| l == locale.trim()) {
+                extra_keywords.push(trimmed.to_string());
+            }
+        } else if let Some(value) = line.strip_prefix("Keywords=") {
+            extra_keywords.extend(
+                value
+                    .split(';')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+            );
+        } else if let Some(rest) = line.strip_prefix("Keywords[")
+            && let Some((locale, value)) = rest.split_once("]=")
+        {
+            if locales.iter().any(|l| l == locale.trim()) {
+                extra_keywords.extend(
+                    value
+                        .split(';')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string),
+                );
+            }
         } else if let Some(value) = line.strip_prefix("Exec=") {
             exec = Some(value.trim().to_string());
         } else if let Some(value) = line.strip_prefix("Icon=") {
@@ -168,7 +244,33 @@ fn parse_entry(path: &Path) -> Option<AppEntry> {
     if !is_application || hidden {
         return None;
     }
-    let (name, exec) = (name?, exec?);
+    let localized_name = locales.iter().find_map(|locale| {
+        localized_names
+            .iter()
+            .find(|(key, _)| key == locale)
+            .map(|(_, val)| val.clone())
+    });
+    let name = localized_name.or_else(|| default_name.clone())?;
+    let exec = exec?;
+    let mut keywords = Vec::new();
+    let mut push_keyword = |value: &str| {
+        let trimmed = value.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case(&name) {
+            return;
+        }
+        if !keywords
+            .iter()
+            .any(|existing: &String| existing.eq_ignore_ascii_case(trimmed))
+        {
+            keywords.push(trimmed.to_string());
+        }
+    };
+    if let Some(base) = &default_name {
+        push_keyword(base);
+    }
+    for kw in &extra_keywords {
+        push_keyword(kw);
+    }
     let mut tokens = split_exec_tokens(&exec).into_iter();
     let target = tokens.next()?;
     if target.is_empty() {
@@ -184,6 +286,7 @@ fn parse_entry(path: &Path) -> Option<AppEntry> {
     Some(AppEntry {
         id: stable_id(&target, &args),
         name,
+        keywords,
         target,
         args,
         working_dir,

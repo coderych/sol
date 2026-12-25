@@ -5,6 +5,7 @@ import type {
   SearchRequest,
   SearchResult,
 } from "../contracts";
+import { isPluginCommandId } from "../schemas";
 import { isLiteralQuery, normalizeQuery } from "./normalize";
 import { createLocalSearchProviders, type LocalSearchSnapshot } from "./providers";
 export { appResultKey, fileResultKey, commandResultKey, usageBoost } from "./projection";
@@ -59,13 +60,18 @@ export function matchTier(score: number): number {
             : 0;
 }
 
-const sourceRank = { app: 0, file: 1, directory: 2, command: 3 };
+function sourceRank(result: SearchResult): number {
+  if (result.kind === "app") return 0;
+  if (result.kind === "file") return 1;
+  if (result.kind === "directory") return 2;
+  return result.commandId && isPluginCommandId(result.commandId) ? 4 : 3;
+}
 const titleCollator = new Intl.Collator("zh-CN");
 function compareResults(left: SearchResult, right: SearchResult): number {
   return (
     matchTier(right.baseScore) - matchTier(left.baseScore) ||
     right.score - left.score ||
-    sourceRank[left.kind] - sourceRank[right.kind] ||
+    sourceRank(left) - sourceRank(right) ||
     titleCollator.compare(left.title, right.title) ||
     left.id.localeCompare(right.id)
   );

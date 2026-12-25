@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -18,6 +18,406 @@ pub fn application_dirs() -> Vec<PathBuf> {
     roots
 }
 
+#[cfg(target_os = "macos")]
+fn system_preferred_languages() -> Vec<String> {
+    catch_exception("读取系统首选语言", || {
+        objc2::rc::autoreleasepool(|_| {
+            let languages = objc2_foundation::NSLocale::preferredLanguages();
+            (0..languages.count())
+                .map(|index| languages.objectAtIndex(index).to_string())
+                .filter(|lang| !lang.trim().is_empty())
+                .collect()
+        })
+    })
+    .unwrap_or_default()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn system_preferred_languages() -> Vec<String> {
+    Vec::new()
+}
+
+/// 将 macOS 系统首选语言（如 `zh-Hans-CN`、`en-US`）展开为 `.lproj` / `InfoPlist.loctable` 的匹配优先级列表。
+fn language_candidates(preferred: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push = |value: &str| {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if !out
+            .iter()
+            .any(|existing: &String| existing.eq_ignore_ascii_case(trimmed))
+        {
+            out.push(trimmed.to_string());
+        }
+    };
+
+    for raw in preferred {
+        let normalized = raw.trim().replace('_', "-");
+        if normalized.is_empty() {
+            continue;
+        }
+        push(&normalized);
+        push(&normalized.replace('-', "_"));
+
+        let parts: Vec<&str> = normalized.split('-').filter(|p| !p.is_empty()).collect();
+        let lang = parts.first().copied().unwrap_or("");
+        let lower = normalized.to_ascii_lowercase();
+
+        if parts.len() >= 2 {
+            let first_two_dash = format!("{}-{}", parts[0], parts[1]);
+            let first_two_under = format!("{}_{}", parts[0], parts[1]);
+            push(&first_two_dash);
+            push(&first_two_under);
+        }
+        if parts.len() >= 3 {
+            let lang_region_under = format!("{}_{}", parts[0], parts[2]);
+            let lang_region_dash = format!("{}-{}", parts[0], parts[2]);
+            push(&lang_region_under);
+            push(&lang_region_dash);
+        }
+
+        // macOS 旧版第三方应用常用 `zh_CN.lproj` / `zh_TW.lproj` / `Chinese.lproj` / `English.lproj`。
+        if lower.starts_with("zh-hans") || lower == "zh-cn" || lower == "zh-sg" {
+            for alias in ["zh-Hans", "zh_Hans", "zh_CN", "zh-CN", "zh", "Chinese"] {
+                push(alias);
+            }
+        } else if lower.starts_with("zh-hant") || lower == "zh-tw" || lower == "zh-hk" {
+            if lower.contains("-hk") || lower.contains("-mo") {
+                for alias in [
+                    "zh_HK", "zh-HK", "zh-Hant", "zh_Hant", "zh_TW", "zh-TW", "zh",
+                ] {
+                    push(alias);
+                }
+            } else {
+                for alias in ["zh-Hant", "zh_Hant", "zh_TW", "zh-TW", "zh"] {
+                    push(alias);
+                }
+            }
+        } else if lang.eq_ignore_ascii_case("en") {
+            for alias in ["en", "English", "Base"] {
+                push(alias);
+            }
+        } else if !lang.is_empty() {
+            push(lang);
+        }
+    }
+    out
+}
+
+fn decode_strings_bytes(bytes: &[u8]) -> Option<String> {
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+            .collect();
+        return String::from_utf16(&units).ok();
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|chunk| u16::from_be_bytes([chunk[0], chunk[1]]))
+            .collect();
+        return String::from_utf16(&units).ok();
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        return String::from_utf8(rest.to_vec()).ok();
+    }
+    if bytes.len() >= 4 && bytes.len().is_multiple_of(2) {
+        let sample_len = bytes.len().min(64);
+        let even_zeros = bytes[..sample_len]
+            .iter()
+            .step_by(2)
+            .filter(|&&b| b == 0)
+            .count();
+        let odd_zeros = bytes[1..sample_len]
+            .iter()
+            .step_by(2)
+            .filter(|&&b| b == 0)
+            .count();
+        if odd_zeros > sample_len / 6 && even_zeros == 0 {
+            let units: Vec<u16> = bytes
+                .chunks_exact(2)
+                .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+                .collect();
+            return String::from_utf16(&units).ok();
+        }
+        if even_zeros > sample_len / 6 && odd_zeros == 0 {
+            let units: Vec<u16> = bytes
+                .chunks_exact(2)
+                .map(|chunk| u16::from_be_bytes([chunk[0], chunk[1]]))
+                .collect();
+            return String::from_utf16(&units).ok();
+        }
+    }
+    String::from_utf8(bytes.to_vec()).ok()
+}
+
+fn parse_apple_strings_text(text: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let chars: Vec<char> = text.chars().collect();
+    let len = chars.len();
+    let mut i = 0;
+
+    let skip_ws_and_comments = |idx: &mut usize| {
+        while *idx < len {
+            let ch = chars[*idx];
+            if ch.is_whitespace() {
+                *idx += 1;
+            } else if ch == '/' && *idx + 1 < len && chars[*idx + 1] == '/' {
+                *idx += 2;
+                while *idx < len && chars[*idx] != '\n' {
+                    *idx += 1;
+                }
+            } else if ch == '/' && *idx + 1 < len && chars[*idx + 1] == '*' {
+                *idx += 2;
+                while *idx + 1 < len && !(chars[*idx] == '*' && chars[*idx + 1] == '/') {
+                    *idx += 1;
+                }
+                *idx = (*idx + 2).min(len);
+            } else {
+                break;
+            }
+        }
+    };
+
+    let parse_token = |idx: &mut usize| -> Option<String> {
+        if *idx >= len {
+            return None;
+        }
+        if chars[*idx] == '"' {
+            *idx += 1;
+            let mut out = String::new();
+            while *idx < len {
+                let ch = chars[*idx];
+                *idx += 1;
+                if ch == '"' {
+                    return Some(out);
+                }
+                if ch == '\\' && *idx < len {
+                    let esc = chars[*idx];
+                    *idx += 1;
+                    match esc {
+                        'n' => out.push('\n'),
+                        'r' => out.push('\r'),
+                        't' => out.push('\t'),
+                        '"' => out.push('"'),
+                        '\\' => out.push('\\'),
+                        'u' | 'U' if *idx + 4 <= len => {
+                            let hex: String = chars[*idx..*idx + 4].iter().collect();
+                            if let Ok(code) = u32::from_str_radix(&hex, 16)
+                                && let Some(decoded) = char::from_u32(code)
+                            {
+                                out.push(decoded);
+                                *idx += 4;
+                            } else {
+                                out.push(esc);
+                            }
+                        }
+                        other => out.push(other),
+                    }
+                } else {
+                    out.push(ch);
+                }
+            }
+            Some(out)
+        } else {
+            let start = *idx;
+            while *idx < len
+                && !chars[*idx].is_whitespace()
+                && !matches!(chars[*idx], '=' | ';' | '"')
+            {
+                *idx += 1;
+            }
+            (*idx > start).then(|| chars[start..*idx].iter().collect())
+        }
+    };
+
+    while i < len {
+        skip_ws_and_comments(&mut i);
+        let Some(key) = parse_token(&mut i) else {
+            break;
+        };
+        skip_ws_and_comments(&mut i);
+        if i >= len || chars[i] != '=' {
+            while i < len && chars[i] != ';' {
+                i += 1;
+            }
+            if i < len {
+                i += 1;
+            }
+            continue;
+        }
+        i += 1;
+        skip_ws_and_comments(&mut i);
+        let Some(value) = parse_token(&mut i) else {
+            break;
+        };
+        map.entry(key).or_insert(value);
+        skip_ws_and_comments(&mut i);
+        if i < len && chars[i] == ';' {
+            i += 1;
+        }
+    }
+    map
+}
+
+fn read_info_plist_strings(path: &Path) -> Option<HashMap<String, String>> {
+    let bytes = std::fs::read(path).ok()?;
+    if let Ok(value) = plist::from_bytes::<plist::Value>(&bytes)
+        && let Some(dict) = value.as_dictionary()
+    {
+        let mut map = HashMap::new();
+        for (k, v) in dict {
+            if let Some(s) = v.as_string() {
+                map.insert(k.clone(), s.to_string());
+            }
+        }
+        return Some(map);
+    }
+    let text = decode_strings_bytes(&bytes)?;
+    let parsed = parse_apple_strings_text(&text);
+    (!parsed.is_empty()).then_some(parsed)
+}
+
+fn localized_name_from_map(map: &HashMap<String, String>) -> Option<String> {
+    ["CFBundleDisplayName", "CFBundleName"]
+        .iter()
+        .filter_map(|key| map.get(*key))
+        .map(|value| value.trim())
+        .find(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+fn localized_name_from_dict(dict: &plist::Dictionary) -> Option<String> {
+    ["CFBundleDisplayName", "CFBundleName"]
+        .iter()
+        .filter_map(|key| dict.get(key).and_then(plist::Value::as_string))
+        .map(str::trim)
+        .find(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+fn resolve_bundle_names(
+    path: &Path,
+    info: &plist::Dictionary,
+    preferred_languages: &[String],
+) -> Option<(String, Vec<String>)> {
+    let resources = path.join("Contents/Resources");
+    let loctable: Option<HashMap<String, plist::Dictionary>> =
+        plist::Value::from_file(resources.join("InfoPlist.loctable"))
+            .ok()
+            .and_then(|value| value.into_dictionary())
+            .map(|dict| {
+                dict.into_iter()
+                    .filter_map(|(k, v)| {
+                        v.into_dictionary()
+                            .map(|inner| (k.to_ascii_lowercase(), inner))
+                    })
+                    .collect()
+            });
+
+    let mut lproj_dirs: HashMap<String, PathBuf> = HashMap::new();
+    if let Ok(entries) = std::fs::read_dir(&resources) {
+        for entry in entries.flatten() {
+            let entry_path = entry.path();
+            if entry_path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("lproj"))
+                && let Some(stem) = entry_path.file_stem().and_then(|s| s.to_str())
+            {
+                lproj_dirs.insert(stem.to_ascii_lowercase(), entry_path);
+            }
+        }
+    }
+
+    let lookup_locale = |locale: &str| -> Option<String> {
+        let key = locale.to_ascii_lowercase();
+        if let Some(table) = &loctable
+            && let Some(dict) = table.get(&key)
+            && let Some(name) = localized_name_from_dict(dict)
+        {
+            return Some(name);
+        }
+        if let Some(dir) = lproj_dirs.get(&key)
+            && let Some(strings) = read_info_plist_strings(&dir.join("InfoPlist.strings"))
+            && let Some(name) = localized_name_from_map(&strings)
+        {
+            return Some(name);
+        }
+        None
+    };
+
+    let candidates = language_candidates(preferred_languages);
+    let localized_primary = candidates.iter().find_map(|locale| lookup_locale(locale));
+    let plist_display = info
+        .get("CFBundleDisplayName")
+        .and_then(plist::Value::as_string)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let plist_name = info
+        .get("CFBundleName")
+        .and_then(plist::Value::as_string)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let file_stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let primary = localized_primary
+        .or_else(|| plist_display.map(str::to_string))
+        .or_else(|| plist_name.map(str::to_string))
+        .or_else(|| file_stem.map(str::to_string))?;
+
+    // 保留应用自身的原始名称、其他首选语言/英文名及 bundle 文件名，保证中英文双向可搜索。
+    let mut keywords = Vec::new();
+    let mut push_keyword = |value: &str| {
+        let trimmed = value.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case(&primary) {
+            return;
+        }
+        if !keywords
+            .iter()
+            .any(|existing: &String| existing.eq_ignore_ascii_case(trimmed))
+        {
+            keywords.push(trimmed.to_string());
+        }
+    };
+
+    if let Some(value) = plist_display {
+        push_keyword(value);
+    }
+    if let Some(value) = plist_name {
+        push_keyword(value);
+    }
+    if let Some(value) = file_stem {
+        push_keyword(value);
+    }
+    let dev_region = info
+        .get("CFBundleDevelopmentRegion")
+        .and_then(plist::Value::as_string)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    for locale in ["en", "en_US", "en-US", "English", "Base"]
+        .into_iter()
+        .chain(dev_region)
+    {
+        if let Some(name) = lookup_locale(locale) {
+            push_keyword(&name);
+        }
+    }
+    for locale in &candidates {
+        if let Some(name) = lookup_locale(locale) {
+            push_keyword(&name);
+        }
+    }
+
+    Some((primary, keywords))
+}
+
 fn is_app_bundle(path: &Path) -> bool {
     path.is_dir()
         && path
@@ -25,7 +425,7 @@ fn is_app_bundle(path: &Path) -> bool {
             .is_some_and(|extension| extension.eq_ignore_ascii_case("app"))
 }
 
-fn bundle_entry(path: &Path) -> Option<AppEntry> {
+fn bundle_entry_with_languages(path: &Path, preferred_languages: &[String]) -> Option<AppEntry> {
     let info = plist::Value::from_file(path.join("Contents/Info.plist")).ok()?;
     let info = info.as_dictionary()?;
     let executable = info.get("CFBundleExecutable")?.as_string()?;
@@ -37,16 +437,12 @@ fn bundle_entry(path: &Path) -> Option<AppEntry> {
     {
         return None;
     }
-    let name = ["CFBundleDisplayName", "CFBundleName"]
-        .iter()
-        .filter_map(|key| info.get(key).and_then(plist::Value::as_string))
-        .map(str::trim)
-        .find(|name| !name.is_empty())
-        .or_else(|| path.file_stem()?.to_str())?;
+    let (name, keywords) = resolve_bundle_names(path, info, preferred_languages)?;
     let target = path.to_string_lossy().into_owned();
     Some(AppEntry {
         id: stable_id(&target, ""),
-        name: name.to_string(),
+        name,
+        keywords,
         target: target.clone(),
         args: String::new(),
         working_dir: None,
@@ -55,7 +451,16 @@ fn bundle_entry(path: &Path) -> Option<AppEntry> {
     })
 }
 
-fn scan_roots(roots: &[PathBuf]) -> Vec<AppEntry> {
+#[cfg(test)]
+fn bundle_entry(path: &Path) -> Option<AppEntry> {
+    bundle_entry_with_languages(path, &[])
+}
+
+fn scan_roots_with_languages(
+    roots: &[PathBuf],
+    extra_bundles: &[PathBuf],
+    preferred_languages: &[String],
+) -> Vec<AppEntry> {
     let mut apps = BTreeMap::new();
     for root in roots.iter().filter(|root| root.is_dir()) {
         let mut entries = walkdir::WalkDir::new(root).max_depth(6).into_iter();
@@ -74,17 +479,37 @@ fn scan_roots(roots: &[PathBuf]) -> Vec<AppEntry> {
                 .path()
                 .canonicalize()
                 .unwrap_or_else(|_| entry.path().to_path_buf());
-            if let Some(app) = bundle_entry(&path) {
+            if let Some(app) = bundle_entry_with_languages(&path, preferred_languages) {
                 apps.entry(app.id.clone()).or_insert(app);
             }
+        }
+    }
+    for extra in extra_bundles {
+        if !is_app_bundle(extra) {
+            continue;
+        }
+        let path = extra.canonicalize().unwrap_or_else(|_| extra.to_path_buf());
+        if let Some(app) = bundle_entry_with_languages(&path, preferred_languages) {
+            apps.entry(app.id.clone()).or_insert(app);
         }
     }
     apps.into_values().collect()
 }
 
+#[cfg(test)]
+fn scan_roots(roots: &[PathBuf]) -> Vec<AppEntry> {
+    scan_roots_with_languages(roots, &[], &[])
+}
+
 #[cfg(target_os = "macos")]
 pub fn scan_apps() -> Result<Vec<AppEntry>, String> {
-    Ok(scan_roots(&application_dirs()))
+    let preferred = system_preferred_languages();
+    let extra = [PathBuf::from("/System/Library/CoreServices/Finder.app")];
+    Ok(scan_roots_with_languages(
+        &application_dirs(),
+        &extra,
+        &preferred,
+    ))
 }
 
 pub fn launch_command(entry: &AppEntry) -> HostResult<Command> {
@@ -1063,13 +1488,15 @@ mod tests {
 
     impl Fixture {
         fn new() -> Self {
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let path = std::env::temp_dir().join(format!(
-                "sol-macos-apps-{}-{}",
+                "sol-macos-apps-{}-{}-{}",
                 std::process::id(),
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap()
-                    .as_nanos()
+                    .as_nanos(),
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             ));
             std::fs::create_dir_all(&path).unwrap();
             Self(path)
@@ -1157,6 +1584,90 @@ mod tests {
         );
         std::fs::remove_dir_all(bundle).unwrap();
         assert_eq!(launch_command(&entry).unwrap_err().code, APP_NOT_FOUND);
+    }
+
+    #[test]
+    fn reads_localized_strings_utf8_utf16_and_loctable_preserving_original_names() {
+        let fixture = Fixture::new();
+
+        // 1. UTF-8 无引号 key（类似 wechatwebdevtools.app）
+        let devtools = fixture.bundle("wechatwebdevtools.app", true);
+        let mut info = plist::Dictionary::new();
+        info.insert("CFBundleExecutable".into(), "SolFixture".into());
+        info.insert("CFBundleDisplayName".into(), "wechatwebdevtools".into());
+        info.insert("CFBundleName".into(), "wechatwebdevtools".into());
+        plist::Value::Dictionary(info)
+            .to_file_xml(devtools.join("Contents/Info.plist"))
+            .unwrap();
+        std::fs::create_dir_all(devtools.join("Contents/Resources/zh_CN.lproj")).unwrap();
+        std::fs::write(
+            devtools.join("Contents/Resources/zh_CN.lproj/InfoPlist.strings"),
+            "/* comment */\nCFBundleDisplayName = \"微信开发者工具\";\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(devtools.join("Contents/Resources/en.lproj")).unwrap();
+        std::fs::write(
+            devtools.join("Contents/Resources/en.lproj/InfoPlist.strings"),
+            "\"CFBundleDisplayName\" = \"Wechat Devtools\";\n",
+        )
+        .unwrap();
+
+        let zh = bundle_entry_with_languages(&devtools, &["zh-Hans-CN".into()]).unwrap();
+        assert_eq!(zh.name, "微信开发者工具");
+        assert!(zh.keywords.contains(&"wechatwebdevtools".to_string()));
+        assert!(zh.keywords.contains(&"Wechat Devtools".to_string()));
+
+        let en = bundle_entry_with_languages(&devtools, &["en-US".into()]).unwrap();
+        assert_eq!(en.name, "Wechat Devtools");
+        assert!(en.keywords.contains(&"wechatwebdevtools".to_string()));
+
+        // 2. UTF-16LE 带 BOM（类似 WeChat.app）
+        let wechat = fixture.bundle("WeChat.app", true);
+        let mut info = plist::Dictionary::new();
+        info.insert("CFBundleExecutable".into(), "SolFixture".into());
+        info.insert("CFBundleDisplayName".into(), "WeChat".into());
+        plist::Value::Dictionary(info)
+            .to_file_xml(wechat.join("Contents/Info.plist"))
+            .unwrap();
+        std::fs::create_dir_all(wechat.join("Contents/Resources/zh-Hans.lproj")).unwrap();
+        let text = "\"CFBundleDisplayName\" = \"微信\";\n";
+        let mut utf16 = vec![0xFFu8, 0xFE];
+        for unit in text.encode_utf16() {
+            utf16.extend_from_slice(&unit.to_le_bytes());
+        }
+        std::fs::write(
+            wechat.join("Contents/Resources/zh-Hans.lproj/InfoPlist.strings"),
+            utf16,
+        )
+        .unwrap();
+
+        let zh_wechat = bundle_entry_with_languages(&wechat, &["zh-Hans-CN".into()]).unwrap();
+        assert_eq!(zh_wechat.name, "微信");
+        assert!(zh_wechat.keywords.contains(&"WeChat".to_string()));
+
+        // 3. InfoPlist.loctable（macOS 系统应用如 Calculator / Finder）
+        let calc = fixture.bundle("Calculator.app", true);
+        let mut info = plist::Dictionary::new();
+        info.insert("CFBundleExecutable".into(), "SolFixture".into());
+        info.insert("CFBundleName".into(), "Calculator".into());
+        plist::Value::Dictionary(info)
+            .to_file_xml(calc.join("Contents/Info.plist"))
+            .unwrap();
+        std::fs::create_dir_all(calc.join("Contents/Resources")).unwrap();
+        let mut zh_entry = plist::Dictionary::new();
+        zh_entry.insert("CFBundleDisplayName".into(), "计算器".into());
+        let mut en_entry = plist::Dictionary::new();
+        en_entry.insert("CFBundleDisplayName".into(), "Calculator".into());
+        let mut loctable = plist::Dictionary::new();
+        loctable.insert("zh_CN".into(), plist::Value::Dictionary(zh_entry));
+        loctable.insert("en".into(), plist::Value::Dictionary(en_entry));
+        plist::Value::Dictionary(loctable)
+            .to_file_binary(calc.join("Contents/Resources/InfoPlist.loctable"))
+            .unwrap();
+
+        let zh_calc = bundle_entry_with_languages(&calc, &["zh-Hans-CN".into()]).unwrap();
+        assert_eq!(zh_calc.name, "计算器");
+        assert!(zh_calc.keywords.contains(&"Calculator".to_string()));
     }
 
     #[cfg(target_os = "macos")]

@@ -40,6 +40,8 @@ impl RefreshRequests {
 pub struct AppEntry {
     pub id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keywords: Vec<String>,
     pub target: String,
     /// 快捷方式中的原始命令行参数，执行时整体交给系统，不做 shell 拼接。
     pub args: String,
@@ -804,6 +806,7 @@ mod tests {
         AppEntry {
             id: stable_id(target, args),
             name: "Fixture".into(),
+            keywords: Vec::new(),
             target: target.into(),
             args: args.into(),
             working_dir: None,

@@ -134,6 +134,7 @@ fn scan_start_menu(roots: Vec<PathBuf>) -> Vec<AppEntry> {
             let candidate = AppEntry {
                 id: id.clone(),
                 name: name.to_string(),
+                keywords: Vec::new(),
                 target: target.clone(),
                 args,
                 working_dir: shortcut
@@ -226,6 +227,7 @@ fn store_apps() -> windows::core::Result<Vec<AppEntry>> {
             apps.push(AppEntry {
                 id: stable_id(&target, ""),
                 name,
+                keywords: Vec::new(),
                 target,
                 args: String::new(),
                 working_dir: None,
@@ -669,6 +671,7 @@ mod tests {
         let entry = AppEntry {
             id: "store-test".into(),
             name: "商店应用".into(),
+            keywords: Vec::new(),
             target: "shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".into(),
             args: String::new(),
             working_dir: None,

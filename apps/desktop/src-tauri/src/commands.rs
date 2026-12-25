@@ -136,8 +136,8 @@ pub async fn pinned_set(
         if pinned {
             let expected_key = match entry.kind.as_str() {
                 "app" => format!("app:{}\0{}", entry.target.to_lowercase(), entry.args),
-                "file" => format!("file:{}", entry.target.to_lowercase()),
-                "directory" => format!("dir:{}", entry.target.to_lowercase()),
+                "file" => files::file_result_key(&entry.target, false),
+                "directory" => files::file_result_key(&entry.target, true),
                 "command" => format!("command:{}", entry.target),
                 _ => return Err(HostError::new(SETTINGS_INVALID, "固定目标无效")),
             };
