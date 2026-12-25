@@ -15,41 +15,65 @@ fn test_app() -> tauri::App<MockRuntime> {
 }
 
 #[test]
-fn focus_on_a_plugin_window_does_not_hide_the_launcher_or_settings() {
-    // 焦点从 main 移到分离插件窗口：插件窗口获得焦点，不属于“离开应用”。
-    assert!(same_app_window_focused(
+fn focus_on_a_detached_window_still_triggers_blur_action() {
+    // 焦点从 main 或分离设置移到分离插件窗口时，不保留原窗口焦点，按失焦策略处理。
+    assert!(!blur_keeps_focus(MAIN_LABEL, false, None, false));
+    assert!(!blur_keeps_focus(
         MAIN_LABEL,
-        [
-            (MAIN_LABEL, false),
-            (SETTINGS_LABEL, false),
-            ("plugin-window-session", true),
-        ]
+        false,
+        Some("plugin-window-session"),
+        true
     ));
-    // 焦点从分离设置移到插件窗口或主窗口时同样保持显示。
-    for focused in [MAIN_LABEL, "plugin-window-session"] {
-        assert!(same_app_window_focused(
+    assert!(!blur_keeps_focus(
+        SETTINGS_LABEL,
+        false,
+        Some("plugin-window-session"),
+        true
+    ));
+    assert_eq!(
+        blur_action(
+            MAIN_LABEL,
+            true,
+            blur_keeps_focus(MAIN_LABEL, false, Some("plugin-window-session"), true),
+            false,
+            false
+        ),
+        Some(BlurAction::Hide)
+    );
+    assert_eq!(
+        blur_action(
             SETTINGS_LABEL,
-            [
-                (MAIN_LABEL, focused == MAIN_LABEL),
-                ("plugin-window-session", focused == "plugin-window-session"),
-            ]
-        ));
-    }
-    // 分离插件窗口自身失焦但主窗口仍聚焦：窗口之间互不牵连。
-    assert!(same_app_window_focused(
-        "plugin-window-session",
-        [(MAIN_LABEL, true)]
-    ));
+            true,
+            blur_keeps_focus(SETTINGS_LABEL, false, Some("plugin-window-session"), true),
+            false,
+            false
+        ),
+        Some(BlurAction::Minimize)
+    );
+}
+
+#[test]
+fn schedule_blur_hide_hides_launcher_even_when_detached_plugin_window_exists() {
+    let app = test_app();
+    let detached = WebviewWindowBuilder::new(&app, "plugin-window-session", Default::default())
+        .build()
+        .unwrap();
+    let _ = detached.set_focus();
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.listen("window:hidden", move |_| {
+        let _ = tx.send(());
+    });
+    let main = app.get_window(MAIN_LABEL).unwrap();
+    handle_window_event(&main, &WindowEvent::Focused(false));
+    assert!(
+        rx.recv_timeout(Duration::from_millis(500)).is_ok(),
+        "存在分离插件窗口时，主窗口失焦仍应触发隐藏"
+    );
 }
 
 #[test]
 fn focus_outside_the_app_still_hides_the_launcher() {
-    let windows = [
-        (MAIN_LABEL, false),
-        (SETTINGS_LABEL, false),
-        ("plugin-window-session", false),
-    ];
-    assert!(!same_app_window_focused(MAIN_LABEL, windows));
+    assert!(!blur_keeps_focus(MAIN_LABEL, false, None, false));
     assert_eq!(
         blur_action(MAIN_LABEL, true, false, false, false),
         Some(BlurAction::Hide)
@@ -487,21 +511,20 @@ fn confirm_window_allows_blur_hide_when_leaving_app_and_cancels_when_owner_hides
     let handle = app.handle();
     let state = handle.state::<AppState>();
 
-    // 焦点从主窗口切到确认弹窗属于应用内切焦点，不触发主窗口失焦隐藏。
-    assert!(same_app_window_focused(
+    // 仅当确认弹窗归属当前窗口且聚焦时，才不触发主窗口失焦隐藏。
+    assert!(blur_keeps_focus(MAIN_LABEL, false, Some(MAIN_LABEL), true));
+    // 归属分离插件窗口的确认弹窗聚焦，或主窗口的确认弹窗失焦，均允许主窗口失焦隐藏。
+    assert!(!blur_keeps_focus(
         MAIN_LABEL,
-        [
-            (MAIN_LABEL, false),
-            (crate::plugins::confirm::WINDOW_LABEL, true),
-        ]
+        false,
+        Some("plugin-window-other"),
+        true
     ));
-    // 确认弹窗本身失焦到外部软件时，没有任何应用内窗口持有焦点，应允许失焦隐藏。
-    assert!(!same_app_window_focused(
+    assert!(!blur_keeps_focus(
         MAIN_LABEL,
-        [
-            (MAIN_LABEL, false),
-            (crate::plugins::confirm::WINDOW_LABEL, false),
-        ]
+        false,
+        Some(MAIN_LABEL),
+        false
     ));
 
     // 模拟主窗口打开了确认弹窗：隐藏主窗口时会自动取消归属它的确认弹窗。

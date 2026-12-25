@@ -522,6 +522,7 @@ pub(super) fn resolve_minimize_target(
     match preference.map(|preference| preference.minimize_to.as_str()) {
         Some("taskbar") => super::manifest::MinimizeTarget::Taskbar,
         Some("tray") => super::manifest::MinimizeTarget::Tray,
+        Some("none") => super::manifest::MinimizeTarget::None,
         _ => options.minimize_target(),
     }
 }
@@ -533,11 +534,15 @@ pub(super) fn minimize_window_placement(
 ) -> (bool, bool) {
     match target {
         super::manifest::MinimizeTarget::Tray => (true, true),
+        super::manifest::MinimizeTarget::None => (true, false),
         super::manifest::MinimizeTarget::Taskbar => ((!minimized && base_skip_taskbar), false),
     }
 }
 
-fn minimize_target(app: &AppHandle, session: &Session) -> super::manifest::MinimizeTarget {
+fn minimize_target<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    session: &Session,
+) -> super::manifest::MinimizeTarget {
     let preference = session.command_id.as_ref().and_then(|command_id| {
         app.state::<AppState>()
             .settings
@@ -619,23 +624,20 @@ pub(super) fn sync_minimize_window(
     let target = minimize_target(app, session);
     let (skip_taskbar, use_tray) =
         minimize_window_placement(target, minimized, session.skip_taskbar);
-    let tray_visible = crate::tray::plugin_visible(app, &session.id);
-    if (use_tray && tray_visible)
-        || (!use_tray && !tray_visible && (!minimized || !session.skip_taskbar))
-    {
-        return Ok(());
-    }
     window
         .set_skip_taskbar(skip_taskbar)
         .map_err(|_| HostError::new("IO_ERROR", "窗口任务栏设置失败"))?;
+    let tray_visible = crate::tray::plugin_visible(app, &session.id);
     if use_tray {
-        if let Err(error) = crate::tray::show_plugin(
-            app,
-            &session.id,
-            &session.title,
-            window_icon(app, session),
-            tray_menu_entries(app, session),
-        ) {
+        if !tray_visible
+            && let Err(error) = crate::tray::show_plugin(
+                app,
+                &session.id,
+                &session.title,
+                window_icon(app, session),
+                tray_menu_entries(app, session),
+            )
+        {
             // 托盘不可用时至少保留任务栏入口，避免窗口最小化后无法恢复。
             window
                 .set_skip_taskbar(false)
@@ -645,10 +647,49 @@ pub(super) fn sync_minimize_window(
                 format!("插件托盘创建失败：{error}"),
             ));
         }
-    } else {
+    } else if tray_visible {
         crate::tray::hide_plugin(app, &session.id);
     }
+    #[cfg(target_os = "macos")]
+    sync_macos_standalone_state(app, None, false);
     Ok(())
+}
+
+pub(crate) fn sync_minimize_preferences(app: &AppHandle) {
+    let sessions: Vec<Session> = app
+        .state::<AppState>()
+        .plugins
+        .sessions
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .entries
+        .values()
+        .filter(|session| session.presentation == "detached" && !session.idle.disposing)
+        .cloned()
+        .collect();
+    for session in sessions {
+        let Some(window) = app.get_window(&session.window) else {
+            continue;
+        };
+        let system_minimized = window.is_minimized().unwrap_or(false);
+        let minimized = session.minimized || system_minimized;
+        let target = minimize_target(app, &session);
+        if let Err(error) = sync_minimize_window(app, &session, minimized) {
+            log::warn!("同步插件最小化位置失败：{}", error.message);
+            continue;
+        }
+        if system_minimized
+            && matches!(
+                target,
+                super::manifest::MinimizeTarget::Tray | super::manifest::MinimizeTarget::None
+            )
+            && let Err(error) = hide_window_inner(app, &session, true)
+        {
+            log::warn!("切换最小化位置后隐藏窗口失败：{}", error.message);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    sync_macos_standalone_state(app, None, false);
 }
 
 fn store(app: &AppHandle, session: Session) {
@@ -1169,6 +1210,21 @@ pub(super) fn decode_window_icon(bytes: &[u8]) -> Option<tauri::image::Image<'st
 }
 
 #[cfg(target_os = "macos")]
+fn encode_rgba_png(image: &image::RgbaImage) -> Option<Vec<u8>> {
+    use image::ImageEncoder;
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(
+            image.as_raw(),
+            image.width(),
+            image.height(),
+            image::ExtendedColorType::Rgba8,
+        )
+        .ok()?;
+    Some(png)
+}
+
+#[cfg(target_os = "macos")]
 fn encode_icon_png(icon: &tauri::image::Image<'_>) -> Option<Vec<u8>> {
     use image::ImageEncoder;
     let mut png = Vec::new();
@@ -1183,11 +1239,54 @@ fn encode_icon_png(icon: &tauri::image::Image<'_>) -> Option<Vec<u8>> {
     Some(png)
 }
 
+/// 将无外边距满铺的插件图标按 macOS HIG 标准（824/1024 ≈ 80.5%）居中放入 256×256 透明画布，
+/// 避免在 Dock 栏中比系统应用图标大一圈；已自带透明安全边距的图标不再重复缩小。
+#[cfg(target_os = "macos")]
+pub(super) fn encode_dock_icon_png(icon: &tauri::image::Image<'_>) -> Option<Vec<u8>> {
+    let source = image::RgbaImage::from_raw(icon.width(), icon.height(), icon.rgba().to_vec())?;
+    let (src_w, src_h) = source.dimensions();
+    if src_w == 0 || src_h == 0 {
+        return None;
+    }
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (src_w, src_h, 0u32, 0u32);
+    let mut has_opaque = false;
+    for (x, y, pixel) in source.enumerate_pixels() {
+        if pixel[3] > 16 {
+            has_opaque = true;
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x);
+            max_y = max_y.max(y);
+        }
+    }
+    if !has_opaque {
+        return encode_icon_png(icon);
+    }
+    let fill_ratio =
+        ((max_x - min_x + 1) as f64 / src_w as f64).max((max_y - min_y + 1) as f64 / src_h as f64);
+    if fill_ratio <= 0.84 {
+        return encode_icon_png(icon);
+    }
+    let canvas_size = WINDOW_ICON_SIZE;
+    // macOS Big Sur+ Dock 图标安全区比例：824 / 1024 ≈ 0.8047（256px 下为 206px，四边各留 25px）。
+    let target_inner = ((canvas_size as f64) * 824.0 / 1024.0).round() as u32;
+    let scale = target_inner as f64 / src_w.max(src_h) as f64;
+    let dst_w = ((src_w as f64) * scale).round().max(1.0) as u32;
+    let dst_h = ((src_h as f64) * scale).round().max(1.0) as u32;
+    let resized =
+        image::imageops::resize(&source, dst_w, dst_h, image::imageops::FilterType::Lanczos3);
+    let mut canvas = image::RgbaImage::new(canvas_size, canvas_size);
+    let offset_x = ((canvas_size - dst_w) / 2) as i64;
+    let offset_y = ((canvas_size - dst_h) / 2) as i64;
+    image::imageops::overlay(&mut canvas, &resized, offset_x, offset_y);
+    encode_rgba_png(&canvas)
+}
+
 #[cfg(target_os = "macos")]
 pub(super) fn miniwindow_image(
     icon: &tauri::image::Image<'_>,
 ) -> Option<objc2::rc::Retained<objc2_app_kit::NSImage>> {
-    let png = encode_icon_png(icon)?;
+    let png = encode_dock_icon_png(icon)?;
     let data = objc2_foundation::NSData::with_bytes(&png);
     objc2_app_kit::NSImage::initWithData(objc2::AnyThread::alloc(), &data)
 }
@@ -1231,7 +1330,7 @@ pub(crate) fn sync_macos_standalone_state<R: tauri::Runtime>(
         return;
     }
     let state = app.state::<AppState>();
-    let visible_detached: Vec<Session> = {
+    let candidates: Vec<Session> = {
         let sessions = state
             .plugins
             .sessions
@@ -1250,6 +1349,23 @@ pub(crate) fn sync_macos_standalone_state<R: tauri::Runtime>(
             .cloned()
             .collect()
     };
+    let visible_detached: Vec<Session> = candidates
+        .into_iter()
+        .filter(|session| {
+            if session.presentation == "settings" {
+                return true;
+            }
+            let minimized = app
+                .get_window(&session.window)
+                .is_some_and(|w| w.is_minimized().unwrap_or(false));
+            let (skip_taskbar, _) = minimize_window_placement(
+                minimize_target(app, session),
+                minimized,
+                session.skip_taskbar,
+            );
+            !skip_taskbar
+        })
+        .collect();
     let settings_visible = preferred_window == Some(crate::window::SETTINGS_LABEL)
         || app
             .get_window(crate::window::SETTINGS_LABEL)
@@ -1274,7 +1390,7 @@ pub(crate) fn sync_macos_standalone_state<R: tauri::Runtime>(
     };
     let icon_png = chosen_session
         .and_then(|session| window_icon_from_state(&state, session))
-        .and_then(|icon| encode_icon_png(&icon));
+        .and_then(|icon| encode_dock_icon_png(&icon));
 
     crate::platform::sync_standalone_app_state(app, has_visible_standalone, icon_png, activate);
 }
@@ -2076,6 +2192,11 @@ pub(super) fn minimize_window(app: &AppHandle, session: &Session) -> HostResult<
         super::confirm::cancel_for_owner(app, &session.window);
         return hide_window_inner(app, session, true);
     }
+    if target == super::manifest::MinimizeTarget::None {
+        sync_minimize_window(app, session, true)?;
+        super::confirm::cancel_for_owner(app, &session.window);
+        return hide_window_inner(app, session, true);
+    }
     sync_minimize_window(app, session, true)?;
     super::confirm::cancel_for_owner(app, &session.window);
     window
@@ -2117,12 +2238,15 @@ unsafe extern "system" fn tray_minimize_proc(
 
     if msg == WM_SYSCOMMAND && ref_data != 0 && (wparam as u32 & 0xfff0) == SC_MINIMIZE {
         let state = unsafe { &*(ref_data as *const TrayMinimizeState) };
-        let should_tray = get(&state.app, &state.session_id).is_ok_and(|session| {
+        let should_hide = get(&state.app, &state.session_id).is_ok_and(|session| {
             session.window == state.window
                 && session.presentation == "detached"
-                && minimize_target(&state.app, &session) == super::manifest::MinimizeTarget::Tray
+                && matches!(
+                    minimize_target(&state.app, &session),
+                    super::manifest::MinimizeTarget::Tray | super::manifest::MinimizeTarget::None
+                )
         });
-        if should_tray {
+        if should_hide {
             let app = state.app.clone();
             let handle = state.app.clone();
             let session_id = state.session_id.clone();
@@ -2131,11 +2255,15 @@ unsafe extern "system" fn tray_minimize_proc(
                 if let Ok(session) = get(&app, &session_id)
                     && session.window == window
                     && session.presentation == "detached"
-                    && minimize_target(&app, &session) == super::manifest::MinimizeTarget::Tray
+                    && matches!(
+                        minimize_target(&app, &session),
+                        super::manifest::MinimizeTarget::Tray
+                            | super::manifest::MinimizeTarget::None
+                    )
                 {
                     super::confirm::cancel_for_owner(&app, &session.window);
                     if let Err(error) = hide_window_inner(&app, &session, true) {
-                        log::warn!("系统标题栏最小化到托盘失败：{}", error.message);
+                        log::warn!("系统标题栏最小化隐藏窗口失败：{}", error.message);
                     }
                 }
             });
@@ -2222,7 +2350,12 @@ fn hide_overlay_window(window: &tauri::Window) -> bool {
 pub(super) fn shell(app: &AppHandle, session: &Session) -> HostResult<tauri::Window> {
     let system = session.chrome == "system";
     let is_overlay = session.presentation == "overlay";
-    let use_tray = minimize_target(app, session) == super::manifest::MinimizeTarget::Tray;
+    let (skip_taskbar_on_create, use_tray) = if session.presentation == "detached" {
+        minimize_window_placement(minimize_target(app, session), false, session.skip_taskbar)
+    } else {
+        (session.skip_taskbar, false)
+    };
+    let hide_from_taskbar = is_overlay || skip_taskbar_on_create;
     let options = &session.window_options;
     let overlay_monitor = if is_overlay {
         overlay_target_monitor(app)
@@ -2272,7 +2405,6 @@ pub(super) fn shell(app: &AppHandle, session: &Session) -> HostResult<tauri::Win
     let resizable = options.resizable.unwrap_or(true);
     let shadow =
         system || (cfg!(target_os = "macos") && !is_overlay && options.transparent != Some(true));
-    let center = options.center.unwrap_or(false);
     let build_window = move |target_app: &AppHandle| {
         let mut builder = tauri::WindowBuilder::new(target_app, &win_label)
             .title(&win_title)
@@ -2284,7 +2416,7 @@ pub(super) fn shell(app: &AppHandle, session: &Session) -> HostResult<tauri::Win
             .resizable(resizable)
             .decorations(system || macos_managed_custom)
             .shadow(shadow)
-            .skip_taskbar(is_overlay || use_tray)
+            .skip_taskbar(hide_from_taskbar)
             .focused(!is_overlay)
             .visible(false);
         #[cfg(windows)]
@@ -2301,9 +2433,6 @@ pub(super) fn shell(app: &AppHandle, session: &Session) -> HostResult<tauri::Win
             builder = builder
                 .title_bar_style(tauri::TitleBarStyle::Overlay)
                 .hidden_title(true);
-        }
-        if center {
-            builder = builder.center();
         }
         builder.build()
     };
@@ -2329,15 +2458,13 @@ pub(super) fn shell(app: &AppHandle, session: &Session) -> HostResult<tauri::Win
     };
     #[cfg(not(target_os = "macos"))]
     let window = build_window(app).map_err(|_| HostError::new("IO_ERROR", "无法创建插件窗口"))?;
-    if use_tray {
+    if skip_taskbar_on_create {
         window
             .set_skip_taskbar(true)
             .map_err(|_| HostError::new("IO_ERROR", "无法隐藏任务栏入口"))?;
     }
     #[cfg(windows)]
-    if (is_overlay || use_tray)
-        && let Ok(hwnd) = window.hwnd()
-    {
+    if hide_from_taskbar && let Ok(hwnd) = window.hwnd() {
         use windows_sys::Win32::Graphics::Dwm::{
             DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute,
         };
@@ -2393,20 +2520,21 @@ pub(super) fn shell(app: &AppHandle, session: &Session) -> HostResult<tauri::Win
     {
         log::warn!("插件窗口图标设置失败：{error}");
     }
-    if use_tray {
-        if let Err(error) = crate::tray::show_plugin(
+    if use_tray
+        && let Err(error) = crate::tray::show_plugin(
             app,
             &session.id,
             &session.title,
             icon,
             tray_menu_entries(app, session),
-        ) {
-            log::warn!("插件托盘创建失败，回退任务栏入口：{error}");
-            let _ = window.set_skip_taskbar(false);
-        } else {
-            #[cfg(windows)]
-            install_tray_minimize_handler(app, &window, &session.id);
-        }
+        )
+    {
+        log::warn!("插件托盘创建失败，回退任务栏入口：{error}");
+        let _ = window.set_skip_taskbar(false);
+    }
+    #[cfg(windows)]
+    if session.presentation == "detached" {
+        install_tray_minimize_handler(app, &window, &session.id);
     }
     if options.ignore_cursor_events == Some(true) {
         if is_overlay {
@@ -2431,14 +2559,8 @@ pub(super) fn shell(app: &AppHandle, session: &Session) -> HostResult<tauri::Win
     if !system && session.chrome != "none" {
         super::rounded::install(&window)?;
     }
-    if matches!(session.presentation.as_str(), "detached" | "settings")
-        && !options.center.unwrap_or(false)
-        && let Some(monitor) = app
-            .get_window("main")
-            .and_then(|main| main.current_monitor().ok().flatten())
-            .or_else(|| window.primary_monitor().ok().flatten())
-    {
-        crate::window::position_default(app, &window, &monitor)
+    if matches!(session.presentation.as_str(), "detached" | "settings") {
+        crate::window::position_detached(app, &window, options.center.unwrap_or(false), false)
             .map_err(|_| HostError::new("IO_ERROR", "无法设置插件窗口位置"))?;
     }
     let handle = app.clone();
@@ -2792,7 +2914,9 @@ pub fn show_from(app: &AppHandle, session: &Session, trigger: Option<&str>) -> H
     if session.window == "main" {
         return crate::navigation::show_embedded(app, session, trigger);
     }
-    present(app, session)
+    let reposition = matches!(trigger, Some("launcher" | "shortcut" | "tray"))
+        && session.presentation == "detached";
+    present_with_options(app, session, reposition)
 }
 
 /// 外壳页 Header 就绪的超时兜底：页面异常时仍显示窗口，避免完全无响应。
@@ -2848,13 +2972,17 @@ fn focus_session_webview(app: &AppHandle, session: &Session) {
 /// 分离外壳的显示以 Header 就绪为前提：迁移过来的内容页已经绘制完成，
 /// 若此时立即 show，会先看到内容、标题栏晚一步补上。
 fn present_shell_window(app: &AppHandle, session: &Session) {
+    present_shell_window_with(app, session, false);
+}
+
+fn present_shell_window_with(app: &AppHandle, session: &Session, reposition: bool) {
     let label = session.window.clone();
     // overlay 或无宿主 Header 窗口不会挂载外壳页，无需等待 plugin_shell_ready（否则会硬等 1000ms 超时）。
     if session.presentation == "overlay"
         || session.header == "none"
         || shell_ready(app, &session.id, &label)
     {
-        show_shell_now(app, session);
+        show_shell_now(app, session, reposition);
         return;
     }
     let handle = app.clone();
@@ -2874,11 +3002,11 @@ fn present_shell_window(app: &AppHandle, session: &Session) {
         if current.window != label || !current.visible {
             return;
         }
-        show_shell_now(&handle, &current);
+        show_shell_now(&handle, &current, reposition);
     });
 }
 
-fn show_shell_now(app: &AppHandle, session: &Session) {
+fn show_shell_now(app: &AppHandle, session: &Session, reposition: bool) {
     let handle = app.clone();
     let focused = session.clone();
     // 在同一主线程任务内原子完成显示、置顶前置与 WebView 聚焦，避免消息交错导致焦点停在旧窗口或外层 HWND。
@@ -2939,6 +3067,14 @@ fn show_shell_now(app: &AppHandle, session: &Session) {
         if window.is_minimized().unwrap_or(false) {
             let _ = window.unminimize();
         }
+        if reposition && focused.presentation == "detached" {
+            let _ = crate::window::position_detached(
+                &handle,
+                &window,
+                focused.window_options.center.unwrap_or(false),
+                true,
+            );
+        }
         #[cfg(target_os = "macos")]
         if matches!(focused.presentation.as_str(), "detached" | "settings") {
             sync_macos_standalone_state(&handle, Some(&focused.window), true);
@@ -2981,6 +3117,10 @@ fn show_shell_now(app: &AppHandle, session: &Session) {
 
 /// 显示会话窗口并同步回贴目标、焦点与可见性；不修改主窗口导航状态。
 pub(crate) fn present(app: &AppHandle, session: &Session) -> HostResult<()> {
+    present_with_options(app, session, false)
+}
+
+fn present_with_options(app: &AppHandle, session: &Session, reposition: bool) -> HostResult<()> {
     let current = get(app, &session.id)?;
     let overlay_return_window = if session.presentation == "overlay" && session.skip_taskbar {
         app.windows()
@@ -3045,7 +3185,7 @@ pub(crate) fn present(app: &AppHandle, session: &Session) -> HostResult<()> {
     if session.window == "main" {
         notify_shown(app, session);
     } else {
-        present_shell_window(app, session);
+        present_shell_window_with(app, session, reposition);
     }
     emit_running(app);
     Ok(())
@@ -3089,7 +3229,9 @@ pub fn toggle_quick_window(app: &AppHandle, command_id: &str) -> bool {
     let focused = crate::window::is_focused(&window)
         || super::confirm::is_focused_for_owner(app, &session.window);
     let minimized = window.is_minimized().unwrap_or(false);
-    if crate::window::window_should_hide(visible, focused, minimized) {
+    if crate::window::window_should_hide(visible, focused, minimized)
+        && !crate::window::needs_monitor_move(app, &window)
+    {
         super::screen::window_hidden(app, &session.window);
         if window.hide().is_err() {
             return false;
@@ -3114,7 +3256,7 @@ pub fn toggle_quick_window(app: &AppHandle, command_id: &str) -> bool {
     } else {
         // 显示已存在的分离窗口：只收起搜索态启动器，设置页保留。
         crate::navigation::hide_launcher_for_detached(app, "shortcut");
-        if show(app, &session).is_err() {
+        if show_from(app, &session, Some("shortcut")).is_err() {
             return false;
         }
     }
@@ -3456,6 +3598,7 @@ pub fn attach(app: &AppHandle, session: &Session) -> HostResult<()> {
 fn move_detached(app: &AppHandle, session: &Session, return_to_search: bool) -> HostResult<()> {
     let mut moved = session.clone();
     moved.window = format!("plugin-window-{}", session.id);
+    moved.presentation = "detached".into();
     let original = app
         .get_window(&session.window)
         .ok_or_else(|| HostError::new("INVALID_CONTEXT", "原窗口不存在"))?;

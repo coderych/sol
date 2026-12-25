@@ -590,7 +590,7 @@
           "type": "boolean"
         },
         "minimizeTo": {
-          "enum": ["taskbar", "tray"]
+          "enum": ["taskbar", "tray", "none"]
         },
         "contextMenu": {
           "type": "array",

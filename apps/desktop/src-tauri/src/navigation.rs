@@ -4,7 +4,7 @@
 //! 各自维护 `resume`/`origin` 造成时序不一致。
 //!
 //! - 页面内打开保留来路；快捷键切换工具只保留设置来路；重复页面不入栈。
-//! - 内嵌插件的 ESC 和标题栏返回按停留时长决定退栈或隐藏。
+//! - 内嵌插件的 ESC 和标题栏返回：无来路时隐藏，有来路时按停留时长决定退栈或隐藏。
 //! - 主快捷键/失焦隐藏为“暂存”，再次主快捷键恢复当前帧；ESC、插件快捷键和
 //!   显式关闭为“丢弃”，再次主快捷键回到搜索。
 
@@ -679,7 +679,15 @@ pub(crate) fn is_active_embedded<R: tauri::Runtime>(app: &AppHandle<R>, session_
     nav.hidden.is_none() && nav.top().plugin_id() == Some(session_id)
 }
 
-/// Esc 和标题栏返回共用计时，显式关闭和任务完成仍独立处理。
+/// 内嵌插件按 Esc 或点击标题栏返回时的目标：无来路或停留超时均隐藏主窗口。
+fn embedded_back_action(nav: &NavState, seconds: i64) -> BackTarget {
+    if nav.return_hides(seconds) {
+        return BackTarget::Hide;
+    }
+    back_target(&nav.frames, nav.back_focus.as_deref())
+}
+
+/// Esc 和标题栏返回：无来路直接隐藏，有来路时按停留时长决定退栈或隐藏；显式关闭和任务完成仍独立处理。
 pub(crate) fn back_embedded(app: &AppHandle, session: &Session) -> HostResult<()> {
     if !is_active_embedded(app, &session.id) {
         return Ok(());
@@ -697,30 +705,31 @@ pub(crate) fn back_embedded(app: &AppHandle, session: &Session) -> HostResult<()
         if nav.hidden.is_some() || nav.top().plugin_id() != Some(session.id.as_str()) {
             return Ok(());
         }
-        if nav.return_hides(seconds) {
-            drop(nav);
-            hide_main(app, HideKind::Dismissed);
-            return Ok(());
-        }
-        nav.back()
-    };
-    let returned_to_search = matches!(&target, BackTarget::Frame(Frame::Search) | BackTarget::Hide);
-    hide_frame(app, &Frame::Plugin(session.id.clone()));
-    match target {
-        BackTarget::Frame(frame) => {
-            if let Err(error) = render_frame(app, &frame) {
-                log::warn!("插件返回失败：{}", error.message);
-                show_search(app, None);
+        match embedded_back_action(&nav, seconds) {
+            BackTarget::Hide => {
+                drop(nav);
+                hide_main(app, HideKind::Dismissed);
+                return Ok(());
             }
+            BackTarget::FocusSettings => {
+                drop(nav);
+                hide_main(app, HideKind::Dismissed);
+                let _ = window::open_settings(app);
+                return Ok(());
+            }
+            BackTarget::Frame(_) => nav.back(),
         }
-        BackTarget::FocusSettings => {
-            hide_main(app, HideKind::Dismissed);
-            let _ = window::open_settings(app);
+    };
+    hide_frame(app, &Frame::Plugin(session.id.clone()));
+    if let BackTarget::Frame(frame) = target {
+        let returned_to_search = frame == Frame::Search;
+        if let Err(error) = render_frame(app, &frame) {
+            log::warn!("插件返回失败：{}", error.message);
+            show_search(app, None);
         }
-        BackTarget::Hide => render_frame(app, &Frame::Search)?,
-    }
-    if returned_to_search && let Some(query) = recent_query {
-        let _ = app.emit_to(MAIN, "quick:search", query);
+        if returned_to_search && let Some(query) = recent_query {
+            let _ = app.emit_to(MAIN, "quick:search", query);
+        }
     }
     Ok(())
 }
@@ -890,6 +899,44 @@ mod tests {
         let frames = plugin_frames(&[Frame::Search], "clip", OpenTrigger::Shortcut, false);
         assert_eq!(frames, vec![plugin("clip")]);
         assert_eq!(back_target(&frames, None), BackTarget::Hide);
+    }
+
+    #[test]
+    fn direct_shortcut_plugin_escape_hides_regardless_of_return_seconds() {
+        for main_active in [false, true] {
+            let mut nav = NavState::default();
+            nav.open_plugin("clip", OpenTrigger::Shortcut, main_active, false);
+            assert_eq!(nav.frames, vec![plugin("clip")]);
+            assert_eq!(embedded_back_action(&nav, 30), BackTarget::Hide);
+            assert_eq!(embedded_back_action(&nav, -1), BackTarget::Hide);
+            assert_eq!(embedded_back_action(&nav, 0), BackTarget::Hide);
+        }
+
+        let mut launcher = NavState::default();
+        launcher.open_plugin("clip", OpenTrigger::Launcher, true, false);
+        assert_eq!(
+            embedded_back_action(&launcher, 30),
+            BackTarget::Frame(Frame::Search)
+        );
+        assert_eq!(
+            embedded_back_action(&launcher, -1),
+            BackTarget::Frame(Frame::Search)
+        );
+        assert_eq!(embedded_back_action(&launcher, 0), BackTarget::Hide);
+        launcher.entered_at -= Duration::from_secs(30);
+        assert_eq!(embedded_back_action(&launcher, 30), BackTarget::Hide);
+
+        let mut detached_settings = NavState::default();
+        detached_settings.open_plugin("clip", OpenTrigger::Shortcut, false, true);
+        assert_eq!(
+            embedded_back_action(&detached_settings, 30),
+            BackTarget::FocusSettings
+        );
+        detached_settings.entered_at -= Duration::from_secs(30);
+        assert_eq!(
+            embedded_back_action(&detached_settings, 30),
+            BackTarget::Hide
+        );
     }
 
     #[test]

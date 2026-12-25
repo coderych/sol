@@ -78,6 +78,7 @@ pub enum MinimizeTarget {
     #[default]
     Taskbar,
     Tray,
+    None,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

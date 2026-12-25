@@ -503,6 +503,7 @@ fn apply_inner(
         let _ = app.emit("plugins:changed", ());
     }
     if previous.command_preferences != next.command_preferences {
+        crate::plugins::sessions::sync_minimize_preferences(app);
         let _ = app.emit("plugins:changed", ());
     }
     crate::tray::refresh(app);

@@ -334,10 +334,11 @@ const zh: Dictionary = {
   "plugins.behavior.idleMinutes": "{minutes} 分钟",
   "plugins.behavior.minimizeFor": "{command}最小化到",
   "plugins.behavior.minimizeHint":
-    "设置该指令最小化后显示在任务栏还是系统托盘；此处设置优先于插件清单。",
+    "设置该指令最小化后显示在任务栏、系统托盘或不显示；此处设置优先于插件清单。",
   "plugins.behavior.minimizeInherit": "跟随插件配置",
   "plugins.behavior.minimizeTaskbar": "任务栏",
   "plugins.behavior.minimizeTray": "系统托盘",
+  "plugins.behavior.minimizeNone": "不显示",
   "plugins.behavior.retry": "重试",
   "plugins.behavior.autoDetachUnavailable": "没有可分离的嵌入 UI 指令。",
   "plugins.behavior.launchAtStartupUnavailable":
@@ -881,10 +882,11 @@ const en: Dictionary = {
   "plugins.behavior.idleMinutes": "{minutes} minutes",
   "plugins.behavior.minimizeFor": "Minimize {command} to",
   "plugins.behavior.minimizeHint":
-    "Choose whether this command minimizes to the taskbar or system tray. This overrides the plugin manifest.",
+    "Choose whether this command appears in the taskbar, system tray, or stays hidden when minimized. This overrides the plugin manifest.",
   "plugins.behavior.minimizeInherit": "Use plugin setting",
   "plugins.behavior.minimizeTaskbar": "Taskbar",
   "plugins.behavior.minimizeTray": "System tray",
+  "plugins.behavior.minimizeNone": "Don't show",
   "plugins.behavior.retry": "Retry",
   "plugins.behavior.autoDetachUnavailable": "No detachable embedded UI command is available.",
   "plugins.behavior.launchAtStartupUnavailable":

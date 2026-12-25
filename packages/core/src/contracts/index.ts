@@ -89,7 +89,7 @@ export interface QuickAction {
 
 export interface CommandPreference {
   enabled: boolean;
-  minimizeTo?: "inherit" | "taskbar" | "tray";
+  minimizeTo?: "inherit" | "taskbar" | "tray" | "none";
 }
 
 export interface PluginHostPreferences {

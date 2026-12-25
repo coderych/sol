@@ -403,7 +403,7 @@ impl DialogGuard {
         Self::with_options(app, window, true, true)
     }
 
-    /// 宿主自绘弹窗（如 `sol-confirm`）本身在 `app.windows()` 中，
+    /// 宿主自绘弹窗（如 `sol-confirm`）由失焦逻辑按归属窗口单独保护，
     /// 不需要通过 `active_dialogs` 抑制失焦隐藏，焦点恢复也由弹窗关闭流程同步处理。
     pub(crate) fn for_hosted_window(app: &AppHandle, window: &str) -> Self {
         Self::with_options(app, window, false, false)
@@ -1822,6 +1822,10 @@ async fn execute(app: &AppHandle, session_id: &str, request: Request) -> HostRes
             window
                 .set_skip_taskbar(value)
                 .map_err(|_| HostError::new("IO_ERROR", "窗口任务栏设置失败"))?;
+            #[cfg(target_os = "macos")]
+            if session.presentation == "detached" {
+                sessions::sync_macos_standalone_state(app, None, false);
+            }
             if session.presentation == "overlay" {
                 sessions::sync_overlay_window_after_tao(app, session_id);
                 super::overlay_keys::sync(app);

@@ -296,6 +296,14 @@ fn window_options_require_presentation_consistent_header_and_chrome() {
     assert_eq!(options.context_menu.as_ref().unwrap().len(), 3);
 
     value["commands"][1]["window"] = json!({
+        "minimizeTo":"none"
+    });
+    fixture.manifest(&value);
+    let package = fixture.load().unwrap();
+    let options = package.manifest.commands[1].window.as_ref().unwrap();
+    assert_eq!(options.minimize_target(), manifest::MinimizeTarget::None);
+
+    value["commands"][1]["window"] = json!({
         "minimizeTo":"tray",
         "contextMenu":[{"type":"separator"}]
     });
@@ -330,6 +338,14 @@ fn command_minimize_preference_overrides_manifest_then_inherits() {
         sessions::resolve_minimize_target(Some(&preference), &options),
         manifest::MinimizeTarget::Taskbar
     );
+    let hidden = crate::settings::CommandPreference {
+        enabled: true,
+        minimize_to: "none".into(),
+    };
+    assert_eq!(
+        sessions::resolve_minimize_target(Some(&hidden), &options),
+        manifest::MinimizeTarget::None
+    );
     let inherited = crate::settings::CommandPreference {
         enabled: true,
         minimize_to: "inherit".into(),
@@ -358,6 +374,14 @@ fn tray_minimize_keeps_tray_and_hides_taskbar_after_restore() {
     assert_eq!(
         sessions::minimize_window_placement(manifest::MinimizeTarget::Tray, false, false),
         (true, true)
+    );
+    assert_eq!(
+        sessions::minimize_window_placement(manifest::MinimizeTarget::None, true, false),
+        (true, false)
+    );
+    assert_eq!(
+        sessions::minimize_window_placement(manifest::MinimizeTarget::None, false, false),
+        (true, false)
     );
     assert_eq!(
         sessions::minimize_window_placement(manifest::MinimizeTarget::Taskbar, true, true),
@@ -1479,6 +1503,33 @@ fn window_icon_decodes_svg_icons_into_square_rgba() {
     // 中心像素应被蓝色矩形覆盖，确保 SVG 实际已居中渲染。
     let center = (128 * 256 + 128) * 4;
     assert_eq!(&icon.rgba()[center..center + 4], &[0x3b, 0x82, 0xf6, 0xff]);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn dock_icon_adds_macos_safe_area_padding_without_double_shrinking() {
+    // 满铺 256×256 插件图标应按 macOS HIG（824/1024）居中缩放到 206×206，四边留出约 25px 透明安全边距。
+    let full = tauri::image::Image::new_owned(vec![0xff; 256 * 256 * 4], 256, 256);
+    let png = sessions::encode_dock_icon_png(&full).expect("应能编码 macOS Dock 图标");
+    let decoded = image::load_from_memory(&png).unwrap().to_rgba8();
+    assert_eq!(decoded.dimensions(), (256, 256));
+    assert_eq!(decoded.get_pixel(0, 0)[3], 0);
+    assert_eq!(decoded.get_pixel(12, 128)[3], 0);
+    assert_eq!(decoded.get_pixel(243, 128)[3], 0);
+    assert_eq!(decoded.get_pixel(128, 128)[3], 255);
+
+    // 已经自带安全边距的图标不应再次缩小。
+    let mut padded = image::RgbaImage::new(256, 256);
+    for y in 26..230 {
+        for x in 26..230 {
+            padded.put_pixel(x, y, image::Rgba([0x22, 0x66, 0xaa, 0xff]));
+        }
+    }
+    let already_padded = tauri::image::Image::new_owned(padded.into_raw(), 256, 256);
+    let kept_png = sessions::encode_dock_icon_png(&already_padded).expect("应保留已留白图标");
+    let kept = image::load_from_memory(&kept_png).unwrap().to_rgba8();
+    assert_eq!(kept.get_pixel(26, 128)[3], 255);
+    assert_eq!(kept.get_pixel(25, 128)[3], 0);
 }
 
 #[test]

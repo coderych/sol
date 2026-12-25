@@ -1307,7 +1307,7 @@ test("剪贴板记录可拖入自定义分组，并可拖到垃圾桶删除", as
   await expect(row).toHaveCount(0);
 });
 
-test("剪贴板快捷键直接唤起后 ESC 回到搜索并可再次唤起", async ({ page, native }) => {
+test("剪贴板快捷键直接唤起后 ESC 隐藏并可再次唤起", async ({ page, native }) => {
   const pkg = fileURLToPath(new URL("../../../plugins/clipboard/", import.meta.url));
   const draft = await invoke<PluginInstallDraft>(page, "plugins_prepare", { path: pkg });
   await invoke(page, "plugins_install", {
@@ -1356,15 +1356,13 @@ test("剪贴板快捷键直接唤起后 ESC 回到搜索并可再次唤起", asy
       return !!view;
     })
     .toBe(true);
-  // 没有来路：直接快捷键唤起的插件在停留时限内 ESC 回到搜索。
-  const searchBox = page.getByRole("combobox", { name: "搜索应用", exact: true });
+  // 没有来路：直接快捷键唤起的插件按 ESC 直接隐藏启动器，不返回搜索框。
   await expect.poll(() => view!.evaluate(() => document.visibilityState)).toBe("visible");
   await expect.poll(() => view!.evaluate(() => document.hasFocus())).toBe(true);
   await view!.keyboard.press("Escape");
-  await expect(searchBox).toBeVisible();
   await expect
     .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
-    .toBe(true);
+    .toBe(false);
   // 再次快捷键唤起：内容页必须重新可见，不能只显示外壳（白屏）。
   sendGlobalShortcut(8, native.pid);
   await expect
@@ -1388,11 +1386,13 @@ test("剪贴板快捷键直接唤起后 ESC 回到搜索并可再次唤起", asy
     });
   });
   await page.getByPlaceholder("搜索剪贴板文本、文件名或路径…", { exact: true }).press("Escape");
-  await expect(searchBox).toBeVisible();
+  await expect
+    .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
+    .toBe(false);
+  sendGlobalShortcut(8, native.pid);
   await expect
     .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
     .toBe(true);
-  sendGlobalShortcut(8, native.pid);
   await expect.poll(() => view!.evaluate(() => document.visibilityState)).toBe("visible");
   // 旧版插件还在隐藏输入框的 target 阶段消费 ESC，宿主必须先决定导航。
   await view!.evaluate(() => {
@@ -1408,10 +1408,9 @@ test("剪贴板快捷键直接唤起后 ESC 回到搜索并可再次唤起", asy
   });
   await expect.poll(() => view!.evaluate(() => document.hasFocus())).toBe(true);
   await view!.keyboard.press("Escape");
-  await expect(searchBox).toBeVisible();
   await expect
     .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
-    .toBe(true);
+    .toBe(false);
   const latest = await nativeSettings(page);
   await invoke(page, "settings_save", {
     request: {
@@ -1481,13 +1480,12 @@ test("窗口交互按直觉退栈、重置并按隐藏来源恢复", async ({ pa
   await page.keyboard.press("Escape");
   await expect(searchBox).toBeVisible();
 
-  // 2/5. 快捷键直接唤起 → 停留时限内 ESC 回到搜索。
+  // 2/5. 快捷键直接唤起 → ESC 直接隐藏。
   await invoke(page, "window_hide");
   shortcut();
   await ready();
   await content()!.keyboard.press("Escape");
-  await expect(searchBox).toBeVisible();
-  await expect.poll(() => visible("main")).toBe(true);
+  await expect.poll(() => visible("main")).toBe(false);
 
   // 3/6. 从搜索打开剪贴板 → 剪贴板快捷键隐藏 → 主快捷键回到搜索。
   await invoke(page, "window_show");
@@ -1522,7 +1520,7 @@ test("窗口交互按直觉退栈、重置并按隐藏来源恢复", async ({ pa
   mainShortcut();
   await expect(searchBox).toBeVisible();
 
-  // 已有搜索来路的剪贴板最小化后，由插件快捷键重新唤起，停留时限内 ESC 回到搜索。
+  // 已有搜索来路的剪贴板最小化后，由插件快捷键重新唤起，ESC 应直接隐藏。
   await invoke(page, "plugins_run", {
     request: { commandId: "com.sol.clipboard:history" },
   });
@@ -1533,8 +1531,9 @@ test("窗口交互按直觉退栈、重置并按隐藏来源恢复", async ({ pa
   await ready();
   await expect.poll(() => minimized("main")).toBe(false);
   await content()!.keyboard.press("Escape");
+  await expect.poll(() => visible("main")).toBe(false);
+  mainShortcut();
   await expect(searchBox).toBeVisible();
-  await expect.poll(() => visible("main")).toBe(true);
 
   // 分离设置作为来路：快捷键打开展开插件后 ESC 回到分离设置；分离设置 ESC 最小化。
   await invoke(page, "commands_run", { commandId: "sol:plugins" });

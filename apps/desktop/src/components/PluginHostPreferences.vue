@@ -114,7 +114,7 @@ function changeIdle(value: unknown): void {
   schedule();
 }
 function changeMinimize(commandId: string, value: unknown): void {
-  if (value === "inherit" || value === "taskbar" || value === "tray") {
+  if (value === "inherit" || value === "taskbar" || value === "tray" || value === "none") {
     draftCommands.value = { ...draftCommands.value, [commandId]: value };
     schedule();
   }
@@ -154,7 +154,8 @@ async function save(): Promise<void> {
       const minimizeTo = (submittedCommands[command.id] ?? "inherit") as
         | "inherit"
         | "taskbar"
-        | "tray";
+        | "tray"
+        | "none";
       if (minimizeTo !== "inherit" || value.commandPreferences[command.id]) {
         value.commandPreferences[command.id] = {
           ...value.commandPreferences[command.id],
@@ -285,6 +286,7 @@ async function reload(): Promise<void> {
             <SelectItem value="inherit">{{ t("plugins.behavior.minimizeInherit") }}</SelectItem>
             <SelectItem value="taskbar">{{ t("plugins.behavior.minimizeTaskbar") }}</SelectItem>
             <SelectItem value="tray">{{ t("plugins.behavior.minimizeTray") }}</SelectItem>
+            <SelectItem value="none">{{ t("plugins.behavior.minimizeNone") }}</SelectItem>
           </SelectContent>
         </Select>
       </label>

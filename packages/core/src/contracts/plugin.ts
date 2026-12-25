@@ -129,7 +129,7 @@ export interface WindowOptions {
   transparent?: boolean;
   ignoreCursorEvents?: boolean;
   /** 最小化后的宿主位置；省略时由宿主使用任务栏。 */
-  minimizeTo?: "taskbar" | "tray";
+  minimizeTo?: "taskbar" | "tray" | "none";
   /** 系统托盘图标右键菜单；省略时使用显示、关闭默认菜单。 */
   contextMenu?: WindowContextMenuItem[];
   header?: HeaderMode;

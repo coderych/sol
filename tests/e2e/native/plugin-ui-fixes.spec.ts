@@ -662,7 +662,7 @@ test("插件快捷键首次打开，再次按下隐藏，第三次恢复同一�
   });
 });
 
-test("快捷键打开插件按来路返回，无来路时回搜索", async ({ page, native }) => {
+test("快捷键打开插件按来路返回：设置页回设置，直接唤起则隐藏", async ({ page, native }) => {
   const current = await nativeSettings(page);
   await invoke(page, "settings_save", {
     request: {
@@ -706,7 +706,7 @@ test("快捷键打开插件按来路返回，无来路时回搜索", async ({ pa
   await expect(page.locator("header input")).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("combobox", { name: "搜索应用", exact: true })).toBeVisible();
-  // 直接唤起时没有上一级，在停留时限内回到搜索。
+  // 直接唤起时没有上一级，无论搜索框可见还是窗口隐藏，ESC 均直接隐藏启动器。
   for (const hidden of [false, true]) {
     if (hidden) await invoke(page, "window_hide");
     send();
@@ -715,8 +715,12 @@ test("快捷键打开插件按来路返回，无来路时回搜索", async ({ pa
     ).toBeVisible();
     await expect.poll(() => content().evaluate(() => document.visibilityState)).toBe("visible");
     await content().keyboard.press("Escape");
+    await expect
+      .poll(() => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" }))
+      .toBe(false);
+    // ESC 隐藏后复位到搜索：主唤起键再次显示搜索框。
+    await invoke(page, "window_show");
     await expect(page.getByRole("combobox", { name: "搜索应用", exact: true })).toBeVisible();
-    expect(await invoke<boolean>(page, "plugin:window|is_visible", { label: "main" })).toBe(true);
   }
   // 主唤起键隐藏/恢复插件：恢复后的 ESC 来路为搜索。
   send();

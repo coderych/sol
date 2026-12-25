@@ -155,7 +155,7 @@ detached/overlay 指令可声明窗口配置：
 }
 ```
 
-`header: "none"` 时插件自绘 Header；`chrome: "system"` 使用系统标题栏/按钮，`chrome: "none"` 仅用于 overlay 且要求 `header: "none"`。`minimizeTo` 可选 `taskbar` 或 `tray`，省略时使用任务栏。选择 `tray` 后，窗口创建时即准备托盘图标并隐藏任务栏入口；恢复窗口后图标继续保留且不回到任务栏，直到窗口会话结束。系统托盘菜单按 Tauri `Menu`/`MenuItem` 模型配置任意唯一 ID、标签和分隔线；点击自定义项后宿主向页面推送 `context-menu` 事件，payload 为 `{ id, event: "click" }`。省略 `contextMenu` 时使用宿主默认的显示、关闭菜单，显式空数组表示不显示右键菜单。
+`header: "none"` 时插件自绘 Header；`chrome: "system"` 使用系统标题栏/按钮，`chrome: "none"` 仅用于 overlay 且要求 `header: "none"`。`minimizeTo` 可选 `taskbar`、`tray` 或 `none`，省略时使用任务栏。选择 `tray` 后，窗口创建时即准备托盘图标并隐藏任务栏/程序坞入口；恢复窗口后图标继续保留且不回到任务栏/程序坞，直到窗口会话结束。选择 `none` 后，窗口不显示在任务栏/程序坞，也不创建托盘图标，最小化后直接隐藏，仍可通过启动器或快捷键重新唤起。系统托盘菜单按 Tauri `Menu`/`MenuItem` 模型配置任意唯一 ID、标签和分隔线；点击自定义项后宿主向页面推送 `context-menu` 事件，payload 为 `{ id, event: "click" }`。省略 `contextMenu` 时使用宿主默认的显示、关闭菜单，显式空数组表示不显示右键菜单。
 
 ```ts
 const unsubscribe = sol.window.onContextMenu(({ id, event }) => {
@@ -338,7 +338,7 @@ await sol.commands.ready();
 
 宿主确认框绑定发起会话所属窗口；script 没有页面时绑定启动器窗口。显示期间抑制失焦隐藏，关闭后恢复窗口焦点和失焦策略。SDK 的 ui.confirm 等待用户选择，不使用普通桥请求的自动超时。
 
-宿主负责 Header、原生窗口外观、内容可用矩形和 内嵌插件的手动返回（按停留时长退栈或隐藏，无来路时退回搜索）；插件负责内容区内的 padding / gap。分离窗口的 Esc 只最小化窗口并收起菜单/页面弹层，覆盖层的 Esc 只收起弹层，两者都不关闭窗口或取消分离（见 4.2 末尾）。`header: "host"` 时宿主绘制 Header；`header: "none"` 时插件自绘 Header 并负责内容安全区。`chrome: "host"` 时外壳绘制 1px 边框、采用 12px 自定义圆角并关闭系统阴影；`chrome: "system"` 时使用系统标题栏和原生窗口按钮，宿主不再绘制圆角或窗口按钮；`chrome: "none"` 仅用于 overlay。插件可以直接复用 `@sol/ui`，页面以 `ScrollArea` 提供滚动，不显示浏览器原生滚动条。宿主为窗口边框保留内容 WebView 左右与底部的 2px 内距，overlay 顶部同样保留 2px；系统 Chrome 的 macOS 红绿灯安全区通过会话 `insets` 提供。
+宿主负责 Header、原生窗口外观、内容可用矩形和内嵌插件的手动返回（无来路直接隐藏，有来路按停留时长退栈或隐藏）；插件负责内容区内的 padding / gap。分离窗口的 Esc 只最小化窗口并收起菜单/页面弹层，覆盖层的 Esc 只收起弹层，两者都不关闭窗口或取消分离（见 4.2 末尾）。`header: "host"` 时宿主绘制 Header；`header: "none"` 时插件自绘 Header 并负责内容安全区。`chrome: "host"` 时外壳绘制 1px 边框、采用 12px 自定义圆角并关闭系统阴影；`chrome: "system"` 时使用系统标题栏和原生窗口按钮，宿主不再绘制圆角或窗口按钮；`chrome: "none"` 仅用于 overlay。插件可以直接复用 `@sol/ui`，页面以 `ScrollArea` 提供滚动，不显示浏览器原生滚动条。宿主为窗口边框保留内容 WebView 左右与底部的 2px 内距，overlay 顶部同样保留 2px；系统 Chrome 的 macOS 红绿灯安全区通过会话 `insets` 提供。
 
 **主题预注入。** 宿主在创建 ui WebView 时把原生背景色设为当前 `--background` 的实色值，并在插件入口执行前向 document 根元素写入完整主题令牌和 `.dark` 状态；插件样式与入口脚本在其后加载，首帧和未绘制区域不能露出 WebView 默认底色。`--background`、`--card`、`--foreground`、`--border` 等令牌只由宿主写入，插件页面通过 `var()` 消费；不得在 `html`、`body`、根挂载点或铺满视口的容器上设置与宿主不一致的页面底色，也不得用 `!important` 覆盖注入变量。主题切换时宿主同时更新原生背景色与根元素状态，不重载页面、不丢失页面状态；`overlay` 的底色由宿主按捕获场景决定（允许透明），插件不得自行设置窗口底色。
 
@@ -366,7 +366,7 @@ ui 页面的 ready/onEnter 接收成功后记录一次使用；后续复制、�
 
 在编辑器中可用 `await sol.window.create()` 新建空白窗口，或用 `await sol.window.create({ args: { file: "notes.md" } })` 传入当前指令声明的参数。若需绑定当前调用，可在第二个参数传入 `{ invocationId, signal }`。无需额外指令或 `commands:call` 权限。新窗口拥有独立会话，`onEnter` 收到相同的指令 ID、全新的会话和调用 ID，`trigger` 为 `"window"`，不继承查询或输入。它可以继续创建窗口，关闭来源窗口不会关闭它。新窗口不能收回主界面，也不参与常规启动或快捷键的窗口复用。`single`、`multiple` 继续控制常规调用，`window.detach()` 仍用于分离当前页面。
 
-保存自动分离偏好后，当前可见且可分离的 embedded 页面也保留状态迁移。启动预创建的 embedded 页面位于隐藏宿主窗口，首次打开时迁移到目标窗口并建立新的 invocation，不发送旧调用的 leave。尚未首次显示的页面不参加回收。插件行为在更多菜单的“运行设置”二级菜单中直接编辑，与设置页插件卡片共用偏好。插件 Esc 先交给页面弹层和 IME 消费，再按宿主视图栈处理：搜索是栈底，设置与嵌入插件按打开顺序入栈，ESC 逐级退回；由插件快捷动作直接唤起（搜索框可见或窗口隐藏）时没有来路，返回时以搜索为上一级。显式关闭（Header ×、执行后返回）直接回到搜索。主唤起键或失焦隐藏属于暂存，再次主唤起键恢复当前插件视图并把搜索补为来路，随后 ESC 回搜索；ESC、插件快捷键与分离窗口接管属于丢弃，视图立即复位为搜索。分离设置窗口聚焦时用插件快捷键打开嵌入插件，ESC 收起主窗口并回到分离设置。Esc 和标题栏返回共用 `pluginReturnSeconds`。-1 始终返回，0 始终隐藏，正数表示停留满相应秒数后再返回时隐藏。嵌入会话复用时宿主重新显示内容 WebView，避免白屏。settings 页（插件自己的设置页）保留 Esc 关闭自身，detached 最小化自身窗口，overlay 为 no-op：均不销毁会话、不取消分离。宿主 Header 与插件内容均处理 Esc；插件可调用 `sol.window.setEscapeEnabled(false)` 禁用当前会话的默认处理，关闭按钮仍有效，新会话默认启用。分离窗口的 Header 关闭按钮、系统标题栏关闭与窗口关闭请求只收起窗口并保留会话与分离状态，`window.close()` 与更多菜单的“结束运行”结束会话；取消分离只由显式 attach 触发。从启动器或插件管理运行插件时分离设置窗口先收起，快捷键直接切换分离窗口时设置页保持可见。宿主在唤起主窗口、显示/恢复分离窗口、显示设置窗口时执行前台激活并对未获得焦点的情况短暂重试，窗口获得原生焦点后各视图恢复输入框焦点。显式 complete 的自动返回只处理当前 embedded，程序调用与 fail 保留页面；宿主先返回搜索，再给予 IPC 响应宽限，销毁前复核 invocation 与窗口归属。隐藏后返回搜索的全局计时也覆盖 embedded 插件页面。
+保存自动分离偏好后，当前可见且可分离的 embedded 页面也保留状态迁移。启动预创建的 embedded 页面位于隐藏宿主窗口，首次打开时迁移到目标窗口并建立新的 invocation，不发送旧调用的 leave。尚未首次显示的页面不参加回收。插件行为在更多菜单的“运行设置”二级菜单中直接编辑，与设置页插件卡片共用偏好。插件 Esc 先交给页面弹层和 IME 消费，再按宿主视图栈处理：搜索是栈底，设置与嵌入插件按打开顺序入栈，ESC 逐级退回；由插件快捷动作直接唤起（搜索框可见或窗口隐藏）时没有来路，ESC 隐藏主窗口。显式关闭（Header ×、执行后返回）直接回到搜索。主唤起键或失焦隐藏属于暂存，再次主唤起键恢复当前插件视图并把搜索补为来路，随后 ESC 回搜索；ESC、插件快捷键与分离窗口接管属于丢弃，视图立即复位为搜索。分离设置窗口聚焦时用插件快捷键打开嵌入插件，ESC 收起主窗口并回到分离设置。Esc 和标题栏返回共用 `pluginReturnSeconds`。-1 始终返回，0 始终隐藏，正数表示停留满相应秒数后再返回时隐藏。嵌入会话复用时宿主重新显示内容 WebView，避免白屏。settings 页（插件自己的设置页）保留 Esc 关闭自身，detached 最小化自身窗口，overlay 为 no-op：均不销毁会话、不取消分离。宿主 Header 与插件内容均处理 Esc；插件可调用 `sol.window.setEscapeEnabled(false)` 禁用当前会话的默认处理，关闭按钮仍有效，新会话默认启用。分离窗口的 Header 关闭按钮、系统标题栏关闭与窗口关闭请求只收起窗口并保留会话与分离状态，`window.close()` 与更多菜单的“结束运行”结束会话；取消分离只由显式 attach 触发。从启动器或插件管理运行插件时分离设置窗口先收起，快捷键直接切换分离窗口时设置页保持可见。宿主在唤起主窗口、显示/恢复分离窗口、显示设置窗口时执行前台激活并对未获得焦点的情况短暂重试，窗口获得原生焦点后各视图恢复输入框焦点。显式 complete 的自动返回只处理当前 embedded，程序调用与 fail 保留页面；宿主先返回搜索，再给予 IPC 响应宽限，销毁前复核 invocation 与窗口归属。隐藏后返回搜索的全局计时也覆盖 embedded 插件页面。
 
 插件管理位于设置页，搜索、安装、导入、市场与配置复用同一栏目；更多菜单由设置页提供。已安装列表与详情卡片为存在已显示 ui 会话（含隐藏或最小化的分离窗口，不含预创建、插件设置页、图片置顶与脚本会话）的插件显示运行标识；“打开”按钮始终打开或恢复插件，点击运行标识弹出结束运行确认，确认后由 `plugins_stop` 关闭该插件全部会话并保留安装、配置与历史，录制/长图任务未结束时拒绝。运行状态通过宿主 `plugins:sessions` 事件实时更新。已安装列表按各插件指令使用记录的最新时间倒序（从未运行的按名称），可安装列表按市场 `publishedAt` 倒序、缺失时保持索引顺序。包与构建目录选择器绑定发起窗口，并在整个选择期间持有失焦隐藏保护。Header 无上下文标签时省略右侧分段，无子输入时保留弹性占位，使窗口控件靠右。内容布局一次提交完整矩形，避免迁移后的子 WebView 在分步位置与尺寸更新中重新读取旧父窗口坐标。
 
@@ -1530,7 +1530,7 @@ export interface WindowOptions {
   alwaysOnTop?: boolean;
   transparent?: boolean;
   ignoreCursorEvents?: boolean;
-  minimizeTo?: "taskbar" | "tray";
+  minimizeTo?: "taskbar" | "tray" | "none";
   contextMenu?: ({ type: "item"; id: string; label: string } | { type: "separator" })[];
   header?: HeaderMode;
   chrome?: ChromeMode;

@@ -1369,7 +1369,7 @@ mod panel {
             app.setActivationPolicy(desired_policy);
             apply_app_icon_bytes(&app, icon_bytes);
         }
-        if has_visible_standalone && activate {
+        if activate {
             #[allow(deprecated)]
             app.activateIgnoringOtherApps(true);
         }

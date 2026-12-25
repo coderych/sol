@@ -253,6 +253,23 @@ describe("插件宿主偏好自动保存", () => {
     expect(mocks.store.save).not.toHaveBeenCalled();
   });
 
+  it("最小化位置支持读取并显示不显示选项", async () => {
+    mocks.store.snapshot.value = {
+      revision: 1,
+      value: {
+        ...structuredClone(DEFAULT_SETTINGS),
+        commandPreferences: {
+          [commandId]: { enabled: true, minimizeTo: "none" },
+        },
+      },
+    };
+    await mount();
+    expect(
+      root.querySelector('[role="combobox"][aria-label="查看输入最小化到"]')?.textContent,
+    ).toContain("不显示");
+    expect(mocks.store.save).not.toHaveBeenCalled();
+  });
+
   it("不可最小化的指令不显示最小化位置配置", async () => {
     await mount(true, false);
     expect(root.querySelector('[role="combobox"][aria-label="查看输入最小化到"]')).toBeNull();

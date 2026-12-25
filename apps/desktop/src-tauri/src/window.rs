@@ -466,6 +466,68 @@ fn position_main_with<R: tauri::Runtime>(
     let _ = window.set_position(scaled_position(window, position, area.scale));
 }
 
+fn size_on_monitor<R: tauri::Runtime>(
+    window: &tauri::Window<R>,
+    target_scale: f64,
+) -> tauri::Result<PhysicalSize<u32>> {
+    let size = window.outer_size()?;
+    let current_scale = window.scale_factor().unwrap_or(target_scale);
+    if current_scale <= 0.0 || target_scale <= 0.0 || (current_scale - target_scale).abs() < 1e-6 {
+        return Ok(size);
+    }
+    let ratio = target_scale / current_scale;
+    Ok(PhysicalSize::new(
+        (size.width as f64 * ratio).round() as u32,
+        (size.height as f64 * ratio).round() as u32,
+    ))
+}
+
+pub(crate) fn same_monitor(a: &Monitor, b: &Monitor) -> bool {
+    a.name() == b.name() && a.position() == b.position() && a.size() == b.size()
+}
+
+/// 判断已存在的分离窗口是否需要按当前定位策略迁移到目标屏幕。
+pub(crate) fn needs_monitor_move<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    window: &tauri::Window<R>,
+) -> bool {
+    if window.is_maximized().unwrap_or(false) {
+        return false;
+    }
+    let strategy = app
+        .state::<AppState>()
+        .settings
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .value
+        .window_position
+        .clone();
+    if strategy == "remember" {
+        return false;
+    }
+    let Some(target) = monitor_for(app, window) else {
+        return false;
+    };
+    !window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .is_some_and(|current| same_monitor(&current, &target))
+}
+
+pub(crate) fn position_centered<R: tauri::Runtime>(
+    window: &tauri::Window<R>,
+    monitor: &Monitor,
+) -> tauri::Result<()> {
+    let area = WorkArea::from_monitor(monitor);
+    let scale = monitor.scale_factor();
+    let position = area.centered(size_on_monitor(window, scale)?);
+    window.set_position(scaled_position(window, position, scale))?;
+    // Moving across monitors may resize the window for the new DPI.
+    let position = area.centered(size_on_monitor(window, scale)?);
+    window.set_position(scaled_position(window, position, scale))
+}
+
 pub(crate) fn position_default<R: tauri::Runtime>(
     app: &AppHandle<R>,
     window: &tauri::Window<R>,
@@ -480,11 +542,43 @@ pub(crate) fn position_default<R: tauri::Runtime>(
         .window_top;
     let area = WorkArea::from_monitor(monitor);
     let scale = monitor.scale_factor();
-    let position = area.position(window.outer_size()?, None, top);
+    let position = area.position(size_on_monitor(window, scale)?, None, top);
     window.set_position(scaled_position(window, position, scale))?;
     // Moving across monitors may resize the window for the new DPI.
-    let position = area.position(window.outer_size()?, None, top);
+    let position = area.position(size_on_monitor(window, scale)?, None, top);
     window.set_position(scaled_position(window, position, scale))
+}
+
+/// 按当前窗口位置策略定位分离插件窗口：
+/// - 首次建窗（`only_if_other_monitor = false`）始终落到目标屏幕；
+/// - 复用已有窗口（`only_if_other_monitor = true`）仅在跨屏时迁移，同屏保留用户拖拽位置。
+pub(crate) fn position_detached<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    window: &tauri::Window<R>,
+    center: bool,
+    only_if_other_monitor: bool,
+) -> tauri::Result<()> {
+    if window.is_maximized().unwrap_or(false) {
+        return Ok(());
+    }
+    if only_if_other_monitor && !needs_monitor_move(app, window) {
+        return Ok(());
+    }
+    let Some(monitor) = monitor_for(app, window) else {
+        return Ok(());
+    };
+    if let Some(name) = monitor.name() {
+        let state = app.state::<AppState>();
+        *state
+            .last_monitor
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(name.clone());
+    }
+    if center {
+        position_centered(window, &monitor)
+    } else {
+        position_default(app, window, &monitor)
+    }
 }
 
 pub(crate) fn refresh_default_positions(app: &AppHandle) {
@@ -1000,14 +1094,33 @@ pub(crate) fn window_should_hide(visible: bool, focused: bool, minimized: bool) 
     visible && focused && !minimized
 }
 
-/// 任意其他 Sol 窗口（主窗口、设置窗口或 `plugin-window-*`）获得焦点即为应用内切焦点。
-fn same_app_window_focused<'a>(
+/// 仅当目标窗口本身或归属它的确认弹窗持有焦点时，失焦后才视为仍处于同一交互上下文。
+/// 焦点切向分离插件窗口、独立设置窗口或其他外部窗口均属于离开当前窗口，必须按失焦策略处理。
+fn blur_keeps_focus(
     label: &str,
-    windows: impl IntoIterator<Item = (&'a str, bool)>,
+    self_focused: bool,
+    confirm_owner: Option<&str>,
+    confirm_focused: bool,
 ) -> bool {
-    windows
-        .into_iter()
-        .any(|(other, focused)| other != label && focused)
+    self_focused || (confirm_focused && confirm_owner == Some(label))
+}
+
+fn window_or_owned_confirm_focused<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    window: &tauri::Window<R>,
+) -> bool {
+    let label = window.label();
+    let confirm_owner = crate::plugins::confirm::active_owner(app);
+    let confirm_focused = confirm_owner.as_deref() == Some(label)
+        && app
+            .get_window(crate::plugins::confirm::WINDOW_LABEL)
+            .is_some_and(|confirm| confirm.is_visible().unwrap_or(false) && is_focused(&confirm));
+    blur_keeps_focus(
+        label,
+        is_focused(window),
+        confirm_owner.as_deref(),
+        confirm_focused,
+    )
 }
 
 pub(crate) fn schedule_blur_hide<R: tauri::Runtime + 'static>(app: &AppHandle<R>, label: &str) {
@@ -1044,9 +1157,8 @@ pub(crate) fn schedule_blur_hide<R: tauri::Runtime + 'static>(app: &AppHandle<R>
             #[cfg(target_os = "macos")]
             if label == MAIN_LABEL
                 && !always_on_top
-                && !crate::plugins::confirm::is_focused_for_owner(&handle, &label)
                 && let Some(window) = handle.get_window(&label)
-                && !is_focused(&window)
+                && !window_or_owned_confirm_focused(&handle, &window)
             {
                 crate::platform::set_launcher_level(&window, false);
             }
@@ -1056,17 +1168,6 @@ pub(crate) fn schedule_blur_hide<R: tauri::Runtime + 'static>(app: &AppHandle<R>
         };
         tokio::time::sleep(wait).await;
         let state = handle.state::<AppState>();
-        // 焦点只在 Sol 窗口之间移动（主窗口、分离设置、分离插件窗口）时不隐藏也不最小化。
-        let same_app_focused = same_app_window_focused(
-            &label,
-            handle
-                .windows()
-                .iter()
-                .map(|(label, window)| (label.as_str(), is_focused(window))),
-        );
-        if same_app_focused {
-            return;
-        }
         if let Some(window) = handle.get_window(&label) {
             if window.is_minimized().unwrap_or(false) {
                 return;
@@ -1074,7 +1175,7 @@ pub(crate) fn schedule_blur_hide<R: tauri::Runtime + 'static>(app: &AppHandle<R>
             match blur_action(
                 &label,
                 window.is_visible().unwrap_or(false),
-                is_focused(&window),
+                window_or_owned_confirm_focused(&handle, &window),
                 window.is_always_on_top().unwrap_or(false),
                 state.blur_suppressed.load(Ordering::SeqCst)
                     || state.active_dialogs.load(Ordering::SeqCst) > 0

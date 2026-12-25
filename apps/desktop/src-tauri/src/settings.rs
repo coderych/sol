@@ -147,7 +147,7 @@ fn read_command_preferences(
             && prefs.values().all(|preference| {
                 matches!(
                     preference.minimize_to.as_str(),
-                    "inherit" | "taskbar" | "tray"
+                    "inherit" | "taskbar" | "tray" | "none"
                 )
             })
     }) {
@@ -1692,7 +1692,7 @@ mod tests {
             "org.sol.test:run".into(),
             CommandPreference {
                 enabled: false,
-                minimize_to: "inherit".into(),
+                minimize_to: "none".into(),
             },
         )]);
         let value = Settings {

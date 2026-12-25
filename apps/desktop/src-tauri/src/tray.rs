@@ -193,7 +193,8 @@ mod imp {
                         let state = app.state::<AppState>();
                         let _mutation = state.plugins.mutation.lock().await;
                         if let Ok(session) = crate::plugins::sessions::get(&app, &session_id)
-                            && let Err(error) = crate::plugins::sessions::show(&app, &session)
+                            && let Err(error) =
+                                crate::plugins::sessions::show_from(&app, &session, Some("tray"))
                         {
                             log::warn!("从插件托盘恢复窗口失败：{}", error.message);
                         }
@@ -224,7 +225,11 @@ mod imp {
                             let state = app.state::<AppState>();
                             let _mutation = state.plugins.mutation.lock().await;
                             if let Ok(session) = crate::plugins::sessions::get(&app, &session_id)
-                                && let Err(error) = crate::plugins::sessions::show(&app, &session)
+                                && let Err(error) = crate::plugins::sessions::show_from(
+                                    &app,
+                                    &session,
+                                    Some("tray"),
+                                )
                             {
                                 log::warn!("从插件托盘菜单恢复窗口失败：{}", error.message);
                             }
