@@ -3,15 +3,24 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
+  schedule:
+    # 每日北京时间 04:00 运行全量 Windows 原生 E2E 回归
+    - cron: "0 20 * * *"
   workflow_dispatch:
+    inputs:
+      full_native_e2e:
+        description: Run full Windows Native E2E suite (3 shards)
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'schedule' && 'schedule' || 'ref' }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') && github.event_name != 'schedule' }}
 
 jobs:
   frontend:
@@ -150,9 +159,48 @@ jobs:
             plugins/*/releases/
             tests/fixtures/test-toolbox/dist/
 
+  windows-e2e-smoke:
+    name: Windows Native E2E (Smoke)
+    needs: windows-e2e-build
+    if: ${{ !startsWith(github.ref, 'refs/tags/v') && github.event_name != 'schedule' && !(github.event_name == 'workflow_dispatch' && inputs.full_native_e2e) }}
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Prepare unelevated Windows tests
+        shell: pwsh
+        run: |
+          $runnerAccount = whoami.exe
+          icacls.exe $env:GITHUB_WORKSPACE /grant "${runnerAccount}:(OI)(CI)M" /T /Q
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          choco install gsudo --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $gsudoDirectory = 'C:\tools\gsudo\Current'
+          & "$gsudoDirectory\gsudo.exe" --version
+          Add-Content -Path $env:GITHUB_PATH -Value $gsudoDirectory
+      - uses: ./.github/actions/setup-sol
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-e2e-fixtures
+      - name: Run native smoke E2E without elevation
+        shell: pwsh
+        env:
+          NO_PROXY: 127.0.0.1,localhost,::1
+        # WebView2 ignores debugging arguments from the environment in elevated hosts.
+        run: gsudo.exe --integrity Medium vp.exe -C tests exec playwright test --config playwright.native.config.ts e2e/native/navigation.spec.ts e2e/native/config-journal.spec.ts e2e/native/logging.spec.ts
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: native-e2e-smoke-report
+          path: |
+            tests/playwright-report/native/
+            tests/test-results/native/
+          retention-days: 7
+
   windows-e2e:
     name: Windows Native E2E (${{ matrix.shard }}/3)
     needs: windows-e2e-build
+    if: ${{ startsWith(github.ref, 'refs/tags/v') || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_native_e2e) }}
     runs-on: windows-latest
     timeout-minutes: 30
     strategy:

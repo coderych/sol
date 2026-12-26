@@ -18,6 +18,13 @@ export default defineConfig({
         command: ["vp run native:prepare", "playwright test --config playwright.native.config.ts"],
         cache: false,
       },
+      "test:e2e:native:smoke": {
+        command: [
+          "vp run native:prepare",
+          "playwright test --config playwright.native.config.ts e2e/native/navigation.spec.ts e2e/native/config-journal.spec.ts e2e/native/logging.spec.ts",
+        ],
+        cache: false,
+      },
       "test:e2e:all": { command: ["vp run test:e2e", "vp run test:e2e:native"], cache: false },
     },
   },

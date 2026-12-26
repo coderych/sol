@@ -208,33 +208,55 @@ function Read-EditValue {
     } catch { }
     return ''
 }
+function Set-EditValue([string]$value) {
+    # Prefer direct UIA ValuePattern / WM_SETTEXT so headless CI runners never drop keystrokes on focus loss.
+    try {
+        $pattern = $null
+        if ($edit.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
+            $pattern.SetValue($value)
+            Start-Sleep -Milliseconds 60
+            if ((Read-EditValue) -eq $value) { return $true }
+        }
+    } catch { }
+    if ($editWindow -ne [IntPtr]::Zero) {
+        [void][FolderDialogInput]::SendMessageW($editWindow, 12, [IntPtr]::Zero, $value)
+        Start-Sleep -Milliseconds 60
+        if ((Read-EditValue) -eq $value) { return $true }
+    }
+    return $false
+}
 # List items also use AutomationId=1. IDOK must be the native dialog child.
 $buttonWindow = [FolderDialogInput]::GetDlgItem($dialogWindow, $ButtonId)
 if ($buttonWindow -eq [IntPtr]::Zero) { throw 'Native selection button not found' }
 while ([DateTime]::UtcNow -lt $deadline -and [FolderDialogInput]::IsWindow($dialogWindow)) {
-    if (-not [FolderDialogInput]::Activate($dialogWindow)) {
-        Write-Output ("ACTIVATE failed: foreground=" + [FolderDialogInput]::GetForegroundWindow() + "; dialog=" + $dialogWindow)
-        Start-Sleep -Milliseconds 100
-        continue
-    }
-    try { $edit.SetFocus() } catch { }
-    Start-Sleep -Milliseconds 80
     $actual = ''
-    for ($attempt = 0; $attempt -lt 3; $attempt++) {
-        if (-not [FolderDialogInput]::Activate($dialogWindow)) { Start-Sleep -Milliseconds 100; continue }
-        [FolderDialogInput]::keybd_event(0x11, 0, 0, [IntPtr]::Zero)
-        Start-Sleep -Milliseconds 30
-        [FolderDialogInput]::keybd_event(0x41, 0, 0, [IntPtr]::Zero)
-        Start-Sleep -Milliseconds 30
-        [FolderDialogInput]::keybd_event(0x41, 0, 2, [IntPtr]::Zero)
-        Start-Sleep -Milliseconds 30
-        [FolderDialogInput]::keybd_event(0x11, 0, 2, [IntPtr]::Zero)
-        Start-Sleep -Milliseconds 50
-        [FolderDialogInput]::TypeText($Directory)
-        Start-Sleep -Milliseconds 300
-        $actual = Read-EditValue
-        Write-Output ("TRY: attempt=" + $attempt + "; foreground=" + [FolderDialogInput]::GetForegroundWindow() + "; actual=[" + $actual + "]")
-        if ($actual -eq $Directory) { break }
+    if (Set-EditValue $Directory) {
+        $actual = $Directory
+        Write-Output ("DIRECT: actual=[" + $actual + "]")
+    } else {
+        if (-not [FolderDialogInput]::Activate($dialogWindow)) {
+            Write-Output ("ACTIVATE failed: foreground=" + [FolderDialogInput]::GetForegroundWindow() + "; dialog=" + $dialogWindow)
+            Start-Sleep -Milliseconds 100
+            continue
+        }
+        try { $edit.SetFocus() } catch { }
+        Start-Sleep -Milliseconds 80
+        for ($attempt = 0; $attempt -lt 3; $attempt++) {
+            if (-not [FolderDialogInput]::Activate($dialogWindow)) { Start-Sleep -Milliseconds 100; continue }
+            [FolderDialogInput]::keybd_event(0x11, 0, 0, [IntPtr]::Zero)
+            Start-Sleep -Milliseconds 30
+            [FolderDialogInput]::keybd_event(0x41, 0, 0, [IntPtr]::Zero)
+            Start-Sleep -Milliseconds 30
+            [FolderDialogInput]::keybd_event(0x41, 0, 2, [IntPtr]::Zero)
+            Start-Sleep -Milliseconds 30
+            [FolderDialogInput]::keybd_event(0x11, 0, 2, [IntPtr]::Zero)
+            Start-Sleep -Milliseconds 50
+            [FolderDialogInput]::TypeText($Directory)
+            Start-Sleep -Milliseconds 300
+            $actual = Read-EditValue
+            Write-Output ("TRY: attempt=" + $attempt + "; foreground=" + [FolderDialogInput]::GetForegroundWindow() + "; actual=[" + $actual + "]")
+            if ($actual -eq $Directory) { break }
+        }
     }
     if ($actual -ne $Directory) {
         $diagnostics | ForEach-Object { Write-Output $_ }
